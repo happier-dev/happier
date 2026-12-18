@@ -63,7 +63,7 @@ import {
   resolveRemoteServerRuntimeConfig,
 } from './remote_commands.mjs';
 
-const TARGET_SYNC_READY = Symbol('TARGET_SYNC_READY');
+const NO_TARGET_LIFECYCLE = Symbol('NO_TARGET_LIFECYCLE');
 
 /** Prepare on the actual service hosts while their incumbent supervisor is
  * still serving. The existing executor/control pipe owns each preparation
@@ -262,17 +262,22 @@ function planDefersRemoteCompanionPreparation(plan) {
   return plan?.services?.server === true && planRequiresRemoteCliWorkspacePreparation(plan);
 }
 
-function resolveCanonicalLoopbackForward(canonicalServerUrl, localServerPort) {
-  if (!canonicalServerUrl) return null;
-  const url = new URL(canonicalServerUrl);
-  if (url.protocol !== 'http:' || !isLoopbackHostname(url.hostname)) return null;
+function readLoopbackHttpUrl(value) {
+  if (!value) return null;
+  const url = new URL(value);
+  return url.protocol === 'http:' && isLoopbackHostname(url.hostname) ? url : null;
+}
+
+function resolveCanonicalLoopbackForward(canonicalServerUrl, upstreamPort) {
+  const url = readLoopbackHttpUrl(canonicalServerUrl);
+  if (!url) return null;
   const hostname = url.hostname.replace(/\.$/u, '');
   return {
     direction: 'reverse',
     listenHost: hostname === 'localhost' || hostname.endsWith('.localhost') ? '127.0.0.1' : hostname,
     listenPort: Number(url.port || 80),
     targetHost: '127.0.0.1',
-    targetPort: localServerPort,
+    targetPort: upstreamPort,
   };
 }
 
@@ -462,6 +467,7 @@ export async function startStackDevTargets(
     syncStackBaseDir = stackBaseDir,
     sourceDir,
     localServerPort,
+    existingServerUrl,
     localExpoPort = null,
     publicServerUrl = '',
     canonicalServerUrl = '',
@@ -531,7 +537,9 @@ export async function startStackDevTargets(
   }
   const retainedRuntime = controlled || sourceSnapshot;
   const runtimeMode = sourceSnapshot ? 'source-snapshot' : controlled ? 'controlled' : 'source';
-  const canonicalLoopbackForward = resolveCanonicalLoopbackForward(canonicalServerUrl, localServerPort);
+  const existingLoopback = readLoopbackHttpUrl(existingServerUrl);
+  const upstreamPort = existingLoopback ? Number(existingLoopback.port || 80) : localServerPort;
+  const canonicalLoopbackForward = resolveCanonicalLoopbackForward(canonicalServerUrl, upstreamPort);
   if (controlled && servicePlans.some(plan => {
     const selected = resolvePlanRuntime(plan);
     return !selected.snapshot || !selected.target?.platform || !selected.target?.arch
@@ -589,17 +597,15 @@ export async function startStackDevTargets(
   const closeRequested = new Promise((resolve) => {
     resolveCloseRequested = resolve;
   });
-  // A shared-database stack's daemon host recognizes its own server's Home identity only from its
-  // local copy of the record that server wrote. A daemon placed apart from the server starts after
-  // that server served (and so recorded), then receives the record over this controller's SSH.
   const serverPlan = servicePlans.find(plan => plan.services.server) ?? null;
+  const startsDaemonWithoutServer = plan => plan.services.daemon && !plan.services.server && !plan.preserveDaemon;
+  const waitsForPlacedServer = plan => serverPlan && startsDaemonWithoutServer(plan);
   const sharedDatabaseConsumer = Boolean(resolveStackOwnServerIdentityRecordPath(env));
-  const carriesServerIdentityRecord = plan => sharedDatabaseConsumer
-    && plan.services.daemon && !plan.services.server && !plan.preserveDaemon;
-  let announceServerServed;
-  const serverServed = new Promise(resolve => { announceServerServed = resolve; });
+  const carriesServerIdentityRecord = plan => sharedDatabaseConsumer && startsDaemonWithoutServer(plan);
+  const placedServerReady = Promise.withResolvers();
   const publishTargetState = (plan, status, details = {}) => {
     if (isSuperseded) return;
+    if (plan === serverPlan && status === 'failed') placedServerReady.resolve(false);
     if (status !== 'starting') {
       sourcePreparationsByTarget.delete(plan.target.name);
     }
@@ -733,7 +739,7 @@ export async function startStackDevTargets(
       requireSuccessful(result, `${target.name} loaded runtime identity`);
       const observed = sourceSnapshot || plan.preserveDaemon ? JSON.parse(result.out) : null;
       if (plan.preserveDaemon) {
-        const forward = resolveCanonicalLoopbackForward(observed.daemonServerUrl, localServerPort);
+        const forward = resolveCanonicalLoopbackForward(observed.daemonServerUrl, upstreamPort);
         if (!forward) throw new Error(`[dev-targets] ${target.name} preserved daemon has no verified loopback server endpoint`);
         servicePortsByTarget.set(target.name, { ...servicePortsByTarget.get(target.name), daemon: forward.listenPort });
       }
@@ -1059,7 +1065,7 @@ export async function startStackDevTargets(
         if (plan.preserveDaemon) {
           beginPhase('runtime-identity');
           const observed = await verifyLoadedRuntimeIdentity(plan, 'daemon');
-          preservedDaemonForward = resolveCanonicalLoopbackForward(observed.daemonServerUrl, localServerPort);
+          preservedDaemonForward = resolveCanonicalLoopbackForward(observed.daemonServerUrl, upstreamPort);
           if (services.server) {
             preservedServerPort = coercePort(observed.serverPort);
             if (!preservedServerPort) throw new Error(`[dev-targets] ${target.name} preserved daemon requires its co-located server's recorded private port`);
@@ -1076,7 +1082,7 @@ export async function startStackDevTargets(
           try {
             const outcome = await Promise.race([
               waitForServerReady({
-                url: `http://127.0.0.1:${localServerPort}`,
+                url: `http://127.0.0.1:${upstreamPort}`,
                 target,
                 env,
                 cliHomeDir,
@@ -1145,7 +1151,7 @@ export async function startStackDevTargets(
         if (!hasServices) {
           targetFailuresByTarget.delete(target.name);
           publishTargetState(plan, 'running');
-          return TARGET_SYNC_READY;
+          return NO_TARGET_LIFECYCLE;
         }
         if (sourceSnapshot && !retainedSourceRuntime && startedRemoteTargets.has(target.name)) {
           // A failed launch may never have published runtime state. Only
@@ -1226,7 +1232,7 @@ export async function startStackDevTargets(
             listenHost: '127.0.0.1',
             listenPort: remoteServerPort,
             targetHost: '127.0.0.1',
-            targetPort: localServerPort,
+            targetPort: upstreamPort,
           });
         }
         // The private server port is not a substitute for the descriptor's
@@ -1303,6 +1309,13 @@ export async function startStackDevTargets(
         if (closed) return null;
         const remoteCommand = plan.preserveDaemon && !services.server && !services.expo
           ? null : buildRemoteStackCommand(target, remoteStackOptions);
+        if (waitsForPlacedServer(plan)) {
+          // The reverse listener can bind while its upstream Home is cold.
+          // Start the daemon and its forward after the Home owner reports readiness.
+          beginPhase('server-readiness');
+          const ready = await Promise.race([placedServerReady.promise, closeRequested.then(() => false)]);
+          if (!ready || closed || isSuperseded) return NO_TARGET_LIFECYCLE;
+        }
         beginPhase('tunnel');
         // A worker-only failure keeps a healthy forward, but that forward can
         // die while retirement/backoff is pending. Recheck at dispatch.
@@ -1311,15 +1324,9 @@ export async function startStackDevTargets(
         createdTunnel = tunnel !== previousTunnel;
         // Initial establishment and reconnect await the owning SSH confirmation.
         await verifyTargetForward(plan);
-        const carriesRecord = carriesServerIdentityRecord(plan);
-        if (carriesRecord && serverPlan) {
-          beginPhase('server-readiness');
-          const served = await Promise.race([serverServed.then(() => true), closeRequested.then(() => false)]);
-          if (!served || closed) return null;
-        }
         beginPhase('worker');
         if (!remoteCommand) return null;
-        if (carriesRecord) {
+        if (carriesServerIdentityRecord(plan)) {
           const serverIdentityId = await carryStackOwnServerIdentityRecord({ stackName, runtimeMode, env: infraEnv,
             serverTarget: serverPlan?.target ?? null, daemonTarget: target, sshArgs: openSsh.sshArgs }, { runProcess });
           if (serverIdentityId) logger.info?.(`[dev-targets] ${target.name} received server identity record ${serverIdentityId} from ${serverPlan?.target.name ?? 'the local server'}`);
@@ -1587,7 +1594,7 @@ export async function startStackDevTargets(
             if (readyService) {
               if (readyService === 'server') {
                 serverReady = true;
-                announceServerServed();
+                placedServerReady.resolve(true);
               }
               if (readyService === 'expo') expoReady = true;
               if (readyService === 'daemon') daemonReady = true;
@@ -1768,7 +1775,7 @@ export async function startStackDevTargets(
                 return;
               }
             }
-            if (worker === TARGET_SYNC_READY) return;
+            if (worker === NO_TARGET_LIFECYCLE) return;
             tunnel = tunnelsByTarget.get(target.name) ?? null;
             if (tunnel && (worker || plan.preserveDaemon)) {
               serverReady = !services.server;
@@ -1787,11 +1794,11 @@ export async function startStackDevTargets(
       const begin = async () => {
         const initialWorker = await startTarget(plan, index);
         const initialTunnel = tunnelsByTarget.get(target.name) ?? null;
-        if (initialWorker === TARGET_SYNC_READY) return;
+        if (initialWorker === NO_TARGET_LIFECYCLE) return;
         startTargetLifecycle(plan, index, initialWorker, initialTunnel);
       };
       // A daemon that waits for its separately placed server must not hold startup (or close) on it.
-      if (serverPlan && carriesServerIdentityRecord(plan)) {
+      if (waitsForPlacedServer(plan)) {
         lifecycleTasks.push(begin().catch(error => {
           logger.error?.(`[dev-targets] ${target.name} startup failed: ${error instanceof Error ? error.message : String(error)}`);
         }));

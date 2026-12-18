@@ -1269,6 +1269,7 @@ async function main() {
       stackBaseDir: loadedDevTargets.path ? dirname(loadedDevTargets.path) : autostart.baseDir,
       sourceDir: repoDir,
       localServerPort: serverPort,
+      existingServerUrl: requestedStartServer ? undefined : internalServerUrl,
       localExpoPort: remoteExpoPort,
       publicServerUrl: remotePublicServerUrl,
       canonicalServerUrl,

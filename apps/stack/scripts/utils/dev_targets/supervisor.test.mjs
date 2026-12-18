@@ -25,6 +25,8 @@ import { prepareDevTargetOpenSsh, runDevTargetControlProcess } from './sync_proj
 import { renderMutagenProject, resolveMutagenSessionName } from './mutagen_project.mjs';
 import { buildRemoteDaemonReadinessProbeCommand, buildRemoteStackAttachCommand, resolveRemoteStackStatePaths } from './remote_commands.mjs';
 import { formatDaemonReadinessLine } from './daemon_readiness.mjs';
+import { SOURCE_SERVER_READY_LINE } from './runtime_observer.mjs';
+import { startTcpForwarder } from '../net/tcp_forward.mjs';
 import { writeManagedRuntimeSnapshotLayout } from '../../testkit/core/runtime_snapshot_layout.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { allocateAvailableLocalhostPort } from '../../testkit/core/ephemeral_port.mjs';
@@ -39,6 +41,129 @@ import { resolveSourceRuntimeReloadArguments } from '../../runtime/launch/prepar
 
 const successfulDependencyBootstrap = async () => ({ code: 0 });
 const repoDir = fileURLToPath(new URL('../../../../../', import.meta.url));
+
+for (const startsHome of [true, false]) {
+test(startsHome ? 'a split source reload waits for its Home before launching a signed-out daemon'
+  : 'a daemon-only source reload forwards to the configured existing Home', {
+  timeout: 10_000,
+  skip: startsHome && process.platform === 'win32',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-split-daemon-home-' });
+  const stackName = 'split-source';
+  const runtimeStatePath = fixture.path('stack.runtime.json');
+  const serverTarget = { name: 'home', platform: 'posix', ssh: 'home-ssh', repoDir, cliHomeDir: fixture.path('home') };
+  const daemonPort = await allocateAvailableLocalhostPort();
+  const daemonTarget = { name: 'daemon', platform: 'posix', ssh: 'daemon-ssh', repoDir,
+    cliHomeDir: fixture.path('daemon'), remoteServerPort: daemonPort };
+  const expectedRuntimeState = await recordStackRuntimeStart(runtimeStatePath, {
+    stackName, ownerPid: process.pid, runtimeMode: 'source-snapshot',
+    placement: { ...(startsHome ? { server: serverTarget.name } : {}), daemon: daemonTarget.name },
+  });
+  let homeReady = !startsHome;
+  const server = (await import('node:http')).createServer((_request, response) => {
+    response.writeHead(homeReady ? 200 : 503, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ status: homeReady ? 'ok' : 'starting', service: 'happier-server' }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const homePort = server.address().port;
+  const internalServerUrl = `http://127.0.0.1:${homePort}`;
+  const localServerPort = startsHome ? homePort : await allocateAvailableLocalhostPort();
+  let clock = Date.now();
+  t.mock.method(Date, 'now', () => clock);
+  let serverWorker;
+  const daemonProgress = Promise.withResolvers();
+  const daemonLaunches = [];
+  let upstreamPort;
+  const env = {
+    HAPPIER_STACK_STORAGE_DIR: fixture.root,
+    HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1',
+    HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH: '1',
+  };
+  if (startsHome) {
+    // The native publication remains real. Only its SSH readiness probe is stubbed.
+    await mkdir(fixture.path('bin'));
+    await writeFile(fixture.path('bin', 'ssh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    env.PATH = `${fixture.path('bin')}:${process.env.PATH}`;
+  }
+  const controller = await startStackDevTargets({
+    stackName, stackBaseDir: fixture.root, sourceDir: repoDir, localServerPort,
+    ...(!startsHome ? { existingServerUrl: internalServerUrl } : {}),
+    publicServerUrl: internalServerUrl, sourceSnapshot: true, sourceUi: 'disabled',
+    remoteServerRuntimeConfig: remoteLightSqliteRuntimeConfig,
+    targetPlans: [
+      ...(startsHome ? [{ target: serverTarget, services: { server: true } }] : []),
+      { target: daemonTarget, services: { daemon: true } },
+    ],
+    onTargetStateChange: ({ name, ...state }) => {
+      if (name === daemonTarget.name && state.phase === 'server-readiness') daemonProgress.resolve('waiting');
+      return recordStackRuntimeUpdate(runtimeStatePath, { remoteTargets: { [name]: state } });
+    },
+    env,
+  }, {
+    runProcess: async ({ command, args }) => {
+      if (command === 'ssh' && args.at(-1).includes('--check-placement')) return { code: 0,
+        out: JSON.stringify({ retainedRemoteData: true }) };
+      if (command === 'ssh' && args.at(-1).includes('sourceRuntimeIdentities')) return { code: 0,
+        out: JSON.stringify({ sourceRuntimeIdentities: { server: { selected: 'home-source', loaded: 'home-source' } } }) };
+      return { code: 0 };
+    },
+    spawnProcess: input => {
+      const completion = Promise.withResolvers();
+      const child = { ...input, exitCode: null, completion: completion.promise, finish: completion.resolve };
+      if (input.command === 'ssh' && input.args.includes(daemonTarget.ssh) && input.args.includes('-R')) {
+        // Emulate SSH transport with the actual listener and destination the
+        // supervisor requested. The controller and daemon have distinct ports.
+        const [listenHost, listenPort, targetHost, targetPort] = input.args[input.args.indexOf('-R') + 1].split(':');
+        upstreamPort = Number(targetPort);
+        child.forward = startTcpForwarder({ listenHost, listenPort: Number(listenPort), targetHost, targetPort: upstreamPort });
+        child.ready = child.forward;
+      }
+      if (input.command !== 'ssh' || input.args.includes('-N')) return child;
+      if (input.args.includes(serverTarget.ssh)) serverWorker = child;
+      if (input.args.includes(daemonTarget.ssh)) {
+        daemonLaunches.push(input.args.at(-1).match(/--server-url=['"]*(http:\/\/127\.0\.0\.1:\d+)/u)?.[1]);
+        daemonProgress.resolve('launched');
+        input.onLine({ stream: 'stdout', line: formatDaemonReadinessLine({ state: 'sign-in-required' }).trimEnd() });
+      }
+      return child;
+    },
+    stopProcess: async child => {
+      if (child.forward) {
+        const { server: forward } = await child.forward;
+        await forward.closeConnectionsAfterGrace({ graceMs: 0 });
+        await new Promise(resolve => forward.close(resolve));
+      }
+      child.exitCode = 0;
+      child.finish({ code: 0 });
+    },
+    waitForServerReady: undefined,
+    logger: { error() {}, info() {} },
+  });
+  try {
+    if (startsHome) {
+      assert.equal(await daemonProgress.promise, 'waiting', 'dispatching before Home readiness starts the worker’s shorter Home wait');
+      const readiness = waitForBackgroundStackReadiness({
+        stackName, scriptPath: 'run.mjs', args: ['--runtime=source'],
+        env, runtimeStatePath, expectedRuntimeState, internalServerUrl,
+      });
+      // The incident's Home was still starting after the daemon's local
+      // deadline had expired, and became ready inside the background budget.
+      clock += 413_000;
+      homeReady = true;
+      serverWorker.onLine({ stream: 'stdout', line: SOURCE_SERVER_READY_LINE });
+      assert.deepEqual(await readiness, { status: 'sign-in-required' });
+    }
+    await daemonProgress.promise;
+    assert.equal(upstreamPort, homePort, 'the reverse listener must connect to the Home that was probed');
+    assert.deepEqual(daemonLaunches, [`http://127.0.0.1:${daemonPort}`]);
+    const health = await fetch(`${daemonLaunches[0]}/health`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: 'ok', service: 'happier-server' });
+    assert.deepEqual(controller.targetFailures, []);
+  } finally { await controller.close(); }
+});
+}
 
 test('signed-out source background startup returns before daemon preparation or readiness waits', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-signed-out-background-' });
@@ -2239,14 +2364,21 @@ test('source snapshot supervisor builds on each mirror without native transfer o
         ...(state.sourceRuntimeIdentities ? { sourceRuntimeIdentities: state.sourceRuntimeIdentities } : {}),
       });
       states.push(state);
-      if (targets.every(target => states.some(state => state.name === target.name
-        && state.status === (admission === 'ready' ? 'running' : 'failed')))) resolveRunning();
+      if (admission === 'refused'
+        ? state.name === 'server' && state.status === 'failed'
+        : targets.every(target => states.some(state => state.name === target.name && state.status === 'running'))) {
+        resolveRunning();
+      }
     }, env: { HAPPIER_STACK_AUTH_FLOW: '1', HAPPIER_WEB_LATENCY_TRACE: '1' },
   }, {
     runProcess: async input => {
       commands.push(input);
       const command = String(input.args.at(-1));
       const target = targets.find(target => input.args.includes(target.ssh));
+      if (input.command === 'ssh' && command.includes('--check-placement')) {
+        dataChecks.push(target.name);
+        return { code: 0, out: JSON.stringify({ retainedRemoteData: true }) };
+      }
       if (command.includes('stack stop')) assert.ok(admissibleTargets.has(target?.name),
         'source replacement admission belongs to the native restart owner before incumbent retirement, including refusal cleanup');
       if (input.command === 'ssh' && command.includes('selectStackServicePort')) return { code: 0, out: JSON.stringify({ port: 3006 }) };
@@ -2256,7 +2388,6 @@ test('source snapshot supervisor builds on each mirror without native transfer o
       }
       return { code: 0, out: JSON.stringify(targets.map(target => JSON.parse(readySyncResult(target).out)[0])) };
     },
-    runCommand: async input => { dataChecks.push(input); return { code: 0, out: JSON.stringify({ retainedRemoteData: true }) }; },
     runDependencyBootstrap: async () => { throw new Error('source snapshots must not bootstrap dependencies'); },
     transferFile: async () => { throw new Error('source snapshots must not transfer native archives'); },
     spawnProcess: input => {
@@ -2287,12 +2418,14 @@ test('source snapshot supervisor builds on each mirror without native transfer o
   try {
     await Promise.race([running, retryRequested.then(() => assert.fail('capture-unavailable must settle before any readiness retry'))]);
     if (admission === 'refused') {
-      assert.equal(controller.targetFailures.length, 2);
-      for (const { error } of controller.targetFailures) {
-        assert.equal(error.reason, 'source_runtime_producer_capture_unavailable');
-        assert.equal(error.retryable, false);
-        assert.match(error.nextAction, /--source-after/);
-      }
+      await controller.close();
+      assert.deepEqual(controller.targetFailures.map(failure => failure.name), ['server']);
+      const { error } = controller.targetFailures[0];
+      assert.equal(error.reason, 'source_runtime_producer_capture_unavailable');
+      assert.equal(error.retryable, false);
+      assert.match(error.nextAction, /--source-after/);
+      assert.equal(spawned.some(child => child.args?.includes('daemon-ssh')), false,
+        'a terminal Home refusal leaves no dependent daemon worker or tunnel');
       return;
     }
     assert.equal(controller.workers.length, 2);
@@ -2304,9 +2437,8 @@ test('source snapshot supervisor builds on each mirror without native transfer o
       // HTTP is the external boundary; supervisor, projection and readiness stay real.
       waitForServerReadyImpl: async () => {}, isRunnerAlive: () => true,
     });
-    assert.equal(dataChecks.length, 1);
-    assert.equal(dataChecks[0].target.name, 'server');
-    assert.deepEqual(authorities, [{ targetName: 'server' }]);
+    assert.deepEqual(dataChecks, ['server']);
+    assert.deepEqual(authorities, [{ targetName: 'server', dataObserved: true }]);
     const daemonStart = spawned.find(child => child.command === 'ssh' && child.args.includes('daemon-ssh')
       && child.args.at(-1).includes('stack start'));
     assert.match(daemonStart.args.at(-1), /HAPPIER_WEB_LATENCY_TRACE=1/,

@@ -1218,6 +1218,7 @@ async function main() {
     sourceRemoteController = await startStackDevTargets({ stackName, stackBaseDir: autostart.baseDir,
       syncStackBaseDir: controlledPlacement.authority.producerStackBaseDir,
       sourceDir: getRepoDir(rootDir, baseEnv), localServerPort: serverPort,
+      existingServerUrl: serverRequested ? undefined : effectiveInternalServerUrl,
       publicServerUrl, canonicalServerUrl, sourceSnapshot: true,
       sourceStartRequestId: pendingSourceStart?.requestId,
       sourceCapturedAfter: kv.get('--source-after'),
