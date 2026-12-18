@@ -1670,6 +1670,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudSelected = Boolean(cloudOffered && (agentOptionState?.cloudSelected === true
         || (agentOptionState?.cloudSelected === undefined && hydratedCloudSelection !== undefined)));
     const cloudModelsOffered = selectedBackendEntry?.agentCatalogEntry.capabilities?.cloudModels === true;
+    const cloudModes = selectedBackendEntry?.agentCatalogEntry.projectionGeneration != null
+        ? selectedBackendEntry.agentCatalogEntry.capabilities?.cloudModes : undefined;
     const cloudModelDescriptor = React.useMemo(() => cloudSelected && cloudModelsOffered && canonicalAgentTarget
         ? buildCloudAgentInventoryDescriptorV1(canonicalAgentTarget.identity)
         : null, [canonicalAgentTarget, cloudSelected, cloudModelsOffered]);
@@ -2308,6 +2310,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         backendTarget,
         modelId: modelMode,
         runtimeDescriptorV1: cloudModelDescriptor,
+        cloudSession: cloudSelected ? { modeOptions: cloudModes ?? [] } : undefined,
         runtimeCarrierAgentId: selectedRuntimeCarrierAgentId,
         selectedProfileId,
         pluginSettings: effectiveAgentPluginSettings,
@@ -2671,6 +2674,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setEmbeddedParams({ suggestedPrompt: undefined });
     }, [suggestedPrompt, setEmbeddedParams, newSessionLayoutPresented, draftConflict, draftScope, setSessionPrompt]);
 
+    const launchSessionModeId = cloudSelected && !cloudModes?.some(mode => mode.id === acpSessionModeId) ? null : acpSessionModeId;
     const draftActions = useSessionDraftActions(newSessionComposerDocument.ref, draftScope);
     const setDraftSessionMode = React.useCallback<React.Dispatch<React.SetStateAction<string | null>>>((next) => {
         const sessionModeId = typeof next === 'function' ? next(currentEngineSelectionRef.current.acpSessionModeId) : next;
@@ -4723,7 +4727,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         executionRunsEnabled,
         permissionMode,
         modelMode,
-        acpSessionModeId,
+        acpSessionModeId: launchSessionModeId,
         sessionConfigOptionOverrides,
         preflightModels,
         preflightModelsTargetKey,
@@ -5301,7 +5305,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 phase: acpSessionModeProbeState.phase,
                 onRefresh: acpSessionModeProbeState.onRefresh,
             },
-            acpSessionModeId,
+            acpSessionModeId: launchSessionModeId,
             setAcpSessionModeId: setDraftSessionMode,
             acpConfigOptions: acpConfigOptions ?? undefined,
             acpModelConfigOptionId,
@@ -5493,7 +5497,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         },
         acp: {
             acpSessionModeOptions,
-            acpSessionModeId,
+            acpSessionModeId: launchSessionModeId,
             setAcpSessionModeId: setDraftSessionMode,
             acpConfigOptions: acpConfigOptions ?? undefined,
             acpModelConfigOptionId,

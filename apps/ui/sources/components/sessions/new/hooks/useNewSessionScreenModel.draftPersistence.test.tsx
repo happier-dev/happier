@@ -216,6 +216,7 @@ function daemonAgentProjection(input: Readonly<{
     catalogAgentId?: string;
     cloudSession?: true;
     cloudModels?: true;
+    cloudModes?: readonly { id: string; name: string }[];
 }>) {
     const identity = input.identity ?? { pluginId: 'happier.agent.codex', localId: 'codex' };
     const id = identity.pluginId === `happier.agent.${identity.localId}`
@@ -231,6 +232,7 @@ function daemonAgentProjection(input: Readonly<{
                 capabilities: {
                     surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
                     ...(input.cloudModels ? { cloudModels: input.cloudModels } : {}),
+                    ...(input.cloudModes ? { cloudModes: input.cloudModes } : {}),
                 },
             },
         },
@@ -1958,6 +1960,39 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         await act(async () => currentComposer().onAgentPickerSelect?.(codexKey));
         await settleNewSessionScreenModel();
         expect(currentComposer().resumeSessionId).toBe(codexId);
+    });
+
+    it('offers Cursor Cloud modes and writes the chosen mode into the Cloud launch draft', async () => {
+        const backendTarget = agentTarget('cursor');
+        const backendTargetKey = `agent:${backendTarget.identity.pluginId}/${backendTarget.identity.localId}`;
+        enabledAgentIdsState.value = ['cursor', 'claude'];
+        searchParamsState.value = { dataId: 'cursor-cloud-plan', backendTargetKey, backendTarget: JSON.stringify(backendTarget) };
+        tempSessionDataState.value = {
+            machineId: 'machine-2', agentTarget: backendTarget,
+            backendNewSessionOptionStateByTargetKey: {
+                [backendTargetKey]: { cloudSelected: true, providerEnvironment: { selection: { savedEnvironmentId: 'saved-one' } } },
+            },
+        };
+        machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
+            supported: true,
+            projection: daemonAgentProjection({
+                title: 'Cursor', identity: backendTarget.identity, catalogAgentId: 'cursor', cloudSession: true, cloudModels: true,
+                cloudModes: [{ id: 'agent', name: 'Agent' }, { id: 'plan', name: 'Plan' }],
+            }),
+        });
+
+        const hook = await renderNewSessionScreenModel(() => {});
+        await settleNewSessionScreenModel();
+        const model = hook.getCurrent();
+        if (model.variant !== 'simple') throw new Error('Expected the new-session composer');
+        expect(model.simpleProps.acpSessionModeOptions?.map(mode => mode.id)).toEqual(['agent', 'plan']);
+        await act(async () => model.simpleProps.setAcpSessionModeId?.('plan'));
+        await settleNewSessionScreenModel();
+
+        expect(useCreateNewSessionArgsRef.current?.acpSessionModeId).toBe('plan');
+        expect(useCreateNewSessionArgsRef.current?.authoringDraft).toMatchObject({
+            agentTarget: backendTarget, providerEnvironment: { selection: { savedEnvironmentId: 'saved-one' } },
+        });
     });
 
     it('retains an authored absent machine and its Agent display until the machine is explicitly cleared', async () => {

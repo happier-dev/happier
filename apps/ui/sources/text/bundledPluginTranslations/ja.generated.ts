@@ -372,6 +372,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "newSession.factoryCloud.environmentId": "保存済みの環境 ID",
   "newSession.factoryCloud.open": "Factory を開く",
   "newSession.factoryCloud.paused": "更新を取得するか Factory を開く",
+  "newSession.factoryCloud.textOnly": "Factory Cloud はテキストメッセージに対応しています。添付ファイルを削除するか、別の実行場所を選択してください。",
   "newSession.factoryCloud.title": "Factory Cloud",
   "newSession.factoryCloud.waiting": "Factory が入力を待っています",
   "newSession.factoryCloud.workspaceRequired": "Factory の環境 ID またはコンピューター ID を入力",

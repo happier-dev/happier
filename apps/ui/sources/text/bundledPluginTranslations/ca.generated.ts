@@ -372,6 +372,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "newSession.factoryCloud.environmentId": "ID de l’entorn desat",
   "newSession.factoryCloud.open": "Obre Factory",
   "newSession.factoryCloud.paused": "Actualitza la vista o obre Factory",
+  "newSession.factoryCloud.textOnly": "Factory Cloud admet missatges de text. Suprimeix els fitxers adjunts o tria una altra ubicació.",
   "newSession.factoryCloud.title": "Factory Cloud",
   "newSession.factoryCloud.waiting": "Factory espera una resposta",
   "newSession.factoryCloud.workspaceRequired": "Introdueix un ID d’entorn o d’ordinador de Factory",

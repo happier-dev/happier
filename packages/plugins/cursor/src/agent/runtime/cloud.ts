@@ -3,6 +3,7 @@ import {
   createCloudTurnRuntime,
   publishAgentSessionInputCustody,
   type AgentSessionConfigurationSnapshot,
+  type AgentSessionModesSnapshot,
   type AgentSessionOpenRequest,
   type AgentSessionRuntime,
   type AgentSessionRuntimeContext,
@@ -10,6 +11,7 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CURSOR_CLOUD_ORIGIN } from '../connectedAccount.js';
 import { readCursorCloudAgentId } from '../cloudIdentity.js';
+import { CURSOR_CLOUD_MODES } from '../cloudSessionOptions.js';
 import { AGENT_DEFINITION } from '../definition.js';
 import { cursorCloudAgentPath, readCursorCloudRun } from '../externalSessions/cloudApi.js';
 import { createCursorCloudHttp, cursorCloudRequestBinding } from './cloudHttp.js';
@@ -35,6 +37,13 @@ function readExplicitModel(configuration: AgentSessionConfigurationSnapshot | un
   const model = configuration?.model;
   return model?.selectionSource === 'explicit' && model.value !== 'default' ? model.value : null;
 }
+
+function readCloudMode(mode: string | null) {
+  if (mode === null || mode === 'default') return null;
+  return CURSOR_CLOUD_MODES.find(option => option.id === mode)?.id;
+}
+
+const unavailableMode = problem('cursor_cloud_mode_unavailable', 'Select Agent or Plan for Cursor Cloud.');
 
 export function buildCursorCloudDescriptor(selection: { savedEnvironmentId: string } | { providerSessionId: string }): RuntimeDescriptorV1 {
   return { v: 1, agentId, agent: { source: 'cloud', ...selection } };
@@ -85,7 +94,12 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     || (request.kind !== 'resume' && (request.kind !== 'create' || typeof savedEnvironmentId !== 'string' || !savedEnvironmentId))) {
     throw new PluginError({ code: 'cursor_cloud_target_invalid', message: 'Select a saved Cursor Cloud environment or an existing Cursor Cloud Agent.' });
   }
+  const initialMode = readCloudMode(request.configuration?.mode.value ?? null);
+  if (initialMode === undefined) {
+    throw new PluginError({ code: unavailableMode.code, message: unavailableMode.message, effectAttempted: false, retryable: false });
+  }
   const { http, logger } = context.services;
+  const { modes } = context.session.services;
   const cloudHttp = createCursorCloudHttp(http);
   const { request: requestJson, readJson, json } = cloudHttp;
   const turn = createCloudTurnRuntime(request, context.signal, 'supported');
@@ -98,6 +112,17 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   const initialModel = readExplicitModel(configuration);
   let modelSelection = { id: initialModel, admitted: initialModel === null };
 
+  let mode = initialMode;
+  let observedModes: AgentSessionModesSnapshot = { modes: CURSOR_CLOUD_MODES };
+  const modeListeners = new Set<(snapshot: AgentSessionModesSnapshot) => void>();
+  const modeBinding = modes.bind({
+    read: () => observedModes,
+    subscribe(listener) {
+      modeListeners.add(listener);
+      return { dispose() { modeListeners.delete(listener); } };
+    },
+  });
+
   async function checkModel(id: string, signal: AbortSignal) {
     const models = await readCursorCloudModels(cloudHttp, signal);
     return models.has(id) ? null
@@ -108,28 +133,37 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   return {
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
     ...runtime,
+    async dispose() {
+      runtime.dispose();
+      modeListeners.clear();
+      await modeBinding.dispose();
+    },
     async updateConfiguration(update) {
       const refusal = turn.readFixedConfigurationRefusal(update);
       if (refusal) return { status: 'unsupported', diagnostic: refusal };
       const currentOptions = configuration?.options ?? {};
-      if (update.mode.value !== (configuration?.mode.value ?? null)
-        || Object.keys(update.options).length !== Object.keys(currentOptions).length
+      const nextMode = readCloudMode(update.mode.value);
+      if (nextMode === undefined) return { status: 'rejected', diagnostic: unavailableMode };
+      if (Object.keys(update.options).length !== Object.keys(currentOptions).length
         || Object.entries(update.options).some(([id, option]) => currentOptions[id]?.value !== option.value)) {
         return { status: 'unsupported', diagnostic: problem('cursor_cloud_configuration_unsupported', 'Cursor Cloud supports changing the model for the next run.') };
       }
       const id = readExplicitModel(update);
-      if (id === modelSelection.id && modelSelection.admitted) return { status: 'applied', changed: [] };
+      const modelChanged = id !== modelSelection.id || !modelSelection.admitted;
+      const changed = [...(modelChanged ? ['model'] : []), ...(mode !== nextMode ? ['mode'] : [])];
+      if (changed.length === 0) return { status: 'applied', changed };
       const signal = turn.signalFor();
       try {
         signal.throwIfAborted();
-        if (id) {
+        if (modelChanged && id) {
           const issue = await checkModel(id, signal);
           if (issue) return { status: 'rejected', diagnostic: issue };
         }
         signal.throwIfAborted();
         configuration = update;
-        modelSelection = { id, admitted: true };
-        return { status: running ? 'deferred' : 'applied', changed: ['model'] };
+        if (modelChanged) modelSelection = { id, admitted: true };
+        mode = nextMode;
+        return { status: running ? 'deferred' : 'applied', changed };
       } catch (error) {
         return { status: 'unavailable', diagnostic: diagnostic(error, unreadableCatalog) };
       }
@@ -182,6 +216,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
 
       running = true;
       const selection = modelSelection;
+      const runMode = mode;
       let submitted = false;
       let accepted = false;
       try {
@@ -198,6 +233,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         let body: Record<string, unknown> = {
           prompt: { text: input.input.text },
           ...(selection.id ? { model: { id: selection.id } } : {}),
+          ...(runMode ? { mode: runMode } : {}),
         };
         if (providerId) {
           path = cursorCloudAgentPath(providerId) + '/runs';
@@ -227,6 +263,12 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         if (!terminalStatuses.has(run.status)) cancellableRun = observation;
         accepted = true;
         publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
+        // Cursor defaults to Agent on create and inherits the retained mode on follow-up.
+        const acceptedMode = runMode ?? (createdAgent ? 'agent' : null);
+        if (acceptedMode && acceptedMode !== observedModes.currentModeId) {
+          observedModes = { modes: CURSOR_CLOUD_MODES, currentModeId: acceptedMode, observedAt: Date.now() };
+          for (const listener of modeListeners) listener(observedModes);
+        }
         emit({ kind: 'turn-start', startedBy: 'host', ...scope });
         const vendorLink = readVendorLink(createdAgent?.url);
         if (vendorLink) emit({ kind: 'transcript-message-committed', role: 'assistant',

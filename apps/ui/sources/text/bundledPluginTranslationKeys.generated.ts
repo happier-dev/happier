@@ -370,6 +370,7 @@ export type BundledPluginTranslationKey =
     | 'newSession.factoryCloud.environmentId'
     | 'newSession.factoryCloud.open'
     | 'newSession.factoryCloud.paused'
+    | 'newSession.factoryCloud.textOnly'
     | 'newSession.factoryCloud.title'
     | 'newSession.factoryCloud.waiting'
     | 'newSession.factoryCloud.workspaceRequired'
@@ -6326,6 +6327,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "newSession.factoryCloud.environmentId",
   "newSession.factoryCloud.open",
   "newSession.factoryCloud.paused",
+  "newSession.factoryCloud.textOnly",
   "newSession.factoryCloud.title",
   "newSession.factoryCloud.waiting",
   "newSession.factoryCloud.workspaceRequired",

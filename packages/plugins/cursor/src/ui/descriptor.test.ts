@@ -24,8 +24,10 @@ function collectNoExecuteViolations(value: unknown, path = 'descriptor'): string
   return Object.entries(value as Readonly<Record<string, unknown>>).flatMap(([key, child]) => {
     const violations: string[] = [];
     if (FORBIDDEN_NO_EXECUTE_KEYS.has(key)) violations.push(`${path}.${key}: executable projection key`);
-    // A Browse source option's `source` is a data object; only a string source is an executable reference.
-    if (key === 'source' && typeof child === 'string') violations.push(`${path}.${key}: executable projection source`);
+    // The Cloud link's validated pattern source is regex data. Other string sources can name executable projections.
+    if (key === 'source' && typeof child === 'string' && path !== 'descriptor.behavior.cloud.vendorLink.idPattern') {
+      violations.push(`${path}.${key}: executable projection source`);
+    }
     if (typeof child === 'string' && /#[0-9a-fA-F]{3,8}\b/.test(child)) {
       violations.push(`${path}.${key}: raw color literal`);
     }

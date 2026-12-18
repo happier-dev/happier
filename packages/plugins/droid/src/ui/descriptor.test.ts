@@ -45,4 +45,13 @@ describe('Factory Droid UI projection source', () => {
     }
     expect(JSON.parse(JSON.stringify(DROID_UI_DESCRIPTOR))).toEqual(DROID_UI_DESCRIPTOR);
   });
+
+  it('gives New Session a localized reason to refuse attachments in Factory Cloud', () => {
+    const reasonKey = DROID_UI_DESCRIPTOR.behavior.cloud?.textOnlyKey;
+    expect(reasonKey, 'Factory Cloud declares its text-only input').toBeDefined();
+    if (!reasonKey) return;
+    for (const messages of Object.values(PACKAGED_UI_TRANSLATIONS)) {
+      expect(messages[reasonKey]).toBeTruthy();
+    }
+  });
 });

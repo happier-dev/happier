@@ -4,6 +4,7 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_ACCESS_O
 
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { interpretCursorCliAuthCommand } from './agent/auth/status.js';
+import { CURSOR_CLOUD_MODES } from './agent/cloudSessionOptions.js';
 import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { cursorCloudEnvironmentActions, cursorCloudEnvironmentInputTypes, cursorCloudEnvironmentResources } from './agent/runtime/cloudEnvironments.js';
 import { createCursorAgentRuntime } from './agent/runtime/engine.js';
@@ -175,24 +176,27 @@ export const CURSOR_PLUGIN = definePlugin({
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
           agentCliSystemTool: { toolId: 'cursor-agent' },
         },
-        capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
-          surfaces: ['externalSessions'],
-          skills: {
-            delivery: 'session_dir', nativeDisable: 'unsupported', liveReload: 'unsupported',
-            nativeRoots: {
-              user: [['.agents', 'skills'], ['.cursor', 'skills'], ['.claude', 'skills'], ['.codex', 'skills']],
-              project: [['.agents', 'skills'], ['.cursor', 'skills'], ['.claude', 'skills'], ['.codex', 'skills']],
+        capabilities: {
+          ...projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
+            surfaces: ['externalSessions'],
+            skills: {
+              delivery: 'session_dir', nativeDisable: 'unsupported', liveReload: 'unsupported',
+              nativeRoots: {
+                user: [['.agents', 'skills'], ['.cursor', 'skills'], ['.claude', 'skills'], ['.codex', 'skills']],
+                project: [['.agents', 'skills'], ['.cursor', 'skills'], ['.claude', 'skills'], ['.codex', 'skills']],
+              },
             },
-          },
-          sessions: {
-            open: ['create', 'resume'],
-            delivery: ['newTurn', 'followUp'],
-            cancel: true,
-            configuration: true,
-            executionRunContext: { versions: [1] },
-            workStateSources: [{ id: 'todos', itemKinds: ['todo'] }],
-          },
-        }),
+            sessions: {
+              open: ['create', 'resume'],
+              delivery: ['newTurn', 'followUp'],
+              cancel: true,
+              configuration: true,
+              executionRunContext: { versions: [1] },
+              workStateSources: [{ id: 'todos', itemKinds: ['todo'] }],
+            },
+          }),
+          cloudModes: CURSOR_CLOUD_MODES,
+        },
         surfaces: { externalSession: {
           externalLinkedTakeover: { writerSafety: 'unsupported' },
           sources: [{ sourceKind: 'cursorHome', contentSearch: true,

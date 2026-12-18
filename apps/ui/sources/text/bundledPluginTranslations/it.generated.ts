@@ -372,6 +372,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "newSession.factoryCloud.environmentId": "ID dell’ambiente salvato",
   "newSession.factoryCloud.open": "Apri Factory",
   "newSession.factoryCloud.paused": "Aggiorna la vista o apri Factory",
+  "newSession.factoryCloud.textOnly": "Factory Cloud accetta messaggi di testo. Rimuovi gli allegati o scegli un’altra posizione.",
   "newSession.factoryCloud.title": "Factory Cloud",
   "newSession.factoryCloud.waiting": "Factory attende una risposta",
   "newSession.factoryCloud.workspaceRequired": "Inserisci un ID ambiente o computer di Factory",

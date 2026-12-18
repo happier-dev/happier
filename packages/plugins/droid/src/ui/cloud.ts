@@ -22,6 +22,7 @@ export const DROID_CLOUD_UI = {
     checkingKey: 'common.loading', unavailableKey: 'common.unavailable', missingKey: key('connect'),
   },
   payer: { labelKey: key('consequence') },
+  textOnlyKey: key('textOnly'),
   vendorLink: {
     labelKey: key('open'), url: FACTORY_CLOUD_APP_URL, copyIdKey: 'sessionInfo.copyProviderSessionId',
     waitingKey: key('waiting'), pausedKey: key('paused'),

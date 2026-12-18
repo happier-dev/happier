@@ -9,6 +9,7 @@
   "newSession.factoryCloud.computerId": "Identyfikator komputera Factory",
   "newSession.factoryCloud.workspaceRequired": "Wpisz identyfikator środowiska lub komputera Factory",
   "newSession.factoryCloud.consequence": "Factory uruchamia sesję w wybranym obszarze roboczym. Kontroler pobiera aktualizacje na żądanie.",
+  "newSession.factoryCloud.textOnly": "Factory Cloud obsługuje wiadomości tekstowe. Usuń załączniki lub wybierz inne miejsce uruchomienia.",
   "newSession.factoryCloud.open": "Otwórz Factory",
   "newSession.factoryCloud.waiting": "Factory czeka na odpowiedź",
   "newSession.factoryCloud.paused": "Odśwież dane lub otwórz Factory",

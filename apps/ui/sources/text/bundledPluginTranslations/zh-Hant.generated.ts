@@ -372,6 +372,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "newSession.factoryCloud.environmentId": "已儲存的環境 ID",
   "newSession.factoryCloud.open": "開啟 Factory",
   "newSession.factoryCloud.paused": "重新整理以查看更新，或開啟 Factory",
+  "newSession.factoryCloud.textOnly": "Factory Cloud 支援文字訊息。請移除附件或選擇其他執行位置。",
   "newSession.factoryCloud.title": "Factory Cloud",
   "newSession.factoryCloud.waiting": "Factory 正在等待輸入",
   "newSession.factoryCloud.workspaceRequired": "輸入 Factory 環境或電腦 ID",

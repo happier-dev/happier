@@ -853,6 +853,7 @@ export const BUNDLED_CANONICAL_AGENT_UI_BEHAVIOR_DESCRIPTORS: Readonly<
       "recovery": "connectedAccounts",
       "unavailableKey": "common.unavailable"
     },
+    "textOnlyKey": "newSession.factoryCloud.textOnly",
     "vendorLink": {
       "copyIdKey": "sessionInfo.copyProviderSessionId",
       "labelKey": "newSession.factoryCloud.open",
