@@ -127,7 +127,9 @@ client that predates a kind renders the notice as plain prose. The sidecar field
 stays `unknown` in the transcript schema, so no kind can invalidate a row.
 
 New-service authoring requires the server's typed `supportedServiceIds` operation
-declaration. Session launch separately requires the selected daemon's real
+declaration. Clients keep recognized IDs when a newer relay advertises unfamiliar
+string IDs in the same list. Missing or malformed lists fall back to released
+services. Session launch separately requires the selected daemon's real
 materialization support. Current clients reject unsupported operations before
 effects, preserving existing services. Deploy server admission/projections before enabling
 new-service authoring; this is an operation-scoped transition, not a fleet-wide

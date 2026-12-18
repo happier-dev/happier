@@ -131,7 +131,9 @@ function selectPickerOption(modalTree: ReactTestRenderer, optionId: string) {
 
 describe('ConnectedServicesSettingsView', () => {
     afterEach(() => { vi.unstubAllGlobals(); });
-    beforeEach(() => {
+    beforeEach(async () => {
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        resetServerFeaturesClientForTests();
         vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
         settingsViewModalShowMock.mockClear();
         resetConnectedServicesCommonModuleMockState();
@@ -185,6 +187,37 @@ describe('ConnectedServicesSettingsView', () => {
         const titles = screen.tree.findAllByType('Item' as never).map((item) => item.props.title);
         expect(titles).not.toContain('connectedServices.serviceNames.antigravity');
         expect(titles).toContain('connectedServices.serviceNames.openaiCodex');
+    });
+
+    it.each([false, true])('shows Antigravity from a mixed relay advertisement (saved profile: %s)', async (hasProfile) => {
+        useFeatureEnabledSpy.mockReturnValue(true);
+        useProfileSpy.mockReturnValue({
+            connectedServicesV2: hasProfile ? [{
+                serviceId: 'antigravity',
+                profiles: [{ profileId: 'work', status: 'connected', kind: 'oauth' }],
+            }] : [],
+        });
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+            features: { connectedServices: { enabled: true } },
+            capabilities: { connectedServices: { supportedServiceIds: ['openai-codex', 'antigravity', 'future-service'] } },
+        })));
+
+        const { ConnectedServicesSettingsView } = await import('./ConnectedServicesSettingsView');
+        const screen = await renderScreen(<ConnectedServicesSettingsView />);
+        await act(async () => {
+            const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            await getServerFeaturesSnapshot();
+        });
+
+        const row = screen.tree.findAllByType('Item' as never)
+            .find(item => item.props.title === 'connectedServices.serviceNames.antigravity');
+        expect(row).toBeDefined();
+        if (hasProfile) expect(row?.props.subtitle).toContain('1 connected');
+        await act(async () => { row?.props.onPress(); });
+        expect(connectedServicesModuleState.routerPushSpy).toHaveBeenCalledWith({
+            pathname: '/settings/connected-services/[serviceId]',
+            params: { serviceId: 'antigravity' },
+        });
     });
 
     it('opens the service detail flow for default-auth connect recovery actions', async () => {
