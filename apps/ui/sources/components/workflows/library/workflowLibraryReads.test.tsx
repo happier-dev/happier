@@ -496,6 +496,40 @@ function pluginMachine(id: string, owningAccountId = accountId) {
 }
 
 describe('Workflow section membership through real Account HTTP', () => {
+    it('does not render a Workflow section again when another Home changes the same folder ID', async () => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { useWorkflowSections } = await import('./useWorkflowSections');
+        const { resolveSessionSectionDisplayTitle } = await import('@/sync/domains/session/organization/sections');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Missing Account lifetime');
+        const otherHome = await home.addHome({ name: 'Other Home', serverUrl: 'https://other-workflow-library.test', accountId: 'other-account', active: false });
+        const folder = (name: string) => ({
+            folderId: 'same-folder', folderKey: 'same-folder', parentFolderId: null, parentFolderKey: null,
+            sortKey: null, display: { t: 'plain' as const, v: { name } },
+            displayState: { status: 'available' as const, value: { name } },
+            archivedAt: null, createdAt: 1, updatedAt: 1,
+        });
+        storage.getState().upsertSessionOrganizationFolderOptimistic(serverId, folder('Local'));
+        storage.getState().upsertSessionOrganizationFolderOptimistic(otherHome, folder('Remote'));
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders += 1;
+            return useWorkflowSections(true, lifetime, []);
+        });
+        const titles = () => hook.getCurrent().sections.map(section => resolveSessionSectionDisplayTitle(section.display));
+        expect(titles()).toEqual(['Local']);
+
+        const beforeRemoteChange = renders;
+        await act(async () => { storage.getState().upsertSessionOrganizationFolderOptimistic(otherHome, folder('Remote renamed')); });
+        expect.soft(renders - beforeRemoteChange).toBe(0);
+        expect(titles()).toEqual(['Local']);
+
+        const beforeLocalChange = renders;
+        await act(async () => { storage.getState().upsertSessionOrganizationFolderOptimistic(serverId, folder('Local renamed')); });
+        expect(renders - beforeLocalChange).toBe(1);
+        expect(titles()).toEqual(['Local renamed']);
+    });
+
     it('does not read Workflow assignments on a Session appearance edit', async () => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { useWorkflowSections } = await import('./useWorkflowSections');

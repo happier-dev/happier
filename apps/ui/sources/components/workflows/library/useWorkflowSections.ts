@@ -1,5 +1,6 @@
 import { registerWorkflowSectionsResetForTests } from './workflowLibraryReads';
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
 import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/protocol/sessions/organization/constants';
 import { Modal } from '@/modal';
@@ -7,9 +8,8 @@ import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sess
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { createSessionFolderWithPrompt } from '@/components/sessions/organization/sessionSectionEditing';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
+import { projectSessionOrganizationFolders } from '@/sync/domains/session/organization/projection';
 import { projectSessionOrganizationSections } from '@/sync/domains/session/organization/sections';
-import type { UiSessionOrganizationFolder } from '@/sync/domains/session/organization/types';
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -34,13 +34,6 @@ async function readWorkflowSections(
     } finally {
         account.dispose();
     }
-}
-
-function projectWorkflowSections(serverId: string, folders: Readonly<Record<string, UiSessionOrganizationFolder>>) {
-    return projectSessionOrganizationSections(serverId, {
-        foldersById: Object.fromEntries(Object.values(folders).filter(folder =>
-            folders[buildSessionOrganizationServerKey(serverId, folder.folderId)] === folder).map(folder => [folder.folderId, folder])),
-    });
 }
 
 type WorkflowSectionsTracker = {
@@ -174,9 +167,13 @@ export function useWorkflowFolderAssignments(lifetime: ServerAccountScopeLifetim
 export function useWorkflowSections(focused: boolean, lifetime: ServerAccountScopeLifetime | null, ids: readonly string[]) {
     const serverId = lifetime?.scope.serverId ?? null;
     const store = getStorage();
-    const folders = useStorage(state => state.sessionOrganizationFoldersByFolderKey);
+    const foldersById = useStorage(useShallow(state => serverId === null
+        ? null
+        : projectSessionOrganizationFolders(state.sessionOrganizationFoldersByFolderKey, serverId)));
     const assignments = useWorkflowFolderAssignments(lifetime, focused && ids.length > 0);
-    const sections = React.useMemo(() => serverId === null ? [] : projectWorkflowSections(serverId, folders), [serverId, folders]);
+    const sections = React.useMemo(() => serverId === null || foldersById === null
+        ? []
+        : projectSessionOrganizationSections(serverId, { foldersById }), [serverId, foldersById]);
     const { executeValue } = useMountedActionExecution(lifetime?.scope);
     const assignmentFor = React.useCallback((id: string) => assignments === undefined ? undefined
         : Object.hasOwn(assignments, id) ? assignments[id] ?? null : null, [assignments]);
@@ -195,7 +192,9 @@ export function useWorkflowSections(focused: boolean, lifetime: ServerAccountSco
         const { openSessionFolderSelection } = await import('@/components/sessions/organization/SessionFolderSelection');
         const selected = await openSessionFolderSelection({
             sourceLabel, serverId, entityKind: 'workflow',
-            sections: projectWorkflowSections(serverId, store.getState().sessionOrganizationFoldersByFolderKey),
+            sections: projectSessionOrganizationSections(serverId, {
+                foldersById: projectSessionOrganizationFolders(store.getState().sessionOrganizationFoldersByFolderKey, serverId),
+            }),
             value: current === null ? null : { serverId, sectionId: current },
             unassignedLabel: t('common.none'),
             onCreate: () => createSessionFolderWithPrompt(async (name) => {

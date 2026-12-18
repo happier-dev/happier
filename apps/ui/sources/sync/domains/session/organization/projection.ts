@@ -46,6 +46,23 @@ function compareNullableSortKey(a: string | null, b: string | null): number {
     return 0;
 }
 
+export function projectSessionOrganizationFolders(
+    foldersByFolderKey: Readonly<Record<string, UiSessionOrganizationFolder>>,
+    serverId: string,
+): Record<string, UiSessionOrganizationFolder> {
+    const trimmedServerId = serverId.trim();
+    const serverTuplePrefix = `[${JSON.stringify(trimmedServerId)},`;
+    const folders: Array<[string, UiSessionOrganizationFolder]> = [];
+    for (const key in foldersByFolderKey) {
+        if (!key.startsWith(serverTuplePrefix) || !Object.hasOwn(foldersByFolderKey, key)) continue;
+        const folder = foldersByFolderKey[key]!;
+        if (key === buildSessionOrganizationServerKey(trimmedServerId, folder.folderId)) {
+            folders.push([folder.folderId, folder]);
+        }
+    }
+    return Object.fromEntries(folders);
+}
+
 export function buildSessionOrganizationProjection(
     state: NormalizedSessionOrganizationState,
     serverId: string,
@@ -54,7 +71,7 @@ export function buildSessionOrganizationProjection(
     const serverTuplePrefix = `[${JSON.stringify(trimmedServerId)},`;
 
     const pinsBySessionId: Record<string, SessionOrganizationPin> = {};
-    const foldersById: Record<string, UiSessionOrganizationFolder> = {};
+    const foldersById = projectSessionOrganizationFolders(state.foldersByFolderKey, trimmedServerId);
     const folderAssignmentsBySessionId: Record<string, string | null> = {};
     const tagsById: Record<string, UiSessionOrganizationTag> = {};
     const tagAssignmentsBySessionId: Record<string, readonly string[]> = {};
@@ -70,14 +87,6 @@ export function buildSessionOrganizationProjection(
         const pin = pinsRecord[key]!;
         if (key === buildSessionOrganizationSessionKey(trimmedServerId, pin.sessionId)) {
             pinsBySessionId[pin.sessionId] = pin;
-        }
-    }
-    const foldersRecord = state.foldersByFolderKey;
-    for (const key in foldersRecord) {
-        if (!key.startsWith(serverTuplePrefix) || !Object.prototype.hasOwnProperty.call(foldersRecord, key)) continue;
-        const folder = foldersRecord[key]!;
-        if (key === buildSessionOrganizationServerKey(trimmedServerId, folder.folderId)) {
-            foldersById[folder.folderId] = folder;
         }
     }
     const folderAssignmentsRecord = state.folderAssignmentsBySessionKey;
