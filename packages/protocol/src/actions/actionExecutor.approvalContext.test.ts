@@ -20,11 +20,11 @@ import tweetnacl from 'tweetnacl';
 
 describe('approval captured canonical context', () => {
   it.each([
-    { title: 'reopens a retryable Account Provider refusal and retries the same admitted request',
-      ref: 'happier:shared-secret:v1:requester-key', code: 'provider_secret_unavailable', reason: 'reference_unavailable', retryable: true },
+    { title: 'settles a retryable no-effect Account Provider refusal as a terminal typed failure',
+      ref: 'happier:shared-secret:v1:requester-key', code: 'provider_secret_unavailable', reason: 'reference_unavailable' },
     { title: 'settles a historical bare Account Provider reference as a terminal refusal',
-      ref: 'requester-key', code: 'provider_secret_missing', reason: 'reference_missing', retryable: false },
-  ] as const)('$title', async ({ ref, code, reason, retryable }) => {
+      ref: 'requester-key', code: 'provider_secret_missing', reason: 'reference_missing' },
+  ] as const)('$title', async ({ ref, code, reason }) => {
     const actionId = 'providers.connections.create_custom';
     const input = {
       action: 'createCustom', connectionId: 'provider', savedSecretId: ref, enable: false,
@@ -34,14 +34,10 @@ describe('approval captured canonical context', () => {
     const details = createProviderErrorV1(code, { savedSecretReason: reason });
     const refusal = { ok: false, errorCode: details.code, error: details.code, effectAttempted: false, details } as const;
     let stored: ApprovalRequestV2 | undefined;
-    let ready = false;
-    let writes = 0;
     const provider = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
       readCatalog: async () => ({ status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 }),
       readDefinitions: async () => [], writeCatalog: async () => {
-        if (!ready) throw createActionExecuteFailureError(refusal);
-        writes++;
-        return { status: 'updated' };
+        throw createActionExecuteFailureError(refusal);
       },
     });
     const executor = createActionExecutor({
@@ -66,24 +62,10 @@ describe('approval captured canonical context', () => {
       actionRequestId: 'provider-request', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
         actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
     })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-    const original = ApprovalRequestV2Schema.parse(stored);
-    const approve = () => executor.execute('approval.request.decide', { artifactId: 'provider-approval', decision: 'approve' },
+    const result = await executor.execute('approval.request.decide', { artifactId: 'provider-approval', decision: 'approve' },
       { ...account, surface: 'ui', authority: 'present_user' });
-    const result = await approve();
-    if (!retryable) {
-      expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: code } } });
-      expect(stored?.status).toBe('failed');
-      expect(writes).toBe(0);
-      return;
-    }
-    expect(result).toMatchObject(refusal);
-    expect(stored).toMatchObject({ status: 'open', actionArgs: original.actionArgs, executionOriginV1: original.executionOriginV1 });
-    expect(stored?.decision).toBeUndefined();
-    expect(stored?.execution).toBeUndefined();
-    expect(writes).toBe(0);
-    ready = true;
-    expect(await approve()).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
-    expect(writes).toBe(1);
+    expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: code } } });
+    expect(stored?.status).toBe('failed');
   });
 
   it.each([

@@ -1,4 +1,3 @@
-import { isRetryableProviderActionFailureV1 } from '../../providers/errors.js';
 import { buildApprovalOriginFailure } from '../../approvals/approvalStaleReason.js';
 import { buildApprovalAutomaticCheckRefusal } from '../../approvals/approvalAutomaticChecks.js';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, type ActionId } from '../actionIds.js';
@@ -78,12 +77,6 @@ export function withApprovalResultDeliveryV1(result: ActionExecuteResult,
   if (!delivery || !result.ok || typeof result.result !== 'object' || result.result === null
     || Array.isArray(result.result)) return result;
   return { ...result, result: { ...result.result, delivery } };
-}
-
-/** Only a retryable typed failure with producer-owned no-effect evidence can release its claim. */
-export function readRetryableProviderApprovalRefusal(exec: ActionExecuteResult): ActionExecuteFailure | null {
-  if (exec.ok || exec.effectAttempted !== false) return null;
-  return isRetryableProviderActionFailureV1(exec) ? exec : null;
 }
 
 /** Project settled producer evidence and dispatch uncertainty into one receipt. */

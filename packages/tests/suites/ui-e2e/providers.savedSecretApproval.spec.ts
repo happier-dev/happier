@@ -121,8 +121,8 @@ test('approves a CLI Provider using its newly saved key and keeps a refused requ
                             await diagnostics.click();
                             await expect(page.getByText(/provider_secret_unavailable/)).toBeVisible();
                         }
-                        // A CLI-target Provider Action settles through the Machine replay, which B leaves terminal;
-                        // only a direct Account claim reopens. The card shows the settled failure, so no dialog opens.
+                        // A no-effect refusal settles as a terminal typed failure; the requester asks again.
+                        // The card shows the settled failure, so no dialog opens.
                         const settled = await requester.execute('approval.request.get', { artifactId });
                         expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { request: {
                             status: 'failed', execution: { ok: false, errorCode: 'provider_secret_unavailable' } } } });
