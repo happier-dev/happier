@@ -89,6 +89,33 @@ describe('agent-desktop native driver', () => {
       expect(boundary.calls.filter(args => args.includes('snapshot'))).toHaveLength(1);
     } finally { await driver.close(); }
   });
+  it.each(['screenshot', 'snapshot'] as const)('keeps the previous input binding when observation is canceled during %s', async phase => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let hold = false;
+    setup(async args => {
+      if (hold && args.includes(phase)) {
+        entered.resolve();
+        await release.promise;
+      }
+      return nativeResponse(args);
+    });
+    const source = createComputerCaptureSource({ sessionId: 'canceled-capture', target,
+      provider: 'agent-desktop', executablePath: '/managed/agent-desktop' });
+    const controller = new AbortController();
+    const reason = new Error('observation canceled');
+    try {
+      const first = await source.observe();
+      hold = true;
+      const pending = source.observe('agent', controller.signal);
+      await entered.promise;
+      controller.abort(reason);
+      release.resolve();
+      await expect(pending).rejects.toBe(reason);
+      expect(boundary.calls.filter(args => args.includes('snapshot'))).toHaveLength(phase === 'screenshot' ? 1 : 2);
+      expect(await source.input(first.captureId, { kind: 'click', x: 25, y: 25 }, 'agent')).toMatchObject({ status: 'dispatched' });
+    } finally { release.resolve(); await source.close(); }
+  });
   it('delivers viewer arrow chords using the pinned native key names without dropping modifiers', async () => {
     const delivered: string[] = [];
     const accepted = new Set(['ctrl+shift+left', 'alt+up', 'meta+right', 'down']);

@@ -211,11 +211,12 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
   }
 
   function failureResult(
+    runtime: ViewRuntime,
     request: BrowserAutomationActionRequestV1,
     controlEpoch: number,
-    navigationGeneration: number,
     errorCode: BrowserAutomationErrorCodeV1,
   ): BrowserAutomationActionResultV1 {
+    const navigationGeneration = runtime.navigationGeneration;
     const entry = BrowserAutomationTimelineEntryV1Schema.parse({
       v: 1,
       timelineEntryId: generateTimelineEntryId(),
@@ -235,7 +236,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       controlEpochAfter: controlEpoch,
       reasonCode: errorCode,
     });
-    appendTimeline(runtimeFor(request), entry);
+    appendTimeline(runtime, entry);
     return BrowserAutomationActionResultV1Schema.parse({
       v: 1,
       automationRequestId: request.automationRequestId,
@@ -262,14 +263,14 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     if (owners.isObservationHeld(request)) await owners.tryReleaseConfidentiality(request);
 
     if (NOT_IMPLEMENTED_ACTIONS.has(request.actionKind)) {
-      return failureResult(request, controlEpoch, runtime.navigationGeneration, 'not_implemented');
+      return failureResult(runtime, request, controlEpoch, 'not_implemented');
     }
 
     // BA-6 supportedOperations negotiation: fail closed UP-FRONT (before lease acquisition or any
     // dispatch) when the bound adapter/host version does not support this operation. This is the
     // precise-reason fail-closed for engine-skew / mixed host versions — never a silent mis-route.
     if (input.adapter.supportedOperations && !input.adapter.supportedOperations.has(request.actionKind)) {
-      return failureResult(request, controlEpoch, runtime.navigationGeneration, 'unsupported_action');
+      return failureResult(runtime, request, controlEpoch, 'unsupported_action');
     }
 
     const mutating = isBrowserAutomationMutatingActionKind(request.actionKind);
@@ -280,20 +281,14 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     const ownsInput = mutating && !humanDialogAnswer;
 
     const requestedBy = request.requestedBy === 'user' ? 'human' : 'agent';
-    if (!ownsInput && runtime.inputControl.isClosed()) return failureResult(request, controlEpoch, runtime.navigationGeneration, 'view_closed');
+    if (!ownsInput && runtime.inputControl.isClosed()) return failureResult(runtime, request, controlEpoch, 'view_closed');
     if (mutating && request.navigationGeneration !== runtime.navigationGeneration) {
-      return failureResult(request, controlEpoch, runtime.navigationGeneration, 'stale_navigation');
+      return failureResult(runtime, request, controlEpoch, 'stale_navigation');
     }
 
     const navigationGenerationBefore = runtime.navigationGeneration;
     const navigationGenerationAfter = navigationGenerationBefore;
 
-    const abortController = new AbortController();
-    const cancelFromCaller = () => { abortController.abort('user_canceled'); };
-    if (!ownsInput) {
-      if (context?.signal?.aborted) cancelFromCaller();
-      else context?.signal?.addEventListener('abort', cancelFromCaller, { once: true });
-    }
     let inputAdmitted = false;
     const effect = async (signal: AbortSignal) => {
       if (ownsInput) {
@@ -340,21 +335,26 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       // hold. Keep them in the existing drain; agent observation still uses observeWhile.
       const humanInteractionRead = request.requestedBy === 'user'
         && (request.actionKind === 'clipboardRead' || request.actionKind === 'download' || request.actionKind === 'getInteractionState');
-      const readOutcome = ownsInput ? undefined : humanInteractionRead || humanDialogAnswer
-        ? await runtime.inputControl.drainWhile(() => effect(abortController.signal))
-        : await runtime.inputControl.observeWhile(() => effect(abortController.signal),
-          outcome => outcome.interruptionCompletion === 'uncertain' ? 'unknown' : 'known');
-      if (!ownsInput && !readOutcome) return failureResult(request, controlEpoch, runtime.navigationGeneration, 'policy_denied');
+      const readOutcome = ownsInput ? undefined : await runtime.inputControl.readUntilClosed(
+        signal => humanInteractionRead || humanDialogAnswer
+          ? runtime.inputControl.drainWhile(() => effect(signal))
+          : runtime.inputControl.observeWhile(() => effect(signal),
+            outcome => outcome.interruptionCompletion === 'uncertain' ? 'unknown' : 'known'),
+        context?.signal,
+      );
+      if (!ownsInput && !readOutcome) {
+        const refusal = runtime.inputControl.getObservationFailure('agent');
+        return failureResult(runtime, request, controlEpoch, refusal ? browserAdmissionError(refusal) : 'policy_denied');
+      }
       const execution = ownsInput ? await runtime.inputControl.execute({
         requestedBy,
         signal: context?.signal,
         effect,
         classifyCompletion: (outcome, signal) => outcome.interruptionCompletion === 'stopped' ? 'known'
           : signal.aborted || outcome.interruptionCompletion === 'uncertain' || outcome.result.status === 'canceled' ? 'unknown' : 'known',
-      }) : { ok: true as const, value: readOutcome!, interrupted: abortController.signal.aborted,
-        reason: abortController.signal.aborted ? 'user_canceled' : undefined };
+      }) : { ok: true as const, value: readOutcome!, interrupted: context?.signal?.aborted ?? false, reason: undefined };
       if (!execution.ok) {
-        return failureResult(request, controlEpoch, runtime.navigationGeneration, browserAdmissionError(execution.errorCode));
+        return failureResult(runtime, request, controlEpoch, browserAdmissionError(execution.errorCode));
       }
       const outcome = execution.value;
       const completion = outcome.interruptionCompletion ?? 'uncertain';
@@ -381,11 +381,10 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       }
       return outcome.result;
     } finally {
-      context?.signal?.removeEventListener('abort', cancelFromCaller);
       if (ownsInput) {
         if (runtime.inputControl.isClosed()) runtimes.delete(browserViewKey(request));
         else if (inputAdmitted) emitController(request);
-      } else if (!wasUncertainBeforeRead && runtime.inputControl.getStatus().uncertain) emitController(request);
+      } else if (!runtime.inputControl.isClosed() && !wasUncertainBeforeRead && runtime.inputControl.getStatus().uncertain) emitController(request);
     }
   }
 

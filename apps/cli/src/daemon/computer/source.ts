@@ -95,13 +95,16 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     latest = capture;
     for (const viewer of viewers) if (!viewer.paused && viewer.ready && viewer.nowMs() >= viewer.nextFrameAt) viewer.emit(capture.png);
   }
-  async function observe(requestedBy: 'agent' | 'human' = 'agent'): Promise<Capture> {
+  async function observe(requestedBy: 'agent' | 'human' = 'agent', signal?: AbortSignal): Promise<Capture> {
+    signal?.throwIfAborted();
     if (closed) throw new Error('capture_source_unavailable');
     if (requestedBy === 'agent') { agentCaptures += 1; publishStatus(); }
     try {
       const epoch = control.getStatus().controlEpoch;
       const native = await getDriver();
-      const capture = { ...await native.capture(input.target), provider };
+      signal?.throwIfAborted();
+      const capture = { ...await native.capture(input.target, { signal }), provider };
+      signal?.throwIfAborted();
       if (closed) throw new Error('capture_source_unavailable');
       modelCaptureId = capture.captureId;
       modelCapture = { geometry: capture.geometry, accessibility: capture.accessibility };
@@ -110,11 +113,15 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
       return capture;
     } finally { if (requestedBy === 'agent') { agentCaptures -= 1; publishStatus(); } }
   }
-  async function observeFrame(): Promise<void> {
-    if (closed) throw new Error('capture_source_unavailable');
-    const frame = await (await getDriver()).captureFrame(input.target);
-    if (closed) throw new Error('capture_source_unavailable');
-    publish(frame);
+  function observeFrame(): Promise<void> {
+    // Stream startup and acknowledged demand join the same native frame read.
+    framePending ??= (async () => {
+      if (closed) throw new Error('capture_source_unavailable');
+      const frame = await (await getDriver()).captureFrame(input.target);
+      if (closed) throw new Error('capture_source_unavailable');
+      publish(frame);
+    })().finally(() => { framePending = null; });
+    return framePending;
   }
 
   function schedule(): void {
@@ -124,11 +131,11 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     const delay = Math.min(...active.map(viewer => Math.max(0, viewer.nextFrameAt - viewer.nowMs())));
     // Uncapped frames advance on capture completion and viewer acknowledgement, never a polling timer.
     if (delay === 0) {
-      framePending = observeFrame().then(() => undefined, error => {
-          const reason = captureFailureReason(error);
-          for (const viewer of viewers) viewer.fail(reason);
-          viewers.clear();
-        }).finally(() => { framePending = null; schedule(); });
+      void observeFrame().then(schedule, error => {
+        const reason = captureFailureReason(error);
+        for (const viewer of viewers) viewer.fail(reason);
+        viewers.clear();
+      });
     } else {
       // Only an explicit admitted FPS cap supplies a deadline.
       timer = setTimeout(() => { timer = null; schedule(); }, delay);
@@ -315,8 +322,8 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
       // Failed initialization already closes its transport in the native boundary.
       const native = driver ? await driver.catch(() => null) : null;
       await native?.close();
-      // Process retirement also settles a viewer read with a lost reply.
-      await framePending;
+      // Process retirement settles the read. Stream start or scheduling owns its failure.
+      await framePending?.catch(() => undefined);
       modelCaptureId = null;
       modelCapture = null;
       return { completion: outcome };

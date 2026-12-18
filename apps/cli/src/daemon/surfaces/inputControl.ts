@@ -20,6 +20,8 @@ export type SurfaceInputControl = Readonly<{
   clearConfidentialityHold(): boolean;
   /** Retain a non-input operation through confidentiality drain without changing the controller. */
   drainWhile<T>(effect: () => Promise<T>): Promise<T>;
+  /** Settle the read's caller on close while the physical operation keeps its drain. */
+  readUntilClosed<T>(read: (signal: AbortSignal) => Promise<T>, callerSignal?: AbortSignal): Promise<T | undefined>;
   observeWhile<T>(read: () => Promise<T>, classifyCompletion?: (value: T) => SurfaceInputCompletion): Promise<T | undefined>;
   registerConfidentialityDrain(drain: () => Promise<void>): () => void;
   execute<T>(input: Readonly<{
@@ -52,7 +54,8 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
 }> = {}): SurfaceInputControl {
   let controlEpoch = 0;
   let humanHeld = previousControl?.getStatus().controller === 'human';
-  let closed = false;
+  const lifetime = new AbortController();
+  const closed = lifetime.signal;
   let uncertain = false;
   let observationRequirement: 'required' | 'hand_back' | null = options.requireObservation ? 'required' : null;
   let active: ActiveInput | null = null;
@@ -63,7 +66,7 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
   const captureDrains = new Set<() => Promise<void>>();
 
   function getObservationFailure(requestedBy: SurfaceInputRequester): 'closed' | 'observation_held' | undefined {
-    if (closed) return 'closed';
+    if (closed.aborted) return 'closed';
     return requestedBy === 'agent' && confidentialityHeld ? 'observation_held' : undefined;
   }
 
@@ -93,8 +96,8 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
     }),
     getAdmissionFailure,
     getObservationFailure,
-    isClosed: () => closed,
-    isObservationHeld: () => confidentialityHeld || closed,
+    isClosed: () => closed.aborted,
+    isObservationHeld: () => confidentialityHeld || closed.aborted,
     hasConfidentialityHold: () => confidentialityHeld,
     beginConfidentialityHold() {
       if (confidentialityDrain) return confidentialityDrain;
@@ -116,7 +119,7 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
       return confidentialityDrain;
     },
     clearConfidentialityHold() {
-      if (active || closed || !confidentialityHeld || !confidentialityDrained) return false;
+      if (active || closed.aborted || !confidentialityHeld || !confidentialityDrained) return false;
       confidentialityHeld = false;
       confidentialityDrain = null;
       observationRequirement = 'required';
@@ -124,6 +127,16 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
       return true;
     },
     drainWhile,
+    async readUntilClosed<T>(read: (signal: AbortSignal) => Promise<T>, callerSignal?: AbortSignal): Promise<T | undefined> {
+      if (closed.aborted) return undefined;
+      const retirement = Promise.withResolvers<undefined>();
+      const retire = () => retirement.resolve(undefined);
+      closed.addEventListener('abort', retire, { once: true });
+      try {
+        const signal = callerSignal ? AbortSignal.any([closed, callerSignal]) : closed;
+        return await Promise.race([read(signal), retirement.promise]);
+      } finally { closed.removeEventListener('abort', retire); }
+    },
     async observeWhile<T>(read: () => Promise<T>, classifyCompletion?: (value: T) => SurfaceInputCompletion): Promise<T | undefined> {
       if (getObservationFailure('agent')) return undefined;
       const epoch = controlEpoch;
@@ -135,9 +148,9 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
           uncertain = true;
           options.onStatusChange?.();
         }
-        return confidentialityHeld || closed || epoch !== controlEpoch ? undefined : result;
+        return confidentialityHeld || closed.aborted || epoch !== controlEpoch ? undefined : result;
       } catch (error) {
-        if (confidentialityHeld || closed || epoch !== controlEpoch) return undefined;
+        if (confidentialityHeld || closed.aborted || epoch !== controlEpoch) return undefined;
         throw error;
       }
     },
@@ -146,7 +159,7 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
       return () => { captureDrains.delete(drain); };
     },
     observe(epoch) {
-      if (confidentialityHeld || closed || active || epoch !== controlEpoch || (uncertain && !humanHeld && observationRequirement !== 'hand_back')) return false;
+      if (confidentialityHeld || closed.aborted || active || epoch !== controlEpoch || (uncertain && !humanHeld && observationRequirement !== 'hand_back')) return false;
       const statusChanged = uncertain;
       uncertain = false;
       observationRequirement = null;
@@ -201,7 +214,7 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
       return { active: current !== null, completion: current ? await current.drained : uncertain ? 'unknown' : 'known' };
     },
     handBack() {
-      if (active || closed) return false;
+      if (active || closed.aborted) return false;
       const statusChanged = humanHeld;
       if (humanHeld) controlEpoch += 1;
       humanHeld = false;
@@ -212,7 +225,7 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
       return true;
     },
     async close(reason = 'closed') {
-      closed = true;
+      lifetime.abort(reason);
       const current = active;
       current?.abort.abort(reason);
       options.onStatusChange?.();

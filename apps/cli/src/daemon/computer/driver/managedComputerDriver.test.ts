@@ -189,6 +189,35 @@ describe('native primary-display and macOS contract', () => {
     } finally { await driver.close(); }
   });
 
+  it('keeps the previous CUA capture usable when canceled during the permission probe', async () => {
+    const display = { kind: 'display', displayId: ':73' } as const;
+    const permissions = { structuredContent: { x11: true, xsend_event: true } };
+    const probeStarted = Promise.withResolvers<void>();
+    const probeReply = Promise.withResolvers<typeof permissions>();
+    native.call.mockImplementation(async ({ name }) => name === 'check_permissions' ? permissions
+      : name === 'get_desktop_state' ? desktopResult()
+        : name === 'get_screen_size' ? { structuredContent: { width: 200, height: 100, scale_factor: 1 } }
+          : { structuredContent: { effect: 'unverifiable' } });
+    const driver = await createManagedComputerDriver({ displayId: ':73', executablePath: '/managed/cua-driver' });
+    const controller = new AbortController();
+    const reason = new Error('capture canceled');
+    try {
+      const previous = await driver.capture(display);
+      native.call.mockImplementationOnce(async ({ name }) => {
+        expect(name).toBe('check_permissions');
+        probeStarted.resolve();
+        return probeReply.promise;
+      });
+      const pending = driver.capture(display, { signal: controller.signal });
+      await probeStarted.promise;
+      controller.abort(reason);
+      probeReply.resolve(permissions);
+      await expect(pending).rejects.toBe(reason);
+      expect(native.tools.filter(tool => tool.name === 'get_desktop_state')).toHaveLength(1);
+      expect(await driver.input(display, previous.captureId, { kind: 'click', x: 50, y: 25 })).toEqual({ status: 'dispatched' });
+    } finally { probeReply.resolve(permissions); await driver.close(); }
+  });
+
   it('keeps macOS capture and input grants independent and does not inject Linux desktop variables', async () => {
     vi.stubGlobal('process', { ...process, platform: 'darwin' });
     vi.stubEnv('DISPLAY', ':inherited-linux-display');

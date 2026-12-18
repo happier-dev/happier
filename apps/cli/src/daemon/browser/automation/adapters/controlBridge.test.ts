@@ -251,7 +251,7 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
     bridge: createControlAdapterAutomationTransport({ adapter: controlAdapter({ ownsView: () => state.viewOpen }), contextCapture }) };
 }
 
-type Responder = (method: string, params: Record<string, unknown> | undefined) => unknown;
+type Responder = (method: string, params: Record<string, unknown> | undefined, signal?: AbortSignal) => unknown;
 
 async function confidentialServiceBoundary() {
   const boundary = confidentialBoundary();
@@ -279,9 +279,9 @@ function fakeContextCapture(
     calls,
     surface: {
       transport: {
-        dispatchPageCommand: vi.fn(async (input: { method: string; params?: Record<string, unknown> }) => {
+        dispatchPageCommand: vi.fn(async (input: { method: string; params?: Record<string, unknown>; signal?: AbortSignal }) => {
           calls.push({ method: input.method, ...(input.params ? { params: structuredClone(input.params) } : {}) });
-          const result = await responder(input.method, input.params);
+          const result = await responder(input.method, input.params, input.signal);
           return input.method === 'DOMSnapshot.captureSnapshot' && result && typeof result === 'object'
             && Object.keys(result).length === 0 ? createSnapshotMaskingFixture() : result;
         }),
@@ -1309,6 +1309,42 @@ describe('control adapter automation transport bridge', () => {
       await vi.advanceTimersByTimeAsync(200);
       expect(await pending).toMatchObject({ ok: true, data: { present: true } });
     } finally { vi.useRealTimers(); }
+  });
+
+  it('settles a pending wait when its view closes without a page reply', async () => {
+    let hold = false;
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const { surface, calls } = fakeContextCapture(async (_method, _params, signal) => {
+      if (hold) {
+        entered.resolve(signal);
+        return new Promise<never>(() => {});
+      }
+      return cdpEvaluateValue(true);
+    });
+    const service = createBrowserAutomationDaemonService({
+      adapter: createBrowserAutomationCdpAdapter({
+        transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+      }),
+    });
+    const routes = createBrowserAutomationRoutes({ service });
+    const request = { ...view, v: 1, actionKind: 'waitFor', navigationGeneration: 0,
+      requestedBy: 'agent', requesterRef: { kind: 'account', id: 'watcher' },
+      timeoutMs: 1000, payload: { locator: { kind: 'text', value: 'ready to review' } },
+    } as const;
+    const caller = { authority: 'account_automation' } as const;
+    try {
+      expect(await routes.dispatch('browser.automation.waitFor', { ...request, automationRequestId: 'live-view' }, caller))
+        .toMatchObject({ status: 'succeeded', resultSummary: { present: true } });
+      hold = true;
+      const observed = routes.dispatch('browser.automation.waitFor', { ...request, automationRequestId: 'closed-view' }, caller);
+      const readSignal = await entered.promise;
+      service.closeView(view);
+      const beforeNextTurn = new Promise<'pending'>(resolve => setImmediate(() => resolve('pending')));
+      expect(await Promise.race([observed, beforeNextTurn])).toMatchObject({ status: 'failed', errorCode: 'view_closed' });
+      expect(readSignal?.aborted).toBe(true);
+      expect(service.getRuntimeStats().runtimeCount).toBe(0);
+      expect(calls.filter(call => call.method === 'Runtime.evaluate')).toHaveLength(2);
+    } finally { service.dispose(); }
   });
 
   it('reports deadline expiry and cancellation without evaluating again', async () => {
