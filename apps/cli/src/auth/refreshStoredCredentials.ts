@@ -74,14 +74,35 @@ async function bootstrapRetainedTerminal(
   return await replaceStoredCredentialsForServerIdIfCurrent(serverId, current, { ...current, token });
 }
 
-export async function renewStoredCredentialsForServerId(serverId: string, input: Readonly<{
+type RenewalOptions = Readonly<{
   request?: (path: string, init: RequestInit) => Promise<Response>;
   serverHttpBaseUrl?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
-}> = {}): Promise<StoredCredentials | null> {
+}>;
+
+export async function renewStoredCredentialsForServerId(
+  serverId: string, input: RenewalOptions = {},
+): Promise<StoredCredentials | null> {
   const current = await readStoredCredentialsForServerId(serverId);
-  if (!current) return null;
+  return current && await renewStoredProfileCredential(serverId, current, input);
+}
+
+/** Renew the saved sign-in already selected for an ordinary Action invocation. */
+export async function renewCredentialForActionInvocation(
+  serverId: string,
+  current: StoredCredentials,
+  input: Pick<RenewalOptions, 'serverHttpBaseUrl' | 'signal'>,
+): Promise<StoredCredentials> {
+  const renewed = await renewStoredProfileCredential(serverId, current, input).catch(() => null);
+  // A concurrent sign-in can replace the profile during renewal. Keep this
+  // invocation bound to the identity that selected the Home.
+  return renewed && sameAccountSignIn(current.token, renewed.token) ? renewed : current;
+}
+
+async function renewStoredProfileCredential(
+  serverId: string, current: StoredCredentials, input: RenewalOptions,
+): Promise<StoredCredentials | null> {
   if (input.signal?.aborted) return current;
   if (readRestrictedMachineCredentialScope(current.token) !== undefined) return current;
   // The requester's own app renews their sign-in; the daemon then rewrites this Session's private file.
