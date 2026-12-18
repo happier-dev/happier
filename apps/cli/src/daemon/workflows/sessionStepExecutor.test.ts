@@ -4825,7 +4825,12 @@ describe('workflow Session step executor', () => {
   });
 
   it('runs every parallel implementation starter branch through Session creation in its own real worktree', async () => {
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`,
+      encryption: null, credentialProvenance: 'api_token' as const };
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     const launches = installSessionCreationTransport();
+    installWorkflowRoleAccount(credentials, accountSettingsParse({ actionsSettingsV1: { v: 1,
+      approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } } }));
     vi.mocked(fs.access).mockRestore();
     vi.mocked(fs.stat).mockRestore();
     const root = await fs.mkdtemp(join(tmpdir(), 'workflow-race-'));
@@ -4851,7 +4856,7 @@ describe('workflow Session step executor', () => {
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
     const store = createInMemoryWorkflowCoordinatorStore();
     const create = createProductionFreshWorkflowSessionConversation({
-      credentials: { token: 'token', encryption: null }, serverId: 'server-1', machineId: 'machine-1',
+      credentials, serverId: 'server-1', machineId: 'machine-1',
       workDepth: 0, originRunId: 'race', machineAdmissionTransport: vi.fn(),
     });
     const directories: string[] = [];
@@ -4871,6 +4876,7 @@ describe('workflow Session step executor', () => {
           for (const candidate of directories) expect(await fs.readFile(join(candidate, 'candidate.txt'), 'utf8')).toBe(candidate);
           return { kind: 'completed', result: 'Recommend a candidate; await your choice.' };
         }
+        if (directory === undefined) throw new Error('Expected a materialized directory for the fixed-path Workflow branch');
         expect(directory).not.toBe(source);
         expect((await git('git', ['rev-parse', 'HEAD'], { cwd: directory })).stdout.trim()).toBe(revision);
         // The native process boundary receives this actual cwd; model work is represented by a file effect there.
