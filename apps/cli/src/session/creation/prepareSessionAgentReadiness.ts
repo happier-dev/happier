@@ -1,6 +1,6 @@
 import type { ActionExecutorDeps, SessionSpawnNewResultV1 } from '@happier-dev/protocol';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { MachinesAgentsListOutputSchema, buildMachineAgentInventoryKey, resolveMachineAgentAcquireIntentV1, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult, type ActionExecuteFailure, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MachinesAgentsListOutputSchema, buildMachineAgentInventoryKey, resolveMachineAgentAcquireIntentV1, resolveMachineAgentExecutionStateV1, type AgentCloudSupportV1, type MachinesAgentsListOutput } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { SessionAgentUpdateNoticeV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadResponseSchema, type AgentInstallJobConsent } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -18,29 +18,43 @@ export async function prepareSessionAgentReadiness(input: Readonly<{
   definitionId?: string;
   requestId?: string;
   consent?: AgentInstallJobConsent;
+  sessionSource?: 'cloud';
   cloudCredentialPurpose?: QualifiedConnectedAccountPurposeV1;
   invoke: SpawnArgs['invokeAgentReadinessAction'];
   signal?: AbortSignal;
 }>): Promise<Readonly<{ result: ReadinessResult }> | Readonly<{ agentUpdate: SessionAgentUpdateNoticeV1 }> | null> {
-  const refusal = (): Readonly<{ result: ReadinessResult }> => ({ result: { type: 'error',
-    code: 'agent_cli_not_ready', agentId: input.agentId, retryable: false } });
+  const refusal = (errorCode?: 'agent_cli_update_required'): Readonly<{ result: ReadinessResult }> => ({ result: { type: 'error',
+    code: 'agent_cli_not_ready', agentId: input.agentId, retryable: false,
+    ...(errorCode ? { failureCause: readActionFailureCauseV1({ phase: 'session.creation.agent_readiness',
+      errorClass: 'Error', errorCode, httpStatus: null }) } : {}),
+  } });
   const cancelled = (): Readonly<{ result: ReadinessResult }> => ({ result: { type: 'error', code: 'cancelled', retryable: true } });
   if (input.signal?.aborted) return cancelled();
   // The selected API runtime requires its admitted requester-bound purpose at open.
   if (input.cloudCredentialPurpose) return null;
-  if (!input.invoke) return refusal();
+  const invoke = input.invoke;
+  if (!invoke) return refusal();
   const children = SESSION_AGENT_READINESS_CHILDREN_V1;
   const selection = { machineId: input.machineId, agentId: input.agentId,
     ...(input.definitionId === undefined ? {} : { definitionId: input.definitionId }) };
-  const inventory = await input.invoke(children.inventory.action, { ...selection, serverId: input.serverId, refresh: true });
+  const cloud = input.sessionSource === 'cloud';
+  const selectionKey = buildMachineAgentInventoryKey(selection);
+  const readSelectedAgent = (inventory: MachinesAgentsListOutput) =>
+    inventory.items.find(item => buildMachineAgentInventoryKey(item) === selectionKey);
+  const readCloudRefusal = (support: AgentCloudSupportV1 | undefined) => support === 'supported' ? null
+    : refusal(support);
+  const refreshInventory = () => invoke(children.inventory.action, {
+    ...selection, serverId: input.serverId, refresh: true, ...(cloud ? { sessionSource: 'cloud' } : {}),
+  });
+  const inventory = await refreshInventory();
   if (input.signal?.aborted) return cancelled();
   // Failure to obtain facts is an Action failure, not evidence about the CLI.
   if (!inventory.ok) return { result: inventory };
   const facts = MachinesAgentsListOutputSchema.safeParse(inventory.result);
   if (!facts.success) return refusal();
-  const selectionKey = buildMachineAgentInventoryKey(selection);
-  const agent = facts.data.items.find(item => buildMachineAgentInventoryKey(item) === selectionKey);
+  const agent = readSelectedAgent(facts.data);
   if (!agent) {
+    if (cloud) return refusal();
     // An unregistered probe says nothing about the executable, nor does a foreign
     // requester's own definition, which the inventory withholds by contract. The
     // ordinary native launch resolver still decides whether a runnable CLI exists.
@@ -56,10 +70,14 @@ export async function prepareSessionAgentReadiness(input: Readonly<{
   // remains owned by native launch. An optional update cannot revoke this executable.
   const runnable = resolveMachineAgentExecutionStateV1({ ...agent, authenticationRequired: false }) === 'ready';
   // Skip the optional update: even starting or reading its job can delay birth.
-  if (runnable) return intent ? { agentUpdate: { agentId: input.agentId, status: 'pending',
-    ...(input.requestId ? { requestId: input.requestId } : {}) } } : null;
+  if (runnable) {
+    const cloudRefusal = cloud ? readCloudRefusal(agent.cloudSupport) : null;
+    if (cloudRefusal) return cloudRefusal;
+    return intent ? { agentUpdate: { agentId: input.agentId, status: 'pending',
+      ...(input.requestId ? { requestId: input.requestId } : {}) } } : null;
+  }
   if (!intent) return refusal();
-  const acquired = await input.invoke(children.acquire.action, { ...selection, intent,
+  const acquired = await invoke(children.acquire.action, { ...selection, intent,
     ...(input.consent === undefined ? {} : { consent: input.consent }) });
   if (input.signal?.aborted) return cancelled();
   if (!acquired.ok) return { result: acquired };
@@ -67,12 +85,19 @@ export async function prepareSessionAgentReadiness(input: Readonly<{
   if (deferred.success) return { result: deferred.data };
   const started = DaemonAgentInstallStartResponseSchema.safeParse(acquired.result);
   if (!started.success || !started.data.ok) return refusal();
-  const observed = await input.invoke(children.status.action, {
+  const observed = await invoke(children.status.action, {
     machineId: input.machineId, jobId: started.data.jobId, waitForTerminal: true,
   });
   if (input.signal?.aborted) return cancelled();
   if (!observed.ok) return { result: observed };
   const terminal = DaemonAgentInstallReadResponseSchema.safeParse(observed.result);
-  return terminal.success && terminal.data.ok && terminal.data.done && terminal.data.outcome?.kind === 'succeeded'
-    ? null : refusal();
+  if (!terminal.success || !terminal.data.ok || !terminal.data.done || terminal.data.outcome?.kind !== 'succeeded') return refusal();
+  if (!cloud) return null;
+
+  // The acquired executable is new. Qualify it through the same inventory owner before launch.
+  const installed = await refreshInventory();
+  if (input.signal?.aborted) return cancelled();
+  if (!installed.ok) return { result: installed };
+  const installedFacts = MachinesAgentsListOutputSchema.safeParse(installed.result);
+  return readCloudRefusal(installedFacts.success ? readSelectedAgent(installedFacts.data)?.cloudSupport : undefined);
 }

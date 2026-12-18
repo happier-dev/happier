@@ -1254,6 +1254,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       }
       const agentReadiness = await prepareSessionAgentReadiness({
         machineId: executionTarget.machineId, serverId: executionTarget.serverId, agentId: resolvedAgentTarget.agentId,
+        ...(selectedRuntimeSource ? { sessionSource: 'cloud' } : {}),
         ...(selectedRuntimeSource?.cloudCredentialPurpose ? { cloudCredentialPurpose: selectedRuntimeSource.cloudCredentialPurpose } : {}),
         ...(agentTarget.definitionId === undefined ? {} : { definitionId: agentTarget.definitionId }),
         ...(input.agentInstallConsent === undefined ? {} : { consent: input.agentInstallConsent }),

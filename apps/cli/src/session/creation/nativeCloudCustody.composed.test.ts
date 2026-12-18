@@ -28,7 +28,7 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
   const machineId = 'enrolled-managed-controller';
   const executionTarget = { serverId, machineId };
   const settings = accountSettingsParse({ memoryUpkeepInNewBots: false });
-  const run = async (actorAccountId: string, useManagedTarget = false) => {
+  const run = async (actorAccountId: string, useManagedTarget = false, cloudCliNeedsUpdate = false) => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: actorAccountId })).toString('base64url')}.fixture`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
     const effects = { preparation: 0, readiness: 0, vendorStarts: 0 };
@@ -90,9 +90,19 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
     };
     const result = await deps.sessionSpawnNew({ ...input, creationKey, context, actionCaller: caller, callerSurface,
       sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
-      invokeAgentReadinessAction: async () => {
+      invokeAgentReadinessAction: async (_action, inventory) => {
         effects.readiness++;
-        return { ok: true, result: { items: [], unavailable: [{ agentId, reason: 'probe_failed', errorCode: 'unknown-capability' }] } };
+        const cloud = typeof inventory === 'object' && inventory !== null
+          && 'sessionSource' in inventory && inventory.sessionSource === 'cloud';
+        return { ok: true, result: { items: [{
+          agentId, title: agentId, installed: true, version: null, latestVersion: null,
+          update: { supported: false, command: null },
+          signIn: { status: 'signedIn', loginSupport: 'status_only' }, platform: { supported: true },
+          install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+          ...(cloud
+            ? { cloudSupport: cloudCliNeedsUpdate ? 'agent_cli_update_required' : 'supported' }
+            : {}),
+        }] } };
       },
     });
     return { result, effects };
@@ -132,6 +142,12 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
       }
       const owned = await run(custodianAccountId);
       assert.deepEqual(owned.effects, { preparation: 1, readiness: 1, vendorStarts: 1 }, JSON.stringify(owned));
+      if (agentId === 'codex') {
+        const outdated = await run(custodianAccountId, false, true);
+        expect(outdated.result).toMatchObject({ type: 'error', code: 'agent_cli_not_ready',
+          failureCause: { errorCode: 'agent_cli_update_required' } });
+        expect(outdated.effects.vendorStarts).toBe(0);
+      }
     } finally {
       axios.defaults.adapter = originalAdapter;
       globalThis.fetch = originalFetch;
