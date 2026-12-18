@@ -6,7 +6,7 @@ import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnviro
     type ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentPrincipalsV1Schema, DeploymentPreviewDataTargetsV1Schema,
     type DeploymentEnvironmentCreateResultV1, type DeploymentEnvironmentCreateStorageInputV1, type DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol';
-import type { DeploymentEnvironmentCreateAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
+import type { DeploymentEnvironmentCreateAdmissionInputV1, DeploymentHostedEnvironmentCreateInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { applyDeploymentTelemetryFunnelPatchV1, resolveDeploymentTelemetryCapabilitiesV1, withDeploymentHostedEventsV1,
@@ -538,10 +538,9 @@ export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
 ) {
     await lockPostgresRepeatKeyInTx(tx, environmentCreationRepeatKey(actorAccountId, input.requestKey));
     const digest = environmentCreationIntentDigest(input);
-    if (!('contentArtifactId' in input)) return createDeploymentEnvironmentForSourceInTx(tx, actorAccountId, input, authentication, digest);
-    const { newProject, projectSourceId, ...prepared } = input;
+    const { newProject, projectSourceId, ...rest } = input;
     if (!newProject) return projectSourceId ? createDeploymentEnvironmentForSourceInTx(tx, actorAccountId,
-        { ...prepared, projectSourceId }, authentication, digest) : deploymentFailure('deployment_invalid');
+        { ...rest, projectSourceId }, authentication, digest) : deploymentFailure('deployment_invalid');
     const projectRequestKey = `projects.sources.create:${actorAccountId}:${newProject.requestKey}`;
     await lockPostgresRepeatKeyInTx(tx, projectRequestKey);
     const now = await readTransactionDatabaseTime(tx);
@@ -549,7 +548,7 @@ export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     const created = await createProjectSourceInTx(tx, actorAccountId, { ...newProject, serverId: input.serverId }, authentication);
     if (!created.ok) return deploymentFailure(created.error === 'source_conflict' ? 'deployment_conflict' : 'deployment_access_denied');
     const result = await createDeploymentEnvironmentForSourceInTx(tx, actorAccountId,
-        { ...prepared, projectSourceId: created.source.id }, authentication, digest);
+        { ...rest, projectSourceId: created.source.id }, authentication, digest);
     // The same transaction owns both records. A refused Environment must not leave an orphan Project.
     if (!result.ok) throw new DeploymentEnvironmentCreationError(result);
     if (!projectExisted && !result.replayed) {
@@ -560,7 +559,8 @@ export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
 
 async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: string,
     request: (Omit<DeploymentEnvironmentCreateStorageInputV1, 'projectSourceId' | 'newProject'>
-        & { projectSourceId: string }) | Exclude<DeploymentEnvironmentCreateAdmissionInputV1, DeploymentEnvironmentCreateStorageInputV1>,
+        & { projectSourceId: string }) | (Omit<DeploymentHostedEnvironmentCreateInputV1, 'projectSourceId' | 'newProject'>
+        & { projectSourceId: string }),
     authentication: DeploymentAuthentication, digest: string,
 ) {
     const prepared = 'contentArtifactId' in request ? request : undefined;

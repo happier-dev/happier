@@ -129,7 +129,7 @@ export { DeploymentAcceptedExecutionV1Schema, type DeploymentAcceptedExecutionV1
 import { DeploymentEnvironmentCreateInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema, DeploymentTargetMachinesV1Schema, DeploymentTargetLinkMachineV1Schema } from './deploymentEnvironmentCreateV1.js';
 export { DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema,
   DeploymentTargetLinkMachineV1Schema, DeploymentOwnServerTargetMachinesV1Schema } from './deploymentEnvironmentCreateV1.js';
-export type { DeploymentEnvironmentCreateInputV1, DeploymentEnvironmentCreateStorageInputV1 } from './deploymentEnvironmentCreateV1.js';
+export type { DeploymentEnvironmentCreateInputV1, DeploymentEnvironmentCreateStorageInputV1, DeploymentHostedEnvironmentCreateInputV1 } from './deploymentEnvironmentCreateV1.js';
 import { DatabaseAgentAccessV1Schema, DatabaseAgentLevelV1Schema, DeploymentEnvironmentDataEditorModeV1Schema, DeploymentEnvironmentPeopleModeV1Schema,
   DeploymentEnvironmentPrincipalsV1Schema } from './deploymentEnvironmentDeployerV1.js';
 export { DeploymentEnvironmentPeopleModeV1Schema, DeploymentEnvironmentPrincipalsV1Schema, deploymentEnvironmentPrincipalKeyV1,
@@ -137,7 +137,7 @@ export { DeploymentEnvironmentPeopleModeV1Schema, DeploymentEnvironmentPrincipal
   type DeploymentEnvironmentPeopleModeV1, type DeploymentEnvironmentDataEditorModeV1, type DatabaseAgentAccessV1,
   type DatabaseAgentLevelV1 } from './deploymentEnvironmentDeployerV1.js';
 import { DeploymentPendingDeployV1Schema } from './storedAppInputV1.js';
-import { DeploymentStoredDefinitionInputV1Schema, DeploymentNewProjectV1Schema } from './storedAppInputV1.js';
+import { DeploymentStoredDefinitionInputV1Schema, DeploymentNewProjectV1Schema, hasOneDeploymentProjectV1, type DeploymentNewProjectV1 } from './storedAppInputV1.js';
 import { DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
 import { DeploymentEnvironmentContentPatchV1Schema } from './deploymentEnvironmentContentPatchV1.js';
 export { DeploymentEnvironmentContentPatchV1Schema, hasDeploymentEnvironmentContentPatchV1,
@@ -686,16 +686,34 @@ const machineDeploymentTargetCheck = lazyZodSchema(() => z.extend(deploymentTarg
   controllerMachineId: z.optional(DeploymentIdentifierV1Schema),
   credentialRef: ConnectedAccountActionFormSelectionV1Schema,
 }));
-export const DeploymentTargetHostedCheckInputV1Schema = lazyZodSchema(() => z.extend(deploymentTargetCheckFields, {
+const deploymentTargetHostedCheckBaseFields = lazyZodSchema(() => z.strictObject({
+  serverId: DeploymentIdentifierV1Schema,
+  projectSourceId: z.optional(DeploymentIdentifierV1Schema),
+  newProject: z.optional(DeploymentNewProjectV1Schema),
+  environmentId: z.optional(DeploymentIdentifierV1Schema),
+  target: asProtocolZod(PluginContributionIdentityV1Schema),
+  fields: withStrictJsonInput(z.record(z.string(), z.json())),
   controllerMachineId: z.null(),
   hostedCredential: DeploymentHostedCredentialPinV1Schema,
 }));
+function isValidHostedTargetProjectSelection(input: Readonly<{
+  projectSourceId?: string;
+  newProject?: DeploymentNewProjectV1;
+  environmentId?: string;
+}>): boolean {
+  if (!hasOneDeploymentProjectV1(input.projectSourceId, input.newProject)) return false;
+  return input.newProject === undefined || (input.environmentId === undefined && input.newProject.repository !== undefined);
+}
+export const DeploymentTargetHostedCheckInputV1Schema = lazyZodSchema(() =>
+  deploymentTargetHostedCheckBaseFields.check(z.refine(isValidHostedTargetProjectSelection,
+    { message: 'Select an existing Project or a reviewed new repository Project without an Environment.' })));
 export type DeploymentTargetHostedCheckInputV1 = z.infer<typeof DeploymentTargetHostedCheckInputV1Schema>;
-export const DeploymentTargetHostedOptionsInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetHostedCheckInputV1Schema, {
+export const DeploymentTargetHostedOptionsInputV1Schema = lazyZodSchema(() => z.extend(deploymentTargetHostedCheckBaseFields, {
   fieldPath: DeploymentIdentifierV1Schema,
   query: z.optional(z.string()),
   cursor: z.optional(z.string()),
-}));
+}).check(z.refine(isValidHostedTargetProjectSelection,
+  { message: 'Select an existing Project or a reviewed new repository Project without an Environment.' })));
 export type DeploymentTargetHostedOptionsInputV1 = z.infer<typeof DeploymentTargetHostedOptionsInputV1Schema>;
 export const DeploymentTargetHostedOptionsResultV1Schema = lazyZodSchema(() => z.strictObject({
   options: z.readonly(z.array(InputOptionSchema)),

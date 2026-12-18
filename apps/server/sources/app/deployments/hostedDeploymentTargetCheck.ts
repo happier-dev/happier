@@ -32,7 +32,7 @@ export async function readHostedDeploymentTarget(input: DeploymentTargetHostedCh
     const prepared = await inTx(async tx => {
         const admitted = await mintDeploymentTargetCheckSecretUseInTx(tx, { ...input, requesterAccountId, requestId, authentication });
         if (!admitted.ok) return admitted;
-        const repository = readProjectSourceRepositoryIdentityV1(admitted.source.repository);
+        const repository = readProjectSourceRepositoryIdentityV1(admitted.repository);
         if (!repository) return { ok: false as const, error: 'repository_required' };
         if ('fieldPath' in input) {
             const adapter = await prepareHostedApiDeploymentTargetRead(tx, admitted.use, key, { kind: 'options', input }, signal);
@@ -84,7 +84,7 @@ export async function readBrokerHostedDeploymentTarget(input: DeploymentBrokerIn
         ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }) };
     const metadata = await inReadSnapshot(tx => readHostedTargetCheckScopeInTx(tx, { ...scope, requesterAccountId, authentication }));
     if (!metadata.ok) return failure(metadata.error);
-    if (metadata.source.revision !== request.sourceRevision) return failure('resource_changed');
+    if (!metadata.source || metadata.source.revision !== request.sourceRevision) return failure('resource_changed');
     const inspection = await submitPrivateBrokerOperation(signed, DeploymentTargetCheckResultV1Schema, signal);
     return projectHostedTargetAssociation(inspection, { ...scope, target: {
         pluginId: PRIVATE_VERCEL_BROKER_PLUGIN_ID, localId: readPlatformDeploymentTarget(`${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel`).contributionId,

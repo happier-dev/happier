@@ -69,7 +69,8 @@ export function isAdmittedSecretUse(value: unknown): value is AdmittedSecretUse 
 
 type HostedTargetCheckScope = Readonly<{
     serverId: string;
-    projectSourceId: string;
+    projectSourceId?: string;
+    newProject?: import('@happier-dev/protocol/deployments/storedAppInputV1').DeploymentNewProjectV1;
     environmentId?: string;
     requesterAccountId: string;
     authentication: import('@/app/deployments/deploymentAdmission').DeploymentAuthentication;
@@ -79,12 +80,32 @@ type HostedTargetCheckScope = Readonly<{
 export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTargetCheckScope) {
     const { canAdmitHostedDeployment, resolveDeploymentEnvironmentAdmissionInTx } = await import('@/app/deployments/deploymentAdmission');
     const { loadDeploymentEnvironmentInTx } = await import('@/app/deployments/deploymentEnvironmentService');
+    if (input.newProject) {
+        if (input.projectSourceId !== undefined || input.environmentId !== undefined) {
+            return { ok: false as const, error: 'deployment_unavailable' as const };
+        }
+        const { readCurrentServerIdentityId } = await import('@/app/serverIdentity/serverIdentity');
+        if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) {
+            return { ok: false as const, error: 'deployment_unavailable' as const };
+        }
+        if (!canAdmitHostedDeployment(input.newProject.owner, input.requesterAccountId, input.authentication)) {
+            return { ok: false as const, error: 'deployment_access_denied' as const };
+        }
+        return {
+            ok: true as const,
+            source: undefined,
+            repository: input.newProject.repository,
+            owner: input.newProject.owner,
+            environment: undefined,
+        };
+    }
+    if (!input.projectSourceId) return { ok: false as const, error: 'deployment_unavailable' as const };
     const environmentRead = input.environmentId
         ? await loadDeploymentEnvironmentInTx(tx, input.requesterAccountId, input.serverId, input.environmentId, input.authentication)
         : undefined;
     if (environmentRead?.ok === false) return environmentRead;
     const loaded = environmentRead ?? await resolveDeploymentEnvironmentAdmissionInTx(
-        tx, input.requesterAccountId, { ...input, includeDeletedSource: false }, input.authentication,
+        tx, input.requesterAccountId, { serverId: input.serverId, projectSourceId: input.projectSourceId, includeDeletedSource: false }, input.authentication,
     );
     if (!loaded.ok) return loaded;
     if (loaded.admission.source.id !== input.projectSourceId) return { ok: false as const, error: 'deployment_unavailable' as const };
@@ -93,7 +114,13 @@ export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTarget
     }
     const environment = environmentRead?.row;
     if (environment && environment.controllerMachineId !== null) return { ok: false as const, error: 'unsupported_action' as const };
-    return { ok: true as const, source: loaded.admission.source, owner: loaded.admission.owner, environment };
+    return {
+        ok: true as const,
+        source: loaded.admission.source,
+        repository: loaded.admission.source.repository,
+        owner: loaded.admission.owner,
+        environment,
+    };
 }
 
 /** Pin a Home-escrow credential open to the transaction that admits the target read. */
@@ -103,10 +130,11 @@ export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: Host
 }>) {
     const scope = await readHostedTargetCheckScopeInTx(tx, input);
     if (!scope.ok) return scope;
+    const bindingId = input.projectSourceId ?? `new-project:${input.newProject!.requestKey}`;
     const use: AdmittedDeploymentTargetCheckSecretUse = Object.freeze({
         [ADMITTED_SECRET_USE_BRAND]: true as const, transaction: tx,
         domainOwner: 'deployment_target_check', workerIdentity: 'deployment_worker',
-        service: 'always_on', purpose: 'api_deploy', jobId: input.requestId, bindingId: input.projectSourceId,
+        service: 'always_on', purpose: 'api_deploy', jobId: input.requestId, bindingId,
         requesterAccountId: input.requesterAccountId, resourceId: input.hostedCredential.resourceId,
         expectedRevision: input.hostedCredential.resourceRevision,
     });

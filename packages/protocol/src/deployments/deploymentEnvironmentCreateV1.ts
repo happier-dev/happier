@@ -68,16 +68,21 @@ export const DeploymentEnvironmentCreateStorageInputV1Schema = lazyZodSchema(() 
 export type DeploymentEnvironmentCreateStorageInputV1 = z.infer<typeof DeploymentEnvironmentCreateStorageInputV1Schema>;
 /** Explicit Home placement authors only a standard repository Environment. */
 export const DeploymentHostedEnvironmentCreateInputV1Schema = lazyZodSchema(() => z.extend(z.pick(DeploymentEnvironmentCreateBaseInputV1Schema, {
-  serverId: true, requestKey: true, protection: true, deployerMode: true, deployerPrincipals: true,
+  serverId: true, requestKey: true, projectSourceId: true, newProject: true, protection: true, deployerMode: true, deployerPrincipals: true,
 }), {
-  projectSourceId: DeploymentIdentifierV1Schema,
   controllerMachineId: z.null(),
   purpose: z.literal('standard'),
   name: DeploymentTextV1Schema,
   definition: z.strictObject({ from: z.literal('repository'), ref: DeploymentTextV1Schema }),
   retainPreviousDeployments: z.optional(DeploymentRetainPreviousDeploymentsV1Schema),
   intendedPlatform: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
-}));
+}).check(
+  z.refine(input => hasOneDeploymentProjectV1(input.projectSourceId, input.newProject),
+    { message: 'Select an existing or reviewed new Project.' }),
+  z.refine(input => input.newProject === undefined || input.newProject.repository !== undefined,
+    { message: 'A hosted new Project requires a repository.' }),
+));
+export type DeploymentHostedEnvironmentCreateInputV1 = z.infer<typeof DeploymentHostedEnvironmentCreateInputV1Schema>;
 export const DeploymentEnvironmentCreateAdmissionInputV1Schema = lazyZodSchema(() => z.union([
   DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema,
 ]));
