@@ -139,12 +139,21 @@ function scrubCopiedGeminiSettingsMcpServers(targetEnv: EnvLike): void {
   writeFileSync(targetPaths.userSettingsPath, JSON.stringify(nextSettings, null, 2), 'utf8');
 }
 
-function copyFileAtomicallySync(sourcePath: string, destPath: string): void {
+function copyFileAtomicallySync(
+  sourcePath: string,
+  destPath: string,
+  beforeRename?: () => boolean,
+): boolean {
   ensureParentDir(destPath);
   const stagedPath = `${destPath}.happier-tmp-${process.pid}`;
   try {
     copyFileSync(sourcePath, stagedPath);
+    if (beforeRename && !beforeRename()) {
+      rmSync(stagedPath, { force: true });
+      return false;
+    }
     renameSync(stagedPath, destPath);
+    return true;
   } catch (error) {
     rmSync(stagedPath, { force: true });
     throw error;
@@ -169,15 +178,36 @@ function copyAllGeminiProjectChats(params: {
   const snapshots = new Map<string, string>();
   const fromTmpDir = join(params.fromGeminiDir, 'tmp');
   if (!existsSync(fromTmpDir)) return snapshots;
-  for (const projectEntry of readdirSync(fromTmpDir, { withFileTypes: true })) {
+  let projectEntries;
+  try {
+    projectEntries = readdirSync(fromTmpDir, { withFileTypes: true });
+  } catch (error) {
+    logger.debug('[Gemini] Failed to read project chats for seeding', error);
+    return snapshots;
+  }
+  for (const projectEntry of projectEntries) {
     if (!projectEntry.isDirectory()) continue;
     const fromChatsDir = join(fromTmpDir, projectEntry.name, 'chats');
     if (!existsSync(fromChatsDir)) continue;
-    for (const entry of readdirSync(fromChatsDir, { withFileTypes: true })) {
+    let entries;
+    try {
+      entries = readdirSync(fromChatsDir, { withFileTypes: true });
+    } catch (error) {
+      logger.debug(`[Gemini] Failed to read chats for project ${projectEntry.name}`, error);
+      continue;
+    }
+    for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
       const sourcePath = join(fromChatsDir, entry.name);
       const destPath = join(params.toGeminiDir, 'tmp', projectEntry.name, 'chats', entry.name);
-      copyFileAtomicallySync(sourcePath, destPath);
+      try {
+        copyFileAtomicallySync(sourcePath, destPath);
+      } catch (error) {
+        // Keep snapshots accumulated from successful copies: cleanup relies on
+        // them to tell seeded copies apart from locally changed ones.
+        logger.debug(`[Gemini] Failed to seed chat ${projectEntry.name}/${entry.name}`, error);
+        continue;
+      }
       const hash = hashFileContentSync(destPath);
       if (hash !== null) snapshots.set(`${projectEntry.name}/chats/${entry.name}`, hash);
     }
@@ -209,11 +239,20 @@ function syncBackGeminiCliState(params: {
   try {
     const tempContent = readFileContentSync(targetPaths.userMcpOauthTokensPath);
     if (tempContent !== null && tempContent !== params.initialMcpOauthTokensContent) {
+      const sourceExists = existsSync(sourcePaths.userMcpOauthTokensPath);
       const currentSourceContent = readFileContentSync(sourcePaths.userMcpOauthTokensPath);
-      if (currentSourceContent === params.initialMcpOauthTokensContent) {
-        copyFileAtomicallySync(targetPaths.userMcpOauthTokensPath, sourcePaths.userMcpOauthTokensPath);
+      const sourceUnverifiable = sourceExists && currentSourceContent === null;
+      if (!sourceUnverifiable && currentSourceContent === params.initialMcpOauthTokensContent) {
+        const published = copyFileAtomicallySync(
+          targetPaths.userMcpOauthTokensPath,
+          sourcePaths.userMcpOauthTokensPath,
+          () => readFileContentSync(sourcePaths.userMcpOauthTokensPath) === params.initialMcpOauthTokensContent,
+        );
+        if (!published) {
+          logger.debug('[Gemini] Skipping MCP token sync-back: source tokens changed before publish');
+        }
       } else {
-        logger.debug('[Gemini] Skipping MCP token sync-back: source tokens changed concurrently');
+        logger.debug('[Gemini] Skipping MCP token sync-back: source tokens changed concurrently or unverifiable');
       }
     }
   } catch (error) {
@@ -223,34 +262,63 @@ function syncBackGeminiCliState(params: {
   // Chat transcripts live under the temporary home (tmp/<project>/chats/*.jsonl).
   // Without syncing them back, cleanup would delete them and session resume
   // (session/load by id) would fail with "Invalid session identifier".
-  try {
-    const targetTmpDir = join(targetPaths.geminiDir, 'tmp');
-    if (existsSync(targetTmpDir)) {
-      const walk = (dir: string): void => {
-        for (const entry of readdirSync(dir, { withFileTypes: true })) {
-          const fullPath = join(dir, entry.name);
-          if (entry.isDirectory()) {
-            walk(fullPath);
-          } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
-            const relative = fullPath.slice(targetTmpDir.length + 1).split(/[\\/]+/).join('/');
-            const destPath = join(sourcePaths.geminiDir, 'tmp', ...relative.split('/'));
-            const tempHash = hashFileContentSync(fullPath);
-            if (tempHash === null) continue;
-            const snapshot = params.initialChatSnapshots.get(relative);
-            if (snapshot !== undefined && tempHash === snapshot) continue;
-            const destHash = hashFileContentSync(destPath);
-            if (snapshot !== undefined ? destHash !== snapshot : destHash !== null) {
-              logger.debug(`[Gemini] Skipping chat sync-back for ${relative}: real-home copy changed concurrently`);
-              continue;
-            }
-            copyFileAtomicallySync(fullPath, destPath);
-          }
-        }
-      };
-      walk(targetTmpDir);
+  // Structured walk (tmp/<project>/chats/*.jsonl only): destination paths are
+  // built from single readdir components, so they cannot escape the chat store.
+  // Every file is handled independently: one failure must not abandon siblings
+  // whose only copy is about to be deleted with the temp home.
+  const targetTmpDir = join(targetPaths.geminiDir, 'tmp');
+  if (existsSync(targetTmpDir)) {
+    let projectEntries;
+    try {
+      projectEntries = readdirSync(targetTmpDir, { withFileTypes: true });
+    } catch (error) {
+      logger.debug('[Gemini] Failed to read temp-home projects for chat sync-back', error);
+      projectEntries = [];
     }
-  } catch (error) {
-    logger.debug('[Gemini] Failed to sync back Gemini chat transcripts', error);
+    for (const projectEntry of projectEntries) {
+      if (!projectEntry.isDirectory()) continue;
+      const chatsDir = join(targetTmpDir, projectEntry.name, 'chats');
+      if (!existsSync(chatsDir)) continue;
+      let entries;
+      try {
+        entries = readdirSync(chatsDir, { withFileTypes: true });
+      } catch (error) {
+        logger.debug(`[Gemini] Failed to read chats for project ${projectEntry.name}`, error);
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+        const relative = `${projectEntry.name}/chats/${entry.name}`;
+        const fullPath = join(chatsDir, entry.name);
+        const destPath = join(sourcePaths.geminiDir, 'tmp', projectEntry.name, 'chats', entry.name);
+        try {
+          const tempHash = hashFileContentSync(fullPath);
+          if (tempHash === null) continue;
+          const snapshot = params.initialChatSnapshots.get(relative);
+          if (snapshot !== undefined && tempHash === snapshot) continue;
+          const destExists = existsSync(destPath);
+          const destHash = hashFileContentSync(destPath);
+          if (destExists && destHash === null) {
+            logger.debug(`[Gemini] Skipping chat sync-back for ${relative}: real-home copy unverifiable`);
+            continue;
+          }
+          const matchesExpectation = snapshot !== undefined ? destHash === snapshot : !destExists;
+          if (!matchesExpectation) {
+            logger.debug(`[Gemini] Skipping chat sync-back for ${relative}: real-home copy changed concurrently`);
+            continue;
+          }
+          const published = copyFileAtomicallySync(fullPath, destPath, () => {
+            if (snapshot !== undefined) return hashFileContentSync(destPath) === snapshot;
+            return !existsSync(destPath);
+          });
+          if (!published) {
+            logger.debug(`[Gemini] Skipping chat sync-back for ${relative}: real-home copy changed before publish`);
+          }
+        } catch (error) {
+          logger.debug(`[Gemini] Failed to sync back chat transcript ${relative}`, error);
+        }
+      }
+    }
   }
 }
 

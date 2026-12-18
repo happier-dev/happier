@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -97,6 +97,59 @@ describe('createGeminiMcpCliEnvironment', () => {
       // A cleans up last without changes: must not roll the transcript back.
       envA.cleanup();
       expect(readFileSync(join(mappedChats, 'session-map.jsonl'), 'utf8')).toContain('"v":1');
+    });
+  });
+
+  it('continues sync-back for other transcripts when one destination is unwritable', () => {
+    withTempDirSync('happier-gemini-source-home-', (sourceHome) => {
+      const geminiDir = join(sourceHome, '.gemini');
+      mkdirSync(geminiDir, { recursive: true });
+      const prepared = createGeminiMcpCliEnvironment({
+        cwd: '/tmp/workspace',
+        processEnv: { HOME: sourceHome },
+      });
+      const tempChatsA = join(prepared.cliHomeDir, '.gemini', 'tmp', 'workspace', 'chats');
+      const tempChatsB = join(prepared.cliHomeDir, '.gemini', 'tmp', 'other-project', 'chats');
+      mkdirSync(tempChatsA, { recursive: true });
+      mkdirSync(tempChatsB, { recursive: true });
+      writeFileSync(join(tempChatsA, 'a.jsonl'), '{"s":"a"}\n', 'utf8');
+      writeFileSync(join(tempChatsB, 'b.jsonl'), '{"s":"b"}\n', 'utf8');
+      const blockedDir = join(geminiDir, 'tmp', 'workspace', 'chats');
+      mkdirSync(blockedDir, { recursive: true });
+      chmodSync(blockedDir, 0o500);
+      try {
+        prepared.cleanup();
+      } finally {
+        chmodSync(blockedDir, 0o700);
+      }
+      // The unwritable destination loses only its own file; the other project's transcript must survive.
+      expect(readFileSync(join(geminiDir, 'tmp', 'other-project', 'chats', 'b.jsonl'), 'utf8')).toContain('"b"');
+    });
+  });
+
+  it('does not overwrite an unverifiable destination transcript', () => {
+    withTempDirSync('happier-gemini-source-home-', (sourceHome) => {
+      const geminiDir = join(sourceHome, '.gemini');
+      const chatsDir = join(geminiDir, 'tmp', 'workspace', 'chats');
+      mkdirSync(chatsDir, { recursive: true });
+      const destPath = join(chatsDir, 'session-x.jsonl');
+      writeFileSync(destPath, '{"existing":true}\n', 'utf8');
+      chmodSync(destPath, 0o000);
+
+      const prepared = createGeminiMcpCliEnvironment({
+        cwd: '/tmp/workspace',
+        processEnv: { HOME: sourceHome },
+      });
+      try {
+        const tempChats = join(prepared.cliHomeDir, '.gemini', 'tmp', 'workspace', 'chats');
+        mkdirSync(tempChats, { recursive: true });
+        writeFileSync(join(tempChats, 'session-x.jsonl'), '{"updated":true}\n', 'utf8');
+        prepared.cleanup();
+      } finally {
+        chmodSync(destPath, 0o600);
+      }
+      expect(readFileSync(destPath, 'utf8')).toContain('"existing":true');
+      expect(readFileSync(destPath, 'utf8')).not.toContain('"updated"');
     });
   });
 
