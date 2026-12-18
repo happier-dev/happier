@@ -515,6 +515,11 @@ ignored `node_modules` under a removed package, preflight removes that artifact
 and rechecks synchronization. It refuses repair when the replica directory
 holds authored content or the controller still names the package.
 
+A named Stack can set `HAPPIER_STACK_COMMITTED_TOOLING_REPO` to a
+checkout with installed dependencies. Reload uses that checkout for the launcher
+and its source loader. `HAPPIER_STACK_REPO_DIR` still selects the product source
+and can point to a sparse checkout.
+
 A placed `--rev` preparation runs Stack tooling from the controller's committed
 revision. The `--rev` value selects the product source separately. Each execution
 host reuses the exact published dependency installation for the tooling revision.

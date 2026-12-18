@@ -138,7 +138,10 @@ export async function withStackEnv({
   if (process.env.HAPPIER_STACK_REPO_DIR?.trim()
       && getRepoDir(null, process.env) !== getRepoDir(null, { ...env, ...extraEnv })) {
     delete env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD;
-    delete env.HAPPIER_STACK_COMMITTED_TOOLING_REPO;
+    // The named Stack can configure its tooling independently of its source checkout.
+    if (!Object.hasOwn(stackEnv, 'HAPPIER_STACK_COMMITTED_TOOLING_REPO')) {
+      delete env.HAPPIER_STACK_COMMITTED_TOOLING_REPO;
+    }
     delete env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK;
   }
   Object.assign(env, extraEnv);

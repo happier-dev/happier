@@ -1,10 +1,14 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
+import { ensureMinimalMonorepoLayout } from '../testkit/core/minimal_monorepo_layout.mjs';
+import { withStackEnv } from './stack_environment.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import * as qa from './qa_green.mjs';
 
@@ -96,4 +100,51 @@ test('QA reload selects the proven cut when HEAD has advanced', async t => {
   await assert.rejects(prepareSourceRuntimeReload({ ...options, args: [...options.args, '--rev=HEAD'] }),
     { code: 'source_ui_export_not_named_cut' });
   await prepareSourceRuntimeReload(options);
+});
+
+
+test('named candidate reload uses the configured launcher tooling with a sparse source checkout', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'qa-export-sparse-source-' });
+  const toolingRoot = fileURLToPath(new URL('../../../../', import.meta.url));
+  const repoDir = fixture.path('sparse-source');
+  const stackName = 'qa-sparse-export';
+  const storageDir = fixture.path('stacks');
+  const stackBaseDir = join(storageDir, stackName);
+  await ensureMinimalMonorepoLayout(repoDir);
+  await mkdir(join(repoDir, 'apps/stack/scripts'), { recursive: true });
+  await writeFile(join(repoDir, 'apps/stack/scripts/stack.mjs'), 'export {};');
+  await mkdir(join(repoDir, 'packages/cli-common'), { recursive: true });
+  for (const name of ['registerSourceRuntime.mjs', 'sourceRuntimeEntries.mjs', 'sourceRuntimeDependencies.mjs',
+    'cliRuntimeSidecars.mjs', 'packageExportMatch.cjs']) {
+    await cp(join(toolingRoot, 'packages/cli-common', name), join(repoDir, 'packages/cli-common', name));
+  }
+  const git = async (...args) => (await promisify(execFile)('git', ['-C', repoDir, ...args])).stdout.trim();
+  await git('init', '--quiet');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'source', '--quiet');
+  const revision = await git('rev-parse', 'HEAD');
+  await mkdir(stackBaseDir, { recursive: true });
+  await writeFile(join(stackBaseDir, 'env'), [
+    `HAPPIER_STACK_REPO_DIR=${repoDir}`,
+    `HAPPIER_STACK_COMMITTED_TOOLING_REPO=${toolingRoot}`,
+    'HAPPIER_STACK_SOURCE_TREES=0',
+    '',
+  ].join('\n'));
+  withPatchedProcessEnv(t, {
+    HAPPIER_STACK_HOME_DIR: fixture.path('home'),
+    HAPPIER_STACK_STORAGE_DIR: storageDir,
+    HAPPIER_STACK_STACK: null,
+    HAPPIER_STACK_ENV_FILE: null,
+    HAPPIER_STACK_REPO_DIR: toolingRoot,
+    HAPPIER_STACK_COMMITTED_TOOLING_REPO: null,
+  });
+  const { prepareSourceRuntimeReload } = await import('../runtime/launch/prepareSourceRuntimeReload.mjs');
+  await withStackEnv({ stackName, reconcileDaemonRuntimeState: false, extraEnv: { NODE_OPTIONS: '' },
+    fn: ({ env }) => prepareSourceRuntimeReload({ stackName, stackBaseDir, repoDir: env.HAPPIER_STACK_REPO_DIR, env,
+      args: ['--no-dev-targets', '--no-server', '--server-url=http://127.0.0.1:3005', '--no-daemon',
+        `--rev=${revision}`, '--ui=export', '--ui-export-candidate=sparse source owner-boundary smoke', '--ui-export-functional-qa'],
+    }),
+  });
+  const outcome = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/reload.json'), 'utf8'));
+  assert.equal(outcome.status, 'ready');
+  assert.ok((await readFile(outcome.logPath, 'utf8')).includes(`"revision":"${revision}"`));
 });
