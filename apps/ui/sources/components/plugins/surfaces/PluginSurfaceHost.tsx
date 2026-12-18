@@ -1303,7 +1303,24 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     const largeTitle = useNavigationLeavesLargeTitle();
     const chromePublisher = useNavigationTitleChromePublisher();
     const setChromeTitle = chromePublisher?.setTitle;
-    const publishPageTitle = chromePublisher?.setDetailTitle;
+    const setDetailTitle = chromePublisher?.setDetailTitle;
+    // Only the mount that is the page may name its tab: a plugin's own app page in a workspace tab, or its details tab.
+    // An Environment, Machine, rail, widget or file viewer stands in a page that has its own name.
+    const destinationContainer = canonicalIdentity.mount.kind === 'destination' ? canonicalIdentity.mount.container : null;
+    const setPageTitle = destinationContainer === 'appPage' && canonicalIdentity.target.kind === 'app'
+        ? chromePublisher?.setPageTitle : undefined;
+    const namesDetailsTab = destinationContainer === 'detailsTab';
+    const titlePublishers = React.useMemo(() => {
+        if (setDetailTitle === undefined) return { publishPageTitle: undefined, publishPageName: setPageTitle };
+        // A details tab has one title: the page's name while it states one, else the open detail's.
+        let pageName: string | undefined;
+        let detailTitle: string | undefined;
+        const publish = () => setDetailTitle(pageName ?? detailTitle);
+        return {
+            publishPageTitle: (title: string | undefined) => { detailTitle = title; publish(); },
+            publishPageName: namesDetailsTab ? (name: string | undefined) => { pageName = name; publish(); } : undefined,
+        };
+    }, [namesDetailsTab, setDetailTitle, setPageTitle]);
     const setChromeBack = chromePublisher?.setBack;
     // A phone's band draws the page's pushed detail's way back, beside the Machine (one row, never two).
     const publishChromeBack = React.useMemo(() => !chromeShowsTitle || setChromeBack === undefined ? undefined
@@ -1318,7 +1335,8 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     const hostPageChrome = React.useMemo(() => ({
         showsTitle: chromeShowsTitle,
         showsBack: navigationShowsBack,
-        ...(publishPageTitle === undefined ? {} : { publishPageTitle }),
+        ...(titlePublishers.publishPageTitle === undefined ? {} : { publishPageTitle: titlePublishers.publishPageTitle }),
+        ...(titlePublishers.publishPageName === undefined ? {} : { publishPageName: titlePublishers.publishPageName }),
         renderBack: BackControl ? (style: StyleProp<ViewStyle>) => <BackControl style={style} /> : null,
         columnMaxWidthPx,
         renderNavigationActions: renderPluginNavigationActions,
@@ -1327,7 +1345,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         ...(setChromeTitle === undefined ? {} : { publishTitle: setChromeTitle }),
         // The large title's line keeps the page's search behind the magnifier every main screen draws.
         ...(largeTitle ? { largeTitle, renderSearchToggle: renderPluginSearchToggle } : {}),
-    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, publishChromeBack, publishPageTitle, setChromeTitle]);
+    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, publishChromeBack, titlePublishers, setChromeTitle]);
     // The page's app details pane, when this mount sits in a page that has one: a plugin `DetailsPane` (and a
     // `Collection` opening its items) renders there.
     const detailsPaneBinding = useDetailsPaneSlotBinding();

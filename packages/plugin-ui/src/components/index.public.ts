@@ -1404,6 +1404,7 @@ export {
 } from '../presentation/layout/material.js';
 export {
   useHappierPageChrome,
+  useHappierPageName,
 } from '../presentation/layout/pageChrome.js';
 export {
   HAPPIER_PAGE_ADAPTIVE_ACCESSORY_MAX_ROW_SHARE,

@@ -1,0 +1,596 @@
+import * as React from 'react';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1, DatabaseDescribeInputV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import { databaseActionLocalIdV1, DatabaseDemandSnapshotV1Schema, DATABASE_RELATIONS_LIST_ACTION_ID_V1, DATABASE_ROWS_READ_ACTION_ID_V1, DATABASE_SCHEMAS_LIST_ACTION_ID_V1,
+    DATABASE_STRUCTURE_READ_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { DATABASE_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { installHostResourceWatchSocket } from '@/components/projects/deployments/resourceWatchSocket.testFixture';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
+import { renderWithAppProviders } from '@/dev/testkit/render/renderWithAppProviders';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
+import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
+import { readWorkspacePackages, resolveWorkspaceSource } from '../../../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+
+const PLUGIN_ID = 'happier.database';
+const MACHINE_ID = 'database-machine';
+const INSTALLATION_ID = 'database-installation';
+const SERVER_IDENTITY = 'srv_database_tabs';
+/** The account harness's signed-in Account. */
+const ACCOUNT_ID = 'account-a';
+
+const packaged = vi.hoisted(() => ({
+    files: [] as Uint8Array[],
+    hostModules: new Set<string>(),
+    machineRpc: vi.fn<(request: Readonly<{ method: string; payload: unknown }>) => unknown>(),
+}));
+const route = vi.hoisted(() => ({ pathname: '/' }));
+
+// The native view stub has no FlatList item rendering. Let it paint the cells
+// requested by the real mounted Collection, including the actual row controls.
+vi.mock('react-native', async importOriginal => {
+    const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    return { ...await importOriginal<typeof import('react-native')>(), ...createCapturingFlatListMock({ renderItems: true }).module };
+});
+
+// The app package's bundle is the physical boundary. The Workbench inside it is compiled from its own source, and
+// declaration admission, page routing, the plugin host and both tab strips stay real.
+vi.mock('./generatedBundledPluginUiArtifacts', async () => {
+    const { resolve: resolvePath, join } = await import('node:path');
+    const { compileUniversalPluginUiCommonJs } = await import('../../../../../../../packages/plugin-sdk/src/ui/build/universalCommonJsCompiler');
+    const runtime = await import('../../../../../../../packages/cli-common/sourceRuntimeEntries.mjs');
+    const manifestSource = '../../../../../../../packages/plugins/database-workbench/src/manifest';
+    const { PLUGIN_MANIFEST } = await vi.importActual<Readonly<{ PLUGIN_MANIFEST: unknown }>>(manifestSource);
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema } =
+        await import('@happier-dev/protocol/plugins/ui');
+    const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+    const root = resolvePath(process.cwd(), '../..');
+    const packages = await runtime.readWorkspacePackages(root);
+    const projectRoot = join(root, 'packages/plugins/database-workbench');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const graphs = [];
+    for (const [artifactId, entry] of [['database-workbench-native', 'WorkbenchPage.tsx'], ['database-rail-native', 'DatabaseRailTab.tsx']] as const) {
+        const compiled = await compileUniversalPluginUiCommonJs({ projectRoot, entryPath: join(projectRoot, 'src/ui/surface', entry), artifactId,
+            requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
+            resolveSourceImport: (specifier: string) => packages.has(runtime.packageNameOfSpecifier(specifier))
+                ? runtime.resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined });
+        for (const [, specifier] of new TextDecoder().decode(compiled.bytes).matchAll(/require\(["']([^"']+)["']\)/gu)) packaged.hostModules.add(specifier!);
+        const relativePath = `react-native/${artifactId}/entry.cjs.bundle`;
+        packaged.files.push(compiled.bytes);
+        graphs.push(PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId, tier: 'reactNative', entry: relativePath,
+            digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath, bytes: compiled.bytes }]),
+            files: [{ relativePath, digest: computePluginUiArtifactSha256DigestV1(compiled.bytes), byteSize: compiled.bytes.byteLength }],
+            builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' }));
+    }
+    const artifacts = new Set(graphs.map(graph => graph.artifactId));
+    const ui = manifest.contributes.ui;
+    const renderers = ui.renderers.filter(renderer => renderer.kind !== 'reactNative' || artifacts.has(renderer.artifact));
+    const shipped = PluginPortableReleaseManifestV1Schema.parse({ ...manifest, contributes: { ...manifest.contributes, ui: { ...ui, renderers,
+        views: ui.views.filter(view => renderers.some(renderer => renderer.id === view.renderer)) } } });
+    const declaration = { pluginId: shipped.id, pluginVersion: shipped.version, displayName: 'Database Workbench',
+        packageName: '@happier-dev/plugins-database-workbench', normalizedManifest: shipped, artifactGraphs: graphs,
+        entriesById: projectPluginPortableUiDeclarationsV1(shipped, graphs), declaredExecution: { daemonActions: true, contributionPoints: false } };
+    return {
+        BUNDLED_PLUGIN_UI_APP_DECLARATIONS: [{ ...declaration, normalizedManifest: undefined, presentationManifest: shipped, loadDeclaration: async () => declaration }],
+        BUNDLED_PLUGIN_UI_APP_ARTIFACTS: graphs.map((graph, index) => ({ pluginId: shipped.id, releaseVersion: shipped.version, artifactId: graph.artifactId,
+            tier: graph.tier, digest: graph.digest, artifactGraph: graph, files: [{ relativePath: graph.entry, asset: index + 1 }] })),
+        BUNDLED_PLUGIN_BRAND_MARKS: [], BUNDLED_PLUGIN_PACKAGED_RESOURCES: [],
+    };
+});
+vi.mock('expo-asset', () => ({ Asset: { fromModule: (asset: number) => ({ localUri: `file:///test-app/${asset}.bundle`, downloadAsync: async () => undefined }) } }));
+vi.mock('expo-file-system', () => ({ File: class {
+    exists = true;
+    constructor(private readonly uri: string) {}
+    bytes = async () => packaged.files[Number(/(\d+)\.bundle$/u.exec(this.uri)![1]) - 1]!;
+} }));
+// Expo is the platform URL boundary; the workspace hosts every route below it.
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: () => route.pathname,
+    params: () => ({}), segments: () => route.pathname.split('/').filter(Boolean) }).module);
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+    const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+    const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
+    const artifacts = createPluginArtifactTransferBoundary(input => packaged.machineRpc(input));
+    return createServerScopedMachineRpcBoundaryMock(async input => artifacts.handles(input.method) ? artifacts.request(input) : packaged.machineRpc(input));
+});
+
+const account = createProviderSettingsAccountHarness();
+const { AppShellPluginUiProjectionProvider, useAppShellPluginUiPageProjection, useProjectedPluginLocalizedTextResolver } =
+    await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+// The page loads its host and renderer on demand; load them once here so each case waits only for the page.
+await Promise.all([import('@/components/plugins/surfaces/PluginSurfaceHost'), import('@/components/plugins/reactNative/PluginReactNativeSurface')]);
+const { PluginAppPageScreen } = await import('@/components/appShell/plugins/PluginAppPageScreen');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { CurrentUiContextProvider } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+const { WorkspaceGroupTabs } = await import('@/components/appShell/workspace/titleBar/WorkspaceGroupTabs');
+const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+const { t } = await import('@/text');
+const { DocumentTabStrip } = await import('@/components/ui/navigation/DocumentTabStrip');
+const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+const { selectPluginPagePlacements, usePluginPages } = await import('@/components/plugins/pages/pluginPages');
+const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
+const { encodeWorkbenchRootSubPath } = await import('../../../../../../../packages/plugins/database-workbench/src/ui/surface/subPath');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { replacePluginAccountAvailabilityProjection } = await import('./projection');
+const { BUNDLED_PLUGIN_UI_APP_DECLARATIONS } = await import('./generatedBundledPluginUiArtifacts');
+type Workspace = import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue;
+
+beforeAll(async () => {
+    const packages = await readWorkspacePackages(resolve(process.cwd(), '../..'));
+    const require = createRequire(import.meta.url);
+    const bridges = await Promise.all([...packaged.hostModules]
+        .filter(specifier => /^@happier-dev\/(?:plugin-sdk|plugin-ui|protocol)(?:\/|$)/u.test(specifier))
+        .map(specifier => loadVitestModuleForNodeRequire(pathToFileURL(require.resolve(specifier)),
+            () => import(pathToFileURL(resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] })).href))));
+    return () => { for (const bridge of bridges) bridge.dispose(); };
+});
+let resourceSocket: ReturnType<typeof installHostResourceWatchSocket> | undefined;
+afterEach(async () => {
+    resourceSocket?.mockRestore();
+    resourceSocket = undefined;
+    packaged.machineRpc.mockReset();
+    await account.reset();
+});
+
+function database(label: string): DatabaseDescriptorV1 {
+    const descriptor = createDatabaseDescriptorV1Fixture();
+    if (descriptor.target.kind !== 'worktree') throw new Error('Expected a worktree database');
+    return { ...descriptor, label, origin: { label: 'web' }, access: { canRead: true, canWrite: false },
+        placement: { ...descriptor.placement, serverId: SERVER_IDENTITY, machineId: MACHINE_ID, installationId: INSTALLATION_ID },
+        target: { ...descriptor.target, accountId: ACCOUNT_ID, installationId: INSTALLATION_ID,
+            workspace: { ...descriptor.target.workspace, serverId: SERVER_IDENTITY, machineId: MACHINE_ID },
+            source: { kind: 'service', serviceId: label, variable: 'DATABASE_URL' } } } as DatabaseDescriptorV1;
+}
+
+const complete = { complete: true };
+const invoices = { schema: 'public', name: 'invoices' };
+const columns = [{ name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false }, { name: 'number', nativeType: 'text', semanticType: 'text', nullable: false }];
+/** The database's own answers: the one fact these cases make up. */
+function answerAction(localId: string, _input: unknown, databases: readonly DatabaseDescriptorV1[]): unknown {
+    const is = (id: string) => localId === databaseActionLocalIdV1(id as never);
+    if (is(DATABASE_TARGETS_LIST_ACTION_ID_V1)) return { targets: databases, completeness: complete };
+    if (is(DATABASE_SCHEMAS_LIST_ACTION_ID_V1)) return { ok: true, operation: 'schemas.list', schemas: [{ name: 'public' }], completeness: complete };
+    if (is(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) return { ok: true, operation: 'relations.list', completeness: complete, relations: [{ relation: invoices, kind: 'table', estimatedRows: '2' }] };
+    if (is(DATABASE_STRUCTURE_READ_ACTION_ID_V1)) return { ok: true, operation: 'relation.structure', structure: { relation: invoices, kind: 'table',
+        columns: columns.map(column => ({ ...column, generated: false })), primaryKey: ['id'], foreignKeys: [], incomingForeignKeys: [], capabilities: [],
+        indexes: [{ name: 'invoices_number_key', unique: true, primary: false, columns: [{ kind: 'column', column: 'number' }] }] } };
+    if (is(DATABASE_ROWS_READ_ACTION_ID_V1)) return { ok: true, operation: 'rows.read', result: { columns, estimate: '2', completeness: complete, rows: [
+        { identity: { key: [{ column: 'id', value: { type: 'integer', value: '1' } }] },
+            cells: [{ type: 'integer', value: '1' }, { type: 'text', value: 'INV-1' }] },
+        { identity: { key: [{ column: 'id', value: { type: 'integer', value: '2' } }] },
+            cells: [{ type: 'integer', value: '2' }, { type: 'text', value: 'INV-2' }] }] } };
+    return undefined;
+}
+
+/** One daemon that knows these databases; `hold` keeps one unanswered, as a page still loading sees it. */
+async function serveDatabases(databases: readonly DatabaseDescriptorV1[]) {
+    const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const { createHash } = await import('node:crypto');
+    const sourceCustody = { kind: 'development' as const, registeredRootId: 'database-source-root' };
+    const executionOrigin = { serverIdentityId: SERVER_IDENTITY, sourceRef: { machineId: MACHINE_ID, pluginId: PLUGIN_ID, sourceCustody } };
+    const declaration = await (BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0] as unknown as { loadDeclaration(): Promise<{ entriesById: Record<string, object>; pluginVersion: string;
+        normalizedManifest: { contributes: { actions: readonly { id: string; title: unknown; scopes: unknown; surfaces: unknown; dangerLevel: unknown; confirmation?: unknown; execution?: { target?: string } }[] } } }> }).loadDeclaration();
+    const wire = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+        installedPackagesById: { [PLUGIN_ID]: { id: PLUGIN_ID, displayName: 'Database Workbench', version: declaration.pluginVersion, enabled: true,
+            source: { kind: 'localPath', locator: sourceCustody.registeredRootId }, occurrenceId: 'database-install', executionOrigin, sourceCustody,
+            declaresContributionPoints: false } },
+        resourcesById: { [`${PLUGIN_ID}/${DATABASE_CONNECTION_RESOURCE_ID_V1}`]: { id: DATABASE_CONNECTION_RESOURCE_ID_V1, pluginId: PLUGIN_ID,
+            occurrenceId: 'database-install', executionOrigin, resourceKind: 'config', scope: 'surface', execution: { target: 'daemon' }, contentType: 'application/json' } },
+        actionsById: Object.fromEntries(declaration.normalizedManifest.contributes.actions.filter(action => action.execution?.target !== 'client').map(action => [`${PLUGIN_ID}/${action.id}`, {
+            id: action.id, pluginId: PLUGIN_ID, occurrenceId: 'database-install', title: action.title, scopes: action.scopes, surfaces: action.surfaces, placementBindings: [],
+            dangerLevel: action.dangerLevel, ...(action.confirmation ? { confirmation: action.confirmation } : {}), execution: { target: 'daemon' }, available: true, executionOrigin,
+            authorization: { generation: { targetGeneration: 'database-install', desiredGeneration: 'database-install', appliedGeneration: 'database-install' },
+                resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] } }])),
+        familiesById: { pluginUi: { family: 'pluginUi', entriesById: Object.fromEntries(Object.entries(declaration.entriesById)
+            .map(([id, entry]) => [id, { ...entry, occurrenceId: 'database-install', executionOrigin,
+                ...(id.startsWith('surfacePlacement:') ? { runtime: { resourceCapability: { readable: true, dynamic: true } } } : {}) }])) } } });
+    const held = new Map<string, { ready: Promise<void>; release(): void }>();
+    const seen: string[] = [];
+    function pageFor(resource: PluginUiHostReadReferenceV1) {
+        if (resource.hostRead !== 'database.connection' || formatQualifiedPluginActionId(resource.input.action) !== DATABASE_DESCRIBE_ACTION_ID_V1) {
+            throw new Error('Expected the mounted Database connection read');
+        }
+        const { target } = DatabaseDescribeInputV1Schema.parse(resource.input.input);
+        if (target.kind !== 'worktree' || target.source.kind !== 'service') throw new Error('Expected a worktree service database');
+        const { serviceId } = target.source;
+        const descriptor = databases.find(entry => entry.label === serviceId);
+        if (!descriptor) throw new Error(`Unknown database ${serviceId}`);
+        const text = JSON.stringify(DatabaseDemandSnapshotV1Schema.parse({ descriptor, ownWriteRevision: 0, relationRevisions: [] }));
+        return { label: descriptor.label, page: { contentType: 'application/json',
+            digest: `sha256:${createHash('sha256').update(text).digest('hex')}`,
+            bytesBase64: encodeBase64(new TextEncoder().encode(text)) } } as const;
+    }
+    await answerExternalActionAccountForHome(account.home, account.serverId, {
+        machineId: MACHINE_ID, installationId: INSTALLATION_ID, actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0,
+        requesterInvocation: 'optional',
+        async execute(input, context) {
+            const continuation = context.envelope.resourceContinuation;
+            if (continuation) {
+                if (continuation.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ || !context.invocation) {
+                    throw new Error('Expected a signed mounted Database Resource read');
+                }
+                const { resource } = continuation.params;
+                const { label, page } = pageFor(resource);
+                seen.push(`signed Resource read: ${label}`);
+                const pending = held.get(label);
+                if (pending) await waitForNetworkResponseForTests(pending.ready, context.signal);
+                return { ok: true, resource, ...page };
+            }
+            const selected = ActionInvokeInputSchema.parse(context.invocation?.selectedActionInput?.input ?? input);
+            if (selected.action.pluginId !== PLUGIN_ID) throw new Error('Expected a Database Action');
+            const result = answerAction(selected.action.localId, selected.input, databases);
+            seen.push(`signed ${formatQualifiedPluginActionId(selected.action)}`);
+            if (result === undefined) throw new Error(`Unexpected Database Action ${selected.action.localId}`);
+            return result;
+        },
+    });
+    resourceSocket = installHostResourceWatchSocket(resource => {
+        const { label, page } = pageFor(resource);
+        const pending = held.get(label);
+        return { actionId: ACTION_INVOKE_ACTION_ID_V1, digest: () => page.digest, holdOpen: Boolean(pending),
+            // The daemon sends the admitted Database snapshot before its digest-only open frame.
+            ...(!pending ? { baseline: () => [page] } : {}),
+            onOpen() { seen.push(`signed Resource follow: ${label}`); } };
+    });
+    packaged.machineRpc.mockImplementation(request => {
+        seen.push(request.method);
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection: wire };
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) return { ok: true, inputSchema: {} };
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
+            const { qualifiedActionId, input } = request.payload as { qualifiedActionId: string; input: unknown };
+            const result = answerAction(qualifiedActionId.slice(PLUGIN_ID.length + 1), input, databases);
+            seen.push(`${qualifiedActionId}${result === undefined ? ' (unanswered)' : ''}`);
+            return result === undefined ? new Promise(() => {}) : { ok: true, result };
+        }
+        throw new Error(`The daemon fixture does not answer ${request.method}`);
+    });
+    return { hold(label: string) {
+        let release!: () => void;
+        const ready = new Promise<void>(resolve => { release = resolve; });
+        held.set(label, { ready, release });
+    }, release(label: string) { held.get(label)?.release(); held.delete(label); }, seen };
+}
+
+async function signIn() {
+    const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+    await account.restore({ currentAccount: true, machines: [createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID,
+        installationPublicKey, active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState })],
+        features: createRootLayoutFeaturesResponse({ features: {
+            plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
+            machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
+        } }), serverIdentityId: SERVER_IDENTITY });
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    return scope;
+}
+
+const hrefFor = (serverId: string, descriptor: DatabaseDescriptorV1, place = '') => buildPluginAppPageRoutePath({ pluginId: PLUGIN_ID, localId: 'database-workbench',
+    subPath: encodeWorkbenchRootSubPath(descriptor.target, { engine: descriptor.engine, label: descriptor.label, origin: 'web' }) + place, view: null,
+    machine: { serverId, machineId: MACHINE_ID, installationId: INSTALLATION_ID } });
+
+function WorkspaceSceneTab({ tab, focused, navigation }: Readonly<{
+    tab: Workspace['state']['tabs'][string];
+    focused: boolean;
+    navigation: Workspace;
+}>) {
+    const [visited, setVisited] = React.useState(false);
+    React.useEffect(() => { if (focused) setVisited(true); }, [focused]);
+    if (!focused && !visited) return null;
+    const { subPath } = tab.target.params;
+    return <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={`/${tab.id}/${String(subPath)}`} focused={focused}
+        visible={focused} phone={false} navigation={navigation.navigationForTab(tab.id)}>
+        <PluginAppPageScreen pluginId={PLUGIN_ID} localId="database-workbench" subPath={Array.isArray(subPath) ? subPath.join('/') : subPath ?? null} />
+    </DestinationInstanceHost>;
+}
+
+function WorkspaceScene() {
+    const projection = useAppShellPluginUiPageProjection();
+    const localize = useProjectedPluginLocalizedTextResolver();
+    const placements = React.useMemo(() => selectPluginPagePlacements(projection.pluginUiProjection, { container: 'appPage', targetKind: 'app' }), [projection.pluginUiProjection]);
+    const pages = usePluginPages({ target: { kind: 'app' }, placements, localize });
+    const catalog = React.useMemo(() => resolveCompactAppDestinations({ pages, builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } }), [pages]);
+    return <WorkspaceProvider enabled catalog={catalog}>{navigation => {
+        const group = navigation.state.groups[navigation.state.focusedGroupId]!;
+        return <>
+            {React.createElement('WorkspaceOwner', { navigation, pages })}
+            <WorkspaceGroupTabs workspace={navigation} group={group} catalog={catalog} focused placement="bar" />
+            {group.tabIds.map(id => {
+                const tab = navigation.state.tabs[id]!;
+                return tab.target.kind.startsWith('plugin:') && <WorkspaceSceneTab key={id} tab={tab} focused={id === group.activeTabId} navigation={navigation} />;
+            })}
+        </>;
+    }}</WorkspaceProvider>;
+}
+
+function TitleFixtureShell({ children }: React.PropsWithChildren) {
+    return <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+        <AppShellPluginUiProjectionProvider>{children}</AppShellPluginUiProjectionProvider>
+    </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>;
+}
+
+type Rendered = Awaited<ReturnType<typeof renderWithAppProviders>>;
+async function measureBrowse(screen: Rendered, settle: (check: () => void) => Promise<void>) {
+    const stage = () => screen.tree.root.findAllByProps({ testID: 'database-data:stage' }).find(node => typeof node.props.onLayout === 'function');
+    await settle(() => expect(stage()).toBeDefined());
+    await act(async () => { stage()!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 900 } } }); });
+}
+
+const inspect = (screen: Rendered) => ({
+    text: () => screen.tree.root.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string).join('\n'),
+    row: (name: string) => screen.tree.root.findAll(node => typeof node.props.onPress === 'function' && String(node.props.accessibilityLabel ?? '').startsWith(name)).at(-1),
+    failures: () => [...new Set(screen.tree.root.findAll(node => node.props.error instanceof Error).map(node => {
+        const error = node.props.error as Error & { code?: string };
+        return `${error.code ?? error.name}: ${error.message}`;
+    }))],
+});
+
+async function openWorkspace() {
+    const screen = await renderWithAppProviders(<TitleFixtureShell><WorkspaceScene /></TitleFixtureShell>);
+    const owner = () => screen.tree.root.findByType('WorkspaceOwner' as never).props as { navigation: Workspace; pages: readonly unknown[] };
+    const titles = () => screen.tree.root.findAllByType(DocumentTabStrip).flatMap(strip => strip.props.tabs
+        .map((tab: { titleSource?: { getSnapshot(): string | null }; title: string }) => tab.titleSource?.getSnapshot() ?? tab.title));
+    const settle = async (check: () => void) => waitForHomeGovernance(async () => { await flushHookEffects(); check(); });
+    await settle(() => expect(owner().pages.length).toBeGreaterThan(0));
+    const open = async (href: string) => {
+        await act(async () => { owner().navigation.openHref(href, { mode: 'newTab' }); });
+        const state = owner().navigation.state;
+        return state.groups[state.focusedGroupId]!.activeTabId;
+    };
+    const report = (seen: readonly string[]) => JSON.stringify({ seen: [...new Set(seen)], titles: titles(),
+        publishers: screen.tree.root.findAll(node => node.props.pageChrome != null).slice(0, 6).map(node => Object.keys(node.props.pageChrome)),
+        failures: [...new Set(screen.tree.root.findAll(node => node.props.error instanceof Error).map(node => {
+            const error = node.props.error as Error & { code?: string };
+            return `${error.code ?? error.name}: ${error.message}`;
+        }))],
+        ids: [...new Set(screen.tree.root.findAll(node => typeof node.props.testID === 'string').map(node => node.props.testID as string))].slice(0, 60),
+        chain: (() => { const names: string[] = []; const walk = (node: import('react-test-renderer').ReactTestInstance) => { const type = node.type as { displayName?: string; name?: string };
+            if (typeof node.type !== 'string') names.push(type.displayName ?? type.name ?? '?'); for (const child of node.children) if (typeof child !== 'string') walk(child); };
+            const host = screen.tree.root.findAllByProps({ testID: 'plugin-app-page-host' })[0]; if (host) walk(host); return names.slice(0, 60); })(),
+        text: [...new Set(screen.tree.root.findAll(node => typeof node.props.children === 'string').map(node => node.props.children as string))].slice(0, 60) });
+    /** The page's own label, in the language shown now. */
+    const label = () => (owner().pages[0] as { label: string }).label;
+    return { screen, owner, titles, settle, open, report, label, ...inspect(screen) };
+}
+
+describe('the tab of a Database page', () => {
+    it('retargets the one Workbench tab and says the database it shows', async () => {
+        const billing = database('billing_dev');
+        const analytics = database('analytics');
+        const scope = await signIn();
+        const daemon = await serveDatabases([billing, analytics]);
+        const workspace = await openWorkspace();
+        try {
+            const id = await workspace.open(hrefFor(scope.serverId, billing));
+            await workspace.settle(() => expect(workspace.titles(), workspace.report(daemon.seen)).toContain('billing_dev'));
+            expect(await workspace.open(hrefFor(scope.serverId, analytics))).toBe(id);
+            await workspace.settle(() => expect(workspace.titles()).toEqual(['Home', 'analytics']));
+            expect(daemon.seen).toEqual(expect.arrayContaining(['signed Resource follow: billing_dev', 'signed Resource follow: analytics']));
+        } finally { await workspace.screen.unmount(); }
+    });
+
+    it('says "Database" while the page has no name, and never the database it replaced', async () => {
+        const billing = database('billing_dev');
+        const analytics = database('analytics');
+        const scope = await signIn();
+        const daemon = await serveDatabases([billing, analytics]);
+        daemon.hold('analytics');
+        const workspace = await openWorkspace();
+        try {
+            // The plugin's own catalogue names no database.
+            await workspace.open(buildPluginAppPageRoutePath({ pluginId: PLUGIN_ID, localId: 'database-workbench', subPath: '', view: null, machine: null }));
+            await workspace.settle(() => expect(workspace.titles().at(-1)).toBe('Database'));
+            const id = await workspace.open(hrefFor(scope.serverId, billing));
+            await workspace.settle(() => expect(workspace.titles().at(-1)).toBe('billing_dev'));
+            await act(async () => { workspace.owner().navigation.navigationForTab(id).replace(hrefFor(scope.serverId, analytics)); });
+            await flushHookEffects();
+            expect(workspace.titles().at(-1)).toBe('Database');
+            daemon.release('analytics');
+        } finally { await workspace.screen.unmount(); }
+    });
+
+    it('returns to "Database" when the database is forgotten in place, and keeps a stated name through a language change', async () => {
+        const billing = database('billing_dev');
+        const scope = await signIn();
+        await serveDatabases([billing]);
+        const workspace = await openWorkspace();
+        const { commitPreferredLanguage } = await import('@/text/preferredLanguage');
+        try {
+            await workspace.open(hrefFor(scope.serverId, billing));
+            await workspace.settle(() => expect(workspace.titles().at(-1)).toBe('billing_dev'));
+            await act(async () => { commitPreferredLanguage('fr'); });
+            await flushHookEffects();
+            expect(workspace.titles().at(-1)).toBe('billing_dev');
+            // The callback "Forget database" settles with: the page stays at its address and says the database is gone.
+            const page = workspace.screen.tree.root.findAll(node => typeof node.props.onForgot === 'function')[0]!;
+            await act(async () => { page.props.onForgot(); });
+            await workspace.settle(() => expect(workspace.titles().at(-1)).toBe(workspace.label()));
+        } finally { await act(async () => { commitPreferredLanguage(null); }); await workspace.screen.unmount(); }
+    });
+
+    it('keeps the database on the tab while a row is open beside its table', async () => {
+        const billing = database('billing_dev');
+        const scope = await signIn();
+        const daemon = await serveDatabases([billing]);
+        const workspace = await openWorkspace();
+        try {
+            await workspace.open(hrefFor(scope.serverId, billing, '/data/public/invoices'));
+            await measureBrowse(workspace.screen, workspace.settle);
+            await workspace.settle(() => expect(workspace.row('INV-1'), workspace.report(daemon.seen)).toBeDefined());
+            expect(workspace.titles().at(-1)).toBe('billing_dev');
+            expect(workspace.text()).not.toContain('int8 · key');
+            await act(async () => { workspace.row('INV-1')!.props.onPress(); });
+            await workspace.settle(() => expect(workspace.text()).toContain('int8 · key'));
+            expect(workspace.titles().at(-1)).toBe('billing_dev');
+        } finally { await workspace.screen.unmount(); }
+    });
+
+    it('restores the one Workbench tab and reads the last database name after a reload', async () => {
+        const { getPersistenceStorage, publishPersistenceStorageCleared } = await import('@/sync/domains/state/persistenceStorage');
+        const { parseWorkspaceLayout, workspaceLayoutScopeKey } = await import('@/components/appShell/workspace/workspacePersistence');
+        const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+        const billing = database('billing_dev');
+        const analytics = database('analytics');
+        const scope = await signIn();
+        const daemon = await serveDatabases([billing, analytics]);
+        const before = await openWorkspace();
+        let tabId: string;
+        let target: Workspace['state']['tabs'][string]['target'];
+        try {
+            await before.open(hrefFor(scope.serverId, billing));
+            await before.settle(() => expect(before.titles().at(-1)).toBe('billing_dev'));
+            tabId = await before.open(hrefFor(scope.serverId, analytics));
+            await before.settle(() => expect(before.titles()).toEqual(['Home', 'analytics']));
+            target = before.owner().navigation.state.tabs[tabId]!.target;
+            const key = workspaceLayoutScopeKey({ ...scope, windowId: 'main' });
+            const saved = workspaceLayoutsState.readStrict(key, parseWorkspaceLayout);
+            expect(saved).toMatchObject({ tabs: { [tabId]: { target } } });
+        } finally { await before.screen.unmount(); }
+
+        // Reload the written device layout; no transient title can be reused by the new renderer.
+        const device = getPersistenceStorage();
+        const layout = device.getAllKeys().filter(key => key.startsWith('ui-state:workspace-layout'))
+            .map(key => [key, device.getString(key)!] as const);
+        for (const [key] of layout) device.delete(key);
+        publishPersistenceStorageCleared();
+        for (const [key, raw] of layout) device.set(key, raw);
+        const follows = () => daemon.seen.filter(entry => entry === 'signed Resource follow: analytics').length;
+        const previousFollows = follows();
+        const after = await openWorkspace();
+        try {
+            const navigation = after.owner().navigation;
+            const group = Object.values(navigation.state.groups).find(group => group.tabIds.includes(tabId));
+            expect(navigation.state.tabs[tabId]?.target).toEqual(target);
+            expect(group).toBeDefined();
+            await act(async () => { navigation.activateTab(group!.id, tabId); });
+            await after.settle(() => {
+                expect(after.titles()).toEqual(['Home', 'analytics']);
+                expect(follows()).toBeGreaterThan(previousFollows);
+            });
+        } finally { await after.screen.unmount(); }
+    });
+
+    it('speaks the shown name on the tab and its close button', async () => {
+        const billing = database('billing_dev');
+        const scope = await signIn();
+        await serveDatabases([billing]);
+        const workspace = await openWorkspace();
+        try {
+            await workspace.open(hrefFor(scope.serverId, billing));
+            await workspace.settle(() => expect(workspace.titles().at(-1)).toBe('billing_dev'));
+            const spoken = workspace.screen.tree.root.findAll(node => typeof node.type === 'string' && typeof node.props.accessibilityLabel === 'string')
+                .map(node => node.props.accessibilityLabel as string).filter(label => label.includes('billing_dev'));
+            expect(spoken).toEqual(expect.arrayContaining([t('session.detailsPanel.openTabA11y', { title: 'billing_dev' }), `${t('session.detailsPanel.closeTabA11y')}: billing_dev`]));
+        } finally { await workspace.screen.unmount(); }
+    });
+});
+
+/** The Session's details tabs over the real plugin host, each opened with the launch the Database rail sends. */
+async function openDetails(tabs: readonly Readonly<{ key: string; localId: string; launch: unknown }>[], container: 'detailsTab' | 'page' = 'detailsTab') {
+    const { DetailsTabGroupPanel } = await import('@/components/appShell/panes/details/workspace/DetailsTabGroupPanel');
+    const { PluginSurfacePlacementHost } = await import('@/components/plugins/surfaces/PluginSurfaceHost');
+    const { useSessionDetailsPanelPluginRuntime } = await import('@/components/sessions/panes/useSessionDetailsPanelPluginRuntime');
+    const { Stack } = await import('@/components/appShell/workspace/destinationRoute');
+    const { createSessionFixture } = await import('@/dev/testkit');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    const session = createSessionFixture({ id: 'database-session', serverId: scope.serverId, ownerAccountId: scope.accountId, metadata: { machineId: MACHINE_ID, path: '/project', host: 'devbox' } });
+    await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: session } })); });
+    function Surface(props: Readonly<{ tab: (typeof tabs)[number] }>) {
+        const runtime = useSessionDetailsPanelPluginRuntime({ sessionId: session.id, routeServerId: scope.serverId, platform: 'web' });
+        const placement = runtime.pluginUiProjection?.surfacePlacementsById[`surfacePlacement:${PLUGIN_ID}:${props.tab.localId}`];
+        return placement ? <PluginSurfacePlacementHost placement={placement} pluginUiProjection={runtime.pluginUiProjection} machineId={runtime.machineId} serverId={runtime.serverId}
+            sessionId={session.id} platform={runtime.platform} projectionInteractionEnabled={runtime.phase === 'current' && runtime.interactionEnabled}
+            launchInput={props.tab.launch as never} /> : null;
+    }
+    const states = tabs.map(tab => ({ key: tab.key, kind: 'plugin', title: 'Database', isPinned: true, isPreview: false, resource: { kind: 'plugin' } }));
+    const pane = { setActiveDetailsTab: vi.fn(), pinDetailsTab: vi.fn(), unpinDetailsTab: vi.fn(), closeDetailsTab: vi.fn() };
+    const screen = await renderWithAppProviders(<TitleFixtureShell>
+        {container === 'detailsTab' ? <DetailsTabGroupPanel pane={pane as never} testIds={{ tab: (key: string) => `details-${key}` }}
+            group={{ id: 'group:1', tabKeys: states.map(tab => tab.key), activeTabKey: states[0]!.key, tabs: states, isFocused: true } as never}
+            renderTabContent={(tab: { key: string }) => <Surface tab={tabs.find(entry => entry.key === tab.key)!} />} />
+            : <HostingPage><Stack.Screen options={{ title: 'Build machine' }} /><Surface tab={tabs[0]!} /></HostingPage>}
+    </TitleFixtureShell>);
+    const titles = () => screen.tree.root.findAllByType(DocumentTabStrip).flatMap(strip => strip.props.tabs.map((tab: { title: string }) => tab.title));
+    const settle = async (check: () => void) => waitForHomeGovernance(async () => { await flushHookEffects(); check(); });
+    return { screen, titles, settle, ...inspect(screen) };
+}
+
+/** A page with its own name (a Machine's) that draws the plugin inside it. */
+function HostingPage(props: Readonly<{ children: React.ReactNode }>) {
+    const [catalog] = React.useState(() => resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } }));
+    return <WorkspaceProvider enabled catalog={catalog}>{navigation => {
+        const group = navigation.state.groups[navigation.state.focusedGroupId]!;
+        const tab = navigation.state.tabs[group.activeTabId]!;
+        return <>
+            {React.createElement('HostingTitle', { title: navigation.readDestinationTitles?.()[tab.id]?.title ?? null })}
+            <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname="/machine" focused visible phone={false} navigation={navigation.navigationForTab(tab.id)}>{props.children}</DestinationInstanceHost>
+        </>;
+    }}</WorkspaceProvider>;
+}
+
+const launchFor = (descriptor: DatabaseDescriptorV1, place?: string) => {
+    if (descriptor.target.kind !== 'worktree') throw new Error('Expected a worktree database');
+    const { accountId, installationId, projectKey, workspace } = descriptor.target;
+    return { scope: { kind: 'worktree', accountId, installationId, projectKey, workspace }, descriptor, ...(place === undefined ? {} : { place }) };
+};
+
+describe('a details tab of the Database rail', () => {
+    it('says the table it shows while a row opens and closes; Console and Findings keep the label', async () => {
+        const billing = database('billing_dev');
+        await signIn();
+        const daemon = await serveDatabases([billing]);
+        const details = await openDetails([
+            { key: 'table', localId: 'database-session-details', launch: launchFor(billing, 'data/public/invoices') },
+            { key: 'console', localId: 'database-session-details', launch: launchFor(billing, 'console') },
+            { key: 'findings', localId: 'insights-session-details', launch: launchFor(billing) },
+        ]);
+        try {
+            await measureBrowse(details.screen, details.settle);
+            await details.settle(() => expect(details.row('INV-1'), JSON.stringify([daemon.seen, details.titles(), details.failures(), details.text()]).slice(0, 4000)).toBeDefined());
+            expect(details.titles()).toEqual(['invoices', 'Database', 'Database']);
+            await act(async () => { details.row('INV-1')!.props.onPress(); });
+            await details.settle(() => expect(details.text()).toContain('invoices · id 1'));
+            expect(details.titles()[0]).toBe('invoices');
+            // React Test Renderer mounts the row body without a navigation header outlet.
+            // Close through the open row's published header callback.
+            const root = details.screen.tree.root;
+            const header = root.findAll(node => node.props.title === 'INV-1' && typeof node.props.onClose === 'function').at(-1);
+            const inline = root.findAll(node => typeof node.props.inlineHeader?.onClose === 'function').at(-1);
+            const close = header?.props.onClose ?? inline?.props.inlineHeader.onClose;
+            expect(close, 'the opened row publishes a close callback').toBeTypeOf('function');
+            await act(async () => { close(); });
+            await details.settle(() => expect(details.text()).not.toContain('invoices · id 1'));
+            expect(details.titles()[0]).toBe('invoices');
+        } finally { await details.screen.unmount(); }
+    });
+
+    it('never renames a page that draws the plugin inside it', async () => {
+        const billing = database('billing_dev');
+        await signIn();
+        const daemon = await serveDatabases([billing]);
+        const host = await openDetails([{ key: 'table', localId: 'database-session-details', launch: launchFor(billing, 'data/public/invoices') }], 'page');
+        try {
+            await measureBrowse(host.screen, host.settle);
+            await host.settle(() => expect(host.row('INV-1'), JSON.stringify([daemon.seen, host.failures(), host.text()]).slice(0, 4000)).toBeDefined());
+            expect(host.screen.tree.root.findByType('HostingTitle' as never).props.title).toBe('Build machine');
+        } finally { await host.screen.unmount(); }
+    });
+});

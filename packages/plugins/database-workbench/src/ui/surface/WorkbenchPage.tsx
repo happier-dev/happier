@@ -18,6 +18,7 @@ import {
   Stack,
   defineUiSurface,
   useHappierPageChrome,
+  useHappierPageName,
   usePluginTranslation,
   usePluginUiFocusTarget,
 } from '@happier-dev/plugin-ui';
@@ -460,6 +461,8 @@ function WorkbenchLayout(props: Readonly<{ targetKey: string; root: boolean; fil
   const label = useWorkbenchInstance().target(props.targetKey).label;
   const [forgotten, setForgotten] = React.useState(false);
   const forget = React.useCallback(() => setForgotten(true), []);
+  // Above the split, so a phone's pushed place keeps its tab's name. A file preview keeps the file's.
+  useHappierPageName(props.filePreview || forgotten ? undefined : label);
   if (forgotten) {
     return (
       <EmptyState

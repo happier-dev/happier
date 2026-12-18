@@ -13,8 +13,8 @@ const LazyPhoneMainTabLine = retryableLazy(
 );
 import { useDeviceType } from '@/utils/platform/responsive';
 import {
-    type DestinationScreenOptions, useDestinationFocus, useDestinationInstanceKey, useDestinationPageTitle,
-    useDestinationRouter, useDestinationVisibility,
+    type DestinationScreenOptions, useDestinationFocus, useDestinationInstanceKey,
+    useDestinationPageTitle, useDestinationRouter, useDestinationVisibility,
 } from '@/components/appShell/workspace/DestinationInstanceHost';
 
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
@@ -447,11 +447,13 @@ export function PluginPageContent(props: Readonly<{
     }} />, [consumePageBack, pageLabel, rootPath, router]);
     // The page's controls (a Machine picker, its actions) carry their own chrome: no iOS shared item glass under them.
     const headerOptions = React.useMemo<DestinationScreenOptions>(() => ({
+        // The tab's name until the page states its own (`useHappierPageName`), and again once it withdraws it.
+        title: chromeTitle ?? '',
         headerTitle,
         ...(mainScreen ? { headerBackVisible: false } : {}),
         ...(phoneEntry ? hosted ? { headerFallbackLeft } : ownChromeHeaderLeft(headerFallbackLeft) : {}),
         ...ownChromeHeaderRight(() => routeActions),
-    }), [headerFallbackLeft, headerTitle, hosted, mainScreen, phoneEntry, routeActions]);
+    }), [chromeTitle, headerFallbackLeft, headerTitle, hosted, mainScreen, phoneEntry, routeActions]);
     // A phone's top-level collection page (an app page whose header is its Collection toolbar) leads with its name as
     // its large title under the navigation row, as the Inbox tab does (lab `merged-list` 390, `phone-P4`); the bar then
     // carries Back and the page's controls only. Wide layouts keep the name in the toolbar row.
@@ -497,7 +499,7 @@ export function PluginPageContent(props: Readonly<{
         );
         return renderPage(
             <>
-                {props.appChrome ? <PluginPageRouteChrome title={null} options={headerOptions} /> : null}
+                {props.appChrome ? <Stack.Screen options={headerOptions} /> : null}
                 {props.entryDetail ? renderHostedContent(loading) : loading}
             </>
         );
@@ -590,14 +592,15 @@ export function PluginPageContent(props: Readonly<{
 
     return renderPage(
         <>
-            {props.appChrome ? <PluginPageRouteChrome title={chromeTitle} options={pageHeaderOptions} /> : null}
+            {props.appChrome ? <Stack.Screen options={pageHeaderOptions} /> : null}
             {renderHostedContent(pageContent)}
         </>
     );
 }
 
+/** Names the tab of a page that mounts no surface; a mounted page's tab takes its label from the screen options. */
 function PluginPageRouteChrome(props: Readonly<{
-    title: string | null;
+    title: string;
     options: React.ComponentProps<typeof Stack.Screen>['options'];
 }>): React.ReactElement {
     useDestinationPageTitle(props.title);

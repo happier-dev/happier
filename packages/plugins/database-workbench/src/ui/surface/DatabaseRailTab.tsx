@@ -12,12 +12,14 @@ import {
   Stack,
   Text,
   defineUiSurface,
+  useHappierPageName,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
   WorkbenchProvider,
   useDatabasePicker,
   useWorkbenchInstance,
+  useWorkbenchPlace,
 } from '../hooks.js';
 import type { WorkbenchLocation, WorkbenchTarget } from '../models.js';
 import type { WorkbenchPaneIdentity } from '../state.js';
@@ -286,6 +288,14 @@ function RailTab(
   );
 }
 
+/** The details tab: the same relation view the page shows, at the location the rail opened. */
+function DetailsTab(props: Readonly<{ targetKey: string }>) {
+  const { mode, relation } = useWorkbenchPlace();
+  // The table names the tab (lab dbRail/table); Console and Overview leave it the page's label.
+  useHappierPageName(mode === 'data' || mode === 'structure' ? relation?.name : undefined);
+  return <WorkbenchMain targetKey={props.targetKey} />;
+}
+
 /**
  * The Database rail tab (D23/D24). In the right rail it is the picker and the workbench list; in the details
  * pane it is the relation or Console the rail opened. One renderer, two containers (UILOGIC placements).
@@ -333,7 +343,7 @@ function DatabaseRailSurface(context: RenderContext) {
       {insightsDetails && !chooseTable ? (
         <InsightsDetailsTab context={context} targetKey={targetKey} statementKey={place} />
       ) : inDetails && !chooseTable ? (
-        <WorkbenchMain targetKey={targetKey} />
+        <DetailsTab targetKey={targetKey} />
       ) : (
         <RailTab context={context} launch={launch} chooseTable={chooseTable} />
       )}

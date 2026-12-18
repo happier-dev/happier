@@ -1,4 +1,4 @@
-import { createContext, useContext, type ComponentRef, type ReactNode, type Ref, type RefObject } from 'react';
+import { createContext, useContext, useEffect, type ComponentRef, type ReactNode, type Ref, type RefObject } from 'react';
 import type { View } from 'react-native';
 
 import type { HappierPageHeaderBackRender } from './PageHeader.js';
@@ -81,6 +81,8 @@ export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
   publishTitle?: (title: string | undefined) => void;
   /** The presented detail names its containing tab independently of navigation chrome. */
   publishPageTitle?: (title: string | undefined) => void;
+  /** The page itself names the tab that holds it (`useHappierPageName`), kept apart from an open detail's title. */
+  publishPageName?: (name: string | undefined) => void;
   /**
    * The navigation chrome leaves the page's name to the page, drawn as its large title under the navigation row:
    * a phone's top-level collection page, as core's Inbox tab (lab `phone-P4`). A `Collection` that is the page
@@ -121,6 +123,20 @@ export function HappierPageChromeProvider(props: Readonly<{ chrome: HappierPageC
 
 export function useHappierPageChrome(): HappierPageChrome | null {
   return useContext(HappierPageChromeContext);
+}
+
+/**
+ * Names the tab that holds this page after what the page shows: a database, an app, a record. Pass `undefined` while
+ * there is nothing to name yet, and the tab shows the page's own label. The name is withdrawn when the page unmounts.
+ * The host uses it only for the plugin's own app page or details tab; anywhere else the containing page keeps its title.
+ */
+export function useHappierPageName(name: string | undefined): void {
+  const publish = useContext(HappierPageChromeContext)?.publishPageName;
+  useEffect(() => {
+    if (publish === undefined || name === undefined) return undefined;
+    publish(name);
+    return () => publish(undefined);
+  }, [name, publish]);
 }
 
 /** @internal Public adapters delegate navigation placement to the incumbent host owner. */
