@@ -3,6 +3,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { SettingsDeclarationTargetV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
@@ -15,18 +16,24 @@ import type { SettingRef, SettingValue } from './settingDeclarations';
 export type SettingActionAddress = Pick<SettingRef, 'anchor'> & Readonly<{ key?: string; target?: SettingsDeclarationTargetV1 }>;
 
 /** Exact declared-setting ingress; the mounted Action owner retains admission and approval. */
-export function useSettingActionWriter(options: Readonly<{ serverId?: string; beforeLocalCommit?: () => void;
+export function useSettingActionWriter(options: Readonly<{
+    serverId?: string;
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    beforeLocalCommit?: () => void;
     executorOptions?: NonNullable<Parameters<typeof useMountedActionExecution>[1]>['executorOptions'];
 }> = {}) {
-    const scope = useStorage(state => state.settingsScope);
+    const { accountLifetime } = options;
+    const useForeground = accountLifetime === undefined;
+    const foregroundScope = useStorage(state => useForeground ? state.settingsScope : null, useForeground ? { settingsScope: true } : {});
     // The same Account can become available after this control mounts, or reconnect after
     // retiring its previous runtime. Scope identity alone does not identify that lifetime.
-    const lifetime = useActiveServerAccountScopeLifetime();
+    const foregroundLifetime = useActiveServerAccountScopeLifetime(useForeground);
+    const scope = useForeground ? foregroundScope : accountLifetime?.scope ?? null;
+    const lifetime = useForeground ? foregroundLifetime : accountLifetime;
     const beforeLocalCommit = options.beforeLocalCommit;
     const suppliedExecutorOptions = options.executorOptions;
     const executorOptions = React.useMemo(() => ({ ...suppliedExecutorOptions, beforeLocalSettingCommit: beforeLocalCommit }), [beforeLocalCommit, suppliedExecutorOptions]);
-    // A setting control has no inline decision surface: an Ask-first wait opens the existing Inbox review.
-    const mounted = useMountedActionExecution(scope, { executorOptions });
+    const mounted = useMountedActionExecution(scope, { accountLifetime, executorOptions });
     const localFrontDoor = React.useMemo(() => createFrontDoorActionExecute(undefined, executorOptions), [executorOptions]);
     const localLifetime = React.useMemo(() => ({ controller: new AbortController() }), [scope]);
     React.useEffect(() => {
@@ -36,14 +43,15 @@ export function useSettingActionWriter(options: Readonly<{ serverId?: string; be
     }, [localLifetime]);
     const serverId = options.serverId;
     const isAccountCurrent = React.useCallback((setting?: SettingActionAddress) => {
-        if (!scope && !lifetime && serverId === undefined && !getActiveServerAccountScope()
+        if (useForeground && !scope && !lifetime && serverId === undefined && !getActiveServerAccountScope()
             && setting
             && readBuiltInSettingDeclarationV1(setting.anchor)?.storage?.scope === 'local') return true;
+        if (!useForeground) return Boolean(accountLifetime?.isCurrent());
         return Boolean(scope && lifetime?.isCurrent()
         && areAccountSettingsScopesEqual(scope, lifetime.scope)
         && areAccountSettingsScopesEqual(scope, getStorage().getState().settingsScope)
         && (serverId === undefined || selectActiveServerAccountScopeForServer(scope, serverId)));
-    }, [lifetime, scope, serverId]);
+    }, [accountLifetime, lifetime, scope, serverId, useForeground]);
     const isCurrent = React.useCallback((setting?: SettingActionAddress) => isAccountCurrent(setting)
         && (!lifetime ? !localLifetime.controller.signal.aborted : mounted.isCurrent()),
     [isAccountCurrent, lifetime, localLifetime, mounted.isCurrent]);

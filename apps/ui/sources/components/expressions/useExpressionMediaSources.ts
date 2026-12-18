@@ -68,16 +68,16 @@ export function useExpressionMediaSourceContext(enabled = true): Readonly<{
 }
 
 /** The first GIF source the owner admits, or null: then the picker has no GIFs tab at all. */
-export function useExpressionGifSource(): Readonly<{
+export function useExpressionGifSource(enabled = true): Readonly<{
   source: PluginMediaSource | null;
   context: PluginMediaSourceHostContext;
 }> {
-  const { context, mediaSourcesRevision } = useExpressionMediaSourceContext();
+  const { context, mediaSourcesRevision } = useExpressionMediaSourceContext(enabled);
   const source = React.useMemo(
-    () => resolvePluginMediaSources({ ...context, kind: 'gif' })[0] ?? null,
+    () => enabled ? resolvePluginMediaSources({ ...context, kind: 'gif' })[0] ?? null : null,
     // The revision is the projection fact the resolution reads; the context carries the dispatch scope.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [context, mediaSourcesRevision],
+    [context, enabled, mediaSourcesRevision],
   );
   return { source, context };
 }

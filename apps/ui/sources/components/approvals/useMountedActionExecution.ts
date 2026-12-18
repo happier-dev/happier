@@ -7,7 +7,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 
 import { resumeActionExecutionResult, type ActionApprovalContinuation } from './actionApprovalContinuation';
 import { useActionApprovalContinuation } from './useActionApprovalContinuation';
-import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createFrontDoorActionExecute, requireActionSuccess, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -25,11 +25,14 @@ type MountedOperation = UiActionOperation & Readonly<{ retainInvocation?: true; 
     retainEffectResult?: true;
     onApprovalPending?: () => void }>;
 
-function createMountedLifetime(targetKey: string) {
+type MountedAccountLifetime = ServerAccountScopeLifetime & Pick<ServerCredentialAccountScopeBinding, 'onInvocationRetire'>;
+
+function createMountedLifetime(targetKey: string, admittedLifetime: MountedAccountLifetime | null | undefined) {
     let active = true;
     let retirements: Set<() => void> | undefined;
     return {
         targetKey,
+        admittedLifetime,
         isActive: () => active,
         cancel: () => {
             active = false;
@@ -55,7 +58,7 @@ function createMountedLifetime(targetKey: string) {
 
 function createProjectionSignal(
     lifetime: ReturnType<typeof createMountedLifetime>,
-    binding: ServerCredentialAccountScopeBinding | null,
+    binding: MountedAccountLifetime | null,
 ): () => AbortSignal {
     let controller: AbortController | undefined;
     return () => {
@@ -84,19 +87,28 @@ const presentResult = (readResult: () => ActionExecuteResult, current: boolean):
 /** Reconnect a mounted author's original public Action to its typed approval result. */
 export function useMountedActionExecution(scopeOrHome: ServerAccountScope | string | null | undefined,
     options?: Readonly<{ onApprovalPending?: (registration: ActionApprovalContinuation) => void; runner?: SystemTaskRunner;
+        accountLifetime?: MountedAccountLifetime | null;
         /** Retain this mounted invocation's private operands/target across approval. */
         retainInvocation?: true;
         /** Existing local delivery ports; admission and approval presentation stay with this owner. */
         executorOptions?: MountedExecutorOptions;
     }>) {
-    const requestedHome = typeof scopeOrHome === 'string' ? scopeOrHome : scopeOrHome?.serverId;
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(requestedHome);
-    const scope = typeof scopeOrHome === 'string' ? binding?.scope : scopeOrHome;
+    const admittedLifetime = options?.accountLifetime;
+    const requestedHome = admittedLifetime === undefined
+        ? (typeof scopeOrHome === 'string' ? scopeOrHome : scopeOrHome?.serverId) : admittedLifetime?.scope.serverId;
+    const { binding: credentialBinding, resolution } = useServerCredentialAccountScopeBinding(
+        admittedLifetime === undefined ? requestedHome : null,
+    );
+    const binding = admittedLifetime === undefined ? credentialBinding : admittedLifetime;
+    const explicitScope = admittedLifetime === undefined
+        ? (typeof scopeOrHome === 'string' ? null : scopeOrHome) : admittedLifetime?.scope;
+    const scope = explicitScope ?? (admittedLifetime === undefined && typeof scopeOrHome === 'string' ? credentialBinding?.scope : null);
     const targetHome = normalizeCredentialScopeServerId(requestedHome);
-    const targetKey = scopeOrHome && typeof scopeOrHome !== 'string'
-        ? `account:${serverAccountScopeKeySuffix({ ...scopeOrHome, serverId: targetHome })}` : `home:${targetHome}`;
-    const [storedLifetime, setLifetime] = React.useState(() => createMountedLifetime(targetKey));
-    const lifetime = storedLifetime.targetKey === targetKey ? storedLifetime : createMountedLifetime(targetKey);
+    const targetKey = explicitScope
+        ? `account:${serverAccountScopeKeySuffix({ ...explicitScope, serverId: targetHome })}` : `home:${targetHome}`;
+    const [storedLifetime, setLifetime] = React.useState(() => createMountedLifetime(targetKey, admittedLifetime));
+    const lifetime = storedLifetime.targetKey === targetKey && storedLifetime.admittedLifetime === admittedLifetime
+        ? storedLifetime : createMountedLifetime(targetKey, admittedLifetime);
     if (storedLifetime !== lifetime) setLifetime(lifetime);
     // Whether the latest render drew this lifetime as withdrawn (a hidden retained surface rendered after cleanup).
     const drewWithdrawnRef = React.useRef(false);
@@ -107,13 +119,13 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
         // the lifetime it has, so a revealed surface that drew nothing from the withdrawal renders nothing.
         if (!lifetime.isActive()) {
             if (!lifetime.resume()) {
-                setLifetime(createMountedLifetime(targetKey));
+                setLifetime(createMountedLifetime(targetKey, admittedLifetime));
                 return;
             }
             if (drewWithdrawnRef.current) redraw();
         }
         return lifetime.cancel;
-    }, [lifetime, targetKey]);
+    }, [admittedLifetime, lifetime, targetKey]);
     const isCurrent = React.useCallback(() => Boolean(binding?.isCurrent()
         && areServerAccountScopesEqual(binding.scope, scope) && lifetime.isActive()), [binding, lifetime, scope]);
     const { cancel } = lifetime;
@@ -143,7 +155,7 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
     // Multi-Home collections bind this hook to null and provide the source's existing credential
     // lifetime. The same invocation engine owns admission, approval custody and retirement.
     const executeBound = React.useCallback(async <TResult>(
-        capturedBinding: ServerCredentialAccountScopeBinding, deliver: (result: () => ActionExecuteResult, current: boolean) => TResult,
+        capturedBinding: MountedAccountLifetime, deliver: (result: () => ActionExecuteResult, current: boolean) => TResult,
         actionId: ActionId, input: unknown, operation?: MountedOperation, callerContext?: ActionExecutorContext,
     ): Promise<TResult> => {
         // Once admitted, every Settings mutation belongs to the executor's captured
@@ -196,6 +208,9 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
         // durable approval does not become live-only merely because it has an effect.
         const invoke = !retainInvocation && capturedBinding === binding && areServerAccountScopesEqual(capturedScope, scope)
             ? frontDoor : createFrontDoorActionExecute(undefined, { ...frontDoorOptions,
+                // The native review belongs to this mounted author. The admitted effect keeps its Account signal.
+                ...(accountWrite && admittedLifetime && !operation?.confirmed
+                    ? { nativeConfirmationSignal: getSignal() } : {}),
                 ...(retainInvocation && (caller === undefined || caller.surface === 'ui') ? {
                     hostActionApprovalLifetime: { actionId, signal: cancellation.signal, surface: 'ui' },
                 } : {}),
@@ -240,9 +255,9 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
             subscription?.dispose();
             cancellation.dispose();
         }
-    }, [approval.requestApproval, binding, frontDoor, lifetime, options?.executorOptions, options?.onApprovalPending,
+    }, [admittedLifetime, approval.requestApproval, binding, frontDoor, getSignal, lifetime, options?.executorOptions, options?.onApprovalPending,
         options?.retainInvocation, options?.runner, presentBlockingApproval, scope]);
-    const executeCaptured = React.useCallback((capturedBinding: ServerCredentialAccountScopeBinding, actionId: ActionId,
+    const executeCaptured = React.useCallback((capturedBinding: MountedAccountLifetime, actionId: ActionId,
         input: unknown, operation?: MountedOperation, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult> =>
         executeBound(capturedBinding, keepResult, actionId, input, operation, callerContext), [executeBound]);
     const execute = React.useCallback(async (actionId: ActionId, input: unknown, operation?: MountedOperation): Promise<ActionExecuteResult> => {
@@ -266,5 +281,5 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
         requireActionSuccess(result);
         return result.result;
     }, [execute]);
-    return { execute, executeForCaller, executeCaptured, executeValue, executeForPresentation, ready: isCurrent(), isCurrent, cancel, getSignal, approval, binding, resolution };
+    return { execute, executeForCaller, executeCaptured, executeValue, executeForPresentation, ready: isCurrent(), isCurrent, cancel, getSignal, approval, binding: credentialBinding, resolution };
 }

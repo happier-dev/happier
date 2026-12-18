@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import {
   HAPPIER_PAGE_METRICS,
   HappierFilterChip,
@@ -21,10 +22,15 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ExpressionPicker } from '@/components/expressions/ExpressionPicker';
+import { isEmojiPack, projectExpressionPackBrowse } from '@/components/expressions/expressionCatalog';
+import { recordExpressionRecent, useExpressionRecents } from '@/components/expressions/expressionRecents';
+import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
+import { useInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 
 import { MessageReactionGlyph } from './MessageReactions';
-import type { MessageReactionPillModel } from './messageReactionSummary';
+import { messageReactionKey, type MessageReactionPillModel } from './messageReactionSummary';
 
 const REACTOR_AVATAR_PX = 28;
 const REACTOR_LIST_WIDTH_PX = 320;
@@ -40,6 +46,7 @@ export function MessageQuickReactionPopover(
     open: boolean;
     anchorRef: React.RefObject<View | null>;
     quickReactions: readonly string[];
+    accountLifetime?: ServerAccountScopeLifetime | null;
     onClose: () => void;
     onPick: (reaction: MessageReactionV1) => void;
     /** Opens the Expression Picker in reaction mode; omitted while the picker cannot open here. */
@@ -52,6 +59,31 @@ export function MessageQuickReactionPopover(
     ? HAPPIER_PAGE_METRICS.collectionToolbarHeightPx
     : HAPPIER_PAGE_METRICS.controlHeightPx;
   const cell = { width: cellPx, height: cellPx };
+  const lifetime = props.accountLifetime ?? null;
+  const recents = useExpressionRecents(props.open && lifetime?.isCurrent() ? lifetime.scope : null);
+  const recentPackIds = React.useMemo(
+    () => recents.flatMap(recent => recent.kind === 'pack_asset' ? [recent.packId] : []),
+    [recents],
+  );
+  const packs = useInstalledAssetPacks(props.open, lifetime, recentPackIds);
+  const choices = React.useMemo(() => {
+    const { installed } = projectExpressionPackBrowse(packs.filter(isEmojiPack));
+    const entries = new Map<string, Readonly<{ reaction: MessageReactionV1; assetUri?: string }>>();
+    for (const recent of recents) {
+      if (recent.kind === 'unicode') {
+        entries.set(messageReactionKey(recent), { reaction: recent });
+      } else {
+        const item = installed.get(packAssetKey(recent));
+        if (item) entries.set(messageReactionKey(item.ref), { reaction: item.ref, assetUri: item.uri });
+      }
+    }
+    for (const emoji of props.quickReactions) {
+      const reaction = { kind: 'unicode', emoji } as const;
+      const key = messageReactionKey(reaction);
+      if (!entries.has(key)) entries.set(key, { reaction });
+    }
+    return [...entries].slice(0, props.quickReactions.length);
+  }, [packs, props.quickReactions, recents]);
   return (
     <Popover
       open={props.open}
@@ -70,21 +102,22 @@ export function MessageQuickReactionPopover(
             style={styles.quickRow}
             accessibilityRole="toolbar"
           >
-            {props.quickReactions.map((emoji) => (
+            {choices.map(([key, { reaction, assetUri }]) => (
               <HappierPressable
-                key={emoji}
-                testID={`${props.testID}:${emoji}`}
+                key={key}
+                testID={`${props.testID}:${reaction.kind === 'unicode' ? reaction.emoji : key}`}
                 accessibilityRole="button"
-                accessibilityLabel={emoji}
+                accessibilityLabel={reaction.kind === 'unicode' ? reaction.emoji : formatExpressionFallbackV1(reaction)}
                 style={[styles.quickCell, cell]}
                 onPress={() => {
-                  props.onPick({ kind: 'unicode', emoji });
+                  if (lifetime?.isCurrent()) recordExpressionRecent(lifetime.scope, reaction);
+                  props.onPick(reaction);
                   props.onClose();
                 }}
               >
-                <Text variant="title" style={styles.quickEmoji}>
-                  {emoji}
-                </Text>
+                {reaction.kind === 'unicode' ? (
+                  <Text variant="title" style={styles.quickEmoji}>{reaction.emoji}</Text>
+                ) : <MessageReactionGlyph reaction={reaction} assetUri={assetUri} />}
               </HappierPressable>
             ))}
             {props.onMore ? (
@@ -129,6 +162,7 @@ export function MessageReactionPickerPopover(props: Readonly<{
   anchorRef: React.RefObject<View | null>;
   onClose: () => void;
   onPick: (reaction: MessageReactionV1) => void;
+  accountLifetime?: ServerAccountScopeLifetime | null;
 }>) {
   const { onClose, onPick } = props;
   const pick = React.useCallback((reaction: MessageReactionV1) => {
@@ -146,7 +180,7 @@ export function MessageReactionPickerPopover(props: Readonly<{
       testID={`${props.testID}:popover`}
       content={({ maxHeight }) => (
         <View style={{ height: maxHeight }}>
-          <ExpressionPicker testID={props.testID} mode="react" onPick={pick} onClose={onClose} />
+          <ExpressionPicker testID={props.testID} mode="react" onPick={pick} onClose={onClose} accountLifetime={props.accountLifetime} />
         </View>
       )}
     />

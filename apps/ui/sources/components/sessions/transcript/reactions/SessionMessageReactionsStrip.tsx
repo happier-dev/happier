@@ -5,7 +5,7 @@ import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reacti
 import { SESSION_QUICK_REACTIONS } from '@/components/expressions/quickReactions';
 import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     useServerCredentialAccountScopeBinding,
     type ServerCredentialAccountScopeBinding,
@@ -70,6 +70,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
         reactions.length > 0 || showQuickPopover || showPickerPopover ? homeServerId : null);
     // The viewer is the Account this device holds on the Session's Home: its pills are the ones it can remove.
     const viewerAccountId = props.viewerScope?.accountId ?? '';
+    const pickerLifetime = binding && areServerAccountScopesEqual(binding.scope, props.viewerScope) ? binding : null;
     // The actor, Session key and write all come from this Home's captured authority, never the focused Home.
     const mutate = React.useCallback(async (change: MessageReactionChange) => {
         if (!homeServerId || !viewerAccountId) return { kind: 'failed', errorCode: 'session_content_unavailable' };
@@ -134,6 +135,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
                     open
                     anchorRef={reactionAnchorRef}
                     quickReactions={SESSION_QUICK_REACTIONS}
+                    accountLifetime={pickerLifetime}
                     onClose={onCloseQuickReact}
                     onPick={pickReaction}
                     onMore={onOpenReactPicker}
@@ -146,6 +148,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
                     anchorRef={replacing ? reactorsAnchorRef : reactionAnchorRef!}
                     onClose={replacing ? closeReplacementPicker : onCloseReactPicker!}
                     onPick={replacing ? pickReplacement : pickReaction}
+                    accountLifetime={pickerLifetime}
                 />
             ) : null}
         </>

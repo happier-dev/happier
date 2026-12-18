@@ -9,6 +9,7 @@ import {
     type PluginUiBrowseMediaRequestV1,
 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { createGifMediaSourceFixture } from '@/dev/testkit/fixtures/gifMediaSourceFixture';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
@@ -22,7 +23,7 @@ await initializeArtifactInventoryDemandHarness();
 const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
 const { createHostedExpressionHandlers } = await import('@/components/plugins/surfaces/hostedExpressionHandlers');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-const { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+const { deleteServerFeaturesSnapshot, getServerFeaturesSnapshot, primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 
 const surface = { pluginId: 'happier.design', contributionId: 'design-studio', surfaceId: 'studio',
     placement: 'appSurface' as const, platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
@@ -219,21 +220,90 @@ it('browses the approved Iconify sets and keeps starter art available with the H
 }, 120_000);
 
 it('reaches contributed sources only for the mounted Account and passes their refusal through', async () => {
-    const media = createGifMediaSourceFixture();
+    let builtInMediaEnabled = true;
+    const fixture = await createArtifactInventoryDemandHarness({
+        handleRequest: async url => url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated'
+            ? Response.json(createRootLayoutFeaturesResponse({
+                features: { happierCloud: { builtInContentServices: { enabled: builtInMediaEnabled } } },
+            }))
+            : null,
+    });
     try {
-        const lifetime: ServerAccountScopeLifetime = { scope: { serverId: media.serverId, accountId: 'studio-viewer' },
-            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
-        const other = { ...lifetime, scope: { ...lifetime.scope, accountId: 'someone-else' } };
-        const sources = { op: 'sources', kinds: ['gif'] } as const;
-        expect(await mountPage(lifetime, { ...media.context, accountLifetime: other })(sources)).toEqual({ kind: 'sources', sources: [] });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the mounted Home Account lifetime');
+        const { serverId } = lifetime.scope;
+        await getServerFeaturesSnapshot({ serverId, force: true });
+        const media = createGifMediaSourceFixture({ serverId });
+        try {
+            const other = { ...lifetime, scope: { ...lifetime.scope, accountId: 'someone-else' } };
+            const sources = { op: 'sources', kinds: ['gif'] } as const;
+            expect(await mountPage(lifetime, { ...media.context, accountLifetime: other })(sources)).toEqual({ kind: 'sources', sources: [] });
 
-        const browse = mountPage(lifetime, { ...media.context, accountLifetime: lifetime });
-        expect(await browse(sources)).toEqual({ kind: 'sources', sources: [{ sourceId: media.sourceId, kind: 'gif', name: 'Gifly', delivery: 'copied' }] });
-        const selected = { sourceId: media.sourceId, kind: 'gif' as const };
-        expect(await browse({ op: 'search', ...selected, query: 'parrot' })).toMatchObject({ kind: 'results', items: [{ itemRef: 'party-parrot' }, { itemRef: 'ship-it' }] });
-        media.execute.mockResolvedValueOnce({ supported: true, result: { ok: true, result: { kind: 'refused', code: 'rate_limited' } } });
-        expect(await browse({ op: 'search', ...selected, query: 'parrot' })).toEqual({ kind: 'refused', code: 'rate_limited' });
-        media.publishBuiltInContentServices(false);
-        expect(await browse({ op: 'acquire', ...selected, itemRef: 'ship-it' })).toEqual({ kind: 'refused', code: 'media_source_unavailable' });
-    } finally { media.cleanup(); }
+            const browse = mountPage(lifetime, { ...media.context, accountLifetime: lifetime });
+            expect(await browse(sources)).toEqual({ kind: 'sources', sources: [{ sourceId: media.sourceId, kind: 'gif', name: 'Gifly', delivery: 'copied' }] });
+            const selected = { sourceId: media.sourceId, kind: 'gif' as const };
+            expect(await browse({ op: 'search', ...selected, query: 'parrot' })).toMatchObject({ kind: 'results', items: [{ itemRef: 'party-parrot' }, { itemRef: 'ship-it' }] });
+            media.execute.mockResolvedValueOnce({ supported: true, result: { ok: true, result: { kind: 'refused', code: 'rate_limited' } } });
+            expect(await browse({ op: 'search', ...selected, query: 'parrot' })).toEqual({ kind: 'refused', code: 'rate_limited' });
+            builtInMediaEnabled = false;
+            expect(await getServerFeaturesSnapshot({ serverId, force: true })).toMatchObject({
+                status: 'ready',
+                features: { features: { happierCloud: { builtInContentServices: { enabled: false } } } },
+            });
+            media.execute.mockClear();
+            expect(await browse({ op: 'acquire', ...selected, itemRef: 'ship-it' })).toEqual({ kind: 'refused', code: 'media_source_unavailable' });
+            expect(media.execute).not.toHaveBeenCalled();
+        } finally { media.cleanup(); }
+    } finally { await fixture.dispose(); }
+});
+
+
+it('browses and acquires held Alice installed pack bytes after Bob becomes focused', async () => {
+    const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    const alice = await createPlainArtifactHomeFixture('https://browse-held-alice.test', { accountId: 'alice', currentAccount: true,
+        accountSettingsVersion: 1, handleRequest: async path => path === '/v2/account/settings'
+            ? Response.json({ content: { t: 'plain', v: {} }, version: 1 }) : null });
+    const account = await captureLazyActionAccountContext(alice.home.id);
+    const packId = '11111111-1111-4111-8111-000000013131';
+    const seed = (owner: typeof account, label: string, contentBase64: string) => owner.createArtifactDocument({ artifactId: packId,
+        header: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: label },
+        body: JSON.stringify({ kind: 'asset', itemType: 'sticker', version: '1', items: [
+            { id: 'same-member', label, mediaType: 'image/png', contentBase64 },
+        ] }),
+    });
+    let focused: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
+    let bob: typeof account | undefined;
+    try {
+        await seed(account, 'Alice ship', 'QUFBQQ==');
+        const browse = mountPage(account.accountLifetime, { accountLifetime: account.accountLifetime, readProjection: () => null });
+        const initial = await browse({ op: 'sources', kinds: ['sticker'] });
+        if (initial.kind !== 'sources') throw new Error('Expected the mounted installed source list');
+        const source = initial.sources.find(source => source.kind === 'sticker');
+        expect(source).toBeDefined();
+        const selection = { sourceId: source!.sourceId, kind: 'sticker' as const };
+        expect(await browse({ op: 'search', ...selection, collection: packId, query: '' }))
+            .toMatchObject({ kind: 'results', items: [{ label: 'Alice ship', previewUrl: 'data:image/png;base64,QUFBQQ==' }] });
+        focused = await createPlainArtifactHomeFixture('https://browse-focused-bob.test', { accountId: 'bob', currentAccount: true,
+            accountSettingsVersion: 1, handleRequest: async path => path === '/v2/account/settings'
+                ? Response.json({ content: { t: 'plain', v: {} }, version: 1 }) : null,
+            handleExternalRequest: async (url, init) => {
+                const target = new URL(url);
+                if (target.origin !== 'https://browse-held-alice.test') return null;
+                if (target.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+                return await alice.boundary.handle(target.pathname + target.search, init);
+            },
+        });
+        bob = await captureLazyActionAccountContext(focused.home.id);
+        await seed(bob, 'Bob secret', 'QkJCQg==');
+        expect(getStorage().getState().settingsScope).toEqual(bob.accountLifetime.scope);
+        expect(account.accountLifetime.isCurrent()).toBe(true);
+        expect(await browse({ op: 'sources', kinds: ['sticker'] })).toMatchObject({ kind: 'sources',
+            sources: expect.arrayContaining([expect.objectContaining(selection)]) });
+        expect(await browse({ op: 'search', ...selection, collection: packId, query: '' }))
+            .toMatchObject({ kind: 'results', items: [{ label: 'Alice ship', previewUrl: 'data:image/png;base64,QUFBQQ==' }] });
+        const acquired = await browse({ op: 'acquire', ...selection, itemRef: packAssetKey({ packId, assetId: 'same-member', version: '1' }) });
+        expect(acquired).toMatchObject({ kind: 'bytes', mediaType: 'image/png', contentBase64: 'QUFBQQ==' });
+    } finally { bob?.dispose(); await focused?.dispose(); account.dispose(); await alice.dispose(); }
 });

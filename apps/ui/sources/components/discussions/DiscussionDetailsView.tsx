@@ -2192,9 +2192,11 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
             {pendingMutation && props.onDismissMutation ? <MutationRecovery mutation={pendingMutation} onRetry={() => void props.onRetryMutation(pendingMutation.localId)} onDismiss={props.onDismissMutation} /> : null}
             {reactable && quickReactOpen ? <MessageQuickReactionPopover testID={`session-discussion-quick-react-${message.id}`} open
                 anchorRef={phoneActions ? decisionAnchorRef : reactionAnchorRef} quickReactions={DISCUSSION_QUICK_REACTIONS}
+                accountLifetime={props.accountLifetime}
                 onClose={() => setQuickReactOpen(false)} onPick={pickReaction} onMore={() => setReactPickerOpen(true)} /> : null}
             {reactable && reactPickerOpen ? <MessageReactionPickerPopover testID={`session-discussion-react-picker-${message.id}`} open
-                anchorRef={phoneActions ? decisionAnchorRef : reactionAnchorRef} onClose={() => setReactPickerOpen(false)} onPick={pickReaction} /> : null}
+                anchorRef={phoneActions ? decisionAnchorRef : reactionAnchorRef} accountLifetime={props.accountLifetime}
+                onClose={() => setReactPickerOpen(false)} onPick={pickReaction} /> : null}
             {reactorsTab && reactionPills.length > 0 ? <DiscussionReactorList
                 testID={`session-discussion-reactors-${message.id}`} open anchorRef={reactorsAnchorRef} pills={reactionPills}
                 initialKey={reactorsTab.key} viewerAccountId={props.viewerAccountId}

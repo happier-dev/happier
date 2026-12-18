@@ -149,3 +149,141 @@ it('re-renders with ready === true when a retained surface replays its effect af
     expect(latest?.getSignal().aborted).toBe(false);
     await screen.unmount();
 });
+
+it('writes held Alice picker skin tone while Bob is focused and refuses the retired Alice binding', async () => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const { useSettingActionWriter } = await import('@/components/settings/catalog/useSettingActionWriter');
+    const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+    const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { setActionApprovalOverride } = await import('@happier-dev/protocol/actions/actionSettings');
+    const actionsSettingsV1 = setActionApprovalOverride({
+        settings: { v: 1, actions: {} }, actionId: 'settings.set', surface: 'ui', approvalRequired: true,
+    });
+    const alice = await account.restore({ accountId: 'picker-alice', currentAccount: true,
+        settings: { expressionSkinTone: 'light', actionsSettingsV1 } });
+    const sourceHome = account.home.findByServerUrl('https://provider-settings-account.test')!;
+    const scopeHook = await renderHook(() => useServerCredentialAccountScopeBinding(alice.serverId));
+    await vi.waitFor(() => expect(scopeHook.getCurrent().binding?.isCurrent()).toBe(true));
+    const binding = scopeHook.getCurrent().binding!;
+    const { Modal } = await import('@/modal');
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    const modal = createModalModuleMock({ renderCustomModals: true }).module;
+    const show = vi.spyOn(Modal, 'show').mockImplementation(modal.Modal.show);
+    const hide = vi.spyOn(Modal, 'hide').mockImplementation(modal.Modal.hide);
+    const update = vi.spyOn(Modal, 'update').mockImplementation(modal.Modal.update);
+    onTestFinished(() => { show.mockRestore(); hide.mockRestore(); update.mockRestore(); });
+    const writer = await renderHook(
+        (accountLifetime: typeof binding) => useSettingActionWriter({ accountLifetime }),
+        { initialProps: binding, wrapper: modal.ModalProvider },
+    );
+    await vi.waitFor(() => expect(writer.getCurrent().ready).toBe(true));
+    const bobUrl = 'https://picker-bob-settings.test';
+    await account.addHome({ name: 'Focused Bob', serverUrl: bobUrl, accountId: 'picker-bob', currentAccount: true });
+    const bobHome = account.home.findByServerUrl(bobUrl)!;
+    const bobConnection = await restoreServerAccountForTest({ serverUrl: bobUrl, accountId: 'picker-bob',
+        credentials: { token: bobHome.token! }, additionalRequestOrigins: [sourceHome.serverUrl],
+        request: async (url, init) => {
+            const response = await account.home.request(url, init);
+            if (response?.status !== 404) return response;
+            return createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init) ?? response;
+        } });
+    onTestFinished(() => bobConnection.dispose());
+    installHomeGovernanceBoundaries(account.home);
+    expect(storage.getState().settingsScope?.accountId).toBe('picker-bob');
+    expect(binding.isCurrent()).toBe(true);
+    await vi.waitFor(() => expect(writer.getCurrent().ready).toBe(true));
+    const retainedWrite = writer.getCurrent();
+    expect(await retainedWrite({ anchor: 'transcript.expressionSkinTone' }, 'dark', { confirmed: true }))
+        .toMatchObject({ ok: true });
+    const aliceSettings = await account.home.request(new URL('/v2/account/settings', sourceHome.serverUrl), {
+        headers: { Authorization: `Bearer ${sourceHome.token}` } });
+    expect(await aliceSettings!.json()).toMatchObject({ content: { t: 'plain', v: { expressionSkinTone: 'dark' } } });
+    expect(storage.getState().settingsScope?.accountId).toBe('picker-bob');
+    expect(storage.getState().settings.expressionSkinTone).toBe('default');
+    const countWrites = () => account.home.requestsFor('/v2/account/settings').filter(request => request.method === 'POST').length;
+    const writesBeforeReview = countWrites();
+    const aliceApprovals = account.home.artifacts(alice.serverId);
+    const bobApprovals = account.home.artifacts(bobHome.serverId);
+    const cancellation = new AbortController();
+    onTestFinished(() => cancellation.abort());
+    function readDecision(decision: 'approve' | 'reject') {
+        return writer.tree.root.findAllByProps({ testID: `actions.confirmation-review.decision-${decision}` })
+            .find(node => typeof node.props.onPress === 'function');
+    }
+    function expectReview(value: string, writes = writesBeforeReview) {
+        expect(show).toHaveBeenLastCalledWith(expect.objectContaining({
+            chrome: expect.objectContaining({ testID: 'actions.confirmation-review.modal' }),
+            props: expect.objectContaining({ serverId: alice.serverId, actionId: 'settings.set',
+                actionArgs: expect.objectContaining({ anchor: 'transcript.expressionSkinTone', value }) }),
+        }));
+        expect(aliceApprovals.list()).toEqual([]);
+        expect(bobApprovals.list()).toEqual([]);
+        expect(countWrites()).toBe(writes);
+    }
+    let declined!: ReturnType<typeof retainedWrite>;
+    act(() => { declined = retainedWrite({ anchor: 'transcript.expressionSkinTone' }, 'medium',
+        { signal: cancellation.signal }); });
+    await vi.waitFor(() => expect(readDecision('reject')).toBeDefined());
+    expectReview('medium');
+    act(() => readDecision('reject')!.props.onPress());
+    await expect(declined).resolves.toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(countWrites()).toBe(writesBeforeReview);
+
+    const writesBeforeWithdrawal = countWrites();
+    const otherScopeHook = await renderHook(() => useServerCredentialAccountScopeBinding(alice.serverId));
+    await vi.waitFor(() => expect(otherScopeHook.getCurrent().binding?.isCurrent()).toBe(true));
+    const otherBinding = otherScopeHook.getCurrent().binding!;
+    expect(otherBinding.scope).toEqual(binding.scope);
+    expect(otherBinding).not.toBe(binding);
+
+    let withdrawn!: ReturnType<typeof retainedWrite>;
+    act(() => { withdrawn = retainedWrite({ anchor: 'transcript.expressionSkinTone' }, 'light',
+        { signal: cancellation.signal }); });
+    await vi.waitFor(() => expect(readDecision('approve')).toBeDefined());
+    expectReview('light', writesBeforeWithdrawal);
+    await writer.rerender(otherBinding);
+    expect(writer.getCurrent().ready).toBe(true);
+    const oldReview = readDecision('approve');
+    expect(oldReview === undefined, 'old native review after the mounted binding changes').toBe(true);
+    await expect(withdrawn).resolves.toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(countWrites()).toBe(writesBeforeWithdrawal);
+    expect(aliceApprovals.list()).toEqual([]);
+    expect(bobApprovals.list()).toEqual([]);
+    expect(storage.getState().settingsScope?.accountId).toBe('picker-bob');
+    let accepted!: ReturnType<typeof retainedWrite>;
+    act(() => { accepted = writer.getCurrent()({ anchor: 'transcript.expressionSkinTone' }, 'mediumLight',
+        { signal: cancellation.signal }); });
+    await vi.waitFor(() => expect(readDecision('approve')).toBeDefined());
+    expectReview('mediumLight');
+    act(() => readDecision('approve')!.props.onPress());
+    const acceptedResult = await accepted;
+    expect(acceptedResult.ok, acceptedResult.ok ? undefined : JSON.stringify({
+        errorCode: acceptedResult.errorCode, details: acceptedResult.details,
+    })).toBe(true);
+    const reviewedSettings = await account.home.request(new URL('/v2/account/settings', sourceHome.serverUrl), {
+        headers: { Authorization: `Bearer ${sourceHome.token}` } });
+    expect(await reviewedSettings!.json()).toMatchObject({
+        content: { t: 'plain', v: { expressionSkinTone: 'mediumLight' } },
+    });
+    expect(storage.getState().settingsScope?.accountId).toBe('picker-bob');
+    expect(storage.getState().settings.expressionSkinTone).toBe('default');
+    expect(aliceApprovals.list()).toEqual([]);
+    expect(bobApprovals.list()).toEqual([]);
+    const writes = countWrites();
+    const replacement = await TokenStorage.setCredentialsForServerUrlWithRollback(sourceHome.serverUrl, { serverId: alice.serverId },
+        { token: createAccountTokenForTests('picker-alice-replacement', { currentAccount: true }) });
+    if (!replacement) throw new Error('Credential boundary refused replacement');
+    onTestFinished(() => replacement.rollback());
+    expect(binding.isCurrent()).toBe(false);
+    expect(await retainedWrite({ anchor: 'transcript.expressionSkinTone' }, 'medium', { confirmed: true }))
+        .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
+    expect(account.home.requestsFor('/v2/account/settings').filter(request => request.method === 'POST')).toHaveLength(writes);
+    await writer.unmount();
+    await otherScopeHook.unmount();
+    await scopeHook.unmount();
+});

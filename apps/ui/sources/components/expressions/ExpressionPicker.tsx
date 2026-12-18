@@ -10,7 +10,7 @@ import {
 } from '@happier-dev/protocol/expressions/emojiSkinTone';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { useInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
 import type { PluginMediaSource } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
@@ -27,7 +27,13 @@ import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { useSettingMutable } from '@/sync/store/hooks';
+import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
+import { openAccountSettingsRoute } from '@/components/settings/shell/openAccountSettingsRoute';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { usePersistedAccountSettingsValues, useSettingsValues } from '@/sync/store/settingsReadHooks';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { EMOJI_TYPOGRAPHY } from '@/constants/Typography';
 import { t } from '@/text';
 
@@ -106,6 +112,8 @@ const GIF_SEARCH_REST_MS = 300;
 const IDLE_GIF_SEARCH = { kind: 'idle' } as const;
 const SEARCH_GROUP_LIMIT = 48;
 const NO_PACKS: readonly ExpressionInstalledPack[] = Object.freeze([]);
+const EXPRESSION_PREFERENCE_KEYS = ['askBeforeLoadingExternalGifs', 'expressionSkinTone'] as const;
+const SKIN_TONE_SETTING = { anchor: 'transcript.expressionSkinTone' } as const;
 
 const CATEGORY_TITLE_KEYS = {
   people: 'agentInput.expressions.categoryPeople',
@@ -362,45 +370,75 @@ function useGifSearch(
 
 /** The picker with its live owners: the projected GIF source, the consent setting and the Store route. */
 export function ExpressionPicker(
-  props: ExpressionPickerProps,
+  props: ExpressionPickerProps & Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }>,
 ): React.ReactElement {
-  const { source, context } = useExpressionGifSource();
-  const storeInstalledPacks = useInstalledAssetPacks(props.installedPacks === undefined);
-  const [askBeforeLoadingExternalGifs, setAskBeforeLoadingExternalGifs] =
-    useSettingMutable('askBeforeLoadingExternalGifs');
-  const [skinTone, setSkinTone] = useSettingMutable('expressionSkinTone');
+  const { accountLifetime } = props;
+  const usesAmbientAccount = accountLifetime === undefined;
+  const boundScope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
+  const focusedScope = useAccountSettingsScope(!usesAmbientAccount);
+  const usesFocusedSettings = usesAmbientAccount || areServerAccountScopesEqual(focusedScope, boundScope);
+  const { source, context } = useExpressionGifSource(usesAmbientAccount
+    || (props.mode === 'compose' && boundScope !== null && usesFocusedSettings));
+  const ambientLifetime = context.accountLifetime;
+  const scope = usesAmbientAccount && ambientLifetime?.isCurrent() ? ambientLifetime.scope : boundScope;
+  const focusedSettings = useSettingsValues(usesFocusedSettings ? EXPRESSION_PREFERENCE_KEYS : []);
+  const retainedSettings = usePersistedAccountSettingsValues(usesFocusedSettings ? null : scope,
+    EXPRESSION_PREFERENCE_KEYS, { requireAccepted: true });
+  const preferences = usesFocusedSettings ? focusedSettings : retainedSettings;
+  const askBeforeLoadingExternalGifs = preferences?.askBeforeLoadingExternalGifs
+    ?? settingsDefaults.askBeforeLoadingExternalGifs;
+  const skinTone = preferences?.expressionSkinTone ?? settingsDefaults.expressionSkinTone;
+  const storeInstalledPacks = useInstalledAssetPacks(props.installedPacks === undefined, accountLifetime);
+  const writeSetting = useSettingActionWriter({ accountLifetime });
+  const writePreference = React.useCallback((setting: Parameters<typeof writeSetting>[0],
+    value: Parameters<typeof writeSetting>[1]) => {
+    const presentFailure = (failure: unknown) => {
+      if (writeSetting.isAccountCurrent(setting)) presentSettingWriteFailure(failure);
+    };
+    fireAndForget(writeSetting(setting, value).then(result => {
+      if (!result.ok) presentFailure(result);
+    }, presentFailure), { tag: 'expressions.settingWrite' });
+  }, [writeSetting]);
   const router = useRouter();
   const { onClose } = props;
+  const openPickerRoute = React.useCallback((href: string) => {
+    if (accountLifetime === undefined) {
+      onClose();
+      router.push(href as never);
+    } else if (accountLifetime?.isCurrent()) {
+      onClose();
+      void openAccountSettingsRoute(accountLifetime.scope.serverId, () => router.push(href as never));
+    }
+  }, [accountLifetime, onClose, router]);
   const onManagePacks = React.useCallback(() => {
-    onClose();
-    router.push(buildPluginsHomeRoute('app', { view: 'installed', kind: 'asset' }) as never);
-  }, [onClose, router]);
+    openPickerRoute(buildPluginsHomeRoute('app', { view: 'installed', kind: 'asset' }));
+  }, [openPickerRoute]);
   const onDiscoverPacks = React.useCallback(() => {
-    onClose();
-    router.push(buildPluginsHomeRoute('app', { view: 'kind', kind: 'asset' }) as never);
-  }, [onClose, router]);
+    openPickerRoute(buildPluginsHomeRoute('app', { view: 'kind', kind: 'asset' }));
+  }, [openPickerRoute]);
   const onAlwaysLoadGifs = React.useCallback(
-    () => setAskBeforeLoadingExternalGifs(false),
-    [setAskBeforeLoadingExternalGifs],
+    () => writePreference(TRANSCRIPT_SETTINGS.settings.askBeforeLoadingExternalGifs, false),
+    [writePreference],
   );
+  const setSkinTone = React.useCallback((tone: EmojiSkinTone) => writePreference(SKIN_TONE_SETTING, tone),
+    [writePreference]);
   const onOpenGifSettings = React.useCallback(() => {
-    onClose();
-    router.push(buildSettingHref(SETTINGS_ROUTES.transcript,
-      TRANSCRIPT_SETTINGS.settings.askBeforeLoadingExternalGifs) as never);
-  }, [onClose, router]);
+    openPickerRoute(buildSettingHref(SETTINGS_ROUTES.transcript,
+      TRANSCRIPT_SETTINGS.settings.askBeforeLoadingExternalGifs));
+  }, [openPickerRoute]);
   return (
     <ExpressionPickerView
       {...props}
       installedPacks={props.installedPacks ?? storeInstalledPacks}
-      gifSource={source}
+      gifSource={usesAmbientAccount || areServerAccountScopesEqual(scope, context.accountLifetime?.scope) ? source : null}
       askBeforeLoadingExternalGifs={askBeforeLoadingExternalGifs}
       onAlwaysLoadGifs={onAlwaysLoadGifs}
       onManagePacks={onManagePacks}
       onDiscoverPacks={onDiscoverPacks}
       skinTone={skinTone}
-      onChangeSkinTone={setSkinTone}
+      onChangeSkinTone={usesAmbientAccount || scope ? setSkinTone : undefined}
       onOpenGifSettings={onOpenGifSettings}
-      recentsScope={context.accountLifetime?.scope ?? null}
+      recentsScope={scope}
     />
   );
 }

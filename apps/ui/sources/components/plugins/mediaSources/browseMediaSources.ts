@@ -11,7 +11,6 @@ import { readInstalledAssetPackHeaders, readInstalledAssetPacks, readLoadedInsta
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createCopiedStockMediaSource } from '@/sync/api/mediaSources/copiedStockMediaClient';
 import { createUnsplashMediaClient } from '@/sync/api/mediaSources/unsplashMediaClient';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
@@ -183,10 +182,9 @@ function resolveBrowsableMediaSources(kind: PluginMediaKindV1, { accountLifetime
 /** The one catalog a mounted page browses: the Home's photo service, installed packs, then contributed sources. */
 export async function browseMediaSources(request: PluginUiBrowseMediaRequestV1, context: BrowseMediaContext,
     signal?: AbortSignal): Promise<PluginUiBrowseMediaResultV1> {
-    // The installed inventory belongs to the active Account. External source searches have no Store demand.
-    const active = request.op === 'sources' || request.sourceId === INSTALLED_PACKS_MEDIA_SOURCE_ID
-        ? captureActiveServerAccountScopeLifetime() : null;
-    const lifetime = active && areServerAccountScopesEqual(active.scope, context.accountLifetime.scope) ? active : null;
+    // Installed packs use the mounted page's admitted Account. External searches have no Store demand.
+    const lifetime = request.op === 'sources' || request.sourceId === INSTALLED_PACKS_MEDIA_SOURCE_ID
+        ? context.accountLifetime : null;
     const headers = lifetime ? await readInstalledAssetPackHeaders(lifetime, signal) : [];
     const installed = (kind: PluginMediaKindV1) => lifetime && headers.length > 0 ? createInstalledPacksSource(kind, lifetime, headers) : undefined;
     if (request.op === 'sources') {

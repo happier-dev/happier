@@ -845,6 +845,8 @@ function deferActionPort<T>(create: () => T): () => T {
   onScmDispatched?: () => void;
   /** Private native presentation; only the canonical Action policy decides whether to ask. */
   presentUserActionConfirmation?: NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
+  /** Retire a mounted native review before decision without interrupting an admitted effect. */
+  nativeConfirmationSignal?: AbortSignal;
   presentReissuedApiToken?: ProjectSourceTeamMoveRevealApiToken;
   /** An explicitly admitted API-token transport; Home owns grants and approvals. */
   apiTokenAction?: ApiTokenActionTransport;
@@ -1797,10 +1799,23 @@ function deferActionPort<T>(create: () => T): () => T {
     readPluginRoles: signal => readUiPluginRoleSources(accountContext, signal),
   }) : null);
 
-  const readConfirmationPresenter = deferActionPort(() => accountContext
-    ? createActionConfirmationPresenter(accountContext, {
+  const readConfirmationPresenter = deferActionPort((): ActionExecutorDeps['presentUserActionConfirmation'] => {
+    if (!accountContext) return undefined;
+    const present = createActionConfirmationPresenter(accountContext, {
       presentUserActionConfirmation: opts?.presentUserActionConfirmation, accountRoleAction: readAccountRoleAction(),
-    }) : undefined);
+    });
+    const mountedSignal = opts?.nativeConfirmationSignal;
+    if (!mountedSignal) return present;
+    return async input => {
+      const review = mergeAbortSignals([mountedSignal, input.context.signal]);
+      try {
+        if (review.signal.aborted) return false;
+        return await present({ ...input, context: { ...input.context, signal: review.signal } });
+      } finally {
+        review.dispose();
+      }
+    };
+  });
   const readConnectedServiceAction = deferActionPort(() => accountContext
     ? createUiConnectedServiceAction(accountContext, opts?.connectedServiceQuotaReadOptions) : undefined);
   const readWorkBoardArtifacts = deferActionPort(() => accountContext

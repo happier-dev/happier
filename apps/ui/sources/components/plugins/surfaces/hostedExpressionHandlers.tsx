@@ -6,38 +6,30 @@ import { DiscussionReactionMutationInputV1Schema } from '@happier-dev/protocol/d
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readDiscussionAssetMembers } from '@/components/discussions/readDiscussionAssetMember';
-import { ExpressionPicker, ExpressionPickerView } from '@/components/expressions/ExpressionPicker';
+import { ExpressionPicker } from '@/components/expressions/ExpressionPicker';
 import { browseMediaSources } from '@/components/plugins/mediaSources/browseMediaSources';
 import { resolveLinkedGif, type PluginMediaSourceHostContext } from '@/components/plugins/mediaSources/resolvePluginMediaSources';
 import { encodeBase64 } from '@/encryption/base64';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
-import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiHandlers } from './createPluginSurfaceHostApi';
 
 function HostedExpressionPicker(props: CustomModalInjectedProps & Readonly<{
     mode: 'compose' | 'react';
     onPick(choice: PluginUiExpressionPickV1): void;
-    scope: ServerAccountScope;
+    accountLifetime: ServerAccountScopeLifetime;
 }>) {
-    const presentScope = useAccountSettingsScope();
     const onClose = () => { props.onPick(null); props.onClose(); };
     const onPick = (choice: Exclude<PluginUiExpressionPickV1, null>) => {
         props.onPick(choice);
         props.onClose();
     };
-    if (!areServerAccountScopesEqual(presentScope, props.scope)) {
-        // The installed inventory belongs to the active Account. Another mount can still pick offline emoji.
-        const viewProps = { gifSource: null, askBeforeLoadingExternalGifs: true, onAlwaysLoadGifs: onClose,
-            onManagePacks: onClose, recentsScope: null, onPick, onClose };
-        return props.mode === 'react' ? <ExpressionPickerView mode="react" {...viewProps} />
-            : <ExpressionPickerView mode="compose" attachments={false} {...viewProps} />;
-    }
-    return props.mode === 'react' ? <ExpressionPicker mode="react" onClose={onClose} onPick={onPick} />
-        : <ExpressionPicker mode="compose" onClose={onClose} onPick={onPick} />;
+    const pickerProps = { accountLifetime: props.accountLifetime, onClose, onPick };
+    return props.mode === 'react' ? <ExpressionPicker mode="react" {...pickerProps} />
+        : <ExpressionPicker mode="compose" {...pickerProps} />;
 }
 
 export function createHostedExpressionHandlers(input: Readonly<{
@@ -67,7 +59,7 @@ export function createHostedExpressionHandlers(input: Readonly<{
             closePicker = close;
             options?.signal?.addEventListener('abort', close, { once: true });
             id = Modal.show({
-                component: HostedExpressionPicker, props: { mode: parsed.data?.mode ?? 'compose', onPick: finish, scope: accountLifetime.scope },
+                component: HostedExpressionPicker, props: { mode: parsed.data?.mode ?? 'compose', onPick: finish, accountLifetime },
                 chrome: { kind: 'card', title: t('agentInput.expressions.open'), testID: 'hosted-expression-picker' },
                 onRequestClose: () => finish(null), onHostUnmount: () => finish(null),
             });
