@@ -15,7 +15,7 @@ import { prepareBotTemplateInstantiationV1, type BotTemplateRecipientPortV1 } fr
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { readBotTemplateArtifactV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateContentV1,
   BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1Schema, resolveBotTemplateArtifactReleaseSourceV2,
-  type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type BotTemplateReleaseSourceV2,
+  type BotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type BotTemplateReleaseSourceV2,
   type ResolvedBotTemplateReleaseV1 } from './botTemplateV1.js';
 import { BotTemplateActionInputSchemasV1, type BotTemplateActionIdV1, type BotTemplateOpenInputV1,
   type BotTemplateDraftResultV1, type BotTemplatePreviewResultV1, type BotTemplateExportFileResultV1 } from './botTemplateActionsV1.js';
@@ -61,6 +61,13 @@ export function readBotTemplateAuthorDraftV1(resource: HomeHubArtifactV1 | null)
   const draft = readBotTemplateArtifactV1(resource);
   if (!draft || draft.state !== 'draft') return failure('invalid_request');
   return draft;
+}
+
+/** `publishedAs` stays with its existing source Artifact; released bodies remain portable. */
+function projectBotTemplateArtifactHeaderV1WithPublishedAs(artifact: BotTemplateArtifactV1, existing: HomeHubArtifactV1 | null) {
+  const header = existing && BotTemplateArtifactHeaderV1Schema.safeParse(existing.header);
+  return { ...projectBotTemplateArtifactHeaderV1(artifact),
+    ...(header?.success && header.data.publishedAs ? { publishedAs: header.data.publishedAs } : {}) };
 }
 
 export type SharedBotTemplateSummaryV1 = Readonly<{
@@ -230,7 +237,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
           content: input.content, candidates };
         if (!ref) await port.writeSourceDraftRef(input.sourceSessionRef, { serverId: input.sourceSessionRef.serverId, artifactId: draftArtifactId }, args.context);
         signal?.throwIfAborted();
-        const write = { artifactId: draftArtifactId, header: projectBotTemplateArtifactHeaderV1(draft), body: JSON.stringify(draft),
+        const write = { artifactId: draftArtifactId, header: projectBotTemplateArtifactHeaderV1WithPublishedAs(draft, existing), body: JSON.stringify(draft),
           savedBy: artifactSavedByFromActionContextV1(args.context), signal };
         let revision;
         if (existing) {
@@ -269,7 +276,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
         if (previous?.state === 'released' && !semverGt(input.version, previous.release.version)) return failure('version_mismatch');
         const envelope = { v: 1 as const, state: 'released' as const, release };
         // Deliberately no savedBy or source: the released Artifact contains portable reviewed bytes only.
-        const write = { artifactId: draft.releaseArtifactId, header: projectBotTemplateArtifactHeaderV1(envelope), body: JSON.stringify(envelope), savedBy: null, signal };
+        const write = { artifactId: draft.releaseArtifactId, header: projectBotTemplateArtifactHeaderV1WithPublishedAs(envelope, current), body: JSON.stringify(envelope), savedBy: null, signal };
         if (current) {
           const result = await port.artifacts.update({ ...write, expectedRevision: current.revision });
           if (!result.ok) return result;

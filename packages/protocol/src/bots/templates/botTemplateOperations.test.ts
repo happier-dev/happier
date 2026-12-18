@@ -354,6 +354,47 @@ describe('template Actions through the executor', () => {
     expect(f.events.at(-1)).toBe(`grant:${releaseId}:view`);
   });
 
+  it('retains a Store listing locator on its same draft and release Artifacts through normal saves', async () => {
+    const f = fixture();
+    const author = f.boundary.forAccount('author');
+    const draftPublishedAs = { indexUrl: 'https://index.invalid', listingId: 'draft-listing' };
+    const releasePublishedAs = { indexUrl: 'https://index.invalid', listingId: 'release-listing' };
+    await f.run('template.draft', { sourceSessionRef, content });
+    const originalDraft = await author.read(draftId);
+    if (!originalDraft || typeof originalDraft.body !== 'string') throw new Error('The Artifact test boundary must create the draft');
+    const publishedDraft = await author.update({ artifactId: draftId, expectedRevision: originalDraft.revision,
+      header: { ...originalDraft.header, publishedAs: draftPublishedAs }, body: originalDraft.body });
+    expect(publishedDraft).toEqual({ ok: true, revision: { headerVersion: 2, bodyVersion: 2 } });
+    if (!publishedDraft.ok) throw new Error('The Artifact test boundary must acknowledge the draft locator update');
+
+    const saved = await f.run('template.draft', { sourceSessionRef, content: { ...content,
+      instructions: { markdown: 'Keep publishing from this listing.' } }, expectedRevision: publishedDraft.revision });
+    expect(saved).toMatchObject({ ok: true, result: { revision: { headerVersion: 3, bodyVersion: 3 } } });
+    const reopenedDraft = await author.read(draftId);
+    expect(reopenedDraft?.header).toMatchObject({ publishedAs: draftPublishedAs });
+    expect(readBotTemplateArtifactV1(reopenedDraft!)).toMatchObject({ state: 'draft' });
+
+    const firstRelease = await f.run('template.release', { draftArtifactId: draftId,
+      expectedRevision: reopenedDraft!.revision, version: '1.0.0', changelog: 'First publication' });
+    expect(firstRelease).toMatchObject({ ok: true, result: { revision: { headerVersion: 1, bodyVersion: 1 } } });
+    const originalRelease = await author.read(releaseId);
+    if (!originalRelease || typeof originalRelease.body !== 'string') throw new Error('The Artifact test boundary must create the release');
+    expect(originalRelease.header).not.toHaveProperty('publishedAs');
+    const publishedRelease = await author.update({ artifactId: releaseId, expectedRevision: originalRelease.revision,
+      header: { ...originalRelease.header, publishedAs: releasePublishedAs }, body: originalRelease.body });
+    expect(publishedRelease).toEqual({ ok: true, revision: { headerVersion: 2, bodyVersion: 2 } });
+    if (!publishedRelease.ok) throw new Error('The Artifact test boundary must acknowledge the release locator update');
+
+    const nextRelease = await f.run('template.release', { draftArtifactId: draftId,
+      expectedRevision: reopenedDraft!.revision, version: '1.0.1', changelog: 'Next publication' });
+    expect(nextRelease).toMatchObject({ ok: true, result: { artifactId: releaseId, reused: false,
+      revision: { headerVersion: 3, bodyVersion: 3 } } });
+    const reopenedRelease = await author.read(releaseId);
+    expect(reopenedRelease?.header).toMatchObject({ publishedAs: releasePublishedAs });
+    expect(readBotTemplateArtifactV1(reopenedRelease!)).toMatchObject({ state: 'released', release: { version: '1.0.1' } });
+    expect(JSON.parse(String(reopenedRelease!.body))).not.toHaveProperty('publishedAs');
+  });
+
   it('refuses a non-owner incumbent returned by same-id draft creation', async () => {
     const f = fixture();
     const draft = { v: 1 as const, state: 'draft' as const, sourceSessionRef, releaseArtifactId: releaseId,
