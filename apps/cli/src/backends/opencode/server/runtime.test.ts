@@ -13942,3 +13942,302 @@ describe('buildOpenCodeRetryStatusError', () => {
       .toBe('FreeUsageLimitError');
   });
 });
+
+describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gating, and multi-message reconciliation', () => {
+  it('starts the active-turn pending pump once prompt_async dispatches and gates steerability during permissions', async () => {
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const availabilityEvents: boolean[] = [];
+    const pumpSignals: AbortSignal[] = [];
+    let releasePermission!: (decision: { decision: 'approved' }) => void;
+    const permissionHandler = {
+      handleToolCall: vi.fn(() => new Promise<{ decision: 'approved' }>((resolve) => {
+        releasePermission = resolve;
+      })),
+    };
+    let resolvePumpStarted!: () => void;
+    const pumpStarted = new Promise<void>((resolve) => {
+      resolvePumpStarted = resolve;
+    });
+
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: permissionHandler as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+      pendingQueue: {
+        drainPending: vi.fn(async () => ({ materialized: 0, stoppedReason: 'no_pending' as const })),
+        pumpPendingWhileActive: vi.fn(async ({ abortSignal }) => {
+          pumpSignals.push(abortSignal);
+          if (pumpSignals.length === 1) resolvePumpStarted();
+          await new Promise<void>((resolve) => {
+            if (abortSignal.aborted) {
+              resolve();
+              return;
+            }
+            abortSignal.addEventListener('abort', () => resolve(), { once: true });
+          });
+        }),
+        drainAfterStartOrLoad: true,
+      },
+      onInFlightSteerAvailabilityChange: (available) => {
+        availabilityEvents.push(available);
+      },
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    expect(runtime.supportsInFlightSteer()).toBe(false);
+    expect(runtime.canSteerPrompt()).toBe(false);
+
+    await runtime.startOrLoad({});
+    expect(runtime.supportsInFlightSteer()).toBe(true);
+    expect(runtime.canSteerPrompt()).toBe(false);
+    expect(availabilityEvents).toEqual([false]);
+
+    runtime.beginTurn();
+    expect(runtime.canSteerPrompt()).toBe(false);
+
+    let resolvePromptAsync!: () => void;
+    client.sessionPromptAsync.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      resolvePromptAsync = resolve;
+    }));
+    const promptPromise = (runtime as unknown as {
+      sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+    }).sendPromptWithMeta({ text: 'initial turn prompt', localId: 'local-initial-steer-pump' });
+    void promptPromise.catch(() => undefined);
+
+    await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+    expect(runtime.canSteerPrompt()).toBe(false);
+
+    resolvePromptAsync();
+    await pumpStarted;
+    expect(runtime.canSteerPrompt()).toBe(true);
+    expect(availabilityEvents).toEqual([false, true]);
+    expect(pumpSignals).toHaveLength(1);
+    expect(pumpSignals[0]?.aborted).toBe(false);
+
+    // Asking a permission pauses steerability, aborts the active-turn pump, and refuses direct steer calls.
+    await client.__emit({
+      directory: '/tmp',
+      payload: {
+        type: 'permission.asked',
+        properties: {
+          id: 'perm_1',
+          sessionID: 'ses_1',
+          permission: 'bash',
+          patterns: ['ls'],
+          always: [],
+          metadata: {},
+        },
+      },
+    });
+    expect(runtime.canSteerPrompt()).toBe(false);
+    expect(pumpSignals[0]?.aborted).toBe(true);
+    expect(availabilityEvents).toEqual([false, true, false]);
+
+    const rejectedHook = vi.fn();
+    await expect(runtime.steerPrompt('too early during permission', {
+      localId: 'local-blocked-perm',
+      onProviderPromptRejected: rejectedHook,
+    })).rejects.toThrow(/not currently steerable/i);
+    expect(rejectedHook).toHaveBeenCalledTimes(1);
+
+    // Answering the permission re-opens steerability and restarts the active-turn pump.
+    releasePermission({ decision: 'approved' });
+    await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+    expect(pumpSignals).toHaveLength(2);
+    expect(availabilityEvents).toEqual([false, true, false, true]);
+
+    await runtime.cancel();
+    await promptPromise.catch(() => undefined);
+    expect(runtime.canSteerPrompt()).toBe(false);
+    expect(pumpSignals[1]?.aborted).toBe(true);
+    expect(availabilityEvents).toEqual([false, true, false, true, false]);
+    await runtime.reset();
+  });
+
+  it('calls onProviderPromptRejected when OpenCode refuses a steer with a 4xx HTTP error', async () => {
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    try {
+      client.sessionPromptAsync.mockRejectedValueOnce(
+        new Error('OpenCode HTTP POST /api/session/ses_1/prompt failed: 409 Conflict'),
+      );
+      const onProviderPromptRejected = vi.fn();
+      const onProviderPromptAccepted = vi.fn();
+      await expect(runtime.steerPrompt('steer rejected by server', {
+        localId: 'local-409-steer',
+        onProviderPromptRejected,
+        onProviderPromptAccepted,
+      })).rejects.toThrow(/409/);
+      expect(onProviderPromptRejected).toHaveBeenCalledTimes(1);
+      expect(onProviderPromptAccepted).not.toHaveBeenCalled();
+    } finally {
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('reconciles steered multi-message turns on idle without tripping single-terminal ambiguity or stale pre-steer completions', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '50',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    try {
+      await runtime.startOrLoad({});
+      runtime.beginTurn();
+      const promptPromise = (runtime as unknown as {
+        sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+      }).sendPromptWithMeta({ text: 'first step', localId: 'local-turn-u1' });
+      void promptPromise.catch(() => undefined);
+      await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+
+      const u1MessageId = readOpenCodePromptAsyncCall(client, 0).messageId;
+      expect(u1MessageId).toBeTruthy();
+
+      // First assistant message finishes before the user steers.
+      await emitAssistantMessageUpdated(client, {
+        messageId: 'msg_a1',
+        finish: 'stop',
+        extraInfo: { parentID: u1MessageId, time: { created: 100, completed: 110 } },
+      });
+      await client.__emit({
+        directory: '/tmp',
+        payload: {
+          type: 'message.part.delta',
+          properties: { sessionID: 'ses_1', messageID: 'msg_a1', partID: 'part_a1', partType: 'text', delta: 'First reply' },
+        },
+      });
+
+      // Now user steers mid-turn before idle completes.
+      await runtime.steerPrompt('second steered instruction', { localId: 'local-turn-u2' });
+      const u2MessageId = readOpenCodePromptAsyncCall(client, 1).messageId;
+      expect(u2MessageId).toBeTruthy();
+      expect(u2MessageId).not.toBe(u1MessageId);
+
+      // Premature idle before msg_a2 exists must NOT falsely complete on stale msg_a1.
+      client.sessionMessagesList.mockResolvedValue([
+        { info: { id: u1MessageId, role: 'user', sessionID: 'ses_1', time: { created: 99 } }, parts: [{ type: 'text', text: 'first step' }] },
+        { info: { id: 'msg_a1', role: 'assistant', parentID: u1MessageId, sessionID: 'ses_1', finish: 'stop', time: { created: 100, completed: 110 } }, parts: [{ type: 'text', text: 'First reply' }] },
+        { info: { id: u2MessageId, role: 'user', sessionID: 'ses_1', time: { created: 120 } }, parts: [{ type: 'text', text: 'second steered instruction' }] },
+      ]);
+
+      // Now authoritative inventory has BOTH a1 (under u1) and a2 (under u2), simulating missed SSE for a2.
+      client.sessionMessagesList.mockResolvedValue([
+        { info: { id: u1MessageId, role: 'user', sessionID: 'ses_1', time: { created: 99 } }, parts: [{ type: 'text', text: 'first step' }] },
+        { info: { id: 'msg_a1', role: 'assistant', parentID: u1MessageId, sessionID: 'ses_1', finish: 'stop', time: { created: 100, completed: 110 } }, parts: [{ type: 'text', text: 'First reply' }] },
+        { info: { id: u2MessageId, role: 'user', sessionID: 'ses_1', time: { created: 120 } }, parts: [{ type: 'text', text: 'second steered instruction' }] },
+        { info: { id: 'msg_a2', role: 'assistant', parentID: u2MessageId, sessionID: 'ses_1', finish: 'stop', time: { created: 130, completed: 140 } }, parts: [{ type: 'text', text: 'Steered follow-up reply' }] },
+      ]);
+
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+
+      await expect(promptPromise).resolves.toBeUndefined();
+      const committed = getCommittedTranscriptRows(session, { type: 'message' });
+      expect(committed.some((row) => row.body.message === 'Steered follow-up reply')).toBe(true);
+      expect(session.sendAgentMessage).toHaveBeenCalledWith('opencode', expect.objectContaining({ type: 'task_complete' }));
+    } finally {
+      await runtime.cancel().catch(() => {});
+      await runtime.reset().catch(() => {});
+      restoreEnv();
+    }
+  });
+
+  it('does not falsely settle a steered turn on stale pre-steer assistant completion before the steered reply arrives', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '5000',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    try {
+      await runtime.startOrLoad({});
+      runtime.beginTurn();
+      const promptPromise = (runtime as unknown as {
+        sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+      }).sendPromptWithMeta({ text: 'first step', localId: 'local-stale-u1' });
+      const outcome = observePromiseSettlement(promptPromise);
+      void promptPromise.catch(() => undefined);
+      await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+
+      const u1MessageId = readOpenCodePromptAsyncCall(client, 0).messageId;
+      await emitAssistantMessageUpdated(client, {
+        messageId: 'msg_a1',
+        finish: 'stop',
+        extraInfo: { parentID: u1MessageId, time: { created: 100, completed: 110 } },
+      });
+
+      await runtime.steerPrompt('wait for new answer', { localId: 'local-stale-u2' });
+      const u2MessageId = readOpenCodePromptAsyncCall(client, 1).messageId;
+
+      client.sessionMessagesList.mockResolvedValue([
+        { info: { id: u1MessageId, role: 'user', sessionID: 'ses_1', time: { created: 99 } }, parts: [{ type: 'text', text: 'first step' }] },
+        { info: { id: 'msg_a1', role: 'assistant', parentID: u1MessageId, sessionID: 'ses_1', finish: 'stop', time: { created: 100, completed: 110 } }, parts: [{ type: 'text', text: 'First reply' }] },
+        { info: { id: u2MessageId, role: 'user', sessionID: 'ses_1', time: { created: 120 } }, parts: [{ type: 'text', text: 'wait for new answer' }] },
+      ]);
+
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+      await flushTranscriptCommitMicrotasks();
+      expect(outcome.status).toBe('pending');
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+
+      // Now the steered reply arrives and finishes.
+      await emitAssistantMessageUpdated(client, {
+        messageId: 'msg_a2',
+        finish: 'stop',
+        extraInfo: { parentID: u2MessageId, time: { created: 130, completed: 140 } },
+      });
+      await client.__emit({
+        directory: '/tmp',
+        payload: {
+          type: 'message.part.delta',
+          properties: { sessionID: 'ses_1', messageID: 'msg_a2', partID: 'part_a2', partType: 'text', delta: 'Fresh steered reply' },
+        },
+      });
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      await runtime.cancel().catch(() => {});
+      await runtime.reset().catch(() => {});
+      restoreEnv();
+    }
+  });
+});

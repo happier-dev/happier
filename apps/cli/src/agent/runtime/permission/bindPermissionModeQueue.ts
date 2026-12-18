@@ -51,6 +51,11 @@ export type InFlightSteerController = StructuredInputCatalogReaders & Readonly<{
    * Whether the runtime/backend combination supports steering input into an active turn.
    */
   supportsInFlightSteer: () => boolean;
+  /**
+   * Optional: whether steering into the active turn is safe right now (e.g. false before the
+   * initial prompt is dispatched or while waiting on a permission/question prompt).
+   */
+  canSteerPrompt?: (() => boolean) | undefined;
   isProviderNativeCommand?: (text: string) => boolean | Promise<boolean>;
   /** Text the prompt loop answers itself (e.g. the agent's own sign-in commands); it is never steered. */
   isLocallyAnsweredCommand?: (text: string) => boolean;
@@ -216,8 +221,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     };
     const canSteerNow = () => Boolean(
       steer
-      && steer.supportsInFlightSteer()
-      && steer.isTurnInFlight()
+      && (steer.canSteerPrompt ? steer.canSteerPrompt() : (steer.supportsInFlightSteer() && steer.isTurnInFlight()))
       && !isNonSteerablePromptPayload(text)
       && steer.isLocallyAnsweredCommand?.(text) !== true
       && (!didChangePermissionMode || typeof steer.applyConfigDeltaInFlight === 'function'),

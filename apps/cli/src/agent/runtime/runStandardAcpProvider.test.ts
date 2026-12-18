@@ -880,6 +880,36 @@ describe('runStandardAcpProvider', () => {
     await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
   });
 
+  it('prefers runtime.canSteerPrompt over supportsInFlightSteer when evaluating active-turn steerability', async () => {
+    const harness = createHarness();
+    let canSteer = false;
+    const runtime = {
+      ...harness.runtime,
+      isTurnInFlight: vi.fn(() => true),
+      supportsInFlightSteer: vi.fn(() => true),
+      canSteerPrompt: vi.fn(() => canSteer),
+      steerPrompt: vi.fn(async () => undefined),
+    };
+    harness.config.createRuntime = () => runtime as any;
+
+    let consumerOptions: any = null;
+    harness.deps.createSessionProviderInputConsumerFn = (options: any) => {
+      consumerOptions = options;
+      return {
+        drainPending: vi.fn(async () => ({ type: 'empty' })),
+        closeProviderInputAdmissionAndWaitForDispatches: vi.fn(async () => undefined),
+      };
+    };
+    harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
+      expect(consumerOptions.resolveActiveTurnSteerability()).toBe('unsteerable');
+      canSteer = true;
+      expect(consumerOptions.resolveActiveTurnSteerability()).toBe('steerable');
+      params.sendReady();
+    };
+
+    await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+  });
+
   it('in-flight steer controller forwards delivery identity to runtime steerPrompt', async () => {
     const harness = createHarness();
 

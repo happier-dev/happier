@@ -74,6 +74,7 @@ type RuntimeForLoop = {
   listSkills?: () => Promise<unknown>;
   isProviderNativeCommand?: InFlightSteerController['isProviderNativeCommand'];
   supportsInFlightSteer?: () => boolean;
+  canSteerPrompt?: () => boolean;
   isTurnInFlight?: () => boolean;
   steerPrompt?: (
     message: string,
@@ -385,6 +386,11 @@ export async function runStandardAcpProvider(
 
   const inFlightSteerController: InFlightSteerController = {
     supportsInFlightSteer: () => runtimeForInFlightSteer?.supportsInFlightSteer?.() === true,
+    canSteerPrompt: () => (
+      runtimeForInFlightSteer?.canSteerPrompt
+        ? runtimeForInFlightSteer.canSteerPrompt() === true
+        : (runtimeForInFlightSteer?.supportsInFlightSteer?.() === true && runtimeForInFlightSteer?.isTurnInFlight?.() === true)
+    ),
     isTurnInFlight: () => runtimeForInFlightSteer?.isTurnInFlight?.() === true,
     isProviderNativeCommand: (text) => runtimeForInFlightSteer?.isProviderNativeCommand?.(text) ?? false,
     isLocallyAnsweredCommand: (text) => describeProviderAccountSlashCommand(config.flavor, text, config.providerName) !== null,
@@ -603,7 +609,8 @@ export async function runStandardAcpProvider(
       const runtime = runtimeForInFlightSteer;
       return resolveRuntimeAwarePendingForegroundSteerability({
         hasActiveProviderTurn: runtime?.isTurnInFlight?.() === true,
-        canSteerPrompt: runtime?.supportsInFlightSteer?.() === true && typeof runtime.steerPrompt === 'function',
+        canSteerPrompt: (runtime?.canSteerPrompt ? runtime.canSteerPrompt() : runtime?.supportsInFlightSteer?.()) === true
+          && typeof runtime?.steerPrompt === 'function',
       });
     },
   });

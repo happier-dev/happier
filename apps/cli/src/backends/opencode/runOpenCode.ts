@@ -9,6 +9,10 @@ import { logger } from '@/ui/logger';
 import type { Credentials } from '@/persistence';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import { formatProviderPromptErrorMessage } from '@/agent/runtime/formatProviderPromptErrorMessage';
+import {
+  buildInFlightSteerCapabilityFields,
+  publishInFlightSteerCapability,
+} from '@/agent/runtime/publishInFlightSteerCapability';
 import { runStandardAcpProvider, type StandardAcpProviderConfig, type StandardAcpProviderRunOptions } from '@/agent/runtime/runStandardAcpProvider';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
 
@@ -131,7 +135,20 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
         env: processEnv,
         pendingQueue: {
           drainPending: (drainOpts) => providerInputConsumer.drainPending(drainOpts),
+          ...(typeof providerInputConsumer?.pumpPendingWhileActive === 'function'
+            ? { pumpPendingWhileActive: (pumpOpts) => providerInputConsumer.pumpPendingWhileActive(pumpOpts) }
+            : {}),
           drainAfterStartOrLoad: true,
+        },
+        onInFlightSteerAvailabilityChange: () => {
+          const runtime = serverRuntime;
+          const targetSession = currentSession ?? session;
+          if (!runtime || !targetSession || (currentRuntime && currentRuntime !== runtime)) return;
+          publishInFlightSteerCapability({
+            session: targetSession,
+            runtime,
+            logPrefix: '[opencode]',
+          });
         },
       });
       return serverRuntime;
@@ -162,6 +179,20 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       // Do not block first prompt on metadata readiness; publish in the background.
       void (async () => {
         if (backendMode === 'server') {
+          const steerCapabilityFields = buildInFlightSteerCapabilityFields({
+            runtime: {
+              supportsInFlightSteer: () => (
+                typeof (runtime as { supportsInFlightSteer?: () => boolean }).supportsInFlightSteer === 'function'
+                  ? (runtime as { supportsInFlightSteer: () => boolean }).supportsInFlightSteer() === true
+                  : false
+              ),
+              canSteerPrompt: () => (
+                typeof (runtime as { canSteerPrompt?: () => boolean }).canSteerPrompt === 'function'
+                  ? (runtime as { canSteerPrompt: () => boolean }).canSteerPrompt() === true
+                  : false
+              ),
+            },
+          });
           updateAgentStateBestEffort(
             session,
             (currentState) => ({
@@ -169,6 +200,7 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
               capabilities: {
                 ...(currentState.capabilities && typeof currentState.capabilities === 'object' ? currentState.capabilities : {}),
                 askUserQuestionAnswersInPermission: true,
+                ...steerCapabilityFields,
               },
             }),
             '[opencode]',

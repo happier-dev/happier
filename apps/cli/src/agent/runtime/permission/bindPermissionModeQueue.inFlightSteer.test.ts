@@ -1463,4 +1463,42 @@ describe('registerPermissionModeMessageQueueBinding (steer-bounce corrective pub
     expect(oldSession.session.getMetadataSnapshot()?.replaySeedV1?.appliedToLocalId).toBeUndefined();
     expect(agentState.capabilities?.inFlightSteerUnavailableReason).toBeUndefined();
   });
+
+  it('queues or blocks conditional steer when inFlightSteer.canSteerPrompt returns false despite active turn', async () => {
+    const { queue } = createQueue();
+    const spyPush = vi.spyOn(queue, 'push');
+    const { session, emitUserMessage } = createSessionHarness();
+    const steerText = vi.fn(async () => {});
+
+    registerPermissionModeMessageQueueBinding({
+      session: session as any,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        canSteerPrompt: () => false,
+        steerText,
+      },
+    } as any);
+
+    emitUserMessage(
+      { content: { text: 'conditional steer while permission open' }, localId: 'local-cond-1', meta: {} },
+      { pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_if_active' } },
+    );
+    await waitForSteerWork();
+
+    expect(steerText).not.toHaveBeenCalled();
+    expect(session.blockPendingMessageDelivery).toHaveBeenCalledWith({
+      localIds: ['local-cond-1'],
+      reason: 'steering_unavailable',
+      providerEffect: 'none',
+    });
+
+    emitUserMessage({ content: { text: 'plain msg while permission open' }, localId: 'local-plain-1', meta: {} });
+    await waitForSteerWork();
+    expect(steerText).not.toHaveBeenCalled();
+    expect(spyPush).toHaveBeenCalledTimes(1);
+  });
 });

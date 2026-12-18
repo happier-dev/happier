@@ -1034,7 +1034,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
 
   const client: OpenCodeServerRuntimeClient = {
     getApiGeneration: async () => (await ensureApiGeneration()).kind,
-    supportsInFlightSteer: () => apiGeneration?.kind === 'v2',
+    supportsInFlightSteer: () => (apiGeneration?.kind ?? lastObservedExternalApiGeneration) === 'v2',
     setDirectoryOverride: (directory) => {
       const previousDirectory = resolveDirectory();
       directoryOverride = typeof directory === 'string' ? directory : '';
