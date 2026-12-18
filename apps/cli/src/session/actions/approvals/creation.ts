@@ -244,7 +244,7 @@ export function createCliApprovalCreation(params: Readonly<{
         accountId, sourceId: await accountArtifactStore.resolvePrivateSourceId(identity),
         readLegacyIdentity: () => developmentApprovalIdentity(review, origin, 'current'),
         hasCandidate: result => result.inspection.pendingChangeId !== null,
-        inspect: artifact => {
+        inspect: (artifact: AccountArtifact | null) => {
           if (!artifact || artifact.access !== 'owner') return { followSuccessor: false, pendingChangeId: null };
           const request = readBuiltInApprovalArtifact(artifact.header, artifact.body);
           const pendingChangeId = request?.v === 2 ? readPluginInstallApprovalCandidateId(request) : undefined;
@@ -270,7 +270,7 @@ export function createCliApprovalCreation(params: Readonly<{
           readLegacyIdentity: () => developmentApprovalIdentity(pendingReview, origin, 'current'),
         } : {}),
         hasCandidate: result => result.inspection.sameCandidate || result.hasTerminalPredecessor,
-        inspect: artifact => {
+        inspect: (artifact: AccountArtifact | null) => {
           const request = artifact?.access === 'owner' ? readBuiltInApprovalArtifact(artifact.header, artifact.body) : null;
           if (request?.v !== 2 || !matchPluginInstallApprovalSubject(request, { pendingReview, origin }, identity).matched) {
             return { followSuccessor: false, sameCandidate: false };
@@ -408,7 +408,7 @@ export function createCliApprovalCreation(params: Readonly<{
           accountId: getAccountId() ?? origin?.accountId ?? '', sourceId,
           ...(readLegacyIdentity ? { readLegacyIdentity } : {}),
           hasCandidate: result => result.inspection.state === 'rejoin',
-          inspect: artifact => {
+          inspect: (artifact: AccountArtifact | null) => {
             const state = inspectPendingReviewArtifact(artifact);
             return { ...state, followSuccessor: state.state === 'terminal' };
           },
