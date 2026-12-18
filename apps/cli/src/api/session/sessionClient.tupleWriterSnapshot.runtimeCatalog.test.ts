@@ -17,6 +17,7 @@ import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, creat
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { bindRequesterSessionCredentialScope, type StoredCredentials } from '@/persistence';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import type { AgentState, Metadata } from '@/api/types';
 import { ApiSessionClient } from './sessionClient';
 import { createSessionScopedSocketConnection } from './sockets';
@@ -121,7 +122,8 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
   }
 
   function createClient(session: ConstructorParameters<typeof ApiSessionClient>[1],
-    credentials: StoredCredentials = { token: 'tok', encryption: null }) {
+    credentials: StoredCredentials = { token: 'tok', encryption: null },
+    readCurrentCredentials?: () => Promise<StoredCredentials>) {
     mockIo.mockImplementation(() => {
       const activity = createSessionRuntimeActivityHomeStub({ machineId: 'machine-1', committedFenceMs: 1_000 });
       const transcript = createSessionTranscriptHomeStub();
@@ -130,15 +132,15 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
         return activity.answer(event, payload) ?? transcript.answer(event, payload) ?? { result: 'success' };
       } });
     });
-    const client = new ApiSessionClient('tok', session, {
+    const client = new ApiSessionClient(credentials.token, session, {
       localMachineId: 'machine-1',
-      metadataAuthority: { kind: 'owner', credentials },
+      metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials },
       initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
         sessionId: session.id, agentRuntimeApplicability: 'supported',
       })],
       transport: { serverId: 'tuple-writer-home', serverUrl,
         createSessionSocketTransport: ({ sessionId, machineId }) =>
-          createSessionScopedSocketConnection({ token: 'tok', serverUrl, sessionId, machineId }) },
+          createSessionScopedSocketConnection({ token: credentials.token, serverUrl, sessionId, machineId }) },
     });
     clients.push(client);
     return client;
@@ -301,6 +303,59 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
         explicitTurnCancellationSupported: false,
       });
     });
+  });
+
+  it.each([
+    ['projected plain owner', 0],
+    ['projected encrypted owner', 0],
+    ['renewed bearer retaining the captured owner', 0],
+    ['changed encryption key', 1],
+    ['changed Home', 1],
+    ['new requester on the same Home', 1],
+    ['replaced refresh on a full credential', 1],
+  ] as const)('admits the first edit with a %s', async (scenario, expectedReads) => {
+    const encrypted = scenario === 'projected encrypted owner' || scenario === 'changed encryption key';
+    const owner = createOwnerSession('committed-launch-tuple', encrypted ? 'e2ee' : 'plain');
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'tuple-writer-account', sid: 'signin-1' })).toString('base64url')}.sig`;
+    const stored: StoredCredentials = { ...owner.credentials, token, refreshCredential: 'hpr1.signin-1.refresh',
+      credentialProvenance: 'stored_session' };
+    const projected = buildPluginSessionBindingInput({ credentials: stored }).credentials;
+    let launched = projected;
+    let current = stored;
+    if (scenario === 'renewed bearer retaining the captured owner') {
+      current = { ...stored, token: token.replace('.sig', '.renewed') };
+    } else if (scenario === 'changed encryption key') {
+      launched = buildPluginSessionBindingInput({ credentials: { ...stored,
+        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) } } }).credentials;
+    } else if (scenario === 'changed Home') {
+      current = bindRequesterSessionCredentialScope(stored, {
+        serverId: 'other-home', serverHttpBaseUrl: 'https://other.example.test',
+      });
+    } else if (scenario === 'new requester on the same Home') {
+      const home = { serverId: 'tuple-writer-home', serverHttpBaseUrl: serverUrl };
+      launched = buildPluginSessionBindingInput({ credentials: bindRequesterSessionCredentialScope({ ...stored }, home) }).credentials;
+      current = bindRequesterSessionCredentialScope(stored, { ...home, requesterSession: {
+        sessionId: owner.session.id, attribution: { accountId: 'tuple-writer-account', serverId: home.serverId,
+          machineId: 'machine-1', installationId: 'protected-installation' },
+      } });
+    } else if (scenario === 'replaced refresh on a full credential') {
+      launched = { ...stored, refreshCredential: 'hpr1.signin-1.previous' };
+    }
+    row = { ...owner.row };
+    serve(owner.currentness);
+    const client = createClient({
+      ...owner.session,
+      sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+      committedLaunchTuple: { accountEncryptionCurrentness: owner.currentness, rawSession: { ...owner.row } },
+    }, launched, async () => current);
+    const before = { sessionReads, currentnessReads };
+
+    await client.updateMetadata(metadata => ({ ...metadata, path: '/first-edit' }));
+
+    expect(client.getMetadataSnapshot()?.path).toBe('/first-edit');
+    expect(axios.patch).toHaveBeenCalledTimes(1);
+    expect({ sessionReads: sessionReads - before.sessionReads, currentnessReads: currentnessReads - before.currentnessReads })
+      .toEqual({ sessionReads: expectedReads, currentnessReads: expectedReads });
   });
 
   it.each(['plain', 'e2ee', 'team'] as const)('writes from its admitted %s Account tuple with one HTTP per change and none for a no-op', async accountMode => {

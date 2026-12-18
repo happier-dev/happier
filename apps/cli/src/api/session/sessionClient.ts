@@ -191,7 +191,7 @@ import { readCommittedLaunchOwnerProof } from '@/agent/runtime/sessionAttachPayl
 import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
-import { readPublishedDaemonProcessBirth } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, readPublishedDaemonProcessBirth } from '@/persistence';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readStartedByArg } from '@/cli/readStartedByArg';
 import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
@@ -4258,7 +4258,15 @@ export class ApiSessionClient extends EventEmitter {
         }
         const launchTuple = this.committedLaunchTuple;
         this.committedLaunchTuple = undefined;
-        if (launchTuple && isDeepStrictEqual(this.ownerCredentials, credentials)
+        // Plugin launch omits the stored sign-in's refresh credential. Compare
+        // every other field exactly and never extend this to private custody.
+        const launched = this.ownerCredentials;
+        const comparable = launchTuple && launched && launched.refreshCredential === undefined
+            && credentials.refreshCredential && hasStoredSessionCredentialProvenance(launched)
+            && !launched.requesterSessionCredentialScope && !credentials.requesterSessionCredentialScope
+            ? { ...launched, refreshCredential: credentials.refreshCredential }
+            : launched;
+        if (launchTuple && isDeepStrictEqual(comparable, credentials)
             && launchTuple.rawSession.metadataLayoutVersion === this.metadataLayoutVersion
             && launchTuple.rawSession.metadataVersion === this.metadataVersion
             && launchTuple.rawSession.agentStateVersion === this.agentStateVersion) {
