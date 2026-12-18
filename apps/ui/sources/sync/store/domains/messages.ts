@@ -752,8 +752,6 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     }
                     return existingSession.latestReadyEventAt ?? null;
                 })();
-                latestReadyEventSeq = nextLatestReadyEventSeq;
-                latestReadyEventAt = nextLatestReadyEventAt;
                 const didThinkingMetadataChange =
                     latestThinkingMessageId !== existingSession.latestThinkingMessageId
                     || latestThinkingMessageActivityAtMs !== (existingSession.latestThinkingMessageActivityAtMs ?? null);

@@ -174,6 +174,7 @@ export interface MessagesDomainSlice {
     markSessionMessagesHistoryStartLoaded: (sessionId: string) => void;
     applyMessages: (sessionId: string, messages: NormalizedMessage[]) => {
         changed: string[];
+        /** Ready events observed during this application of messages. */
         hasReadyEvent: boolean;
         latestReadyEventSeq: number | null;
         latestReadyEventAt: number | null;
