@@ -293,9 +293,11 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
   }
 
   const replyAgent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  // A capture or handoff waits for a UI recipient. Keep lifecycle and command replies moving.
+  const popupReplyAgent = new http.Agent({ keepAlive: true, maxSockets: 1 });
   let connectionId: string | undefined;
 
-  async function postToDaemon(message: unknown): Promise<Record<string, unknown> | null> {
+  async function postToDaemon(message: unknown, agent: http.Agent): Promise<Record<string, unknown> | null> {
     if (isClosed) return null;
     const body = JSON.stringify(message);
     return await new Promise<Record<string, unknown> | null>((resolve, reject) => {
@@ -305,7 +307,7 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
           port: input.daemonPort,
           path: EXTENSION_BRIDGE_REPLY_PATH,
           method: 'POST',
-          agent: replyAgent,
+          agent,
           headers: {
             'content-type': 'application/json',
             'content-length': Buffer.byteLength(body, 'utf8'),
@@ -355,6 +357,7 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
     eventsReq?.destroy();
     eventsReq = null;
     replyAgent.destroy();
+    popupReplyAgent.destroy();
     resolveClosed();
   }
 
@@ -370,7 +373,7 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
       const isDragInAuthorize = msgRecord?.kind === 'drag_in_authorize' && typeof msgRecord.requestId === 'string';
       const dragInRequestId = isDragInAuthorize ? (msgRecord.requestId as string) : null;
 
-      void postToDaemon(message).then(
+      void postToDaemon(message, popupAck ? popupReplyAgent : replyAgent).then(
         (responseBody) => {
           if (dragInRequestId) {
             writeToExtension({

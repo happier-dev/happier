@@ -155,6 +155,54 @@ describe('extensionBridge nativeHost framing & chunking', () => {
     }
   });
 
+  it('delivers lifecycle and command replies while a capture acknowledgement is pending', async () => {
+    const received: string[] = [];
+    let captureResponse: http.ServerResponse | undefined;
+    const server = http.createServer((req, res) => {
+      if (req.url === EXTENSION_BRIDGE_EVENTS_PATH) {
+        res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+        res.write('\n');
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const { kind } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { kind: string };
+        received.push(kind);
+        if (kind === 'capture_submit') {
+          captureResponse = res;
+          return;
+        }
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as { port: number };
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const replies: unknown[] = [];
+    const decoder = createNativeMessageFrameDecoder(reply => replies.push(reply));
+    stdout.on('data', chunk => decoder.push(chunk));
+    let session: Awaited<ReturnType<typeof connectNativeMessagingHostToDaemon>> | undefined;
+    try {
+      session = await connectNativeMessagingHostToDaemon({ daemonPort: port, controlToken: 'tok-test', stdin, stdout });
+      stdin.write(encodeNativeMessageFrame({ kind: 'capture_submit', requestId: 'capture' }));
+      await vi.waitFor(() => expect(captureResponse).toBeDefined());
+      stdin.write(encodeNativeMessageFrame({ kind: 'tab_lifecycle', event: 'detached', reason: 'user_revoked' }));
+      stdin.write(encodeNativeMessageFrame({ kind: 'bridge_reply', requestId: 'another-tab', ok: true, result: {} }));
+
+      await vi.waitFor(() => expect(received).toEqual(['capture_submit', 'tab_lifecycle', 'bridge_reply']));
+      expect(replies).toEqual([]);
+      captureResponse!.end(JSON.stringify({ ok: true, captured: true }));
+      await vi.waitFor(() => expect(replies).toContainEqual({ kind: 'capture_ack', requestId: 'capture', ok: true }));
+    } finally {
+      session?.close();
+      captureResponse?.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it('delivers real capture_ack success and typed failure through the extension consumer (BR-C1 / BR-R2)', async () => {
     const events: { response?: http.ServerResponse } = {};
     let shouldAccept = false;

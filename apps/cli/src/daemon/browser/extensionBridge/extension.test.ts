@@ -164,6 +164,47 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }
   });
 
+  it('refuses a disallowed existing tab before grouping it and preserves the refusal in the attach Action', async () => {
+    const accountId = 'browser-owner';
+    const mock = createMockChrome();
+    mock.tabs.set(77, { id: 77, url: 'file:///browser-fixture.html', title: 'Local fixture', groupId: -1, windowId: 1 });
+    mock.tabs.set(78, { id: 78, url: 'https://example.test/', title: 'Ordinary page', groupId: -1, windowId: 1 });
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const { BrowserBridgeAttachTabResultV1Schema } = await import('@happier-dev/protocol/actions/browserBridgeActions');
+    const controller = createExtensionController(mock.chrome);
+    const attach = (tabId: number) => actions.execute('browser.bridge.attachTab', {
+      browserSessionId: 'browser-session',
+      tabId,
+    }, {
+      authenticatedLocalRootCustody: {
+        accountId, machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+      },
+    });
+    mock.nativePort.postMessage.mockImplementation(bridge.handleIncomingBridgeMessage);
+    await controller.init();
+    const disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage);
+    try {
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      const refused = BrowserBridgeAttachTabResultV1Schema.parse(await attach(77));
+      expect(refused).toMatchObject({ status: 'failed', errorCode: 'url_scheme_blocked' });
+      expect(mock.tabs.get(77)?.groupId).toBe(-1);
+      expect(mock.chrome.tabs.group).not.toHaveBeenCalled();
+      expect(mock.chrome.debugger.attach).not.toHaveBeenCalled();
+
+      const attached = BrowserBridgeAttachTabResultV1Schema.parse(await attach(78));
+      expect(attached).toMatchObject({ status: 'attached', mine: false });
+      expect(mock.tabs.get(78)?.groupId).toBeGreaterThanOrEqual(100);
+      expect(mock.chrome.debugger.attach).toHaveBeenCalledWith({ tabId: 78 }, '1.3');
+    } finally {
+      controller.disconnect();
+      disconnect();
+      actions.dispose();
+      bridge.dispose();
+    }
+  });
+
   it('opens mine=true tab in happier · <session>, enables focus emulation, manages alarms only while attached, and closes mine=true tab', async () => {
     const mock = createMockChrome();
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');

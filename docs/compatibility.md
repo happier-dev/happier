@@ -3766,6 +3766,10 @@ Session draft. Incumbent Attach tab callers can still omit the connection ID.
 When present, the daemon checks it against the current stream before dispatching
 to Chrome. A disconnected or replaced profile returns `adapter_unavailable`.
 
+Attach tab refuses unsupported URLs with `url_scheme_blocked` before changing
+the tab group or attaching a debugger. Use matching 0.3 Action readers to
+preserve that cause. The released 0.2 contracts and stored data are unaffected.
+
 ## Deployment Domain, binding and preview facts (unreleased 0.3)
 
 Finite GitHub preview Source reads use the enrolled trigger's stored observation

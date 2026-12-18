@@ -11,6 +11,7 @@ const CHUNK_DATA_CHARS = 600 * 1024;
 const MAX_CONSOLE_ERRORS_PER_TAB = 50;
 const CDP_COMMAND_INTERRUPTED_BY_DETACH = 'Detached while handling command.';
 
+const BLOCKED_NAVIGATION_URL_MESSAGE = 'Only http:, https:, and about:blank URLs are allowed.';
 const BLOCKED_CDP_PREFIXES = ['Browser.', 'Target.', 'SystemInfo.'];
 const BLOCKED_CDP_EXACT = new Set([
   'Network.getCookies',
@@ -55,7 +56,7 @@ export function isAllowedCdpCommand(method, params) {
   if (method === 'Page.navigate') {
     const url = params && typeof params === 'object' ? params.url : undefined;
     if (!isAllowedNavigationUrl(url)) {
-      return { allowed: false, code: 'url_scheme_blocked', reason: 'Only http:, https:, and about:blank URLs are allowed.' };
+      return { allowed: false, code: 'url_scheme_blocked', reason: BLOCKED_NAVIGATION_URL_MESSAGE };
     }
   }
   return { allowed: true };
@@ -762,7 +763,7 @@ export function createExtensionController(chromeApi) {
           return;
         }
         if (!isAllowedNavigationUrl(message.url)) {
-          replyError('url_scheme_blocked', 'Only http:, https:, and about:blank URLs are allowed.');
+          replyError('url_scheme_blocked', BLOCKED_NAVIGATION_URL_MESSAGE);
           return;
         }
         const tab = await chromeApi.tabs.create({
@@ -808,6 +809,10 @@ export function createExtensionController(chromeApi) {
           return;
         }
         const existingTab = await chromeApi.tabs.get(tabId);
+        if (!isAllowedNavigationUrl(existingTab?.url)) {
+          replyError('url_scheme_blocked', BLOCKED_NAVIGATION_URL_MESSAGE);
+          return;
+        }
         const previousGroupId = typeof existingTab?.groupId === 'number' ? existingTab.groupId : -1;
         const ownerSessionId = resolveOwnerSessionId(message.browserSessionId ?? message.sessionId);
         const captureSessionId = typeof message.captureSessionId === 'string' ? message.captureSessionId.trim() : undefined;
