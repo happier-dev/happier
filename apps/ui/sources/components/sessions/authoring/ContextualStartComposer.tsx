@@ -285,6 +285,9 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     const whoFilter = tabFilter ? WHO_FILTER_KINDS.find(kind => kind === tabFilter.value) ?? 'all' : localWhoFilter;
     const setWhoFilter = tabFilter?.setValue ?? setLocalWhoFilter;
     const whoQuery = source.search?.value ?? '';
+    // The tiles only ask which agents have a setup to open; a host that rebuilds its map each edit keeps them.
+    const detailIdsKey = details ? [...details.keys()].join('\n') : '';
+    const detailIds = React.useMemo(() => new Set(detailIdsKey === '' ? [] : detailIdsKey.split('\n')), [detailIdsKey]);
     const [whoEditing, setWhoEditing] = React.useState(() => source.selectedIds.size === 0);
     // Whether the open recipe adds an agent or changes a chosen one. Presentation only: the recipe
     // and its value stay with the participant owner.
@@ -347,8 +350,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             const fact = option.command ? option.subtitle
                 : [kindKey ? t(kindKey) : null, option.subtitle].filter(Boolean).join(' · ') || undefined;
             const shown = { ...option, subtitle: fact };
-            const detail = details?.get(option.id);
-            if (!detail) return shown;
+            if (!detailIds.has(option.id)) return shown;
             const toggle = () => setDetailId(current => current === option.id ? null : option.id);
             // A choice that cannot run yet (an Agent not ready on the Machine) is fixed from its line, in amber; the
             // tile itself opens the same fix. Otherwise the line opens its setup (lab qa-1216).
@@ -431,7 +433,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         // People live inside Show all; ones already chosen stay in sight, as tiles under the picks.
         return { step: { ...model.rootStep, inputPlaceholder: peopleChosen ? model.rootStep.inputPlaceholder : undefined,
             sections: [topSection, ...(peopleChosen ? peopleSections : []), commandSection] }, allSections, selectedIds, added };
-    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, details, detailId, editModel, expanded, onChoose, onReplace, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
+    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, detailId, editModel, expanded, onChoose, onReplace, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
     const chosenStep = React.useMemo<SelectionListStep>(() => {
         const staticIds = new Set(display.allSections.flatMap(section => section.kind === 'static'
             ? section.options.map(option => option.id) : []));

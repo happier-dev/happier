@@ -375,4 +375,21 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     expect(shownIds(screen)).toContain('session:0');
     await screen.unmount();
   });
+
+  it('keeps its tiles when a host passes a new details map with the same agents (PC-NEON-HUNT H3)', async () => {
+    const current = source({ models: 2, sessions: 2, bots: 0 });
+    const model0 = () => <View testID="model-0-setup" />;
+    function Host(props: Readonly<{ edit: number }>) {
+      const model = useContextualStartComposer(current, ADMISSIBLE);
+      // The run draft rebuilds this map on every unrelated field edit.
+      const details = new Map([['model:0', model0]]);
+      return <ContextualStartComposerBody model={model} details={details} question={undefined} whoHint={String(props.edit)} />;
+    }
+    const screen = await renderScreen(<Host edit={0} />);
+    const step = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!.props.rootStep;
+    const before = step();
+    await screen.update(<Host edit={1} />);
+    expect(step()).toBe(before);
+    await screen.unmount();
+  });
 });
