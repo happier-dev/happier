@@ -2,6 +2,8 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AGENT_PERMISSION_INTENTS_V1 } from '@happier-dev/protocol';
 
+import axios from '@/api/client/credentialAxios';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 import { FIRST_CLASS_SESSION_COMMANDS } from '@/cli/firstClassSessionCommands';
 import { SESSION_HELP_LINES } from './shared/sessionCommandUsage';
@@ -10,10 +12,7 @@ import { handleSessionCommand } from './handleSessionCommand';
 const execute = vi.fn();
 const resolveMachineTarget = vi.fn();
 const createCliActionExecutorFromCredentials = vi.fn(() => ({ execute, resolveMachineTarget }));
-const { readStoredCredentials, readAgentCatalogSnapshot } = vi.hoisted(() => ({
-  readStoredCredentials: vi.fn(),
-  readAgentCatalogSnapshot: vi.fn(),
-}));
+const readStoredCredentials = vi.hoisted(() => vi.fn());
 
 vi.mock('@/session/actions/createCliActionExecutorFromCredentials', () => ({
   createCliActionExecutorFromCredentials,
@@ -38,11 +37,8 @@ vi.mock('@/persistence', async (importOriginal) => {
   };
 });
 
-vi.mock('@/agent/catalog/snapshot', () => ({
-  readAgentCatalogSnapshot,
-}));
-
 let previousExitCode: typeof process.exitCode;
+let previousHttpAdapter: typeof axios.defaults.adapter;
 
 beforeEach(async () => {
   previousExitCode = process.exitCode;
@@ -57,35 +53,19 @@ beforeEach(async () => {
     encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
   });
   await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
-  readAgentCatalogSnapshot.mockReset();
-  readAgentCatalogSnapshot.mockReturnValue({
-    agentDefinitionsById: new Map([
-      ['claude', {
-        id: 'claude',
-        identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
-      }],
-      ['codex', {
-        id: 'codex',
-        identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
-      }],
-    ]),
-    catalogEntriesById: {
-      claude: { id: 'claude', cliSubcommand: 'claude' },
-      codex: {
-        id: 'codex',
-        cliSubcommand: 'codex',
-        connectedAccountServiceIds: [
-          'happier.agent.codex/openai-codex',
-          'happier.agent.codex/openai',
-        ],
-      },
-    },
-    executionRunProfiles: [],
-  });
+  previousHttpAdapter = axios.defaults.adapter;
+  axios.defaults.adapter = async config => {
+    const requestUrl = axios.getUri(config);
+    const body: unknown = typeof config.data === 'string' ? JSON.parse(config.data) : config.data;
+    const response = absentAccountPluginAvailabilityHttpResponse(requestUrl, body);
+    if (!response) throw new Error('Unexpected request to the Session creation Home');
+    return { ...response, statusText: 'OK', headers: {}, config };
+  };
 });
 
 afterEach(() => {
   process.exitCode = previousExitCode;
+  axios.defaults.adapter = previousHttpAdapter;
 });
 
 function sessionSpawnSuccess(sessionId: string) {
