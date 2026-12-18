@@ -16,6 +16,8 @@ import historicalTriageCollections from "./historicalTriageCollections.fixture.j
 import { createReleaseLessDeclarationV1, readStoredPluginManifestV2 } from "./currentDeclaration";
 import * as manifestDigest from "@happier-dev/protocol/plugins/manifest/digest";
 import * as availabilityProtocol from "@happier-dev/protocol/plugins/availability/v1";
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
+import { unpackCollectionWriterClaimBodyV1 } from "@happier-dev/protocol/plugins/availability/collectionWriterClaimWire";
 
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -2028,7 +2030,7 @@ describe("plugin Availability operations", () => {
             const keyPair = tweetnacl.sign.keyPair();
             await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
             const cliRoot = new URL("../../../../../cli/", import.meta.url);
-            const manifests = new Map(["machine-services", "machine-vercel", "machine-railway"].map(name => {
+            const manifests = new Map(["machine-services", "machine-vercel", "machine-railway", "triage"].map(name => {
                 const locator = { manifestRelativePath: `assets/bundled-plugin-manifests/${name}.json` };
                 const result = ingestBundledPluginManifest(locator, readBundledPluginManifest(locator, fileURLToPath(cliRoot)));
                 if (!result.ok) throw new Error(`Bundled declaration failed admission: ${name}`);
@@ -2040,6 +2042,7 @@ describe("plugin Availability operations", () => {
             manifests.set(newer.id, newer);
             await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
                 const responses: Array<{ status: number; data: unknown }> = [];
+                const wireBytes: number[] = [];
                 const host = createAccountPluginDataStorageHost({
                     contracts: [],
                     readCredentials: async () => ({ token: "fresh-daemon", encryption: null }),
@@ -2051,16 +2054,21 @@ describe("plugin Availability operations", () => {
                         get: async () => { throw new Error("Unexpected startup GET"); },
                         post: async (url, body) => {
                             const path = new URL(url).pathname;
+                            wireBytes.push(Buffer.byteLength(body));
                             const payload: unknown = JSON.parse(body);
+                            const decoded = unpackCollectionWriterClaimBodyV1(payload, {
+                                batch: true, bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1, utf8Bytes: Buffer.byteLength,
+                            });
+                            if ("error" in decoded) throw new Error(`Invalid test claim: ${decoded.error}`);
                             const signature = createSignedPluginInstallationPublisherHeader({
-                                machineId: MACHINE_ID, installationId, keyPair, path, body: payload,
+                                machineId: MACHINE_ID, installationId, keyPair, path, body: decoded.body,
                             });
                             const response = await app.inject({ method: "POST", url: path, payload: body,
                                 headers: { "content-type": "application/json", "x-test-user-id": ACCOUNT_ID,
                                     [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signature } });
                             const result = { status: response.statusCode, data: response.json() };
                             responses.push(result);
-                            return result;
+                            return { ...result, headers: response.headers };
                         },
                     },
                 });
@@ -2069,6 +2077,7 @@ describe("plugin Availability operations", () => {
                     isOccurrenceCurrent: () => true,
                 }));
                 await host.claimReleaseLessDeclarations(bindings);
+                expect(wireBytes).toHaveLength(2);
                 const [digestResponse, publicationResponse] = responses;
                 expect(digestResponse).toEqual({ status: 200, data: { results: [...manifests.keys()].map(pluginId =>
                     ({ pluginId, error: "plugin_declaration_not_found" })) } });
@@ -2076,6 +2085,7 @@ describe("plugin Availability operations", () => {
                     { pluginId: "happier.machine.services" },
                     { pluginId: "happier.machine.vercel" },
                     { pluginId: newer.id, error: "plugin_availability_invalid_request" },
+                    { pluginId: "happier.triage" },
                 ] } });
                 const refused = await operations().readIntent({ accountId: ACCOUNT_ID, input: { pluginId: newer.id } });
                 expect(refused.intent).toBeNull();
@@ -2085,7 +2095,10 @@ describe("plugin Availability operations", () => {
                     expect(read.machineDeclarations).toEqual([expect.objectContaining({ machineId: MACHINE_ID,
                         machineInstallationId: installationId })]);
                 }
-            });
+                const expandedBytes = Buffer.byteLength(JSON.stringify({ claims: [...manifests.values()].map(manifest => ({ manifest })) }));
+                console.info("SIGNED_COLLECTION_WRITER_CLAIM_WIRE", JSON.stringify({ requests: wireBytes.length, wireBytes, expandedBytes }));
+                expect(wireBytes[1]).toBeLessThan(expandedBytes);
+            }, { bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
         });
 
         const CLAIMED_TASKS_V1 = {

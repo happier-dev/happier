@@ -5,6 +5,10 @@ import { PluginAvailabilityActionHttpPathsV1, PLUGIN_AVAILABILITY_COLLECTION_WRI
     PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from '@happier-dev/protocol/plugins/availability/actions';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import {
+    COLLECTION_WRITER_CLAIM_FORMAT_HEADER, COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1,
+    unpackCollectionWriterClaimBodyV1,
+} from '@happier-dev/protocol/plugins/availability/collectionWriterClaimWire';
+import {
     encodePluginAccountAvailabilityMaterializationsReadV1,
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
     PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY,
@@ -237,12 +241,27 @@ export function registerPluginAvailabilityRoutes(
         app.post(path, { preHandler: app.authenticate }, async (request, reply) => {
             try {
                 const accountId = requestUserId(request);
+                reply.header(COLLECTION_WRITER_CLAIM_FORMAT_HEADER, COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1);
+                const decoded = unpackCollectionWriterClaimBodyV1(request.body, {
+                    batch: path === PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+                    bodyLimit: request.routeOptions.bodyLimit,
+                    utf8Bytes: Buffer.byteLength,
+                });
+                if ('error' in decoded) {
+                    if (decoded.error === 'body_too_large') {
+                        return reply.code(413).send({
+                            statusCode: 413, code: 'FST_ERR_CTP_BODY_TOO_LARGE',
+                            error: 'Payload Too Large', message: 'Request body is too large',
+                        });
+                    }
+                    throw new PluginAvailabilityOperationError('plugin_availability_invalid_request');
+                }
                 const publisher = await verifyPluginInstallationPublisherHeader({
-                    accountId, request, path,
+                    accountId, request: { method: request.method, headers: request.headers, body: decoded.body }, path,
                     cooperativeBodyBinding: 'decoded-collection-claims',
                 });
                 return await claim({
-                    accountId, input: request.body, ...(publisher ? { publisher } : {}),
+                    accountId, input: decoded.body, ...(publisher ? { publisher } : {}),
                     decodedJson: true,
                 });
             } catch (error) {

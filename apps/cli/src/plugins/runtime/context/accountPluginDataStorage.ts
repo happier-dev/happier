@@ -11,6 +11,10 @@ import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions
 
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import {
+    COLLECTION_WRITER_CLAIM_FORMAT_HEADER, COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1,
+    packCollectionWriterManifestClaimV1,
+} from '@happier-dev/protocol/plugins/availability/collectionWriterClaimWire';
+import {
     PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
     PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema,
     type PluginAvailabilityCollectionWritersClaimActionInputV1,
@@ -116,6 +120,7 @@ export type AccountPluginDataHttpClient = Readonly<{
     post(url: string, body: string, config: Readonly<Record<string, unknown>>): Promise<Readonly<{
         status: number;
         data: unknown;
+        headers?: Readonly<Record<string, unknown>>;
     }>>;
 }>;
 
@@ -347,9 +352,20 @@ function readHomeScopeRefusal(error: unknown): PluginError | null {
         ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }) });
 }
 
+function encodeWriterClaimFallback(
+    claim: Parameters<typeof packCollectionWriterManifestClaimV1>[0],
+    expanded: string,
+    supportsSharedSchemas: boolean,
+): string {
+    if (!supportsSharedSchemas) return expanded;
+    const packed = packCollectionWriterManifestClaimV1(claim);
+    const encoded = packed === null ? null : serializeRequestBody(packed);
+    return encoded !== null && Buffer.byteLength(encoded) < Buffer.byteLength(expanded) ? encoded : expanded;
+}
+
 function passHomeScopeRefusals(http: AccountPluginDataHttpClient): AccountPluginDataHttpClient {
-    const settle = async (url: string, send: () => ReturnType<AccountPluginDataHttpClient['get']>) => {
-        let response: Awaited<ReturnType<AccountPluginDataHttpClient['get']>>;
+    const settle = async <T extends Readonly<{ status: number; data: unknown }>>(url: string, send: () => Promise<T>) => {
+        let response: T;
         try {
             response = await send();
         } catch (error) {
@@ -1067,6 +1083,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             diagnosticClaimAttemptId?: string;
             diagnosticCollectionId?: string;
             encodedBody?: string | null;
+            onClaimFormat?: (supportsSharedSchemas: boolean) => void;
         }>): Promise<unknown> => {
             const signal = signalFor(input.operationSignal);
             const encodedBody = input.encodedBody === undefined
@@ -1112,6 +1129,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 if (input.kind !== 'mutation') {
                     await assertCurrentAccount(input.credentials, input.operationSignal);
                 }
+                input.onClaimFormat?.(response.headers?.[COLLECTION_WRITER_CLAIM_FORMAT_HEADER]
+                    === COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1);
                 if (response.status >= 200 && response.status < 300) return response.data;
                 const rollback = readHomeDomainConfirmedRollbackV1(response.status, response.data);
                 if (rollback) {
@@ -1245,9 +1264,12 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     availabilityChanged: claim !== undefined && claim.availabilityChangeKey !== availabilityChangeKey,
                 });
                 const claimOnce = async (prepare?: true) => {
-                    const send = (body: unknown) => post({
+                    let supportsSharedSchemas = false;
+                    const send = (body: unknown, encodedBody?: string, onClaimFormat?: (supported: boolean) => void) => post({
                         path: COLLECTION_WRITERS_CLAIM_HTTP_PATH,
                         body,
+                        ...(encodedBody === undefined ? {} : { encodedBody }),
+                        ...(onClaimFormat === undefined ? {} : { onClaimFormat }),
                         credentials,
                         ...(operationSignal ? { operationSignal } : {}),
                         parseError: (value, status) => {
@@ -1261,13 +1283,17 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         ...(diagnosticClaimAttemptId ? { diagnosticClaimAttemptId } : {}),
                     });
                     try {
-                        return await send({ ...digestClaim, ...(prepare ? { prepare } : {}) });
+                        return await send({ ...digestClaim, ...(prepare ? { prepare } : {}) }, undefined,
+                            supported => { supportsSharedSchemas = supported; });
                     } catch (error) {
                         if (!isPluginError(error) || error.code !== 'plugin_declaration_not_found') throw error;
                     }
                     // A miss asks for the admitted body once, through the same
                     // publisher proof and claim owner as the digest request.
-                    return await send({ manifest, ...(prepare ? { prepare } : {}) });
+                    const fallback = { manifest, ...(prepare ? { prepare } : {}) };
+                    const expanded = serializeRequestBody(fallback);
+                    return await send(fallback, expanded === null ? undefined
+                        : encodeWriterClaimFallback(fallback, expanded, supportsSharedSchemas));
                 };
                 const result: PendingAccountPluginWriterClaim = { ...(publication ? { prioritize: publication.prioritize } : {}),
                     promise: (async () => {
@@ -1487,11 +1513,13 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     items: readonly PluginAvailabilityCollectionWritersClaimActionInputV1[],
                     encodedBody: string,
                 ) => {
+                    let supportsSharedSchemas = false;
                     const output = PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema.parse(await context.post({
                         path: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
                         credentials,
                         body: { claims: items },
                         encodedBody,
+                        onClaimFormat: supported => { supportsSharedSchemas = supported; },
                         unavailableMessage: 'Account Collection writer publication',
                         parseError: value => {
                             const error = asJsonObject(value as JsonValue);
@@ -1505,7 +1533,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         || [...expected].some(pluginId => !byPluginId.has(pluginId))) {
                         throw dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Account Collection writer publication is incomplete');
                     }
-                    return byPluginId;
+                    return { byPluginId, supportsSharedSchemas };
                 };
                 type Outcome = ReturnType<typeof PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema.parse>['results'][number];
                 const settle = (claim: Claim, outcome: Outcome | undefined) => {
@@ -1551,8 +1579,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     input: PluginAvailabilityCollectionWritersClaimActionInputV1;
                     encoded: string;
                 }>;
-                const sendChunks = async (queued: readonly Claim[], includeManifest: boolean): Promise<Claim[]> => {
-                    const misses: Claim[] = [];
+                const sendChunks = async (
+                    queued: readonly (Claim & { supportsSharedSchemas?: boolean })[],
+                    includeManifest: boolean,
+                ) => {
+                    const misses: (Claim & { supportsSharedSchemas: boolean })[] = [];
                     let chunk: QueuedClaim[] = [];
                     let bytes = CLAIM_BATCH_ENVELOPE_BYTES;
                     const flush = async () => {
@@ -1560,14 +1591,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         chunk = [];
                         bytes = CLAIM_BATCH_ENVELOPE_BYTES;
                         if (items.length === 0) return;
-                        const outcomes = await send(items.map(({ input }) => input),
+                        const { byPluginId, supportsSharedSchemas } = await send(items.map(({ input }) => input),
                             CLAIM_BATCH_BODY_PREFIX + items.map(({ encoded }) => encoded).join(',') + CLAIM_BATCH_BODY_SUFFIX);
                         for (const { claim, input } of items) {
                             if (claim.isPrioritized()) continue;
-                            const outcome = outcomes.get(claim.digestClaim.pluginId);
+                            const outcome = byPluginId.get(claim.digestClaim.pluginId);
                             if (outcome && 'error' in outcome && outcome.error === 'plugin_declaration_not_found'
                                 && !('manifest' in input)) {
-                                misses.push(claim);
+                                misses.push({ ...claim, supportsSharedSchemas });
                             } else {
                                 settle(claim, outcome);
                             }
@@ -1588,7 +1619,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         // An individual valid declaration is indivisible under
                         // this protocol. Preserve its receipt in its own request.
                         bytes += inputBytes + (chunk.length > 0 ? 1 : 0);
-                        chunk.push({ claim, input, encoded });
+                        chunk.push({ claim, input, encoded: 'manifest' in input
+                            ? encodeWriterClaimFallback(input, encoded, claim.supportsSharedSchemas === true) : encoded });
                     }
                     await flush();
                     return misses;

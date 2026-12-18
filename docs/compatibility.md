@@ -3608,8 +3608,15 @@ manifest input or a closed `{ pluginId, manifestDigestSha256, prepare? }` input.
 A held digest resolves only an already-admitted declaration for that Account and
 plugin and follows the existing Collection/intent merge and publisher proof.
 A miss returns HTTP 404 `plugin_declaration_not_found`; the host then sends the
-full declaration. Responses and persisted declarations are unchanged. Unknown
-fields reject, and a digest grants no identity, routing or effect authority.
+full declaration. The startup batch reports misses in each claim result.
+When the digest response advertises `shared-action-schemas-v1` in
+`happier-collection-writer-claim-format`, the daemon can carry repeated Action
+schema objects once in the full declaration request, for both single and batch
+claims. Without that advertisement it sends the inline manifest. Home applies
+the route's request body limit to the decoded JSON and uses the decoded
+declaration for the existing publisher proof, schema admission, and digest.
+Response bodies and persisted declarations are unchanged. Unknown fields reject,
+and a digest grants no identity, routing or effect authority.
 Protocol, CLI and server reload together under the unpublished 0.3 direct cut;
 earlier strict development servers reject the new input arm. Full-manifest
 producers remain accepted. No wire epoch, capability gate or predecessor adapter

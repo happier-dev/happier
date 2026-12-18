@@ -1924,6 +1924,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/plugins/availability/accountExecution': () => import('../../plugins/availability/accountExecution.js'),
     '@happier-dev/protocol/plugins/availability/accountIntentV1': () => import('../../plugins/availability/accountIntentV1.js'),
     '@happier-dev/protocol/plugins/availability/actions': () => import('../../plugins/availability/actions.js'),
+    '@happier-dev/protocol/plugins/availability/collectionWriterClaimWire': () => import('../../plugins/availability/collectionWriterClaimWire.js'),
     '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1': () => import('../../plugins/availability/compatibilityProjectionV1.js'),
     '@happier-dev/protocol/plugins/availability/index': () => import('../../plugins/availability/index.js'),
     '@happier-dev/protocol/plugins/availability/load': () => import('../../plugins/availability/load.js'),

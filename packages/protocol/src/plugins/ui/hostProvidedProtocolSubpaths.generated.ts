@@ -1922,6 +1922,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/plugins/availability/accountExecution',
     '@happier-dev/protocol/plugins/availability/accountIntentV1',
     '@happier-dev/protocol/plugins/availability/actions',
+    '@happier-dev/protocol/plugins/availability/collectionWriterClaimWire',
     '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1',
     '@happier-dev/protocol/plugins/availability/index',
     '@happier-dev/protocol/plugins/availability/load',

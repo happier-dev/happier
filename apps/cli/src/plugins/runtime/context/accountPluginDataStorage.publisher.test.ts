@@ -10,8 +10,12 @@ import {
     PluginAvailabilityCollectionWritersClaimBatchInputV1Schema,
     type PluginAvailabilityCollectionWritersClaimActionInputV1,
 } from '@happier-dev/protocol/plugins/availability/actions';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
+import {
+    COLLECTION_WRITER_CLAIM_FORMAT_HEADER, COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1,
+    unpackCollectionWriterClaimBodyV1,
+} from '@happier-dev/protocol/plugins/availability/collectionWriterClaimWire';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import {
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     PluginInstallationManifestPublisherHeaderV1Schema,
@@ -41,34 +45,47 @@ describe('release-less declaration installation publisher', () => {
     function census(reads: AccountPluginDeclarationCensus['reads']): AccountPluginDeclarationCensus {
         return { accountScopeKey: resolveAccountSettingsScopeKey(credentials), serverUrl: baseUrl, reads };
     }
-    const requests: Array<{ path: string; body: unknown; publisher: string | undefined; authorization: string | undefined }> = [];
+    const requests: Array<{ path: string; body: unknown; wireBytes: number; publisher: string | undefined; authorization: string | undefined }> = [];
     const storedDigests = new Set<string>();
+    let supportsSharedSchemas = false;
     const server = createServer(async (request, response) => {
         request.setEncoding('utf8');
         let raw = '';
         for await (const chunk of request) raw += String(chunk);
+        const batch = request.url === PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1;
+        const json: unknown = JSON.parse(raw);
+        const decoded = supportsSharedSchemas ? unpackCollectionWriterClaimBodyV1(json, {
+            batch, bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1, utf8Bytes: Buffer.byteLength,
+        }) : { body: json };
+        if ('error' in decoded) {
+            response.statusCode = 400;
+            response.end(JSON.stringify(decoded));
+            return;
+        }
         requests.push({
             path: request.url ?? '',
-            body: JSON.parse(raw),
+            body: decoded.body,
+            wireBytes: Buffer.byteLength(raw),
             publisher: request.headers[PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1] as string | undefined,
             authorization: request.headers.authorization,
         });
         response.setHeader('content-type', 'application/json');
+        if (supportsSharedSchemas) response.setHeader(COLLECTION_WRITER_CLAIM_FORMAT_HEADER, COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1);
         const claim = (input: PluginAvailabilityCollectionWritersClaimActionInputV1) => {
             if ('manifest' in input) {
-                storedDigests.add(computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(input.manifest))));
+                storedDigests.add(computePluginManifestDigestV2(PluginManifestV2Schema.parse(input.manifest)));
                 return { pluginId: input.manifest.id };
             }
             return storedDigests.has(input.manifestDigestSha256)
                 ? { pluginId: input.pluginId }
                 : { pluginId: input.pluginId, error: 'plugin_declaration_not_found' };
         };
-        if (request.url === PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1) {
-            const { claims } = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(JSON.parse(raw));
+        if (batch) {
+            const { claims } = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(decoded.body);
             response.end(JSON.stringify({ results: claims.map(claim) }));
             return;
         }
-        const result = claim(PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(JSON.parse(raw)));
+        const result = claim(PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(decoded.body));
         if ('error' in result) {
             response.statusCode = 404;
             response.end(JSON.stringify({ error: result.error }));
@@ -81,6 +98,7 @@ describe('release-less declaration installation publisher', () => {
 
     beforeEach(async () => {
         requests.length = 0;
+        supportsSharedSchemas = false;
         storedDigests.clear();
         home = await createTempDir('happier-declaration-publisher-');
         env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: 'https://declaration-home.invalid',
@@ -105,7 +123,7 @@ describe('release-less declaration installation publisher', () => {
         const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(value => value.pluginId === 'happier.scm.forge.github')!;
         const manifestPath = resolveCliRuntimeAssetPath(locator.manifestRelativePath);
         const full = readIndexedBundledDeclarationManifest(manifestPath);
-        const expectedDigest = computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(full)));
+        const expectedDigest = computePluginManifestDigestV2(PluginManifestV2Schema.parse(full));
         storedDigests.add(expectedDigest);
         const schemaTexts = withIndexedBundledDeclaration(manifestPath, (_header, readSection) =>
             SCHEMA_SECTIONS.map(section => JSON.stringify(readSection(section))));
@@ -133,7 +151,7 @@ describe('release-less declaration installation publisher', () => {
             resolveCliRuntimeAssetPath(providerLocator.manifestRelativePath)) as {
             contributes: { providers: { managedRuntime?: unknown }[] };
         };
-        storedDigests.add(computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(originalProvider))));
+        storedDigests.add(computePluginManifestDigestV2(PluginManifestV2Schema.parse(originalProvider)));
         const projected = ingestBundledPluginManifest(providerLocator, projectManagedRuntimePublicationManifest(
             providerLocator, new Set([providerLocator.pluginId + '\u0000cliproxyapi']), new Set(),
         ));
@@ -143,7 +161,7 @@ describe('release-less declaration installation publisher', () => {
         expect(requests).toHaveLength(5);
         delete originalProvider.contributes.providers[0]!.managedRuntime;
         expect(requests[3]!.body).toEqual({ pluginId: manifest.id,
-            manifestDigestSha256: computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(originalProvider))) });
+            manifestDigestSha256: computePluginManifestDigestV2(PluginManifestV2Schema.parse(originalProvider)) });
         const claimed = requests[4]!.body as { manifest: { contributes: { providers: object[] } } };
         expect(claimed.manifest.contributes.providers[0]).not.toHaveProperty('managedRuntime');
     });
@@ -158,7 +176,7 @@ describe('release-less declaration installation publisher', () => {
         const [held, raced, unseen] = [...manifests.values()];
         if (!held || !raced || !unseen) throw new Error('Missing publication fixtures');
         const identity = (manifest: typeof held) => ({ pluginId: manifest.id,
-            manifestDigestSha256: computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(manifest))) });
+            manifestDigestSha256: computePluginManifestDigestV2(manifest) });
         const host = createAccountPluginDataStorageHost({ contracts: [],
             readCredentials: async () => ({ token: 'synthetic-declaration-account', encryption: null }),
             isCurrentAccount: () => true, resolveAccountScopeKey: () => 'bulk-publication-account',
@@ -182,6 +200,55 @@ describe('release-less declaration installation publisher', () => {
         ]);
         await host.claimReleaseLessDeclarations(bindings, known);
         expect(requests).toHaveLength(2);
+    });
+
+    it.each(['batch', 'single'] as const)('sends shared Action definitions once on a cold %s claim', async mode => {
+        supportsSharedSchemas = true;
+        const pluginIds = mode === 'batch' ? ['happier.scm.forge.github', 'happier.triage'] : ['happier.triage'];
+        const manifests = new Map(pluginIds.map(pluginId => {
+            const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(value => value.pluginId === pluginId);
+            if (!locator) throw new Error(`Missing bundled declaration fixture ${pluginId}`);
+            const admitted = ingestBundledPluginManifest(locator, readBundledPluginManifest(locator));
+            if (!admitted.ok) throw new Error(`Could not admit bundled declaration fixture ${pluginId}`);
+            return [pluginId, admitted.manifest] as const;
+        }));
+        const makeHost = () => createAccountPluginDataStorageHost({ contracts: [],
+            readCredentials: async () => credentials, isCurrentAccount: () => true,
+            resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(credentials),
+            resolveBaseUrl: () => baseUrl, resolveReleaseLessDeclaration: pluginId => manifests.get(pluginId) ?? null });
+        const bindings = pluginIds.map(pluginId => ({ pluginId, occurrenceId: 'bundled-cold-publication',
+            signal: new AbortController().signal, isOccurrenceCurrent: () => true }));
+        const publish = async () => {
+            const host = makeHost();
+            if (mode === 'single') {
+                await host.claimReleaseLessDeclaration(bindings[0]!);
+            } else {
+                expect(await host.claimReleaseLessDeclarations(bindings)).toEqual(
+                    bindings.map(() => ({ status: 'fulfilled', value: undefined })));
+            }
+        };
+        await publish();
+        expect(requests).toHaveLength(2);
+        const [probe, publication] = requests;
+        const asClaims = (body: unknown) => mode === 'batch'
+            ? PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(body).claims
+            : [PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(body)];
+        const digestClaims = asClaims(probe!.body);
+        expect(digestClaims).toEqual(pluginIds.map(pluginId => ({ pluginId, manifestDigestSha256: expect.any(String) })));
+        const expandedBytes = Buffer.byteLength(JSON.stringify(publication!.body));
+        console.info('WRITER_CLAIM_WIRE_MEASUREMENT', JSON.stringify({ mode, requests: requests.length,
+            digestBytes: probe!.wireBytes, fullWireBytes: publication!.wireBytes, expandedBytes }));
+        expect(publication!.wireBytes).toBeLessThan(expandedBytes);
+        const { proof } = PluginInstallationManifestPublisherHeaderV1Schema.parse(
+            JSON.parse(Buffer.from(publication!.publisher!, 'base64url').toString('utf8')),
+        );
+        expect(proof.bodySha256Base64Url).toBe(createHash('sha256')
+            .update(stringifyPluginInstallationManifestCanonicalJsonV1(publication!.body)).digest('base64url'));
+        expect(digestClaims.every(claim => 'manifestDigestSha256' in claim
+            && storedDigests.has(claim.manifestDigestSha256))).toBe(true);
+        await publish();
+        expect(requests).toHaveLength(3);
+        expect(asClaims(requests[2]!.body)).toEqual(digestClaims);
     });
 
     it('publishes background claims in signed UTF-8 bounded chunks and preserves a large individual declaration', async () => {
@@ -228,7 +295,7 @@ describe('release-less declaration installation publisher', () => {
             pluginId: manifest.id, contribution: manifest.contributes.accountCollections![0]!,
         });
         const { pluginId, collectionId, schemaVersion, contractDigest } = contract;
-        const digest = computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(manifest)));
+        const digest = computePluginManifestDigestV2(manifest);
         const binding = { pluginId, occurrenceId: 'startup',
             signal: new AbortController().signal, isOccurrenceCurrent: () => true };
         const makeHost = () => createAccountPluginDataStorageHost({ contracts: [contract],
@@ -335,7 +402,7 @@ describe('release-less declaration installation publisher', () => {
 
         expect(requests).toHaveLength(5);
         const identity = (value: typeof manifest) => ({ pluginId: value.id,
-            manifestDigestSha256: computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(value))) });
+            manifestDigestSha256: computePluginManifestDigestV2(value) });
         expect(requests.map(request => request.body)).toEqual([
             identity(initialManifest),
             { manifest: JSON.parse(JSON.stringify(initialManifest)) },

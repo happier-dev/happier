@@ -1923,6 +1923,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/plugins/availability/accountExecution': () => require('@happier-dev/protocol/plugins/availability/accountExecution'),
     '@happier-dev/protocol/plugins/availability/accountIntentV1': () => require('@happier-dev/protocol/plugins/availability/accountIntentV1'),
     '@happier-dev/protocol/plugins/availability/actions': () => require('@happier-dev/protocol/plugins/availability/actions'),
+    '@happier-dev/protocol/plugins/availability/collectionWriterClaimWire': () => require('@happier-dev/protocol/plugins/availability/collectionWriterClaimWire'),
     '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1': () => require('@happier-dev/protocol/plugins/availability/compatibilityProjectionV1'),
     '@happier-dev/protocol/plugins/availability/index': () => require('@happier-dev/protocol/plugins/availability/index'),
     '@happier-dev/protocol/plugins/availability/load': () => require('@happier-dev/protocol/plugins/availability/load'),
