@@ -44,15 +44,15 @@ export function packExpressionItems(
   });
 }
 
-/** The installed emoji a remembered pick may still show as, by pack expression identity. */
-export function installedPackItemsByKey(
-  packs: readonly ExpressionInstalledPack[],
-): ReadonlyMap<string, PackExpressionItem> {
-  return new Map(
-    packs.flatMap((pack) =>
-      packExpressionItems(pack).map((item) => [packAssetKey(item.ref), item] as const),
-    ),
-  );
+/** Project each installed member once for the pack rows and the exact-version recent picks. */
+export function projectExpressionPackBrowse(packs: readonly ExpressionInstalledPack[]) {
+  const installed = new Map<string, PackExpressionItem>();
+  const groups = packs.map(pack => {
+    const items = packExpressionItems(pack);
+    for (const item of items) installed.set(packAssetKey(item.ref), item);
+    return { packId: pack.packId, title: pack.title, items, uri: items[0]?.uri ?? null };
+  });
+  return { installed, groups };
 }
 
 /** Custom emoji live in emoji packs; every other image pack the picker offers is a sticker pack. */

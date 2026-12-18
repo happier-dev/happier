@@ -37,10 +37,9 @@ import type {
   ReactionExpressionChoice,
 } from './expressionChoice';
 import {
-  installedPackItemsByKey,
   isEmojiPack,
   isStickerPack,
-  packExpressionItems,
+  projectExpressionPackBrowse,
   searchExpressions,
   type ExpressionInstalledPack,
   type ExpressionSearchResults,
@@ -197,15 +196,6 @@ function recentCell(
 type PackJump = Readonly<{ packId: string; title: string; uri: string | null }>;
 const NO_JUMPS: readonly PackJump[] = Object.freeze([]);
 
-/** One jump target per installed pack, marked with its first member (the lab's pack glyph). */
-function packJumps(packs: readonly ExpressionInstalledPack[]): readonly PackJump[] {
-  return packs.map((pack) => ({
-    packId: pack.packId,
-    title: pack.title,
-    uri: packExpressionItems(pack)[0]?.uri ?? null,
-  }));
-}
-
 /** The Emoji tab's rows and, while browsing, where each Unicode category starts (for the footer strip). */
 export function buildEmojiRows(
   query: string,
@@ -217,6 +207,7 @@ export function buildEmojiRows(
   rows: readonly PickerRow[];
   categoryRowIndex: ReadonlyMap<UnicodeEmojiCategoryId, number>;
   packRowIndex: ReadonlyMap<string, number>;
+  packJumps: readonly PackJump[];
 }> {
   const rows: PickerRow[] = [];
   const categoryRowIndex = new Map<UnicodeEmojiCategoryId, number>();
@@ -237,9 +228,9 @@ export function buildEmojiRows(
       })),
     ];
     pushCells(rows, 'search', cells, EMOJI_COLUMNS, emojiRow);
-    return { rows, categoryRowIndex, packRowIndex };
+    return { rows, categoryRowIndex, packRowIndex, packJumps: NO_JUMPS };
   }
-  const installed = installedPackItemsByKey(packs.filter(isEmojiPack));
+  const { installed, groups } = projectExpressionPackBrowse(packs.filter(isEmojiPack));
   const recentCells = recents.flatMap(
     (recent) => recentCell(recent, installed) ?? [],
   );
@@ -251,10 +242,10 @@ export function buildEmojiRows(
     });
     pushCells(rows, 'recent', recentCells, EMOJI_COLUMNS, emojiRow);
   }
-  for (const pack of packs.filter(isEmojiPack)) {
+  for (const pack of groups) {
     packRowIndex.set(pack.packId, rows.length);
     rows.push({ kind: 'title', key: `pack:${pack.packId}`, title: pack.title });
-    const cells = packExpressionItems(pack).map((item): EmojiCell => ({
+    const cells = pack.items.map((item): EmojiCell => ({
       kind: 'pack',
       item,
     }));
@@ -274,7 +265,7 @@ export function buildEmojiRows(
     }));
     pushCells(rows, `category:${category.id}`, cells, EMOJI_COLUMNS, emojiRow);
   }
-  return { rows, categoryRowIndex, packRowIndex };
+  return { rows, categoryRowIndex, packRowIndex, packJumps: groups };
 }
 
 /** The Stickers tab's rows and, while browsing, where each installed pack starts (for the pack rail). */
@@ -283,7 +274,7 @@ export function buildStickerRows(
   packs: readonly ExpressionInstalledPack[],
   recents: readonly ExpressionRecent[],
   searchResults?: ExpressionSearchResults,
-): Readonly<{ rows: readonly PickerRow[]; packRowIndex: ReadonlyMap<string, number> }> {
+): Readonly<{ rows: readonly PickerRow[]; packRowIndex: ReadonlyMap<string, number>; packJumps: readonly PackJump[] }> {
   const rows: PickerRow[] = [];
   const packRowIndex = new Map<string, number>();
   const stickerRow = (
@@ -298,10 +289,9 @@ export function buildStickerRows(
       STICKER_COLUMNS,
       stickerRow,
     );
-    return { rows, packRowIndex };
+    return { rows, packRowIndex, packJumps: NO_JUMPS };
   }
-  const stickerPacks = packs.filter(isStickerPack);
-  const installed = installedPackItemsByKey(stickerPacks);
+  const { installed, groups } = projectExpressionPackBrowse(packs.filter(isStickerPack));
   const recentStickers = recents.flatMap((recent) =>
     recent.kind === 'pack_asset' ? installed.get(packAssetKey(recent)) ?? [] : [],
   );
@@ -309,13 +299,12 @@ export function buildStickerRows(
     rows.push({ kind: 'title', key: 'recent', title: t('agentInput.expressions.recentlyUsed') });
     pushCells(rows, 'recent', recentStickers.slice(0, STICKER_COLUMNS), STICKER_COLUMNS, stickerRow);
   }
-  for (const pack of stickerPacks) {
+  for (const pack of groups) {
     packRowIndex.set(pack.packId, rows.length);
     rows.push({ kind: 'title', key: `pack:${pack.packId}`, title: pack.title });
-    const cells = packExpressionItems(pack);
-    pushCells(rows, `pack:${pack.packId}`, cells, STICKER_COLUMNS, stickerRow);
+    pushCells(rows, `pack:${pack.packId}`, pack.items, STICKER_COLUMNS, stickerRow);
   }
-  return { rows, packRowIndex };
+  return { rows, packRowIndex, packJumps: groups };
 }
 
 type GifSearchState =
@@ -463,20 +452,22 @@ export function ExpressionPickerView(
   );
   const listRef = React.useRef<VirtualizedListRef>(null);
 
+  const searching = query.trim().length > 0;
+  const searchingInstalled = searching && tab !== 'gifs';
   const searchResults = React.useMemo(
-    () => searchExpressions(query, emojiPacks, SEARCH_GROUP_LIMIT),
-    [emojiPacks, query],
+    () => searchingInstalled ? searchExpressions(query, emojiPacks, SEARCH_GROUP_LIMIT) : undefined,
+    [emojiPacks, query, searchingInstalled],
   );
   const emoji = React.useMemo(
-    () => buildEmojiRows(query, emojiPacks, recents, skinTone, searchResults),
-    [emojiPacks, query, recents, searchResults, skinTone],
+    () => tab === 'emoji' ? buildEmojiRows(query, emojiPacks, recents, skinTone, searchResults) : null,
+    [emojiPacks, query, recents, searchResults, skinTone, tab],
   );
   const stickerRows = React.useMemo(
     () => (tab === 'stickers' ? buildStickerRows(query, packs, recents, searchResults) : null),
     [packs, query, recents, searchResults, tab],
   );
   const rows: readonly PickerRow[] = React.useMemo(() => {
-    if (tab === 'emoji') return emoji.rows;
+    if (emoji) return emoji.rows;
     if (stickerRows) return stickerRows.rows;
     if (gifState.kind === 'results' || gifState.kind === 'loading') {
       const result: PickerRow[] = [];
@@ -488,7 +479,7 @@ export function ExpressionPickerView(
       return result;
     }
     return [];
-  }, [emoji.rows, gifState, stickerRows, tab]);
+  }, [emoji, gifState, stickerRows]);
 
   const { mode, onPick } = props;
   const pickEmoji = React.useCallback(
@@ -670,20 +661,13 @@ export function ExpressionPickerView(
         ? t('agentInput.expressions.searchStickers')
         : t('agentInput.expressions.searchEmoji');
 
-  const searching = query.trim().length > 0;
   const scrollToRow = React.useCallback((index: number | undefined) => {
     if (index !== undefined) listRef.current?.scrollToIndex({ index, animated: false });
   }, []);
   const packGlyphSize = React.useMemo(() => ({ width: theme.space.s16, height: theme.space.s16 }), [theme.space.s16]);
   const railGlyphSize = React.useMemo(() => ({ width: theme.space.s24, height: theme.space.s24 }), [theme.space.s24]);
-  const emojiPackJumps = React.useMemo(
-    () => (tab === 'emoji' ? packJumps(emojiPacks.filter(isEmojiPack)) : NO_JUMPS),
-    [emojiPacks, tab],
-  );
-  const stickerPackJumps = React.useMemo(
-    () => (tab === 'stickers' ? packJumps(packs.filter(isStickerPack)) : NO_JUMPS),
-    [packs, tab],
-  );
+  const emojiPackJumps = emoji?.packJumps ?? NO_JUMPS;
+  const stickerPackJumps = stickerRows?.packJumps ?? NO_JUMPS;
   const [activeStickerPack, setActiveStickerPack] = React.useState<string | null>(null);
   const hasRecentStickers = stickerRows?.rows[0]?.key === 'recent';
   const stickerRail =
@@ -867,7 +851,7 @@ export function ExpressionPickerView(
         </View>
       );
     }
-    if (tab === 'emoji' && !searching) {
+    if (emoji && !searching) {
       return (
         <View style={styles.footer} testID="expression-picker-categories">
           {emoji.rows[0]?.key === 'recent' ? (
