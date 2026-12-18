@@ -1,11 +1,12 @@
 import { buildRemoteStackInlineCommand, remoteStackControlImports, resolveRemoteStackStatePaths } from './remote_commands.mjs';
+import { resolveStackServicePortReservationDir } from '../stack/runtime_ports.mjs';
 
 // Probe on the service host, using the same selector as the controller. The
 // caller must complete native retirement before asking to reuse this choice.
 export function buildRemoteServicePortSelectionCommand(target, { stackName, runtimeMode = 'source', service = 'server', startPort, preferredServerPort, reservedPorts = [] }) {
   // Every Stack on this target root shares one reservation directory.
   const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode });
-  const reservationDir = `${paths.stackStorageDir}/.service-port-reservations`;
+  const reservationDir = resolveStackServicePortReservationDir(paths.stackStorageDir);
   const expression = [
     '(async () => {',
     ...remoteStackControlImports(target, { ...paths, runtimeMode, controlComponent: 'server' }),

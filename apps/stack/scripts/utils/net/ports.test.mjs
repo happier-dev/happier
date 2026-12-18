@@ -314,6 +314,23 @@ test('waitForTcpPortFree default delay advances after an occupied observation', 
   assert.equal(observations, 2);
 });
 
+test('pickNextFreeTcpPort spends its probe budget only on unreserved ports', async () => {
+  const startPort = 43100;
+  const firstCandidate = startPort + 201;
+  const reservedPorts = new Set(Array.from({ length: 201 }, (_, index) => startPort + index));
+  const probes = [];
+  const port = await pickNextFreeTcpPort(startPort, {
+    reservedPorts,
+    tries: 2,
+    observeTcpPortAvailabilityImpl: async candidate => {
+      probes.push(candidate);
+      return candidate === firstCandidate ? { status: 'occupied' } : { status: 'free' };
+    },
+  });
+  assert.equal(port, firstCandidate + 1);
+  assert.deepEqual(probes, [firstCandidate, firstCandidate + 1]);
+});
+
 test('pickNextFreeTcpPort does not accept late free evidence beyond its absolute deadline', async () => {
   let now = 0;
   await assert.rejects(

@@ -172,6 +172,9 @@ and current ports with reason `previous-port-occupied` under
 `runtime.portAllocations.controller` and `runtime.portAllocations.servers.<target>`.
 Explicit port pins and auxiliary infrastructure ports still fail closed when occupied.
 A remembered allocation alone is not a running service or a verified endpoint.
+Archiving a Stack on its execution host releases its service port reservations.
+Any listener still bound on that host continues to occupy its port.
+
 
 In 0.3 development, a requested local server that fails during startup makes the
 dev runner exit with a failure before starting the daemon. Restore unavailable

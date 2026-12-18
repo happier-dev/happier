@@ -512,13 +512,10 @@ export async function pickNextFreeTcpPort(
     error.code = 'EPORTALLOCATIONTIMEOUT';
     throw error;
   };
-  let port = startPort;
-  for (let i = 0; i < tries; i++) {
+  for (let port = startPort, probes = 0; probes < tries; port += 1) {
     if (nowImpl() >= deadline) throwDeadlineExceeded();
-    if (reservedPorts.has(port)) {
-      port += 1;
-      continue;
-    }
+    if (reservedPorts.has(port)) continue;
+    probes += 1;
     // eslint-disable-next-line no-await-in-loop
     const availability = await observeTcpPortAvailabilityImpl(port, {
       host,
@@ -532,7 +529,6 @@ export async function pickNextFreeTcpPort(
     if (availability.status === 'free') {
       return port;
     }
-    port += 1;
   }
   throw new Error(`[local] unable to find a free TCP port starting at ${startPort}`);
 }

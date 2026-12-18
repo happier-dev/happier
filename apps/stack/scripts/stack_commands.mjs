@@ -2,7 +2,7 @@ import './utils/env/env.mjs';
 import { reportStackCommandFailure } from './stack/command_failure.mjs';
 import { emitSourceReloadRefusal, formatSourceReloadRefusal } from './runtime/shared/source_reload_refusal.mjs';
 import { formatSourceRuntimeSourceTimes } from './runtime/shared/source_bundle_record.mjs';
-import { chmod, copyFile, mkdir, readFile, readdir, rename } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, readdir } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 // NOTE: random bytes usage centralized in scripts/utils/crypto/tokens.mjs
@@ -56,7 +56,7 @@ import { DEFAULT_QA_TARGET_NAMES, resolveDefaultQaTargetNames } from './utils/de
 import { loadDevTargetsConfig, parseDevTargetsConfig, writeDevTargetsConfigFile } from './utils/dev_targets/config.mjs';
 import { resolveRepoStackIdentity } from './utils/stack/repo_stack_identity.mjs';
 import { ensureEnvFileMutated, ensureEnvFilePruned, ensureEnvFileUpdated } from './utils/env/env_file.mjs';
-import { listAllStackNames, stackExistsSync } from './utils/stack/stacks.mjs';
+import { archiveStackDirectory, listAllStackNames, stackExistsSync } from './utils/stack/stacks.mjs';
 import { writeDevAuthKey } from './utils/auth/dev_key.mjs';
 import { resolveStackCanonicalServerUrl } from './utils/server/urls.mjs';
 import { requireDir } from './utils/proc/pm.mjs';
@@ -1632,8 +1632,7 @@ async function cmdArchiveStack({ rootDir, argv, stackName }) {
     uninstallStackService: cmdService,
   });
 
-  await mkdir(dirname(destStackDir), { recursive: true });
-  await rename(baseDir, destStackDir);
+  await archiveStackDirectory(baseDir, destStackDir);
 
   const archivedWorktrees = [];
   for (const wt of byRoot.values()) {

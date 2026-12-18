@@ -64,33 +64,78 @@ export async function selectStackServicePort({
   throw new Error(`[stack] unable to allocate a free server port after a bounded retry (last candidate ${selectedPort ?? 'unknown'})`);
 }
 
+const reservationSuffix = '.stack';
+
+export function resolveStackServicePortReservationDir(stackStorageDir) {
+  return `${stackStorageDir}/.service-port-reservations`;
+}
+
+function ignoreMissingReservation(error) {
+  if (error?.code !== 'ENOENT') throw error;
+}
+
+async function listReservedHostPorts(reservationDir) {
+  const names = await readdir(reservationDir).catch(error => {
+    ignoreMissingReservation(error);
+    return [];
+  });
+  return names
+    .filter(name => name.endsWith(reservationSuffix))
+    .map(name => coercePort(name.slice(0, -reservationSuffix.length)))
+    .filter(Boolean);
+}
+
+function reservationFile(reservationDir, port) {
+  return join(reservationDir, `${port}${reservationSuffix}`);
+}
+
+async function readReservationOwner(file) {
+  return (await readFile(file, 'utf8').catch(error => {
+    ignoreMissingReservation(error);
+    return '';
+  })).trim();
+}
+
+function reservationBelongsToStack(owner, stackName) {
+  return owner.split(' ')[0] === stackName;
+}
+
+export async function releaseStackServicePortReservations({ stackStorageDir, stackName }) {
+  const reservationDir = resolveStackServicePortReservationDir(stackStorageDir);
+  for (const port of await listReservedHostPorts(reservationDir)) {
+    const file = reservationFile(reservationDir, port);
+    if (reservationBelongsToStack(await readReservationOwner(file), stackName)) {
+      await unlink(file).catch(ignoreMissingReservation);
+    }
+  }
+}
+
 /**
  * One execution host serves many Stacks, and a Stack binds its selected port
  * only after source preparation (minutes later). A per-port file created with
  * O_EXCL makes the selection its Stack's own until that Stack selects the same
- * service again, so two Stacks starting together never share a port
+ * service again or is archived on that host. A live listener still occupies
+ * its port after archive, as enforced by the native bind check.
+ * This keeps two Stacks starting together from sharing a port
  * (2026-11-16, nl3:3018). A server selection also claims the Stack's canonical
  * loopback port (`startPort`, its controller port), so no other Stack's server
- * takes the port its reverse forward needs. A deleted Stack's reservations only
- * make other Stacks skip those ports.
+ * takes the port its reverse forward needs.
  */
 export async function selectStackServicePortOnHost({ reservationDir, stackName, service = 'server', startPort,
   reservedPorts = new Set(), ...selection } = {}) {
   if (!reservationDir || !stackName) throw new Error('[stack] host port reservation requires its directory and Stack');
   await mkdir(reservationDir, { recursive: true });
   const owner = `${stackName} ${service}`;
-  const fileFor = port => join(reservationDir, `${port}.stack`);
-  const ownerOf = async port => (await readFile(fileFor(port), 'utf8').catch(() => '')).trim();
-  const ownedByStack = value => value.split(' ')[0] === stackName;
+  const fileFor = port => reservationFile(reservationDir, port);
+  const ownerOf = port => readReservationOwner(fileFor(port)).catch(() => '');
+  const ownedByStack = value => reservationBelongsToStack(value, stackName);
   const claim = async (port, token = owner) => {
     try { await writeFile(fileFor(port), `${token}\n`, { flag: 'wx' }); return true; }
     catch (error) { if (error?.code !== 'EEXIST') throw error; return ownedByStack(await ownerOf(port)); }
   };
   const foreign = new Set(reservedPorts);
   const previous = [];
-  for (const name of await readdir(reservationDir)) {
-    const port = name.endsWith('.stack') ? coercePort(name.slice(0, -'.stack'.length)) : null;
-    if (!port) continue;
+  for (const port of await listReservedHostPorts(reservationDir)) {
     const value = await ownerOf(port);
     if (!ownedByStack(value)) foreign.add(port);
     else if (value === owner) previous.push(port);
