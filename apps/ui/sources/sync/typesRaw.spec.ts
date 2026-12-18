@@ -782,6 +782,57 @@ describe('Zod Transform - WOLOG Content Normalization', () => {
             });
         });
 
+        it('normalizeRawMessage() keeps window-only updates without claiming occupancy', () => {
+            const raw = {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'gemini',
+                    data: {
+                        type: 'token_count',
+                        tokens: {
+                            total: 0,
+                            size: 1_048_576,
+                        },
+                    },
+                },
+            };
+
+            const normalized = normalizeRawMessage('msg-acp-token-count-window-only', null, 1000, raw);
+
+            expect(normalized).not.toBeNull();
+            expect(normalized).toMatchObject({
+                id: 'msg-acp-token-count-window-only',
+                role: 'agent',
+                content: [],
+                usage: {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    context_window_tokens: 1_048_576,
+                },
+            });
+            expect((normalized as any).usage.context_used_tokens).toBeUndefined();
+        });
+
+        it('normalizeRawMessage() drops turn-aggregate total-only records', () => {
+            const raw = {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'gemini',
+                    data: {
+                        type: 'token_count',
+                        key: 'acp-prompt-usage',
+                        tokens: {
+                            total: 4_710_000,
+                        },
+                    },
+                },
+            };
+
+            expect(normalizeRawMessage('msg-acp-token-count-turn-agg', null, 1000, raw)).toBeNull();
+        });
+
         it('normalizeRawMessage() preserves total-only token measurements', () => {
             const raw = {
                 role: 'agent',

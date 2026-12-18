@@ -3245,8 +3245,11 @@ export class AcpBackend implements AgentBackend {
         const size = readNonNegativeFiniteNumber((update as any).size);
         let tokens: Record<string, number> | undefined;
         if (used != null || size != null) {
-          tokens = { total: used ?? 0 };
-          if (used != null) tokens.used = used;
+          tokens = {};
+          if (used != null) {
+            tokens.total = used;
+            tokens.used = used;
+          }
           if (size != null) tokens.size = size;
         } else {
           // Some ACP providers report per-turn usage via usage_update with OpenAI-like fields.
@@ -4153,7 +4156,8 @@ export class AcpBackend implements AgentBackend {
           return;
         }
 
-        const tokens = readAcpUsageTokens(usage as Record<string, unknown>) ?? { total: 0 };
+        const tokens = readAcpUsageTokens(usage as Record<string, unknown>);
+        if (!tokens || Object.keys(tokens).length === 0) return;
 
         const modelId =
           typeof promptResponseRecord.modelId === 'string'

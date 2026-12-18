@@ -40,7 +40,10 @@ function readContextUsedTokens(record: Record<string, unknown>): number | null {
     ]);
 }
 
-function buildUsageDataFromTokenRecord(record: Record<string, unknown>): UsageData | null {
+function buildUsageDataFromTokenRecord(
+    record: Record<string, unknown>,
+    options?: Readonly<{ allowTotalOnly?: boolean }>,
+): UsageData | null {
     const input =
         readTokenCountNumber(record, ['input', 'input_tokens', 'prompt_tokens']) ??
         readTokenCountNumber(record, ['used']);
@@ -51,10 +54,13 @@ function buildUsageDataFromTokenRecord(record: Record<string, unknown>): UsageDa
 
     const hasAnyValue = input !== null || output !== null || cacheRead !== null || cacheCreation !== null;
     if (!hasAnyValue) {
-        // Total-only telemetry (e.g. ACP usage reports carrying just a session total):
-        // preserve it as context usage instead of dropping the record, without
-        // attributing the total to an unreported input/output field.
-        return total !== null
+        // Genuine total-only telemetry (ACP session usage reports carrying just a
+        // session total): preserve it as context usage instead of dropping the
+        // record, without attributing the total to an unreported input/output
+        // field. Synthetic zeros (window-only updates that never reported usage)
+        // and turn-aggregate totals (sums across turns, not occupancy) must not
+        // become context occupancy.
+        return options?.allowTotalOnly === true && total !== null && total > 0
             ? {
                 input_tokens: 0,
                 output_tokens: 0,
@@ -75,16 +81,24 @@ export function buildUsageDataFromTokenCountMessage(raw: unknown): UsageData | n
     const record = asRecord(raw);
     if (!record) return null;
 
+    const key = typeof record.key === 'string' ? record.key.trim() : '';
+    const isTurnAggregate = TURN_AGGREGATE_USAGE_KEYS.has(key);
+    const allowTotalOnly = !isTurnAggregate;
+
     const nestedTokens = asRecord(record.tokens);
-    const usage = nestedTokens
-        ? (buildUsageDataFromTokenRecord(nestedTokens) ?? buildUsageDataFromTokenRecord(record))
-        : buildUsageDataFromTokenRecord(record);
-    if (!usage) return null;
+    let usage = nestedTokens
+        ? (buildUsageDataFromTokenRecord(nestedTokens, { allowTotalOnly }) ?? buildUsageDataFromTokenRecord(record, { allowTotalOnly }))
+        : buildUsageDataFromTokenRecord(record, { allowTotalOnly });
 
     const contextUsedTokens = readContextUsedTokens(record) ?? (nestedTokens ? readContextUsedTokens(nestedTokens) : null);
     const contextWindowTokens = readContextWindowTokens(record) ?? (nestedTokens ? readContextWindowTokens(nestedTokens) : null);
-    const key = typeof record.key === 'string' ? record.key.trim() : '';
-    const isTurnAggregate = TURN_AGGREGATE_USAGE_KEYS.has(key);
+
+    if (!usage) {
+        // Window-only update (size reported, no usage): keep the window telemetry
+        // without claiming any occupancy, so known context size is retained.
+        if (contextWindowTokens === null) return null;
+        usage = { input_tokens: 0, output_tokens: 0 };
+    }
 
     return {
         ...usage,
