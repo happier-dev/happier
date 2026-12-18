@@ -20,6 +20,7 @@ export const PendingActivationRuntimeFailureReasonV1Schema = lazyZodSchema(() =>
   'transport_unavailable', 'encryption_material_unavailable', 'runtime_upgrade_required',
   'malformed_response', 'rpc_method_unavailable', 'rpc_failed', 'no_eligible_member',
   'connected_service_credential_reconnect_required', 'connected_service_credential_refresh_unavailable',
+  'provider_binding_changed',
 ]));
 
 /** Diagnostic facts only: no native prose, paths, input content or credential material. */

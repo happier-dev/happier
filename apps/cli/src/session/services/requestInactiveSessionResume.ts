@@ -26,6 +26,8 @@ import { readRequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncrypti
 import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWebhook';
 import { resolveSessionResumeControlIntent } from './sessionExplicitStopIntent';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { PersistedProviderResumeBindingError } from '@/providers/lifecycle/readPersistedResumeSelection';
+import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 
 const resumeDiagnosticCauseCodes = new Set<string>([
   ...Object.values(SPAWN_SESSION_ERROR_CODES),
@@ -292,23 +294,6 @@ export async function requestInactiveSessionResume(params: Readonly<{
     requestId,
     ...(params.explicitResumeRequestedAt !== undefined ? { requestedAt: params.explicitResumeRequestedAt } : {}),
   }) : undefined;
-  const options = buildInactiveSessionResumeSpawnOptions({
-    sessionId: params.sessionId,
-    rawSession: params.rawSession,
-    metadata: params.metadata,
-    ...(params.incomingOptions ? { incomingOptions: params.incomingOptions } : {}),
-    ...(params.selectedWorkspaceDirectory ? { selectedWorkspaceDirectory: params.selectedWorkspaceDirectory } : {}),
-    ...(typeof params.rawSession.seq === 'number' ? { initialTranscriptAfterSeq: params.rawSession.seq } : {}),
-    executionAuthorization,
-  });
-  if (!options || options.machineId !== machineId || (!options.agentTarget && !options.backendTarget)) {
-    return { ok: false, code: 'unsupported', message: 'Inactive session resume identity is incomplete; pending custody was retained' };
-  }
-  if (params.approvedNewDirectoryCreation === true && !params.selectedWorkspaceDirectory) {
-    options.approvedNewDirectoryCreation = true;
-  }
-  if (params.initialGoal) options.initialGoal = params.initialGoal;
-
   // The Session's Machine owns its launch; an installed transport serves only its own Machine.
   const machineRpcTransport = params.machineRpcTransportMachineId === undefined
     || params.machineRpcTransportMachineId === machineId ? params.machineRpcTransport : undefined;
@@ -352,6 +337,23 @@ export async function requestInactiveSessionResume(params: Readonly<{
   };
 
   try {
+    const options = buildInactiveSessionResumeSpawnOptions({
+      sessionId: params.sessionId,
+      rawSession: params.rawSession,
+      metadata: params.metadata,
+      ...(params.incomingOptions ? { incomingOptions: params.incomingOptions } : {}),
+      ...(params.selectedWorkspaceDirectory ? { selectedWorkspaceDirectory: params.selectedWorkspaceDirectory } : {}),
+      ...(typeof params.rawSession.seq === 'number' ? { initialTranscriptAfterSeq: params.rawSession.seq } : {}),
+      executionAuthorization,
+    });
+    if (!options || options.machineId !== machineId || (!options.agentTarget && !options.backendTarget)) {
+      return { ok: false, code: 'unsupported', message: 'Inactive session resume identity is incomplete; pending custody was retained' };
+    }
+    if (params.approvedNewDirectoryCreation === true && !params.selectedWorkspaceDirectory) {
+      options.approvedNewDirectoryCreation = true;
+    }
+    if (params.initialGoal) options.initialGoal = params.initialGoal;
+
     const method = options.modelSelection && isSessionModelRefSourceBound(options.modelSelection.ref)
       ? RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE
       : RPC_METHODS.SPAWN_HAPPY_SESSION;
@@ -450,6 +452,9 @@ export async function requestInactiveSessionResume(params: Readonly<{
     }
     return { ok: true };
   } catch (error) {
+    if (error instanceof PersistedProviderResumeBindingError) {
+      return refuseSpawn(buildProviderSpawnErrorResult(error.providerError), error.providerError.code);
+    }
     const actionFailure = projectResumeActionFailure(error);
     if (actionFailure) return refuse(actionFailure, undefined);
     const code = readRpcErrorCode(error) ?? (error && typeof error === 'object' ? Reflect.get(error, 'code') : null);

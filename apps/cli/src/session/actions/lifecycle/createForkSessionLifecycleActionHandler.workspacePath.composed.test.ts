@@ -10,6 +10,7 @@ import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { buildSessionWorkspaceLocationV1 } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionForkRpcResultSchema } from '@happier-dev/protocol/sessions/fork';
+import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 
 import * as persistence from '@/persistence';
@@ -67,6 +68,7 @@ describe('fork workspace path through the lifecycle RPC', () => {
     ['plain', 'bound', '', 'fork', undefined, 'claude', 3, 'first_user_read_unavailable'],
     ['plain', 'bound', '', 'fork', undefined, 'claude', 3, 'not_authenticated'],
     ['e2ee', 'bound', '', 'fork', undefined, 'claude', 3, 'authorization_refused'],
+    ['plain', 'bound', '/agent/project', 'fork', undefined, 'claude', 1, 'provider_binding_changed'],
   ] as const)('preserves child metadata for a %s Account (%s receiver, root %s, %s, profile %s)', async (mode, receiver, candidatePath, family, approvalProfileId, agentId = 'claude', firstUserSeq = 1, cutoffFailure) => {
     const secret = new Uint8Array(32).fill(9);
     const credentials: persistence.StoredCredentials = { token: 'fixture-token',
@@ -83,7 +85,14 @@ describe('fork workspace path through the lifecycle RPC', () => {
     };
     const modeFields = mode === 'plain' ? { storedContentMode: 'plain' as const }
       : { storedContentMode: 'e2ee' as const, encryptionKey: secret, encryptionVariant: 'legacy' as const };
+    const providerBinding = cutoffFailure === 'provider_binding_changed' ? SessionProviderBindingMetadataV1Schema.parse({
+      v: 1, connectionId: 'pc_work', contributionKey: 'plugin.gateway/gateway', connectionRevision: 2,
+      protocol: 'openai-responses', materialization: 'engineConfig', adapterBindingKey: 'gateway',
+      compatibilityFingerprint: 'compatibility-v1', bindingSecurityFingerprint: 'security-v1',
+      displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+    }) : undefined;
     const parentMetadata = { path: candidatePath, host: 'fixture-host', machineId, flavor: agentId, approvalProfileId: 'profile:source',
+      ...(providerBinding ? { providerBindingV1: providerBinding } : {}),
       sessionWorkspaceLocationV1: buildSessionWorkspaceLocationV1({ machineId,
         agentPath: '/agent/project', machinePath: '/host/project' }) };
     const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
@@ -248,6 +257,15 @@ describe('fork workspace path through the lifecycle RPC', () => {
       expect(createdOwnerMetadata).toBeUndefined();
     }
     const selectedFork = { v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: 7 }, strategy: 'replay' };
+    if (cutoffFailure === 'provider_binding_changed') {
+      const result = manager.invokeLocal(method, selectedFork).then(value => SessionForkRpcResultSchema.parse(value));
+      await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'provider_binding_changed', effectAttempted: false,
+        errorDetail: { kind: 'provider_error', providerError: { code: 'provider_binding_changed', connectionId: 'pc_work' } },
+      });
+      expect(createdOwnerMetadata).toBeUndefined();
+      expect(unexpectedRequests).toEqual([]);
+      return;
+    }
     if (cutoffFailure) {
       const readRoute = vi.mocked(axios.get).getMockImplementation();
       if (!readRoute) throw new Error('Missing Home read route');

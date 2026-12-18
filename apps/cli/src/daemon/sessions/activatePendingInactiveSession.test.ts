@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { applySessionProviderBindingMetadataV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -22,6 +23,8 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedService
 import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 
 import { activatePendingInactiveSession, type PendingInactiveSessionActivationRejected } from './activatePendingInactiveSession';
 import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '../spawn/spawnRequestCoalescer';
@@ -256,6 +259,46 @@ describe('activatePendingInactiveSession', () => {
     expect(result).toEqual({ status: 'rejected', reason: 'spawn-rejected', failureDetails });
     expect(reportPendingSessionActivationFailure).toHaveBeenCalledWith(expect.objectContaining({ failureDetails }));
     expect(rejected).toHaveBeenCalledWith({ sessionId: 'session-1', reason: 'spawn-rejected', failureDetails });
+  });
+
+  it('publishes the retained Provider refusal without spawning a Pending Session on a different model', async () => {
+    const row = createSession(false);
+    const binding = SessionProviderBindingMetadataV1Schema.parse({
+      v: 1, connectionId: 'pc_work', contributionKey: 'plugin.gateway/gateway',
+      connectionRevision: 2, protocol: 'openai-responses', materialization: 'engineConfig',
+      adapterBindingKey: 'gateway', compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'security',
+      displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named',
+        connectionDisplayNameMode: 'custom' },
+    });
+    const created = createSessionMetadata({
+      flavor: 'codex', machineId: row.machineId, directory: row.path, startedBy: 'daemon',
+      launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
+      augmentMetadata: current => ({ ...current, codexSessionId: 'vendor-1' }),
+    });
+    const metadata = applySessionProviderBindingMetadataV1(created.metadata, binding);
+    const stored = buildSessionMetadataEnvelopeFields({
+      credentials: tokenOnlyCredentials,
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata, agentState: null,
+    });
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue({
+      ...row, metadataLayoutVersion: stored.metadataLayoutVersion, metadata: stored.sharedMetadata.ciphertext,
+      ownerMetadata: stored.ownerMetadata,
+    });
+    vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
+    const spawnSessionForInternalResume = vi.fn<Parameters<typeof activatePendingInactiveSession>[0]['spawnSessionForInternalResume']>();
+    const onActivationRejected = vi.fn<NonNullable<Parameters<typeof activatePendingInactiveSession>[0]['onActivationRejected']>>();
+    const failureDetails = { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
+      runtimeReason: 'provider_binding_changed' };
+
+    await expect(activatePendingInactiveSession({
+      credentials: tokenOnlyCredentials, machineId: row.machineId, sessionId: row.id,
+      requestId: row.pendingActivationAuthorization.requestId, pendingVersion: row.pendingVersion,
+      spawnSessionForInternalResume, onActivationRejected,
+    })).resolves.toEqual({ status: 'rejected', reason: 'spawn-rejected', failureDetails });
+    expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
+    expect(reportPendingSessionActivationFailure).toHaveBeenCalledWith(expect.objectContaining({ failureDetails }));
+    expect(onActivationRejected).toHaveBeenCalledWith({ sessionId: row.id, reason: 'spawn-rejected', failureDetails });
   });
 
   it('settles an unavailable connected account pool with a closed cause and no private profile data', async () => {

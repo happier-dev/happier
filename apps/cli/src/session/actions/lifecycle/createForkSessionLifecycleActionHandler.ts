@@ -5,6 +5,8 @@ import { readStoredCredentials } from '@/persistence';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { resolveForkCutoffSeqInclusive, type SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclusive';
 import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
+import { PersistedProviderResumeBindingError } from '@/providers/lifecycle/readPersistedResumeSelection';
+import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { createStableSpawnNonce } from '@/session/shared/spawnNonce';
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
 import { seedForkVisualsBestEffort } from '@/session/fork/seedForkVisuals';
@@ -167,15 +169,23 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 };
             }
 
-            const inheritedForkOverrides = resolveForkInheritedOverridesFromMetadata(
-                parentMetadata,
-                forkBackendResolution.backendTargetV2,
-                parsed.data.approvalProfileId,
-                {
-                    acceptedTeamCredentialBinding: parentSession.acceptedTeamCredentialBinding,
-                    primaryTeamId: parentSession.primaryTeamId,
-                },
-            );
+            let inheritedForkOverrides: ReturnType<typeof resolveForkInheritedOverridesFromMetadata>;
+            try {
+                inheritedForkOverrides = resolveForkInheritedOverridesFromMetadata(
+                    parentMetadata,
+                    forkBackendResolution.backendTargetV2,
+                    parsed.data.approvalProfileId,
+                    {
+                        acceptedTeamCredentialBinding: parentSession.acceptedTeamCredentialBinding,
+                        primaryTeamId: parentSession.primaryTeamId,
+                    },
+                );
+            } catch (error) {
+                if (!(error instanceof PersistedProviderResumeBindingError)) throw error;
+                const refusal = buildProviderSpawnErrorResult(error.providerError);
+                return { ok: false, errorCode: error.providerError.code, errorMessage: refusal.errorMessage,
+                    errorDetail: refusal.errorDetail, effectAttempted: false };
+            }
             let effectiveCutoffSeqInclusive: number;
             let firstPrompt: SelectedForkDraft | undefined;
             let draftPrompt: SelectedForkDraft | undefined;

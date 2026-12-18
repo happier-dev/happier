@@ -18,7 +18,6 @@ import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract'
 import {
   readAcpSessionModeIntentFromMetadata,
   resolveModelSelectionIntentFromSessionMetadata,
-  readSessionModelSelectionV2FromMetadata,
   resolvePermissionIntentFromSessionMetadata,
 } from '@happier-dev/agents/session/state/metadataReaders';
 import {
@@ -324,7 +323,9 @@ export function resolveForkInheritedOverridesFromMetadata(
   })) {
     throw new SessionModelSelectionResolutionError('model_selection_agent_target_unknown');
   }
-  const capturedModel = readSessionModelSelectionV2FromMetadata(metadata);
+  const persistedProviderResumeState = readPersistedProviderResumeState(metadata ?? null);
+  const capturedModel = persistedProviderResumeState.selection?.v === 2
+    ? persistedProviderResumeState.selection : null;
   if (capturedModel && (!agentTarget || !backendTargetKeysMatch(capturedModel.ref.agentTargetKey, buildBackendTargetKeyV2(agentTarget)))) {
     throw new SessionModelSelectionResolutionError('model_selection_agent_target_unknown');
   }
@@ -346,7 +347,6 @@ export function resolveForkInheritedOverridesFromMetadata(
     spawn.teamCredentialBindings = [parentBinding];
   }
   if (parentRow?.primaryTeamId) spawn.primaryTeamId = parentRow.primaryTeamId;
-  const persistedProviderResumeState = readPersistedProviderResumeState(metadata ?? null);
   if (persistedProviderResumeState.binding) {
     spawn.providerBindingMetadataV1 = persistedProviderResumeState.binding;
   }

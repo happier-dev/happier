@@ -2,6 +2,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { applySessionProviderBindingMetadataV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createExternalActionHeaderRefusalError, externalActionHeaderRefusalFailure, refuseExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -19,9 +21,11 @@ vi.mock('@/session/transport/rpc/machineRpc', async (importOriginal) => ({
 
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { requestInactiveSessionResume } from './requestInactiveSessionResume';
+import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { logger } from '@/ui/logger';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWebhook';
 import { resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgentStartContextV1';
 import { clearSessionExplicitStopIntentAfterResume } from './sessionExplicitStopIntent';
@@ -766,6 +770,82 @@ describe('requestInactiveSessionResume', () => {
       } } },
     })).resolves.toMatchObject({ ok: false, code: 'unsupported' });
     expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE }));
+  });
+
+  it.each(['plain', 'e2ee'] as const)('restores two persisted %s Provider choices and preserves the refusal for a missing intent', async mode => {
+    const secret = new Uint8Array(32).fill(7);
+    const ownerCredentials = {
+      token: 'resume-owner',
+      encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null,
+    };
+    const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
+    const selection = (connectionId: string, modelId: string, updatedAt: number): SessionModelSelectionV2 => ({
+      v: 2,
+      updatedAt,
+      ref: {
+        source: 'account_provider_connection',
+        agentTargetKey: 'agent:happier.agent.claude/claude',
+        providerConnectionId: ProviderConnectionIdSchema.parse(connectionId),
+        modelId,
+      },
+    });
+    const first = selection('pc_work', 'work-model', 100);
+    const proposed = selection('pc_personal', 'personal-model', 200);
+
+    const reopen = async (intent?: SessionModelSelectionV2) => {
+      const created = createSessionMetadata({
+        flavor: 'claude',
+        machineId: 'machine-1',
+        directory: '/repo',
+        startedBy: 'daemon',
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+        launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
+        ...(intent ? { modelSelectionIntent: intent } : {}),
+        augmentMetadata: current => ({ ...current, claudeSessionId: 'provider-session-1' }),
+      });
+      const stored = buildSessionMetadataEnvelopeFields({
+        credentials: ownerCredentials,
+        writePolicy,
+        accountEncryptionMode: mode,
+        ...(mode === 'e2ee'
+          ? { storedContentMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' }
+          : { storedContentMode: 'plain' }),
+        metadata: applySessionProviderBindingMetadataV1(created.metadata, SessionProviderBindingMetadataV1Schema.parse(providerMetadata.providerBindingV1)),
+        agentState: null,
+      });
+      const row = rawSession({
+        effectiveAccess: createSessionNotificationContextFixture('session-1').effectiveAccess,
+        encryptionMode: mode, metadataLayoutVersion: stored.metadataLayoutVersion, dataEncryptionKey: null,
+        metadata: stored.sharedMetadata.ciphertext, ownerMetadata: stored.ownerMetadata, agentState: stored.agentState,
+      });
+      const ownerView = tryDecryptSessionOwnerMetadataView({
+        credentials: ownerCredentials, accountEncryptionMode: mode, rawSession: row,
+      });
+      if (!ownerView) throw new Error('Expected to reopen the persisted owner metadata');
+      return requestInactiveSessionResume({
+        credentials: ownerCredentials, sessionId: row.id, localId: 'persisted-provider-resume',
+        rawSession: row, metadata: ownerView,
+      });
+    };
+
+    callMachineRpc.mockResolvedValue({ type: 'success', sessionId: 'session-1' });
+    await expect(reopen(first)).resolves.toEqual({ ok: true });
+    // The restart-required proposal is newer than the binding of the last running Provider.
+    await expect(reopen(proposed)).resolves.toEqual({ ok: true });
+    expect(callMachineRpc.mock.calls.map(([call]) => [call.method, call.request.modelSelection])).toEqual([
+      [RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, first],
+      [RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, proposed],
+    ]);
+
+    await expect(reopen()).resolves.toMatchObject({
+      ok: false,
+      code: 'provider_binding_changed',
+      errorDetail: {
+        kind: 'provider_error',
+        providerError: { code: 'provider_binding_changed', connectionId: 'pc_work' },
+      },
+    });
+    expect(callMachineRpc).toHaveBeenCalledTimes(2);
   });
 
   it('wakes a Provider-bound inactive session through the atomic Provider-safe RPC', async () => {

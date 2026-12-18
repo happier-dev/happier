@@ -1,7 +1,7 @@
 import type { Metadata, PermissionMode } from '@/api/types';
 import { isPermissionMode } from '@/api/types';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
-import { resolveModelSelectionIntentFromSessionMetadata, readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import {
   resolvePermissionIntentFromMetadataSnapshot,
@@ -281,9 +281,9 @@ function resolveModelTargetKey(params: ResolveSessionRuntimeSnapshotParams): str
 function readModelFromMetadata(
   metadata: Record<string, unknown> | null | undefined,
   agentTargetKey: string | null,
+  selection: SessionModelSelection | null,
 ): TimestampedCandidate<SessionModelSelection | null> | null {
-  const selection = readSessionModelSelectionV2FromMetadata(metadata);
-  if (selection) return { source: 'persisted', value: selection, updatedAt: selection.updatedAt };
+  if (selection?.v === 2) return { source: 'persisted', value: selection, updatedAt: selection.updatedAt };
   if (!agentTargetKey) return null;
   const resolved = resolveModelSelectionIntentFromSessionMetadata(metadata, agentTargetKey);
   return resolved
@@ -429,7 +429,7 @@ export function resolveSessionRuntimeSnapshot(
   // Persisted Provider selection and binding are one continuity envelope. Validate
   // that envelope before any source arbitration so malformed/orphan state cannot
   // be reinterpreted as native by takeover, respawn, or inactive replay callers.
-  readPersistedProviderResumeState(params.persistedMetadata ?? null);
+  const persistedProvider = readPersistedProviderResumeState(params.persistedMetadata ?? null);
 
   const connectedServices = chooseConnectedServicesCandidate([
     readConnectedServicesCandidate(
@@ -464,7 +464,7 @@ export function resolveSessionRuntimeSnapshot(
   const selectedModel = retainedLiveRuntimeOptions
     ? readModelFromOptions(retainedLiveRuntimeOptions, retainedLiveRuntimeSource!)
     : chooseTimestamped([
-      readModelFromMetadata(params.persistedMetadata, modelTargetKey),
+      readModelFromMetadata(params.persistedMetadata, modelTargetKey, persistedProvider.selection),
       params.trackedModelSelection
         ? { source: 'tracked', updatedAt: params.trackedModelSelection.updatedAt,
           value: params.trackedModelSelection.value ? { v: 1 as const,

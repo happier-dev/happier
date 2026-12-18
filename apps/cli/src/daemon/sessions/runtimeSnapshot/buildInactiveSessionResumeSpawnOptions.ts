@@ -6,7 +6,6 @@ import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessi
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 
-import { PersistedProviderResumeBindingError } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { isCatalogAgentId } from '@/agent/catalog/resolution';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
@@ -232,7 +231,7 @@ export function buildInactiveSessionResumeSpawnOptions(
       persistedMetadata: params.metadata,
     }).spawnOptions;
   } catch (error) {
-    if (error instanceof PersistedProviderResumeBindingError || error instanceof SessionRuntimeDescriptorSelectionError) return null;
+    if (error instanceof SessionRuntimeDescriptorSelectionError) return null;
     throw error;
   }
 

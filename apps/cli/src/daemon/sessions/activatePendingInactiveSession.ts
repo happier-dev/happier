@@ -7,6 +7,8 @@ import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/s
 import { readPendingQueueV2ActivationEligibilityFromServer } from '@/api/session/pendingQueueV2Transport';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
+import { PersistedProviderResumeBindingError } from '@/providers/lifecycle/readPersistedResumeSelection';
+import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
@@ -300,34 +302,42 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   if (linkAuthority.transcriptStorage === 'direct') {
     return await rejectTerminal('takeover-required');
   }
-  const options = buildInactiveSessionResumeSpawnOptions({
-    sessionId: params.sessionId,
-    rawSession: finalRawSession,
-    metadata,
-    initialTranscriptAfterSeq: finalRawSession.seq,
-    executionAuthorization: {
-      provenance: 'user_request',
-      requestId: params.requestId,
-      requestedAt: authorization.requestedAt,
-    },
-  });
-  if (!options) {
-    return await rejectTerminal('identity-unavailable');
-  }
-  if (options.machineId !== params.machineId) {
-    return { status: 'not-needed', reason: 'target-mismatch' };
-  }
+  let result: SpawnSessionResult;
+  try {
+    const options = buildInactiveSessionResumeSpawnOptions({
+      sessionId: params.sessionId,
+      rawSession: finalRawSession,
+      metadata,
+      initialTranscriptAfterSeq: finalRawSession.seq,
+      executionAuthorization: {
+        provenance: 'user_request',
+        requestId: params.requestId,
+        requestedAt: authorization.requestedAt,
+      },
+    });
+    if (!options) {
+      return await rejectTerminal('identity-unavailable');
+    }
+    if (options.machineId !== params.machineId) {
+      return { status: 'not-needed', reason: 'target-mismatch' };
+    }
 
-  if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
-  const result = await params.spawnSessionForInternalResume(params.requester ? { ...options,
-    requesterWorkAttributionV1: params.requester.attribution,
-    verifyRequesterMachineAdmissionCurrent: isCurrent,
-  } : options, { requestId: finalAuthorization.requestId, requestedAt: finalAuthorization.requestedAt });
+    if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
+    result = await params.spawnSessionForInternalResume(params.requester ? { ...options,
+      requesterWorkAttributionV1: params.requester.attribution,
+      verifyRequesterMachineAdmissionCurrent: isCurrent,
+    } : options, { requestId: finalAuthorization.requestId, requestedAt: finalAuthorization.requestedAt });
+  } catch (error) {
+    if (!(error instanceof PersistedProviderResumeBindingError)) throw error;
+    result = buildProviderSpawnErrorResult(error.providerError);
+  }
   const errorDetail = result.type === 'error' ? normalizeSpawnSessionErrorDetail(result.errorDetail) : null;
   const failureDetail = errorDetail?.kind === 'spawn_failure' ? errorDetail : undefined;
   const failure = failureDetail ? { reason: failureDetail.reason, ...(failureDetail.errno ? { errno: failureDetail.errno } : {}) } : undefined;
   const credentialCause = result.type === 'error' ? readConnectedServiceUxDiagnosticFromError(result)?.code : undefined;
-  const runtimeReason = errorDetail?.kind === 'launch_error' && errorDetail.code === 'no_eligible_member'
+  const runtimeReason = errorDetail?.kind === 'provider_error' && errorDetail.providerError.code === 'provider_binding_changed'
+    ? errorDetail.providerError.code
+    : errorDetail?.kind === 'launch_error' && errorDetail.code === 'no_eligible_member'
     ? 'no_eligible_member'
     : credentialCause === 'connected_service_credential_reconnect_required'
       || credentialCause === 'connected_service_credential_refresh_unavailable'
