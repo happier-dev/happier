@@ -8,7 +8,7 @@ import { loadMachineDisplayWarmCacheEntries } from '@/sync/domains/state/warmCac
 import { readRegisteredStorageState, subscribeRegisteredStorageState, subscribeRegisteredStorageMachineUpdates } from '@/sync/domains/state/storageStateReaderBridge';
 import type { storage } from '@/sync/domains/state/storageStore';
 import { createServerAccountScope, serverAccountScopeListKey, serverAccountScopedResourceKey, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { machineAdministrationTargetObservationsState } from '@/sync/domains/state/machineAdministrationUiState';
+import { machineAdministrationTargetObservationsState, machineAdministrationTargetPreferencesState } from '@/sync/domains/state/machineAdministrationUiState';
 import { areSnapshotProjectionsEquivalent, retainIfEqual, retainShallow } from '@/sync/domains/state/structuralSharing';
 import { resolveAllProfileMachineInventorySnapshots, type ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/machineInventorySnapshots';
 import { readMachineRequestReachabilityRevision, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
@@ -22,7 +22,7 @@ import { readPluginExecutionOriginMachineTargets, readPluginMachineMaterializati
     type PluginExecutionOriginCandidateV1, type PluginMachineExecutionOriginStateV1,
     type PluginMachineSourceExecutionOriginCandidateV1, type PluginExecutionOriginMachineFactReader,
     type PluginExecutionOriginContextualTarget } from './pluginExecutionOrigin';
-import { readPluginMachineExecutionTargetPreference, readPluginMachineExecutionLastUsedTarget } from './selectionPreferences';
+import { pluginRunOnSelectionKey, readPluginMachineExecutionLastUsedTarget, readPluginMachineExecutionTargetPreference } from './selectionPreferences';
 import { readPluginExecutionOriginAutomaticHints, subscribePluginExecutionOriginNativeToolAuthentication } from './pluginExecutionOriginAutomaticHints';
 
 export type PluginExecutionOriginDescriptiveInputs = Readonly<{
@@ -56,9 +56,7 @@ export type ExecutionOriginMachineSnapshotSelection = Readonly<{
     readMachineFact: PluginExecutionOriginMachineFactReader;
     selection: PluginExecutionOriginDescriptiveSelection | null;
 }>;
-type StorageState = Pick<ReturnType<typeof storage.getState>, 'machines' | 'machineListByServerId' | 'machineListStatusByServerId'> & Readonly<{
-    settings: Pick<ReturnType<typeof storage.getState>['settings'], 'machineAdministrationTargetsLocalV1'>;
-}>;
+type StorageState = Pick<ReturnType<typeof storage.getState>, 'machines' | 'machineListByServerId' | 'machineListStatusByServerId'>;
 export type ExecutionOriginMachineSnapshotInputs = Readonly<{
     pluginId: string;
     materializations: readonly PluginMachineMaterializationV1[];
@@ -492,8 +490,8 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
     function describe(demand: Demand, inventory: InventoryPublication, key: string, eligibilityKey: string, nativeToolChanged: boolean) {
         const spec = demand.inputs.selection;
         if (!spec) return null;
-        const targets = inventory.state.settings.machineAdministrationTargetsLocalV1;
-        const storedTarget = spec.contextualTarget !== undefined || spec.useFocusedPreference === false ? null : readPluginMachineExecutionTargetPreference(targets, demand.inputs.pluginId);
+        const storedTarget = spec.contextualTarget !== undefined || spec.useFocusedPreference === false ? null
+            : readPluginMachineExecutionTargetPreference(demand.inputs.accountLifetime?.scope ?? null, demand.inputs.pluginId);
         const lastUsedTarget = readPluginMachineExecutionLastUsedTarget(demand.inputs.accountLifetime?.scope ?? null, demand.inputs.pluginId);
         const rememberedTarget = storedTarget ?? (spec.storedOrigin && {
             serverIdentityId: spec.storedOrigin.serverIdentityId,
@@ -601,7 +599,7 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
                 demand.factsInventory = inventory;
             }
             const readinessHome = inputs.readinessServerIdentityId
-                ?? readPluginMachineExecutionTargetPreference(inventory.state.settings.machineAdministrationTargetsLocalV1, inputs.pluginId)?.serverIdentityId
+                ?? readPluginMachineExecutionTargetPreference(inputs.accountLifetime?.scope ?? null, inputs.pluginId)?.serverIdentityId
                 ?? inventory.activeServerIdentityId;
             // Census/content pending is not a Machine fact: the description
             // compares it per demand, so a pending flip wakes a consumer only
@@ -713,11 +711,9 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
             // Display rows can advance without changing any selection inputs.
             // Home headers still carry census and content-pending answers.
             if (previous && changedTargets.length === 0 && activeServerIdentityId === previous.activeServerIdentityId
-                && previous.state.settings.machineAdministrationTargetsLocalV1 === state.settings.machineAdministrationTargetsLocalV1
                 && sameInventoryHeaders(previous.snapshots, snapshots)) return;
         } else {
-            if (previous.state.settings.machineAdministrationTargetsLocalV1 === state.settings.machineAdministrationTargetsLocalV1) return;
-            context.inventory = { ...previous, state, changedTargets: [], fullRefresh: false };
+            return;
         }
         for (const demand of context.demands) publishDemand(demand);
     }
@@ -849,6 +845,8 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
                 if (next.accountLifetime?.isCurrent()) {
                     const observationKey = serverAccountScopedResourceKey(next.accountLifetime.scope, `plugin.lastRunOn:${next.pluginId}`);
                     retirements.push({ dispose: machineAdministrationTargetObservationsState.subscribeKey(observationKey, publishObservation) });
+                    const preferenceKey = serverAccountScopedResourceKey(next.accountLifetime.scope, pluginRunOnSelectionKey(next.pluginId));
+                    retirements.push({ dispose: machineAdministrationTargetPreferencesState.subscribeKey(preferenceKey, publishObservation) });
                 }
                 for (const lifetime of [next.accountLifetime, ...next.bindings ?? []]) {
                     if (lifetime?.isCurrent()) retirements.push(lifetime.onRetire(createMachineSnapshotRetirementCallback(bind, next)));
@@ -891,7 +889,7 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
 export const executionOriginMachineSnapshotPublication = createExecutionOriginMachineSnapshotPublication({
     readState: readRegisteredStorageState,
     subscribeState: listener => subscribeRegisteredStorageState(listener, {
-        settings: ['machineAdministrationTargetsLocalV1'], profileScope: true, machines: true, machineListByServerId: true, machineListStatusByServerId: true,
+        profileScope: true, machines: true, machineListByServerId: true, machineListStatusByServerId: true,
     }),
     subscribeMachineUpdates: subscribeRegisteredStorageMachineUpdates,
 });

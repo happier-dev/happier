@@ -47,9 +47,10 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
-import { readPluginMachineExecutionLastUsedTarget, setPluginMachineExecutionOriginPreference } from '@/sync/domains/machines/administration/selectionPreferences';
+import { readPluginMachineExecutionLastUsedTarget } from '@/sync/domains/machines/administration/selectionPreferences';
 import { clearMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
 import { widgetProjectionEntry, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
+import { machineAdministrationTargetPreferencesFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -502,12 +503,12 @@ describe('plugin surface execution requirement', () => {
             expect(hook.getCurrent().selection.canExecute).toBe(false);
             expect(hook.getCurrent().isExecutionOriginCurrent()).toBe(false);
             await act(async () => storage.setState({ settings: { ...storage.getState().settings,
-                machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference({}, pluginId, {
+                ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, pluginId, {
                     serverIdentityId: 'srv_surface_source', sourceRef: { pluginId, sourceCustody, machineId: 'explicit-other-machine' },
-                }) } }));
+                }))} }));
             expect(hook.getCurrent().selection.loading).toBe(false);
             await act(async () => storage.setState({ settings: { ...storage.getState().settings,
-                machineAdministrationTargetsLocalV1: {} } }));
+                ...machineAdministrationTargetPreferencesFixture({})} }));
             expect(hook.getCurrent().selection.loading).toBe(true);
             committedProjection = projectionForRender = coldProjection('unavailable');
             pageEntryForRender = projectionForRender.surfacePlacementsById[entryId];
@@ -673,7 +674,7 @@ describe('plugin surface execution requirement', () => {
             expect(hook.getCurrent().selection.loading).toBe(true);
             await act(async () => {
                 storage.setState({ settings: { ...storage.getState().settings,
-                    machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference({}, pluginId, executionOrigin) } });
+                    ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, pluginId, executionOrigin))} });
             });
             for (const phase of ['establishing', 'unavailable'] as const) {
                 committedProjection = projectionForRender = project('occurrence-a', 1, phase);
@@ -694,7 +695,7 @@ describe('plugin surface execution requirement', () => {
             pageEntryForRender = initialProjection.surfacePlacementsById[entryId];
             clearPluginAccountAvailabilityProjection();
             await act(async () => storage.setState({ settings: { ...storage.getState().settings,
-                machineAdministrationTargetsLocalV1: {} } }));
+                ...machineAdministrationTargetPreferencesFixture({})} }));
             await hook.rerender();
             // A presence flap withdraws executable authority, not the exact
             // producer that already supplied this mounted page.
@@ -738,7 +739,7 @@ describe('plugin surface execution requirement', () => {
                 surfacePlacementsById: { [entryId]: pageEntry, [otherEntryId]: otherEntry } };
             await act(async () => { storage.setState({ machines: { [machineId]: machine, [otherMachineId]: otherMachine },
                 machineListByServerId: { [connection.home.id]: [machine, otherMachine] },
-                settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} } }); });
+                settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({})} }); });
             committedProjection = multiProjection;
             await hook.rerender();
             const multiHook = await renderHook(() => usePluginSurfaceExecutionOrigin({ pluginId, projection: multiProjection,
@@ -751,13 +752,13 @@ describe('plugin surface execution requirement', () => {
             // A second mounted consumer shares the incumbent Auto choice. An
             // explicit pin can still select a Machine without this page.
             await act(async () => storage.setState({ settings: { ...storage.getState().settings,
-                machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference({}, pluginId, savedOtherOrigin) } }));
+                ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, pluginId, savedOtherOrigin))} }));
             expect(multiHook.getCurrent().selection.state).toMatchObject({ kind: 'selected', selectionSource: 'pinned',
                 origin: savedOtherOrigin });
             expect(multiHook.getCurrent().selectedSupply).toBeNull();
             await multiHook.unmount();
             await act(async () => storage.setState({ settings: { ...storage.getState().settings,
-                machineAdministrationTargetsLocalV1: {} } }));
+                ...machineAdministrationTargetPreferencesFixture({})} }));
             const savedPreferences = { v: 1 as const, pluginExecutionOriginsByPluginId: { [pluginId]: savedOtherOrigin } };
             const retiredAccountSettings = { machineAdministrationSelectionsV1: savedPreferences };
             await act(async () => storage.setState({ settingsVersion: 1, settings: { ...storage.getState().settings,

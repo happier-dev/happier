@@ -24,6 +24,7 @@ import { useMachineAdministrationSelectedTarget, useMachineAdministrationTargetS
 import { useManagedControllerScope } from '@/components/settings/machines/managed/useManagedControllerScope';
 import { createManagedControllerMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, replaceMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 // The transport is the boundary; credential, inventory and target admission stay real.
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -73,7 +74,7 @@ describe('machine administration target demand', () => {
         const scope = { serverId: initial.serverIdentityId, accountId: 'named-preference-owner' };
         storage.setState(state => ({
             settingsScope: scope,
-            settings: { ...state.settings, machineAdministrationTargetsLocalV1: { [selectionKey]: initial } },
+            settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({ [selectionKey]: initial }, scope)},
         }));
         const basicCounter = createRenderCommitCounter();
         const pickerCounter = createRenderCommitCounter();
@@ -87,7 +88,7 @@ describe('machine administration target demand', () => {
         });
         const publishTargets = async (target: typeof initial, sibling: typeof initial) => act(async () => {
             storage.getState().applySettingsLocal({
-                machineAdministrationTargetsLocalV1: { [selectionKey]: target, [siblingKey]: sibling },
+                ...machineAdministrationTargetPreferencesFixture({ [selectionKey]: target, [siblingKey]: sibling }, scope),
             });
         });
         try {
@@ -135,7 +136,7 @@ describe('machine administration target demand', () => {
         });
         try {
             storage.setState(state => ({ profileScope: scope, settingsScope: scope,
-                settings: { ...state.settings, machineAdministrationTargetsLocalV1: {} },
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({}, scope)},
                 machineListByServerId: { [scope.serverId]: machines }, machineListStatusByServerId: { [scope.serverId]: 'idle' } }));
             const publishWave = async (onlineIds: readonly string[]) => act(async () => {
                 for (const machine of machines) publishMachineActivity(machine, {
@@ -167,7 +168,7 @@ describe('machine administration target demand', () => {
                 await publishWave(['second', 'third']);
                 expect(selections).toEqual(['first', 'second']);
                 expect(inventoryReads).toBe(0);
-                expect(storage.getState().settings.machineAdministrationTargetsLocalV1).toEqual({});
+                expect(readMachineAdministrationTargetPreferencesFixture()).toEqual({});
             } finally { await hook.unmount(); }
         } finally { storage.setState(previous); await removeServerProfile(home.id); }
     });
@@ -205,7 +206,7 @@ describe('machine administration target demand', () => {
         try {
             const scope = { serverId: home.id, accountId: home.accountId };
             storage.setState(state => ({ profileScope: scope, settingsScope: scope,
-                settings: { ...state.settings, machineAdministrationTargetsLocalV1: { providers: target } } }));
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({ providers: target }, scope)} }));
             storage.getState().applyMachines(machines, true, { sourceServerId: home.id });
             storage.getState().markMachineListSettled(home.id);
             const hook = await renderHook(() => ({
@@ -231,7 +232,7 @@ describe('machine administration target demand', () => {
                 ], false, { sourceServerId: home.id }));
                 expect(hook.getCurrent().selection.state).toMatchObject({ kind: 'missing', target });
                 expect(hook.getCurrent().selection.pickerRows.map(row => row.machine.id)).toEqual(['ordinary-offline']);
-                expect(storage.getState().settings.machineAdministrationTargetsLocalV1.providers).toEqual(target);
+                expect(readMachineAdministrationTargetPreferencesFixture().providers).toEqual(target);
                 expect(reads).toBe(1);
             } finally { census.resolve(Response.json({ machines: [resource] })); await hook.unmount(); }
         } finally { storage.setState(previous); await removeServerProfile(home.id); }
@@ -260,7 +261,7 @@ describe('machine administration target demand', () => {
         try {
             const scope = { serverId: home.id, accountId: home.accountId };
             storage.setState(state => ({ profileScope: scope, settingsScope: scope,
-                settings: { ...state.settings, machineAdministrationTargetsLocalV1: { providers: target } } }));
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({ providers: target }, scope)} }));
             storage.getState().applyMachines(machines, true, { sourceServerId: home.id });
             storage.getState().markMachineListSettled(home.id);
             const hook = await renderHook(() => useMachineAdministrationTargetSelection('providers', { rows: 'choices' }));
@@ -330,9 +331,9 @@ describe('machine administration target demand', () => {
         try {
             const scope = { serverId: providersHome.id, accountId: providersHome.accountId };
             storage.setState(state => ({ profileScope: scope, settingsScope: scope,
-                settings: { ...state.settings, machineAdministrationTargetsLocalV1: {
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({
                     [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers]: savedTarget,
-                } } }));
+                }, scope)} }));
             let destination = '';
             await dispatchProviderRecoveryAction({
                 router: { push: route => { destination = String(route); } },
@@ -344,7 +345,7 @@ describe('machine administration target demand', () => {
             try {
                 expect(hook.getCurrent().accountServerId).toBe(sessionHome.id);
                 expect(hook.getCurrent().selection.selectedTarget).toEqual(sessionTarget);
-                expect(storage.getState().settings.machineAdministrationTargetsLocalV1[
+                expect(readMachineAdministrationTargetPreferencesFixture()[
                     MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers
                 ]).toEqual(savedTarget);
                 const modelsDestination = providerConnectionModelsRoute('home-local-connection', { machine: sessionTarget });
@@ -376,7 +377,7 @@ describe('machine administration target demand', () => {
         const target = { serverIdentityId: 'srv_providers_target_facts', machineId: machine.id };
         try {
             storage.setState(state => ({ profileScope: scope, settingsScope: scope,
-                settings: { ...state.settings, machineAdministrationTargetsLocalV1: { providers: target } } }));
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({ providers: target }, scope)} }));
             storage.getState().applyMachines([machine], true, { sourceServerId: home.id });
             storage.getState().markMachineListSettled(home.id);
             const counter = createRenderCommitCounter();
@@ -434,7 +435,7 @@ describe('machine administration target demand', () => {
             activeAt: Date.now(), metadata: null, metadataVersion: 1 }));
         try {
             storage.setState(state => ({ profileScope: scope, settingsScope: scope, settings: { ...state.settings,
-                machineAdministrationTargetsLocalV1: { plugins: { serverIdentityId: `srv_selected_reader_${others}`, machineId: selected.id } } } }));
+                ...machineAdministrationTargetPreferencesFixture({ plugins: { serverIdentityId: `srv_selected_reader_${others}`, machineId: selected.id } }, scope)} }));
             storage.getState().applyMachines([selected, ...fleet], true, { sourceServerId: home.id });
             storage.getState().markMachineListSettled(home.id);
             const counter = createRenderCommitCounter();
@@ -462,25 +463,25 @@ describe('machine administration target demand', () => {
         });
         const accountScope = { serverId: source.id, accountId: source.accountId };
         const sourceTarget = { serverIdentityId: 'srv_source_account', machineId: 'source-machine' };
+        const foreignScope = { serverId: other.id, accountId: other.accountId };
         const foreignTarget = { serverIdentityId: 'srv_foreign_account', machineId: 'foreign-machine' };
         const sourceMachine = createPublishedMachineFixture({ id: sourceTarget.machineId, activeAt: Date.now() });
         const foreignMachine = createPublishedMachineFixture({ id: foreignTarget.machineId, activeAt: Date.now() });
         await setActiveServerId(other.id);
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         try {
-            storage.setState(state => ({ profileScope: { serverId: other.id, accountId: other.accountId },
-                settingsScope: { serverId: other.id, accountId: other.accountId }, machines: { [foreignMachine.id]: foreignMachine },
+            replaceMachineAdministrationTargetPreferencesFixture(foreignScope, { plugins: foreignTarget });
+            storage.setState({ profileScope: foreignScope, settingsScope: foreignScope,
+                machines: { [foreignMachine.id]: foreignMachine },
                 machineListByServerId: { [source.id]: [sourceMachine], [other.id]: [foreignMachine] },
-                machineListStatusByServerId: { [source.id]: 'idle', [other.id]: 'idle' },
-                settings: { ...state.settings, machineAdministrationTargetsLocalV1: { plugins: foreignTarget } } }));
+                machineListStatusByServerId: { [source.id]: 'idle', [other.id]: 'idle' } });
             const hook = await renderHook(() => useMachineAdministrationTargetSelection('plugins', { accountScope, rows: 'choices' }));
             try {
                 await vi.waitFor(() => expect(hook.getCurrent().pickerRows.map(row => row.candidate.target)).toEqual([sourceTarget]));
                 expect(hook.getCurrent().selectedTarget).toEqual(foreignTarget);
                 expect(hook.getCurrent().canExecute).toBe(false);
                 expect(hook.getCurrent().resolveExecutionTarget()).toBeNull();
-                await act(async () => storage.setState(state => ({ settings: { ...state.settings,
-                    machineAdministrationTargetsLocalV1: {} } })));
+                await act(async () => replaceMachineAdministrationTargetPreferencesFixture(foreignScope, {}));
                 await vi.waitFor(() => expect(hook.getCurrent().selectedTarget).toEqual(sourceTarget));
                 expect(hook.getCurrent().resolveExecutionTarget()?.target).toEqual(sourceTarget);
                 await act(async () => network.setAccount(sourceUrl, 'replacement-owner'));
@@ -519,9 +520,9 @@ describe('machine administration target demand', () => {
             activeAt: Date.now(), metadata: null, availability: undefined }));
         try {
             storage.setState(state => ({ profileScope: scope, settingsScope: scope,
-                settings: { ...state.settings, machineAdministrationTargetsLocalV1: {
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({
                     [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins]: target,
-                } } }));
+                }, scope)} }));
             storage.getState().applyMachines(rows, true, { sourceServerId: profile.id });
             storage.getState().markMachineListSettled(profile.id);
             const renders = createRenderCommitCounter();
@@ -564,7 +565,7 @@ describe('machine administration target demand', () => {
             storage.setState(state => ({ profileScope: scope, settingsScope: scope,
                 machineListByServerId: { [profile.id]: [machine] },
                 machineListStatusByServerId: { [profile.id]: 'idle' },
-                settings: { ...state.settings, machineAdministrationTargetsLocalV1: {} } }));
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({}, scope)} }));
             const settings = storage.getState().settings;
             const hook = await renderHook(() => useMachineAdministrationTargetSelection('agents'));
             const target = { serverIdentityId: 'srv_automatic_memory', machineId: 'sole-machine' };
@@ -591,13 +592,10 @@ describe('machine administration target demand', () => {
         const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
         const account = await createSecretSettingsTestHarness({ accountId: 'route-recovery-account', serverIdentityId: saved.serverIdentityId,
             handleRequest: machineInventoryHttpResponse('route-recovery-account', [saved.machineId, 'other-machine']),
-            settings: settingsParse({ machineAdministrationTargetsLocalV1: { agents: saved },
-                actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } } }) });
+            settings: settingsParse({ actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } } }) });
         const scope = account.scope;
         try {
-            storage.setState({
-                settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: { agents: saved } },
-            });
+            replaceMachineAdministrationTargetPreferencesFixture(scope, { agents: saved });
             const { sync } = await import('@/sync/sync');
             await sync.refreshMachines({ serverId: scope.serverId });
             const hook = await renderHook(() => useMachineAdministrationTargetSelection('agents', { initialTarget: requested, rows: 'choices' }));
@@ -607,7 +605,7 @@ describe('machine administration target demand', () => {
             expect(hook.getCurrent().selectedTarget).toEqual(requested);
             await act(async () => intent === 'select' ? hook.getCurrent().selectTarget(saved) : hook.getCurrent().clearTarget());
             expect(hook.getCurrent().selectedTarget).toEqual(requested);
-            expect(storage.getState().settings.machineAdministrationTargetsLocalV1.agents).toEqual(saved);
+            expect(readMachineAdministrationTargetPreferencesFixture().agents).toEqual(saved);
             await act(async () => account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1 } })));
             await act(async () => intent === 'select' ? hook.getCurrent().selectTarget(saved) : hook.getCurrent().clearTarget());
@@ -627,8 +625,8 @@ describe('machine administration target demand', () => {
                     await act(async () => {
                         expect(await execute('settings.set', input, context)).toMatchObject({ ok: true });
                     });
-                    expect(storage.getState().settings.machineAdministrationTargetsLocalV1[input.key]).toEqual(saved);
-                    expect(storage.getState().settings.machineAdministrationTargetsLocalV1.agents).toEqual(saved);
+                    expect(readMachineAdministrationTargetPreferencesFixture()[input.key]).toEqual(saved);
+                    expect(readMachineAdministrationTargetPreferencesFixture().agents).toEqual(saved);
                     expect(await execute('settings.get', { anchor: input.anchor, key: input.key }, context))
                         .toMatchObject({ ok: true, result: { value: saved } });
                     expect(await execute('settings.get', { anchor: input.anchor, key: input.key, includeVersion: true }, context))
@@ -636,7 +634,7 @@ describe('machine administration target demand', () => {
                     await act(async () => {
                         expect(await execute('settings.set', { ...input, value: null }, context)).toMatchObject({ ok: true });
                     });
-                    expect(storage.getState().settings.machineAdministrationTargetsLocalV1[input.key]).toBeUndefined();
+                    expect(readMachineAdministrationTargetPreferencesFixture()[input.key]).toBeUndefined();
                 }
             }
             await hook.unmount();
@@ -649,12 +647,9 @@ describe('machine administration target demand', () => {
         const chosen = { ...saved, machineId: 'next-machine' };
         const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
         const account = await createSecretSettingsTestHarness({ accountId: 'route-transient-account', serverIdentityId: saved.serverIdentityId,
-            handleRequest: machineInventoryHttpResponse('route-transient-account', [saved.machineId, requested.machineId, chosen.machineId]),
-            settings: settingsParse({ machineAdministrationTargetsLocalV1: { agents: saved } }) });
+            handleRequest: machineInventoryHttpResponse('route-transient-account', [saved.machineId, requested.machineId, chosen.machineId]) });
         try {
-            storage.setState({
-                settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: { agents: saved } },
-            });
+            replaceMachineAdministrationTargetPreferencesFixture(account.scope, { agents: saved });
             const { sync } = await import('@/sync/sync');
             await sync.refreshMachines({ serverId: account.scope.serverId });
             const hook = await renderHook(() => useMachineAdministrationTargetSelection('agents', { initialTarget: requested, rows: 'choices' }));
@@ -664,10 +659,10 @@ describe('machine administration target demand', () => {
                     await act(async () => {});
                     expect(hook.getCurrent().resolveExecutionTarget()?.target).toEqual(requested);
                 });
-                expect(storage.getState().settings.machineAdministrationTargetsLocalV1.agents).toEqual(saved);
+                expect(readMachineAdministrationTargetPreferencesFixture().agents).toEqual(saved);
                 await act(async () => hook.getCurrent().selectTarget(chosen));
                 expect(hook.getCurrent().selectedTarget).toEqual(chosen);
-                expect(storage.getState().settings.machineAdministrationTargetsLocalV1.agents).toEqual(chosen);
+                expect(readMachineAdministrationTargetPreferencesFixture().agents).toEqual(chosen);
             } finally { await hook.unmount(); }
             const reopened = await renderHook(() => useMachineAdministrationTargetSelection('agents'));
             try { expect(reopened.getCurrent().selectedTarget).toEqual(chosen); }
@@ -678,16 +673,17 @@ describe('machine administration target demand', () => {
         const previous = storage.getState();
         const saved = { serverIdentityId: 'srv_saved', machineId: 'same-machine' };
         const requested = { serverIdentityId: 'srv_requested', machineId: 'same-machine' };
+        const scope = { serverId: saved.serverIdentityId, accountId: 'unavailable-route-account' };
         try {
-            storage.setState(state => ({ settings: { ...state.settings,
-                machineAdministrationTargetsLocalV1: { agents: saved } } }));
+            storage.setState({ settingsScope: scope });
+            replaceMachineAdministrationTargetPreferencesFixture(scope, { agents: saved });
             const hook = await renderHook(() => useMachineAdministrationTargetSelection('agents', {
                 enabled: false, initialTarget: requested,
             }));
             expect(hook.getCurrent().selectedTarget).toEqual(requested);
             expect(hook.getCurrent().state).toMatchObject({ kind: 'missing', target: requested });
             expect(hook.getCurrent().resolveExecutionTarget()).toBeNull();
-            expect(storage.getState().settings.machineAdministrationTargetsLocalV1.agents).toEqual(saved);
+            expect(readMachineAdministrationTargetPreferencesFixture().agents).toEqual(saved);
         } finally { storage.setState(previous); }
     });
     it('leaves Plugin administration unresolved when more than one Account machine is eligible', async () => {
@@ -715,7 +711,7 @@ describe('machine administration target demand', () => {
                 settingsScope: scope,
                 machineListByServerId: { [profile.id]: [other, machine] },
                 machineListStatusByServerId: { [profile.id]: 'idle' },
-                settings: { ...state.settings, machineAdministrationTargetsLocalV1: {} },
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({}, scope)},
             }));
             // Observe actual projection work; the spy delegates to the real name owner.
             const names = vi.spyOn(machineDisplayNames, 'resolveMachineDisplayNameParts');
@@ -733,7 +729,7 @@ describe('machine administration target demand', () => {
                 expect(hook.getCurrent().pickerRows.every(row => hook.getCurrent().candidates.includes(row.candidate))).toBe(true);
                 expect(hook.getCurrent().selectedTarget).toBeNull();
                 expect(hook.getCurrent().resolveExecutionTarget()).toBeNull();
-                expect(storage.getState().settings.machineAdministrationTargetsLocalV1[selectionKey]).toBeUndefined();
+                expect(readMachineAdministrationTargetPreferencesFixture()[selectionKey]).toBeUndefined();
                 await act(async () => storage.setState({ machineListByServerId: { [profile.id]: [other,
                     createPublishedMachineFixture({ ...machine, metadata: { ...machine.metadata!, displayName: 'Renamed machine' } }),
                 ] } }));
@@ -753,19 +749,17 @@ describe('machine administration target demand', () => {
     it('uses this device target independently of the Account policy document', async () => {
         const previous = storage.getState();
         const local = { serverIdentityId: 'srv_one', machineId: 'local-machine' };
+        const scope = { serverId: local.serverIdentityId, accountId: 'independent-device-account' };
         try {
-            storage.setState((state) => ({ settings: {
-                ...state.settings,
-                machineAdministrationTargetsLocalV1: { agents: local },
-            } }));
+            storage.setState({ settingsScope: scope });
+            replaceMachineAdministrationTargetPreferencesFixture(scope, { agents: local });
             const hook = await renderHook(() => useMachineAdministrationTargetSelection('agents', {
                 enabled: false, allowSoleCandidate: false,
             }));
             expect(hook.getCurrent().selectedTarget).toEqual(local);
-            await act(async () => storage.setState((state) => ({ settings: {
-                ...state.settings, machineAdministrationTargetsLocalV1: {},
-            } })));
+            await act(async () => replaceMachineAdministrationTargetPreferencesFixture(scope, {}));
             expect(hook.getCurrent().selectedTarget).toBeNull();
+            expect(storage.getState().settings).toBe(previous.settings);
             await hook.unmount();
         } finally { storage.setState(previous); }
     });
@@ -795,7 +789,7 @@ describe('machine administration target demand', () => {
                 machineListStatusByServerId: { [profile.id]: 'idle' },
                 settings: {
                     ...state.settings,
-                    machineAdministrationTargetsLocalV1: { [selectionKey]: targetA },
+                    ...machineAdministrationTargetPreferencesFixture({ [selectionKey]: targetA }, scope),
                 },
             }));
             const hook = await renderHook(
@@ -822,7 +816,7 @@ describe('machine administration target demand', () => {
                     storage.setState((state) => ({
                         settings: {
                             ...state.settings,
-                            machineAdministrationTargetsLocalV1: { [selectionKey]: target },
+                            ...machineAdministrationTargetPreferencesFixture({ [selectionKey]: target }),
                         },
                     }));
                 });
@@ -898,7 +892,7 @@ describe('machine administration target demand', () => {
                 machineListStatusByServerId: { [profile.id]: 'idle' },
                 settings: {
                     ...state.settings,
-                    machineAdministrationTargetsLocalV1: { [selectionKey]: target },
+                    ...machineAdministrationTargetPreferencesFixture({ [selectionKey]: target }, scope),
                 },
             }));
             let renders = 0;
@@ -975,7 +969,7 @@ describe('machine administration target demand', () => {
             storage.setState(state => ({
                 profileScope: scope,
                 settingsScope: scope,
-                settings: { ...state.settings, machineAdministrationTargetsLocalV1: { providers: target } },
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({ providers: target }, scope)},
             }));
             storage.getState().applyMachines([selected, ...others], true, { sourceServerId: home.id });
             storage.getState().markMachineListSettled(home.id);

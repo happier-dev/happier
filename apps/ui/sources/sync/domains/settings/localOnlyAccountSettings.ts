@@ -42,7 +42,6 @@ export function stripRetiredNewSessionSettings<T extends object>(settings: T): T
 
 export function stripLocalOnlyAccountSettings(settings: Partial<Settings>): Partial<Settings> {
     const {
-        machineAdministrationTargetsLocalV1: _machineAdministrationTargetsLocalV1,
         lastUsedAgent: _lastUsedAgent,
         lastUsedBackendTarget: _lastUsedBackendTarget,
         serverSelectionGroups: _serverSelectionGroups,
@@ -52,7 +51,12 @@ export function stripLocalOnlyAccountSettings(settings: Partial<Settings>): Part
         clientEncryptionRequirementLocalV1: _clientEncryptionRequirementLocalV1,
         ...rest
     } = stripDerivedAccountSettingsProjections(settings);
-    return stripRetiredNewSessionSettings(rest);
+    // This retired carrier is deliberately parsed only by the device-state
+    // migration, but it must never reach Account writers while old caches
+    // remain on disk.
+    const stripped = rest as Record<string, unknown>;
+    delete stripped.machineAdministrationTargetsLocalV1;
+    return stripRetiredNewSessionSettings(stripped) as Partial<Settings>;
 }
 
 export function pickLocalOnlyAccountSettings(settings: Settings): Partial<Settings> {

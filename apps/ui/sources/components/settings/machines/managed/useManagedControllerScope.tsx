@@ -16,7 +16,7 @@ import {
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { storage, useActiveServerAccountScope, useSetting, useMachineListForServer, useManagedControllerCandidateIds, useServerScopedLaunchMachine } from '@/sync/domains/state/storage';
+import { storage, useActiveServerAccountScope, useMachineListForServer, useManagedControllerCandidateIds, useServerScopedLaunchMachine } from '@/sync/domains/state/storage';
 import { isManagedControllerCandidate } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useIsMachineListSettled, useMachineListStatusForServer } from '@/sync/store/hooks';
@@ -25,8 +25,9 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { t } from '@/text';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, readMachineAdministrationTargetPreference } from '@/sync/domains/machines/administration/selectionPreferences';
-import { rememberMachineAdministrationTargetObservation, useMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
+import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { rememberMachineAdministrationTargetObservation, useMachineAdministrationTargetObservation,
+  useMachineAdministrationTargetPreferenceFromDevice } from '@/sync/domains/state/machineAdministrationUiState';
 import { readMachineRequestReachabilityObservation } from '@/sync/domains/machines/reachability/machineReachability';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { useAdmittedManagedMachineAbsentEnrolledIds, useManagedMachineInventory } from './useManagedMachineInventory';
@@ -115,14 +116,14 @@ export function useManagedControllerScope(
   const listStatus = useMachineListStatusForServer(activeServerId);
   const activeAccountScope = useActiveServerAccountScope();
   const { binding } = useServerCredentialAccountScopeBinding(activeServerId);
-  const preferences = useSetting('machineAdministrationTargetsLocalV1');
   const settingsScope = useAccountSettingsScope();
   const observationScope = active && binding?.isCurrent() ? binding.scope : null;
   const thisMachineId = useThisComputerMachineId(undefined, observationScope !== null && input.observeThisComputer !== false);
   const lastPickedTarget = useMachineAdministrationTargetObservation(observationScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines);
   // An explicit named default and a last visit are distinct intents and owners.
-  const defaultTarget = active && areAccountSettingsScopesEqual(settingsScope, observationScope)
-    ? readMachineAdministrationTargetPreference(preferences, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines) : null;
+  const explicitTarget = useMachineAdministrationTargetPreferenceFromDevice(observationScope,
+    MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines);
+  const defaultTarget = active && areAccountSettingsScopesEqual(settingsScope, observationScope) ? explicitTarget : null;
   const rememberedTarget = defaultTarget ?? lastPickedTarget;
   const [chosen, setChosen] = React.useState<Readonly<{
     serverId: string; accountId: string | undefined; controller: ManagedControllerV1; explicit: boolean;

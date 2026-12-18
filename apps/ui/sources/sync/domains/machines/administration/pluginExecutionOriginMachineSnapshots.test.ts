@@ -8,6 +8,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
+import { writeMachineAdministrationTargetPreferenceToDevice } from '@/sync/domains/state/machineAdministrationUiState';
 import { subscribeRegisteredStorageMachineUpdates } from '@/sync/domains/state/storageStateReaderBridge';
 import * as inventory from '@/sync/domains/machines/machineInventorySnapshots';
 import { publishMachineActivities, publishMachineActivity, readMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -533,7 +534,9 @@ describe('execution-origin Machine publication', () => {
         const secondSource = { ...source, source: { ...source.source,
             origin: { ...source.source.origin, sourceRef: { ...source.source.origin.sourceRef, machineId: second.id } } } };
         publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, second] } });
-        const current = { ...inputs, sources: [source, secondSource], selection: { availabilityRevision: {},
+        const scope = inputs.accountScopesByServerId.get(home.serverIdentityId)!;
+        const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const current = { ...inputs, accountLifetime, sources: [source, secondSource], selection: { availabilityRevision: {},
             storedOrigin: null, homeServerIdentityId: home.serverIdentityId,
             classifyRelease: () => ({ releaseContent: 'matched' as const, validation: { kind: 'admitted' as const } }) } };
         const first = connect(current);
@@ -548,9 +551,8 @@ describe('execution-origin Machine publication', () => {
         expect(first.getSnapshot().selection).toBe(initial);
         const page = connect({ ...current, selection: { ...current.selection } });
         expect(page.getSnapshot().selection).toBe(initial);
-        storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {
-            [`plugin.runOn:${inputs.pluginId}`]: { serverIdentityId: home.serverIdentityId, machineId: second.id },
-        } } });
+        expect(writeMachineAdministrationTargetPreferenceToDevice(scope, `plugin.runOn:${inputs.pluginId}`,
+            { serverIdentityId: home.serverIdentityId, machineId: second.id })).toBe(true);
         const pinned = first.getSnapshot().selection;
         expect(pinned?.state).toMatchObject({ kind: 'selected', origin: secondSource.source.origin, selectionSource: 'pinned' });
         publishMachineActivity(machine, { active: true, activeAt: now + 2 }, []);
@@ -560,7 +562,7 @@ describe('execution-origin Machine publication', () => {
         publishMachineActivity(second, { active: false, activeAt: now + 1 }, []);
         publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, second] } });
         expect(first.getSnapshot().selection?.state).toMatchObject({ kind: 'unavailable', storedTarget: { machineId: second.id } });
-        storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} } });
+        expect(writeMachineAdministrationTargetPreferenceToDevice(scope, `plugin.runOn:${inputs.pluginId}`, null)).toBe(true);
         expect(first.getSnapshot().selection?.state).toMatchObject({ kind: 'selected', origin: source.source.origin, selectionSource: 'auto' });
         publishMachineActivities([
             { machine, activity: { active: false, activeAt: now + 2 }, projections: [] },

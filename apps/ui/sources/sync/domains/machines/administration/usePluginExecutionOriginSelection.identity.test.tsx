@@ -36,7 +36,8 @@ import { getPluginExecutionOriginCandidateOrigin } from './pluginExecutionOrigin
 import * as executionOrigin from './pluginExecutionOrigin';
 import * as automaticHints from './pluginExecutionOriginAutomaticHints';
 import { resolveFreshMachineAdministrationExecutionTarget } from './useTargetSelection';
-import { setPluginMachineExecutionOriginPreference, readPluginMachineExecutionLastUsedTarget } from './selectionPreferences';
+import { readPluginMachineExecutionLastUsedTarget } from './selectionPreferences';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setPluginMachineExecutionOriginPreferenceFixture, replaceMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const externalStoreReads = await vi.hoisted(async () => {
     // Zustand's CommonJS adapter reads React through require, outside Vitest's ESM spies.
@@ -246,15 +247,16 @@ describe('execution-origin plugin identity with real Account and machine owners'
         expect(hook.getCurrent()).toMatchObject({ loading: true, selectedOrigin: null, canExecute: false });
         await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [a, pending(b)] } }); });
         expect(hook.getCurrent()).toMatchObject({ loading: false, selectedOrigin: sources[0]!.source.origin, canExecute: true });
-        await act(async () => { await publishMachineSnapshot({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
-            setPluginMachineExecutionOriginPreference({}, pluginId, sources[1]!.source.origin) } }); });
+        await act(async () => { await publishMachineSnapshot({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, pluginId, sources[1]!.source.origin), scope)} }); });
         expect(hook.getCurrent()).toMatchObject({ loading: true, selectedOrigin: null, canExecute: false,
             state: { kind: 'unavailable', storedTarget: { serverIdentityId, machineId: b.id }, reasons: ['unknown'] } });
         await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [a, { ...b, metadata: null,
             availability: { kind: 'locked', reason: 'decryption_failed' } }] } }); });
         expect(hook.getCurrent()).toMatchObject({ loading: false, selectedOrigin: null, canExecute: false });
-        await act(async () => { await publishMachineSnapshot({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} },
-            machineListByServerId: { [home.id]: [a, b] } }); });
+        await act(async () => {
+            await publishMachineSnapshot({ machineListByServerId: { [home.id]: [a, b] } });
+            replaceMachineAdministrationTargetPreferencesFixture(scope, {});
+        });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'selected', selectionSource: 'auto', origin: sources[1]!.source.origin });
         expect(hook.getCurrent()).toMatchObject({ loading: false, canExecute: true });
         await act(async () => { await publishMachineSnapshot({ machineListStatusByServerId: { [home.id]: 'idle' } }); });
@@ -291,13 +293,12 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const offline = { ...b, active: false, activeAt: 0 };
         await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [a, offline] } }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'selected', selectionSource: 'auto', origin: sources[0]!.source.origin });
-        await act(async () => { await publishMachineSnapshot({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
-            setPluginMachineExecutionOriginPreference(storage.getState().settings.machineAdministrationTargetsLocalV1, pluginId, sources[1]!.source.origin) } }); });
+        await act(async () => { await publishMachineSnapshot({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), pluginId, sources[1]!.source.origin), scope)} }); });
         expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable', storedTarget: { serverIdentityId, machineId: b.id } });
         expect(hook.getCurrent().resolveExecutionOrigin()).toBeNull();
         autoPick = false;
         await act(async () => { await publishMachineSnapshot({ machineListByServerId: { [home.id]: [a, b] }, settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: {} } }); });
+            ...machineAdministrationTargetPreferencesFixture({}, scope)} }); });
         await hook.rerender();
         expect(hook.getCurrent().state).toMatchObject({ kind: 'selectionRequired' });
         await hook.unmount();
@@ -783,14 +784,12 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const resolveBeforePreferenceChange = hook.getCurrent().resolveExecutionOrigin;
         currentSources = [alternate];
         await act(async () => {
-            await publishMachineSnapshot({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
-                setPluginMachineExecutionOriginPreference({}, 'acme.source', alternate.source.origin) } });
+            await publishMachineSnapshot({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, 'acme.source', alternate.source.origin), scope)} });
             expect(resolveBeforePreferenceChange()?.origin).toEqual(alternate.source.origin);
         });
         currentSources = candidates;
         await act(async () => {
-            await publishMachineSnapshot({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
-                setPluginMachineExecutionOriginPreference({}, 'acme.source', origin) } });
+            await publishMachineSnapshot({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, 'acme.source', origin), scope)} });
         });
         const machineFree = await renderHook(() => usePluginMachineExecutionOriginSelection({ pluginId: 'acme.source',
             enabled: false, classifyRelease: useActivePluginAccountAvailabilityReleaseClassifier(), sourceCandidates: candidates }));

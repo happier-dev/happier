@@ -9,8 +9,8 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { storage } from '@/sync/domains/state/storageStore';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { writeMachineAdministrationTargetPreferenceToDevice } from '@/sync/domains/state/machineAdministrationUiState';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -151,9 +151,11 @@ export async function createQualifiedQuotaTestHarness(options: Readonly<{
     storage.getState().activateProfileScope({ serverId: active.serverId, accountId });
     await storage.getState().activateSettingsScope({ serverId: active.serverId, accountId });
     storage.getState().applyProfile({ ...profileDefaults, id: accountId });
-    storage.getState().applySettings({ ...settingsDefaults, machineAdministrationTargetsLocalV1: {
-        [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: { serverIdentityId: account.home.serverIdentityId!, machineId: 'machine-selected' },
-    } }, 1);
+    if (!writeMachineAdministrationTargetPreferenceToDevice({ serverId: active.serverId, accountId },
+        MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts,
+        { serverIdentityId: account.home.serverIdentityId!, machineId: 'machine-selected' })) {
+        throw new Error('Qualified quota fixture target could not be persisted');
+    }
     storage.getState().applyMachines([
         createMachineFixture({ id: 'machine-first', activeAt: Date.now(), isShared: false }),
         createMachineFixture({ id: 'machine-selected', activeAt: Date.now(), isShared: false }),

@@ -75,10 +75,6 @@ describe('resolveFreshMachineAdministrationExecutionTarget', () => {
                 'srv_server_b': [machine('machine-b', true)],
             },
             machineListStatusByServerId: { 'srv_server_b': 'idle' },
-            settings: {
-                ...storage.getState().settings,
-                machineAdministrationTargetsLocalV1: {},
-            },
         });
     });
 

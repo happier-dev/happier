@@ -84,7 +84,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage as persistentStorage } from '@/sync/domains/state/storageStore';
 import { normalizeAccountSettingsForLocalStorage } from '@/sync/domains/settings/accountSettingsNormalization';
-import { clearPluginMachineExecutionOriginPreference, setPluginMachineExecutionOriginPreference } from '@/sync/domains/machines/administration/selectionPreferences';
+
 import { usePluginSurfaceExecutionOrigin } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 import { useMountedTargetedContributions } from '@/components/plugins/surfaces/mountedTargetedContributions';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -431,6 +431,7 @@ const projectionRefreshState = { publish: publishMachineContributionRegistryProj
 
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
+import { clearPluginMachineExecutionOriginPreferenceFixture, machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 // Only the network boundary is replaced. Revision publication and every
 // projection/currentness owner beneath it remain real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
@@ -676,9 +677,9 @@ function installSelectedAppScopePluginFixture(input: Readonly<{
         settings: {
             ...previous.settings,
             voice: { ...previous.settings.voice, executionMachine: storageState.voiceExecutionMachine },
-            machineAdministrationTargetsLocalV1: input.selectOrigin === false
-                ? clearPluginMachineExecutionOriginPreference(previous.settings.machineAdministrationTargetsLocalV1, input.pluginId)
-                : setPluginMachineExecutionOriginPreference(previous.settings.machineAdministrationTargetsLocalV1, input.pluginId, origin),
+            ...machineAdministrationTargetPreferencesFixture(input.selectOrigin === false
+                ? clearPluginMachineExecutionOriginPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), input.pluginId)
+                : setPluginMachineExecutionOriginPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), input.pluginId, origin)),
         },
     });
 
@@ -1586,8 +1587,8 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const beforeChoiceReads = reads();
         await act(async () => {
             persistentStorage.setState(state => ({ settings: { ...state.settings,
-                machineAdministrationTargetsLocalV1: clearPluginMachineExecutionOriginPreference(
-                    state.settings.machineAdministrationTargetsLocalV1, pluginId),
+                ...machineAdministrationTargetPreferencesFixture(clearPluginMachineExecutionOriginPreferenceFixture(
+                    readMachineAdministrationTargetPreferencesFixture(), pluginId)),
             } }));
         });
         await flushHookEffects({ cycles: 5 });
@@ -4384,12 +4385,12 @@ describe('AppShellPluginUiProjectionProvider', () => {
             },
             settings: {
                 ...previous.settings,
-                machineAdministrationTargetsLocalV1: {
+                ...machineAdministrationTargetPreferencesFixture({
                     'plugins.home': {
                         serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId,
                         machineId: 'machine-a',
                     },
-                },
+                }),
             },
         });
         const lifetime = captureActiveServerAccountScopeLifetime();
@@ -4432,13 +4433,13 @@ describe('AppShellPluginUiProjectionProvider', () => {
             persistentStorage.setState((state) => ({
                 settings: {
                     ...state.settings,
-                    machineAdministrationTargetsLocalV1: {
-                        ...state.settings.machineAdministrationTargetsLocalV1,
+                    ...machineAdministrationTargetPreferencesFixture({
+                        ...readMachineAdministrationTargetPreferencesFixture(),
                         'plugins.home': {
                             serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId,
                             machineId: 'machine-b',
                         },
-                    },
+                    }),
                 },
             }));
         });
@@ -4681,7 +4682,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             retainedSettings.machineAdministrationSelectionsV1.pluginExecutionOriginsByPluginId[pluginId],
         );
         await act(async () => { persistentStorage.setState(state => ({ settingsScope: accountLifetime.scope, settings: { ...state.settings,
-            machineAdministrationTargetsLocalV1: clearPluginMachineExecutionOriginPreference(state.settings.machineAdministrationTargetsLocalV1, pluginId),
+            ...machineAdministrationTargetPreferencesFixture(clearPluginMachineExecutionOriginPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), pluginId), accountLifetime),
         } })); });
         projectionDescribeSpy.mockImplementation(async (machineId: string) => {
             const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({
@@ -4748,14 +4749,14 @@ describe('AppShellPluginUiProjectionProvider', () => {
         // choice selects the current admitted development source instead.
         expect(readPluginUiContributionOrigin(readPlacements()[0])).toEqual(automaticOrigin);
         await act(async () => { persistentStorage.setState(state => ({ settings: { ...state.settings,
-            machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference(state.settings.machineAdministrationTargetsLocalV1, pluginId, selectedSource),
+            ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), pluginId, selectedSource)),
         } })); });
         await flushHookEffects({ cycles: 8 });
         expect(readPluginUiContributionOrigin(readPlacements()[0])?.machineId).toBe('machine-b');
         expect(readPlacements()[0]?.hostCompatibility).toBe('compatible');
         expect(readPlacements()[0]?.pluginVersion).toBe('2.0.0');
         expect(readPlacements()[0]?.occurrenceId).toBe(`${pluginId}:panel:occurrence`);
-        expect(persistentStorage.getState().settings.machineAdministrationTargetsLocalV1[`plugin.runOn:${pluginId}`])
+        expect(readMachineAdministrationTargetPreferencesFixture()[`plugin.runOn:${pluginId}`])
             .toEqual({ serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId, machineId: 'machine-b' });
         await screen.unmount();
         await act(async () => { storageState.machines = [createLiveMachine('machine-a')]; });
@@ -4783,7 +4784,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             'machineAdministrationSelectionsV1', retainedSettings.machineAdministrationSelectionsV1,
         );
         await act(async () => { persistentStorage.setState(state => ({ settings: { ...state.settings,
-            machineAdministrationTargetsLocalV1: clearPluginMachineExecutionOriginPreference(state.settings.machineAdministrationTargetsLocalV1, pluginId),
+            ...machineAdministrationTargetPreferencesFixture(clearPluginMachineExecutionOriginPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), pluginId)),
         } })); });
         await flushHookEffects({ cycles: 8 });
         expect(readPluginUiContributionOrigin(readColdPlacement())?.machineId).toBe('machine-a');
@@ -4795,7 +4796,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         await flushHookEffects({ cycles: 8 });
         expect(readPluginUiContributionOrigin(readColdPlacement())?.machineId).toBe('machine-a');
         await act(async () => { persistentStorage.setState(state => ({ settings: { ...state.settings,
-            machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference(state.settings.machineAdministrationTargetsLocalV1, pluginId, selectedSource),
+            ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), pluginId, selectedSource)),
         } })); });
         await flushHookEffects({ cycles: 8 });
         expect(readColdPlacement()).toBeDefined();

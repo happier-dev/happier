@@ -233,6 +233,7 @@ import {
 import { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection, retirePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, readPluginMachineExecutionTargetPreferenceFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const directDeclarativeTestEnvironment = Object.freeze({
     theme: projectPluginUiTheme(lightTheme),
@@ -1713,6 +1714,9 @@ vi.mock('@/text', async () => {
                 });
                 if (key === 'settingsPlugins.surfaces.noMachineRunsPlugin') return english.surfaces.noMachineRunsPlugin({
                     plugin: String(params?.plugin),
+                });
+                if (key === 'settingsPlugins.surfaces.pluginNeedsEncryptionConfirmation') return english.surfaces.pluginNeedsEncryptionConfirmation({
+                    plugin: String(params?.plugin), machine: String(params?.machine), command: String(params?.command),
                 });
                 const chrome = frameworkChrome[getPreferredLanguage() as keyof typeof frameworkChrome];
                 if (key === 'common.submit') return chrome?.submit ?? key;
@@ -12340,12 +12344,12 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         };
         const projection = { ...baseProjection, settingsPagesById: { [page.id]: page } };
         const { storage } = await import('@/sync/domains/state/storage');
-        const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
-        const priorTargets = storage.getState().settings.machineAdministrationTargetsLocalV1;
+
+        const priorTargets = readMachineAdministrationTargetPreferencesFixture();
         onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: priorTargets } }));
+            ...machineAdministrationTargetPreferencesFixture(priorTargets)} }));
         storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference(priorTargets, 'acme.browser', executionOrigin) } });
+            ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(priorTargets, 'acme.browser', executionOrigin))} });
         const { PluginSettingsPageHost } = await import('./PluginSurfaceHost');
         let currentPage = page;
         let currentProjection = projection;
@@ -15355,7 +15359,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const { storage } = await import('@/sync/domains/state/storage');
         const { unionPluginUiProjections, mergeInstalledPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
-        const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+
         const { isPluginSurfaceMachineBound, usePluginSurfaceExecutionOrigin } = await import('./pluginSurfaceExecutionOrigin');
         const scope = pluginSurfaceAccountLifetime.value!.scope;
         const pluginId = generatedIdentity.pluginId;
@@ -15448,11 +15452,11 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         }
         // The selected target already exists while its optional capability is
         // absent. Hydration must not be confused with a user switching targets.
-        const previousTargets = storage.getState().settings.machineAdministrationTargetsLocalV1;
+        const previousTargets = readMachineAdministrationTargetPreferencesFixture();
         onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: previousTargets } }));
+            ...machineAdministrationTargetPreferencesFixture(previousTargets)} }));
         storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference(previousTargets, pluginId, executionOrigin) } });
+            ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(previousTargets, pluginId, executionOrigin))} });
         const { resolveProjectedPluginUiClientExecutables } = await import('@/components/plugins/reactNative/clientExecutableProjection');
         const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
         const { getInstalledPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
@@ -15685,7 +15689,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             // must update optional bindings without cancelling Account work.
             await act(async () => {
                 storage.setState({ settings: { ...storage.getState().settings,
-                    machineAdministrationTargetsLocalV1: {} } });
+                    ...machineAdministrationTargetPreferencesFixture({})} });
             });
             await screen.update(render(initialPublication));
             await vi.waitFor(() => expect(executionSelection?.selectedSupply?.machineId ?? null).toBeNull());
@@ -15761,7 +15765,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         const { storage } = await import('@/sync/domains/state/storage');
         const { unionPluginUiProjections, mergeInstalledPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
         const { readCurrentAppShellPluginUiExecutionOriginCandidates } = await import('@/components/appShell/plugins/committedPluginUiProjection');
-        const { setPluginMachineExecutionOriginPreference, readPluginMachineExecutionTargetPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+
         const pluginId = 'acme.browser';
         const resourcesById = {
             [`${pluginId}/status`]: { id: 'status', pluginId, resourceKind: 'config' as const, scope: 'global' as const },
@@ -15825,15 +15829,15 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             placementIds: Object.keys(resourceProjection.surfacePlacementsById),
             rendererIds: Object.keys(resourceProjection.reactNativeBundlesById) })).toBeDefined();
         if (placementKind !== 'browser') {
-            const previousTargets = storage.getState().settings.machineAdministrationTargetsLocalV1;
+            const previousTargets = readMachineAdministrationTargetPreferencesFixture();
             onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
-                machineAdministrationTargetsLocalV1: previousTargets } }));
+                ...machineAdministrationTargetPreferencesFixture(previousTargets)} }));
             const scope = pluginSurfaceAccountLifetime.value!.scope;
             if (placementKind !== 'account') replacePluginAccountAvailabilityProjection({ scope,
                 snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
             storage.setState({ settings: { ...storage.getState().settings,
-                machineAdministrationTargetsLocalV1: placementKind === 'app' || placementKind === 'account' ? setPluginMachineExecutionOriginPreference(
-                    storage.getState().settings.machineAdministrationTargetsLocalV1, pluginId, sourceOrigin) : {} } });
+                ...machineAdministrationTargetPreferencesFixture(placementKind === 'app' || placementKind === 'account' ? setPluginMachineExecutionOriginPreferenceFixture(
+                    readMachineAdministrationTargetPreferencesFixture(), pluginId, sourceOrigin) : {})} });
             if (placementKind === 'app-auto' || placementKind === 'account') storage.getState().applyMachines(machineIds.map((id, index) =>
                 createMachineFixture({ id, active: true, activeAt: now - index })), false, { sourceServerId: 'server_1' });
         }
@@ -15886,7 +15890,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                 // Opening a pending page must be stable even before any actual
                 // invocation has supplied the optional last-use preference.
                 await act(async () => storage.setState({ settings: { ...storage.getState().settings,
-                    machineAdministrationTargetsLocalV1: {} } }));
+                    ...machineAdministrationTargetPreferencesFixture({})} }));
                 for (const [index, machineId] of ['machine-1', 'settings-machine', 'machine-1'].entries()) {
                     await act(async () => storage.getState().applyMachines([
                         { ...storage.getState().machines[machineId]!, activeAt: now + index + 1 },
@@ -15898,7 +15902,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                 // Applying an explicit choice to this same Machine must also
                 // retain the controller while other Machines keep heartbeating.
                 await act(async () => storage.setState({ settings: { ...storage.getState().settings,
-                    machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference({}, pluginId, sourceOrigin) } }));
+                    ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, pluginId, sourceOrigin))} }));
                 await act(async () => storage.getState().applyMachines([
                     { ...storage.getState().machines['settings-machine']!, activeAt: now + 10 },
                 ], false, { sourceServerId: 'server_1' }));
@@ -15918,8 +15922,8 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                 bytesBase64: encodeBase64(new TextEncoder().encode('Resource completed')) } }));
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Resource completed'));
             expect(storage.getState().machines.machine_1?.id).toBe('machine_1');
-            if (placementKind !== 'browser') expect(readPluginMachineExecutionTargetPreference(
-                storage.getState().settings.machineAdministrationTargetsLocalV1, pluginId,
+            if (placementKind !== 'browser') expect(readPluginMachineExecutionTargetPreferenceFixture(
+                readMachineAdministrationTargetPreferencesFixture(), pluginId,
             )).toEqual({ serverIdentityId: 'srv_server_1', machineId: 'machine_1' });
         } finally { await screen.unmount(); }
     });
@@ -20204,7 +20208,7 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
         const { createActionExecutor } = await import('@happier-dev/protocol/actions');
         const { createActionExecutorBoundaryFixture } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
         const { createDefaultWorkspaceWorkerPreferenceV1 } = await import('@happier-dev/protocol/workspaces/projectWorkerPreferencesV1');
-        const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+
         const { storage } = await import('@/sync/domains/state/storage');
         const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
@@ -20232,11 +20236,11 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             },
         };
         const projection = unionPluginUiProjections([machineProjection], new Map([[pluginId, origin]])).pluginUiProjection!;
-        const priorTargets = storage.getState().settings.machineAdministrationTargetsLocalV1;
+        const priorTargets = readMachineAdministrationTargetPreferencesFixture();
         onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: priorTargets } }));
+            ...machineAdministrationTargetPreferencesFixture(priorTargets)} }));
         storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference(priorTargets, pluginId, origin) } });
+            ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(priorTargets, pluginId, origin))} });
         const next = { ...createDefaultWorkspaceWorkerPreferenceV1(), allowAdHoc: true };
         const effects: unknown[] = [];
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
@@ -20292,7 +20296,7 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
     });
 
     it('defers loading a daemonProjection React Native artifact while establishing until its live occurrence selection settles', async () => {
-        const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+
         const { storage } = await import('@/sync/domains/state/storage');
         const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
@@ -20338,11 +20342,11 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             interactionEnabled: false,
             projection: { ...machineProjection.projection, actionsById: {} },
         }]).pluginUiProjection!;
-        const priorTargets = storage.getState().settings.machineAdministrationTargetsLocalV1;
+        const priorTargets = readMachineAdministrationTargetPreferencesFixture();
         onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: priorTargets } }));
+            ...machineAdministrationTargetPreferencesFixture(priorTargets)} }));
         storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference(priorTargets, pluginId, origin) } });
+            ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(priorTargets, pluginId, origin))} });
         const backend = { backendId: 'commonJs' as const, available: true, loadInstalledBundle: async () => () => null };
         const render = (projection: typeof currentProjection) => <AppShellPluginUiProjectionValueProvider value={{
             pluginUiProjection: projection, pluginBrowserProjection: null, phase: projection === warmCacheEstablishing ? 'establishing' : 'current',
@@ -20371,8 +20375,7 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
     // The unreadable-daemon row is the incumbent behavior the confirmation refusal must share.
     it.each(['plugin_daemon_unavailable', 'account_mode_downgrade_unverified'] as const)(
         'keeps an open page and its typed text while its Machine refuses (%s), then recovers in place', async unavailableReasonCode => {
-        const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
-        const { storage } = await import('@/sync/domains/state/storage');
+        const { replaceMachineAdministrationTargetPreferencesFixture } = await import('@/dev/testkit/fixtures/machineAdministrationFixture');
         const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const scope = pluginSurfaceAccountLifetime.value!.scope;
@@ -20401,11 +20404,10 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
         // The reconnected daemon refuses its describe: the retained description loses its authority, with the typed cause.
         const refused = unionPluginUiProjections([{ ...machineProjection, phase: 'unavailable', interactionEnabled: false,
             unavailableReasonCode }], defaults).pluginUiProjection!;
-        const priorTargets = storage.getState().settings.machineAdministrationTargetsLocalV1;
-        onTestFinished(() => storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: priorTargets } }));
-        storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference(priorTargets, pluginId, origin) } });
+        const priorTargets = readMachineAdministrationTargetPreferencesFixture(scope);
+        onTestFinished(() => replaceMachineAdministrationTargetPreferencesFixture(scope, priorTargets));
+        replaceMachineAdministrationTargetPreferencesFixture(scope,
+            setPluginMachineExecutionOriginPreferenceFixture(priorTargets, pluginId, origin));
         const mounts: string[] = [];
         function DraftPanel() {
             const [draft, setDraft] = React.useState('');

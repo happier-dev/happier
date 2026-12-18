@@ -17,6 +17,7 @@ import { createMachineFixture } from '@/dev/testkit';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 describe('Summary settings machine catalog admission', () => {
     it('returns no catalog without a captured Account', async () => {
@@ -72,9 +73,9 @@ describe('Summary settings machine catalog admission', () => {
 
         const target = { serverIdentityId: 'srv_summary_settings', machineId: machine.id };
         const selectionKey = MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl;
-        const settings: Settings = { ...settingsDefaults, machineAdministrationTargetsLocalV1: selection === 'saved' ? {
+        const settings: Settings = { ...settingsDefaults, ...machineAdministrationTargetPreferencesFixture(selection === 'saved' ? {
             [selectionKey]: target,
-        } : {} };
+        } : {})};
         if (selection === 'observed') rememberMachineAdministrationTargetObservation(account.accountLifetime.scope, selectionKey, target);
         onTestFinished(() => clearMachineAdministrationTargetObservation(account.accountLifetime.scope, selectionKey));
         runtime.publishAppliedActiveServerRuntimeAvailability(false);

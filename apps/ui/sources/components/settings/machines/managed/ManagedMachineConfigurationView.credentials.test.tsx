@@ -20,6 +20,7 @@ import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/protoco
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { machineAdministrationTargetPreferencesFixture, setMachineAdministrationTargetPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const route = vi.hoisted(() => ({ params: {} as Record<string, string | undefined>, replace: vi.fn(), push: vi.fn(), back: vi.fn(), dismissTo: vi.fn() }));
 const nativeBoundary = vi.hoisted(() => ({ rpc: vi.fn() }));
@@ -270,10 +271,9 @@ describe('managed provisioner credential purposes', () => {
     it('keeps one options read when selecting an attached workspace closes its chooser', async () => {
         const serverId = await setupHome();
         const { storage } = await import('@/sync/domains/state/storage');
-        const { setMachineAdministrationTargetPreference, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
-        storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
-            setMachineAdministrationTargetPreference({}, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines,
-                { serverIdentityId: 'srv_credentials', machineId: controller.machineId }) } });
+        const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+        storage.setState({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture(setMachineAdministrationTargetPreferenceFixture({}, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines,
+                { serverIdentityId: 'srv_credentials', machineId: controller.machineId }))} });
         const entry = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [{
             ...provisioner,
             descriptor: { ...provisioner.descriptor,

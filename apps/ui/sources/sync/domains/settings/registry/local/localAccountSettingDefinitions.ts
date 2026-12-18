@@ -1,6 +1,5 @@
 import { BackendTargetRefV2InputSchema, PersistedAgentTargetRefV1Schema, PersistedBackendTargetRefV2Schema, readBackendTargetRefV2, writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ClientEncryptionRequirementSchema } from '@happier-dev/protocol/encryption/clientEncryptionRequirement';
-import { MachineAdministrationTargetsV1Schema } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { buildSettingArtifacts } from '@happier-dev/protocol/settings/registry/buildSettingArtifacts';
 import { defineSettingDefinitions } from '@happier-dev/protocol/settings/registry/settingDefinition';
 import { z } from 'zod/mini';
@@ -48,12 +47,6 @@ export const ServerSelectionGroupSchema = z.object({
  * be emitted by account-settings writers.
  */
 const localAccountSettingInputs = {
-    machineAdministrationTargetsLocalV1: {
-        schema: MachineAdministrationTargetsV1Schema,
-        default: {},
-        description: 'Remembered Administration targets on this device, scoped to the Account and Home',
-        storageScope: 'local',
-    },
     lastUsedAgent: {
         schema: z.nullable(z.string()),
         default: null,
@@ -103,7 +96,6 @@ export const LOCAL_ACCOUNT_SETTING_DEFINITIONS: ReturnType<typeof defineSettingD
 export const LOCAL_ACCOUNT_SETTING_ARTIFACTS: ReturnType<typeof buildSettingArtifacts<typeof LOCAL_ACCOUNT_SETTING_DEFINITIONS>> = buildSettingArtifacts(LOCAL_ACCOUNT_SETTING_DEFINITIONS);
 
 export const LOCAL_ACCOUNT_SETTING_KEYS = [
-    'machineAdministrationTargetsLocalV1',
     'lastUsedAgent',
     'lastUsedBackendTarget',
     'serverSelectionGroups',
@@ -131,7 +123,6 @@ export function parseLocalAccountSettings(input: unknown): LocalAccountSettings 
         : {};
     const definitions = LOCAL_ACCOUNT_SETTING_DEFINITIONS;
     const parsed = {
-        machineAdministrationTargetsLocalV1: parseLocalSetting(definitions.machineAdministrationTargetsLocalV1, record.machineAdministrationTargetsLocalV1),
         lastUsedAgent: parseLocalSetting(definitions.lastUsedAgent, record.lastUsedAgent),
         lastUsedBackendTarget: parseLocalSetting(definitions.lastUsedBackendTarget, record.lastUsedBackendTarget),
         serverSelectionGroups: parseLocalSetting(definitions.serverSelectionGroups, record.serverSelectionGroups),

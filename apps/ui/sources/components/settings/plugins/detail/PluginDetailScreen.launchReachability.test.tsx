@@ -14,6 +14,7 @@ import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { storage } from '@/sync/domains/state/storageStore';
 import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -53,9 +54,9 @@ it('shows the cold Plugin loading card while the retained Machine read is pendin
     if (typeof settingsVersion !== 'number') throw new Error('Expected hydrated Account Settings');
     storage.getState().applySettings({
         ...settings,
-        machineAdministrationTargetsLocalV1: {
+        ...machineAdministrationTargetPreferencesFixture({
             [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins]: { serverIdentityId: authorityId, machineId },
-        },
+        }),
     }, settingsVersion);
     const inventoryKeys = resolveServerScopedMachineInventoryKeys({
         serverId, machineListByServerId: storage.getState().machineListStatusByServerId,

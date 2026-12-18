@@ -5,6 +5,9 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { machineAdministrationTargetPreferencesState } from '@/sync/domains/state/machineAdministrationUiState';
+import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
+import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { resolveMcpServerAdministrationMachineId } from '@/sync/ops/actions/mcpServerAdministrationTarget';
 import { isMcpSignInService, type McpSignInGrantDiagnostics } from './mcpSignInGrantView';
@@ -56,7 +59,6 @@ function isCacheableGrant(scope: AccountSettingsScope, grant: QualifiedConnected
 }
 
 const MCP_SIGN_IN_DIAGNOSTICS_STORAGE_SCOPE = Object.freeze({
-  settings: Object.freeze(['machineAdministrationTargetsLocalV1'] as const),
   machines: true as const,
   machineListByServerId: true as const,
   machineListStatusByServerId: true as const,
@@ -83,10 +85,9 @@ export function useMcpSignInGrantDiagnostics(profiles: readonly QualifiedConnect
   // Administration's explicit-request admission; absent preferences keep the same automatic choice as Sign in.
   const subscribeStore = React.useCallback((listener: () => void) => {
     if (!enabled || !scope) return () => {};
-    return getStorage().subscribe((next, prev) => {
+    const stopStore = getStorage().subscribe((next, prev) => {
       if (
-        next.settings.machineAdministrationTargetsLocalV1 === prev.settings.machineAdministrationTargetsLocalV1
-        && next.machines === prev.machines
+        next.machines === prev.machines
         && next.machineListByServerId === prev.machineListByServerId
         && next.machineListStatusByServerId === prev.machineListStatusByServerId
       ) {
@@ -94,6 +95,11 @@ export function useMcpSignInGrantDiagnostics(profiles: readonly QualifiedConnect
       }
       listener();
     }, MCP_SIGN_IN_DIAGNOSTICS_STORAGE_SCOPE);
+    const stopPreference = machineAdministrationTargetPreferencesState.subscribeKey(
+      serverAccountScopedResourceKey(scope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.mcpServers),
+      listener,
+    );
+    return () => { stopStore(); stopPreference(); };
   }, [enabled, scope]);
   const readMachineId = React.useCallback(() => enabled && scope
     ? resolveMcpServerAdministrationMachineId(scope, { intent: 'retry' }) : null, [enabled, scope]);

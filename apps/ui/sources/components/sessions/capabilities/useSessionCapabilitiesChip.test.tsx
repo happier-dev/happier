@@ -24,6 +24,7 @@ import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixture
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const homes = createHomeGovernanceHarness();
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -652,7 +653,7 @@ it('filters MCP sign-in grant diagnostics to view MCP servers and skips them on 
   getStorage().setState({
     settingsScope: scope,
     profileScope: scope,
-    settings: { ...getStorage().getState().settings, machineAdministrationTargetsLocalV1: {} },
+    settings: { ...getStorage().getState().settings, ...machineAdministrationTargetPreferencesFixture({})},
     profile: {
       ...getStorage().getState().profile,
       connectedAccountsV4: [savedGrant('linear', 'a'), savedGrant('unrelated-server', 'b')],

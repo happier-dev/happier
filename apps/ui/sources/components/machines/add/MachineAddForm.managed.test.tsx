@@ -10,6 +10,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import type { MachineAdministrationTargetSelectionV1 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { getTempData, storeTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setMachineAdministrationTargetPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const routeBoundary = vi.hoisted(() => ({ params: {} as Record<string, string>, focused: true, dispatch: vi.fn(), push: vi.fn(), replace: vi.fn() }));
 installApprovalCommonModuleMocks({
@@ -137,12 +138,12 @@ describe('Add machine Connect and Create entry', () => {
         }));
         await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, machines);
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, setMachineAdministrationTargetPreference } =
+        const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } =
             await import('@/sync/domains/machines/administration/selectionPreferences');
         storage.setState(state => ({ settingsScope: { serverId: 'srv_resize_add', accountId: 'owner' },
-            settings: { ...state.settings, machineAdministrationTargetsLocalV1: setMachineAdministrationTargetPreference(
-                state.settings.machineAdministrationTargetsLocalV1, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines,
-                { serverIdentityId: 'srv_resize_add', machineId: 'first' }) } }));
+            settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture(setMachineAdministrationTargetPreferenceFixture(
+                readMachineAdministrationTargetPreferencesFixture(), MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines,
+                { serverIdentityId: 'srv_resize_add', machineId: 'first' }))} }));
         routeBoundary.params = { path: 'create', serverId };
         const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
         const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');

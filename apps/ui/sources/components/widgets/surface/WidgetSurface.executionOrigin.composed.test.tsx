@@ -38,6 +38,7 @@ import { readInstalledPluginCatalog } from '../../../../../cli/src/plugins/proje
 import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { defineAnalyticsViewsPlugin } from '../../../../../../packages/plugins/analytics-views/src/defineAnalyticsViewsPlugin';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_ACTION_IDS } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
@@ -231,7 +232,7 @@ it.each([
     const releaseProjection = publishCommittedAppShellPluginUiProjection(() => projection,
         id => candidates.getSnapshot().get(id) ?? null);
     await publishMachineInventoryForTest(lifetime.scope, machines);
-    storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} } });
+    storage.setState({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({})} });
     rpc.mockReset();
     const selectedRead = createDeferred<void>();
     const selectedSignals: AbortSignal[] = [];

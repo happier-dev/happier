@@ -29,6 +29,7 @@ import { installProfilesCommonModuleMocks } from '@/components/profiles/profiles
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import type { UnsavedChangesDecision } from '@/utils/ui/promptUnsavedChangesAlert';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 type BeforeRemoveEvent = {
     data: { action: unknown };
@@ -580,9 +581,9 @@ async function seedFocusedAccount(artifacts: Record<string, DecryptedArtifact> =
     if (!scope) throw new Error('Expected the real fixture Home Account scope');
     storage.setState({ settings: settingsParse({ ...storage.getState().settings, ...settingsState.values }), artifacts });
     const previewTarget = { serverIdentityId: runtime.serverIdentityId, machineId: 'machine-b' };
-    storage.setState(state => ({ settings: { ...state.settings, machineAdministrationTargetsLocalV1: {
-        ...state.settings.machineAdministrationTargetsLocalV1, [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents]: previewTarget,
-    } } }));
+    storage.setState(state => ({ settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({
+        ...readMachineAdministrationTargetPreferencesFixture(), [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents]: previewTarget,
+    })} }));
     const machines = [createMachineFixture({ id: 'machine-first', active: true, activeAt: Date.now() })];
     if (machineFixtureState.available) machines.push(createMachineFixture({ id: previewTarget.machineId, active: true, activeAt: Date.now() }));
     storage.getState().applyMachines(machines, true, { sourceServerId: runtime.serverId, sourceAccountId: scope.accountId });

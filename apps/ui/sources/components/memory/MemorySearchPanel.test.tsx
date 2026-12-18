@@ -47,7 +47,7 @@ vi.mock('react-native-unistyles', async () => {
 const homes = createHomeGovernanceHarness();
 installDisconnectedServerSocketBoundary();
 installHomeGovernanceBoundaries(homes);
-const { createMachineAdministrationFixture } = await import('@/dev/testkit/fixtures/machineAdministrationFixture');
+const { createMachineAdministrationFixture, machineAdministrationTargetPreferencesFixture } = await import('@/dev/testkit/fixtures/machineAdministrationFixture');
 await loadSyncSingletonForTests();
 const { sync } = await import('@/sync/sync');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -104,7 +104,7 @@ beforeEach(async ({ signal }) => {
     installHomeGovernanceBoundaries(homes);
     storage.setState({ isDataReady: true, machines: { [machine.id]: machine },
         settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: { 'memory.settings': administration.targets[0]! } },
+            ...machineAdministrationTargetPreferencesFixture({ 'memory.settings': administration.targets[0]! })},
     });
     storage.getState().activateProfileScope({ serverId: administration.serverIds[0]!, accountId: 'account-a' });
     await sync.refreshMachines();
@@ -131,7 +131,7 @@ async function clearMemoryMachineChoice(serverId: string) {
     storage.setState(state => ({
         machines: { ...state.machines, [second.id]: second },
         machineListByServerId: { ...state.machineListByServerId, [serverId]: [first, second] },
-        settings: { ...state.settings, machineAdministrationTargetsLocalV1: {} },
+        settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({})},
     }));
     await sync.refreshMachines();
 }
@@ -692,7 +692,7 @@ describe('MemorySearchPanel corpus coverage', () => {
             expect(hook.getCurrent().summary).toEqual({ state: 'unavailable', cause: { reason: 'machine_not_chosen' } });
             expect(machineRpc).not.toHaveBeenCalled();
             await act(async () => storage.setState(state => ({ settings: { ...state.settings,
-                machineAdministrationTargetsLocalV1: { 'memory.settings': administration.targets[0]! } } })));
+                ...machineAdministrationTargetPreferencesFixture({ 'memory.settings': administration.targets[0]! })} })));
             await vi.waitFor(async () => {
                 await flushHookEffects();
                 expect(hook.getCurrent().summary).toEqual({ state: 'ready', indexedFactCount: 2, loadedFactCount: 1 });
@@ -723,7 +723,7 @@ describe('MemorySearchPanel corpus coverage', () => {
             await hook.rerender({ inUse: true });
             await vi.waitFor(async () => { await flushHookEffects(); expect(hook.getCurrent().summary).toEqual({ state: 'unavailable', cause: { reason: 'machine_not_chosen' } }); });
             await act(async () => storage.setState(state => ({ settings: { ...state.settings,
-                machineAdministrationTargetsLocalV1: { 'memory.settings': administration.targets[0]! } } })));
+                ...machineAdministrationTargetPreferencesFixture({ 'memory.settings': administration.targets[0]! })} })));
             await vi.waitFor(async () => {
                 await flushHookEffects();
                 expect(hook.getCurrent().summary).toEqual({ state: 'ready', indexedFactCount: 2, loadedFactCount: 1 });

@@ -15,6 +15,7 @@ import { observeMachinePresenceForTest, publishMachineInventoryForTest } from '@
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderWithAppProviders } from '@/dev/testkit/render/renderWithAppProviders';
+import { machineAdministrationTargetPreferencesFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -280,7 +281,7 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
             resolveExecutionOrigin: () => null,
         };
         const { usePluginSurfaceExecutionOrigin } = await import('@/components/plugins/surfaces/pluginSurfaceExecutionOrigin');
-        const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+
         const { PluginReactNativeSurface } = await import('@/components/plugins/reactNative/PluginReactNativeSurface');
         const { PluginSurfacePageHeaderContext } = await import('@/components/plugins/shared/pluginSurfaceInteractionAvailability');
         const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
@@ -308,7 +309,7 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
             return <>{children}</>;
         }
         if (scenario === 'module-swap') await act(async () => storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference({}, 'acme.plugin', candidates[0]!.source.origin) } }));
+            ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, 'acme.plugin', candidates[0]!.source.origin))} }));
         const phases = new Map<string, string>();
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         // A hosted destination always carries its tab's navigation owner (WorkspaceShell, Inbox detail).

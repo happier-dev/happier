@@ -38,8 +38,9 @@ import { ModalProvider } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
-import { setPluginMachineExecutionOriginPreference } from '@/sync/domains/machines/administration/selectionPreferences';
+
 import { clearDaemonMergedProjectionCacheForTests, readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('socket.io-client', async original =>
@@ -223,8 +224,7 @@ it.each(['desktop Store Discover', 'global command palette'] as const)('cold %s 
         const selectedOrigin = machineExecutionOrigin(serverIdentityId, selectedMachine);
         if (!store) {
             const { settings } = storage.getState();
-            storage.setState({ settings: { ...settings, machineAdministrationTargetsLocalV1:
-                setPluginMachineExecutionOriginPreference(settings.machineAdministrationTargetsLocalV1, pluginId, selectedOrigin) } });
+            storage.setState({ settings: { ...settings, ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), pluginId, selectedOrigin))} });
         }
 
         let search: UniversalSearchRuntime;

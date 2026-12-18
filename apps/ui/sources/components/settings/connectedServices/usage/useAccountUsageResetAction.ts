@@ -12,7 +12,7 @@ import {
     resolveConnectedServiceQuotaRecoveryCreditReceiptNoticeKey,
     type UnconfirmedAccountUsageReset,
 } from '@/sync/domains/connectedServices/connectedServiceQuotaRecoveryCreditReceiptPresentation';
-import { readMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
+import { readMachineAdministrationTargetObservation, readMachineAdministrationTargetPreferenceFromDevice } from '@/sync/domains/state/machineAdministrationUiState';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, readSelectedMachineAdministrationTarget } from '@/sync/domains/machines/administration/selectionPreferences';
 import { doesMachineAdministrationTargetMatchActiveAccount, resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -78,8 +78,8 @@ export function useAccountUsageResetAction(params: Readonly<{
         if (pending || outcome?.kind === 'unknown') return;
         const state = storage.getState();
         const selected = readSelectedMachineAdministrationTarget(
-            state.settings.machineAdministrationTargetsLocalV1,
-            MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts,
+            readMachineAdministrationTargetPreferenceFromDevice(state.settingsScope,
+                MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts),
             readMachineAdministrationTargetObservation(state.settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts),
         );
         const selectedMachine = doesMachineAdministrationTargetMatchActiveAccount({

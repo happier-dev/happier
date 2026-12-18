@@ -10,6 +10,7 @@ import { clearOrdinaryNewSessionDraftIdExact, migrateNewSessionUiState, migrateN
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { loadLocalSettingsSnapshot, loadSettings, saveLocalSettingsDelta, saveSettings } from './settingsPersistence';
 import { LOCAL_SETTINGS_STORAGE_KEY } from './persistenceStorageKeys';
+import { readMachineAdministrationTargetPreferenceFromDevice } from './machineAdministrationUiState';
 
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); clearPersistenceStorage(); });
 
@@ -283,5 +284,22 @@ describe('device-local New Session target memory', () => {
         expect(readOrdinaryNewSessionDraftId(adoptedScope)).toBe(draftId);
         expect(readLastUsedBackendSelection(otherScope).lastUsedBackendTarget).toBeNull();
         expect(readOrdinaryNewSessionDraftId(otherScope)).toBeNull();
+    });
+
+    it('keeps an unscoped Administration target raw across a signed-out save until scoped activation imports it', async () => {
+        const device = getPersistenceStorage();
+        const administrationTarget = { serverIdentityId: scope.serverId, machineId: 'signed-out-machine' };
+        device.set('settings', JSON.stringify({ version: 2, settings: {
+            machineAdministrationTargetsLocalV1: { agents: administrationTarget },
+        } }));
+
+        saveSettings(settingsDefaults, 2);
+
+        expect(loadSettings().settings).toMatchObject({
+            machineAdministrationTargetsLocalV1: { agents: administrationTarget },
+        });
+        await prepareAccountSettingsScopeForActivation(scope);
+        expect(readMachineAdministrationTargetPreferenceFromDevice(scope, 'agents')).toEqual(administrationTarget);
+        expect(loadSettings().settings).not.toHaveProperty('machineAdministrationTargetsLocalV1');
     });
 });

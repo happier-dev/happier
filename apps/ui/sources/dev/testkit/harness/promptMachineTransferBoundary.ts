@@ -253,6 +253,7 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
         throw new Error(`Unexpected transfer request ${url}`);
     });
     const { storage } = await import('@/sync/domains/state/storage');
+    const machineAdministrationUiState = await import('@/sync/domains/state/machineAdministrationUiState');
     const { fetchAndApplyMachines } = await import('@/sync/engine/machines/syncMachines');
     await fetchAndApplyMachines({ credentials: connection.credentials, expectedAccountMode: 'plain', encryption: null,
         machineDataKeys: new Map(), sourceServerId: serverId, throwOnError: true,
@@ -265,9 +266,8 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
         artifacts: homes.artifacts(libraryServerId) } : undefined;
     storage.getState().activateProfileScope(scope);
     storage.getState().applySettingsForScope(scope, storage.getState().settings, 7);
-    storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: {
-        [options.selectionKey]: { serverIdentityId: options.serverIdentityId, machineId: 'machine-1' },
-    } });
+    if (!machineAdministrationUiState.writeMachineAdministrationTargetPreferenceToDevice(scope, options.selectionKey,
+        { serverIdentityId: options.serverIdentityId, machineId: 'machine-1' })) throw new Error('Prompt fixture target could not be persisted');
     storage.setState({ isDataReady: true, isSessionDraftsReady: true, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
     const { getReadyServerFeatures } = await import('@/sync/api/capabilities/getReadyServerFeatures');
     if (!await getReadyServerFeatures({ serverId, force: true })) throw new Error('Prompt fixture original Home feature admission failed');
@@ -283,7 +283,7 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
     let machineHomeStage = 'not-started';
     return { homes, serverId, scope, libraryHome, daemonRequests, artifacts: homes.artifacts(serverId),
         diagnostic() { return { machineHomeStage, scope, settingsScope: storage.getState().settingsScope,
-            selection: storage.getState().settings.machineAdministrationTargetsLocalV1,
+            selection: machineAdministrationUiState.readMachineAdministrationTargetPreferenceFromDevice(scope, options.selectionKey),
             requests: homes.requests.map(({ serverId, path }) => ({ serverId, path })), daemonRequests }; },
         async addMachineHome(serverUrl: string, serverIdentityId: string) {
             machineHomeStage = 'save-independent-home';
@@ -304,9 +304,8 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
             if (!await getReadyServerFeatures({ serverId: machineServerId, force: true })) throw new Error('Independent Machine Home feature admission failed');
             storage.setState(state => ({ machineListStatusByServerId: { ...state.machineListStatusByServerId,
                 [resolveServerProfileScopeIdForIdentifier(machineServerId)]: 'idle' } }));
-            storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: {
-                [options.selectionKey]: { serverIdentityId, machineId: 'machine-1' },
-            } });
+            if (!machineAdministrationUiState.writeMachineAdministrationTargetPreferenceToDevice(scope, options.selectionKey,
+                { serverIdentityId, machineId: 'machine-1' })) throw new Error('Prompt fixture target could not be persisted');
             machineHomeStage = 'admit-independent-machine-carrier';
             const machineRoute = await resolveMachineCarrierRoute('machine-1', machineServerId);
             if (machineRoute.kind !== 'iroh_peer') throw new Error(`Independent Machine carrier unavailable: ${JSON.stringify(machineRoute)}`);
@@ -318,9 +317,12 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
         setFoundList(next: SkillFoundListResultV1) { foundList = SkillFoundListResultV1Schema.parse(next); },
         beforeNextFoundList(callback: () => Promise<void>) { beforeFoundList = callback; },
         afterNextExport(callback: () => Promise<void>) { afterExport = callback; },
-        selectMachine(machineId: string | null) { storage.getState().applySettingsLocal({
-            machineAdministrationTargetsLocalV1: machineId ? { [options.selectionKey]: { serverIdentityId: options.serverIdentityId, machineId } } : {},
-        }); },
+        selectMachine(machineId: string | null) {
+            if (!machineAdministrationUiState.writeMachineAdministrationTargetPreferenceToDevice(scope, options.selectionKey,
+                machineId ? { serverIdentityId: options.serverIdentityId, machineId } : null)) {
+                throw new Error('Prompt fixture target could not be persisted');
+            }
+        },
         async dispose() { stopCatalogObservation(); receiveDaemonRequest = undefined; await connection.dispose();
             const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
             const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');

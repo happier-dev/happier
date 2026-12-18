@@ -11,6 +11,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { DiscussionComposerValue } from './DiscussionComposer';
+import { machineAdministrationTargetPreferencesFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -46,7 +47,7 @@ const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtim
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { clearPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
-const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+
 const { normalizePluginUiProjection, EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
 const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
 const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
@@ -162,8 +163,7 @@ describe('Discussion Composer installed-plugin contributions', () => {
         storage.setState({ isDataReady: true, machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
             machineListByServerId: { [serverId]: machines, [SERVER_IDENTITY]: machines },
             machineListStatusByServerId: { [serverId]: 'idle', [SERVER_IDENTITY]: 'idle' },
-            settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1:
-                setPluginMachineExecutionOriginPreference({}, PLUGIN_ID, originFor(SELECTED_MACHINE)) } });
+            settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, PLUGIN_ID, originFor(SELECTED_MACHINE)))} });
         clearDaemonMergedProjectionCacheForTests();
     });
 
@@ -298,7 +298,7 @@ describe('Discussion Composer installed-plugin contributions', () => {
             return { ok: true, result: question.sectionRead ? deferred.read(question.sectionRead.digest,
                 question.sectionRead.offset, question.sectionRead.includeDigests) : deferred.manifest };
         });
-        storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} } });
+        storage.setState({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({})} });
         if (sequence === 'fresh Discussion route') {
             await disconnectActiveServerConnection();
             clearPluginAccountAvailabilityProjection();

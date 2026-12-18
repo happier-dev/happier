@@ -51,6 +51,7 @@ vi.mock('@/text', async () => {
 });
 
 import { createSettingsDomain } from './settings';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 type SettingsDomainApi = ReturnType<typeof createSettingsDomain>;
 
@@ -369,16 +370,16 @@ describe('createSettingsDomain settings projection reference stability', () => {
         const { getState } = createTestStore();
         const targets = { agents: { serverIdentityId: 'srv_one', machineId: 'machine-a' } };
         await getState().activateSettingsScope(scope);
-        getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: targets });
+        machineAdministrationTargetPreferencesFixture(targets, scope);
 
         for (const otherScope of [
             { ...scope, accountId: 'account-b' },
             { ...scope, serverId: 'server-b' },
         ]) {
             await getState().activateSettingsScope(otherScope);
-            expect(getState().settings.machineAdministrationTargetsLocalV1).toEqual({});
+            expect(readMachineAdministrationTargetPreferencesFixture(otherScope)).toEqual({});
         }
         await getState().activateSettingsScope(scope);
-        expect(getState().settings.machineAdministrationTargetsLocalV1).toEqual(targets);
+        expect(readMachineAdministrationTargetPreferencesFixture(scope)).toEqual(targets);
     });
 });

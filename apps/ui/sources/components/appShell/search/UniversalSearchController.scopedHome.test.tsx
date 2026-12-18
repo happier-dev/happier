@@ -33,6 +33,7 @@ import type { UniversalSearchControllerProps } from './UniversalSearchController
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { t } from '@/text';
 import type { WorkspaceFileEditorState } from '@/components/workspaces/files/details/workspaceFileDetails/useWorkspaceFileEditorState';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const HOME_A = 'srv_fsp_controller_a';
 const HOME_B = 'srv_fsp_controller_b';
@@ -300,7 +301,7 @@ async function prepareControllerFixture() {
         profileScope: { serverId: fixture.singleHome ? HOME_B : HOME_A, accountId: fixture.singleHome ? 'account-1' : 'account-a' }, endpointStatus: 'online',
         settingsScope: { serverId: fixture.singleHome ? HOME_B : HOME_A, accountId: fixture.singleHome ? 'account-1' : 'account-a' }, settingsVersion: 1,
         settings: { ...storage.getState().settings, experiments: true, featureToggles: { 'memory.search': fixture.featureEnabled['memory.search'] },
-            machineAdministrationTargetsLocalV1: machine ? { 'memory.settings': { serverIdentityId: HOME_B, machineId: machine.id } } : {} },
+            ...machineAdministrationTargetPreferencesFixture(machine ? { 'memory.settings': { serverIdentityId: HOME_B, machineId: machine.id } } : {})},
         machines: machine ? storage.getState().machines : {},
         machineListByServerId: machine ? storage.getState().machineListByServerId : {},
         machineListStatusByServerId: { [HOME_A]: 'idle', [HOME_B]: 'idle' },

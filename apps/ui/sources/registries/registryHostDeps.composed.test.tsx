@@ -38,6 +38,7 @@ import { digest } from '@/platform/digest';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { DirectoryGroup } from '@/components/store/StoreKindPage';
 import type { StoreDirectorySectionInput } from '@/components/store/discover/StoreDirectorySection';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], platform: 'web', unreachableList: false, registryMethodMissing: false,
     petFetch: undefined as undefined | ((request: RegistryFetchRequestV1) => Promise<unknown>) }));
@@ -1309,7 +1310,7 @@ it('uses the Store Machine choice for search and detail instead of the first liv
     onTestFinished(() => account.dispose());
     await storage.getState().activateSettingsScope(account.accountLifetime.scope);
     storage.getState().applySettingsForScope(account.accountLifetime.scope, { ...storage.getState().settings,
-        machineAdministrationTargetsLocalV1: { 'plugins.home': { serverIdentityId: identity, machineId: 'store-selected' } } }, 1);
+        ...machineAdministrationTargetPreferencesFixture({ 'plugins.home': { serverIdentityId: identity, machineId: 'store-selected' } })}, 1);
     storage.getState().activateProfileScope(account.accountLifetime.scope);
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const inventory = [createMachineFixture({ id: 'first-live', createdAt: 2, activeAt: Date.now() }),
@@ -1349,7 +1350,7 @@ it('opens a native catalog category with the only online Store Machine and one c
     onTestFinished(() => account.dispose());
     await storage.getState().activateSettingsScope(account.accountLifetime.scope);
     storage.getState().applySettingsForScope(account.accountLifetime.scope, { ...storage.getState().settings,
-        machineAdministrationTargetsLocalV1: {} }, 1);
+        ...machineAdministrationTargetPreferencesFixture({})}, 1);
     storage.getState().activateProfileScope(account.accountLifetime.scope);
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const machine = createMachineFixture({ id: 'category-machine', activeAt: Date.now(), presenceProtocolVersion: 1 });

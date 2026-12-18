@@ -16,7 +16,7 @@ import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/
 import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { classifyUnavailablePluginRelease, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
-import { storage, useStorage } from '@/sync/domains/state/storageStore';
+import { storage } from '@/sync/domains/state/storageStore';
 import {
     type OneShotAccountSettingsMutationResult,
 } from '@/sync/engine/settings/syncSettings';
@@ -47,7 +47,7 @@ export { readPluginExecutionOriginAutomaticHints } from './pluginExecutionOrigin
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { readCurrentPluginMachineExecutionTargetPreference, readPluginMachineExecutionLastUsedTarget, readPluginMachineExecutionTargetPreference,
-    rememberPluginMachineExecutionOriginUse } from './selectionPreferences';
+    rememberPluginMachineExecutionOriginUse, usePluginMachineExecutionTargetPreference } from './selectionPreferences';
 import { readMachineRequestReachabilityRevision } from '@/sync/domains/machines/reachability/machineReachability';
 import { readMachinePresenceRevision } from '@/sync/domains/machines/machineActivity';
 import { useMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
@@ -85,13 +85,6 @@ const EMPTY_MACHINE_CANDIDATES: readonly MachineAdministrationCandidateV1[] = Ob
 const EMPTY_RELEVANT_HOMES: readonly (string | null | undefined)[] = Object.freeze([]);
 const EMPTY_BINDING_LIFETIMES: readonly ServerCredentialAccountScopeBinding[] = Object.freeze([]);
 
-function areStoredTargetsEqual(
-    left: MachineAdministrationTargetV1 | null,
-    right: MachineAdministrationTargetV1 | null,
-): boolean {
-    return left?.serverIdentityId === right?.serverIdentityId && left?.machineId === right?.machineId;
-}
-
 function sameStringList(left: readonly (string | null | undefined)[], right: readonly (string | null | undefined)[]): boolean {
     return left === right || (left.length === right.length && left.every((value, index) => value === right[index]));
 }
@@ -115,8 +108,6 @@ function sameBindingLifetimes(
 ): boolean {
     return left === right || (left.length === right.length && left.every((value, index) => value === right[index]));
 }
-
-type StorageState = ReturnType<typeof storage.getState>;
 
 function observedOrigin(snapshot: ExecutionOriginMachineSnapshotSelection): PluginMachineExecutionOriginV1 | null {
     const state = snapshot.selection?.state;
@@ -158,7 +149,8 @@ function usePluginExecutionOriginMachineSnapshots(params: Readonly<{
     // Only a supplying or explicitly remembered Home can affect this plugin's
     // execution. Unrelated credential resolutions must not wake every reporter.
     // The active Home already uses Sync's admitted Account below.
-    const rememberedHome = params.accountLifetime ? undefined : readPluginMachineExecutionTargetPreference(storage.getState().settings.machineAdministrationTargetsLocalV1, params.pluginId)?.serverIdentityId;
+    const rememberedHome = params.accountLifetime ? undefined
+        : readPluginMachineExecutionTargetPreference(activeAccountScope, params.pluginId)?.serverIdentityId;
     const relevantHomesRef = React.useRef<readonly (string | null | undefined)[]>(EMPTY_RELEVANT_HOMES);
     const relevantHomes = React.useMemo(() => {
         if (!params.enabled) {
@@ -318,7 +310,8 @@ function readFreshPluginExecutionOriginInputs(params: FreshPluginExecutionOrigin
     lifetime: unknown, settingsScope: unknown): readonly unknown[] {
     const state = storage.getState();
     const scope = params.accountLifetime?.scope ?? getActiveServerAccountScope();
-    return [lifetime, settingsScope, params.accountLifetime ? null : state.settingsScope, params.accountLifetime ? null : state.settings.machineAdministrationTargetsLocalV1,
+    return [lifetime, settingsScope, params.accountLifetime ? null : state.settingsScope,
+        params.accountLifetime ? null : readPluginMachineExecutionTargetPreference(scope, params.pluginId),
         params.pluginId, params.origin, params.reader, params.reader?.readMaterializations(params.pluginId), params.reader?.readInstalledPlugins(),
         params.classifyRelease, params.sourceCandidates, params.machineRejections, params.declaredDefaultOrigins,
         params.autoPick, params.renderedVersion, params.contextualTarget, scope, captureServerProfileScopeResolver(),
@@ -447,12 +440,12 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     const machineCandidates = React.useMemo(() => enabled && includeMachineCandidates && !addressed
         ? buildMachineAdministrationCandidatesFromSnapshots({ snapshots: presentationMachineSnapshots })
         : EMPTY_MACHINE_CANDIDATES, [addressed, enabled, includeMachineCandidates, presentationMachineSnapshots]);
-    const selectStoredTarget = React.useCallback((state: StorageState) => addressed || params.contextualTarget !== undefined ? null
-        : readPluginMachineExecutionTargetPreference(state.settings.machineAdministrationTargetsLocalV1, params.pluginId),
-    [addressed, params.pluginId, params.contextualTarget !== undefined]);
-    const storedTarget = useStorage(selectStoredTarget, { settings: ['machineAdministrationTargetsLocalV1'] }, areStoredTargetsEqual);
     const focusedSettingsScope = useAccountSettingsScope();
     const expectedSettingsScope = addressed ? null : focusedSettingsScope;
+    const storedTarget = usePluginMachineExecutionTargetPreference(
+        params.contextualTarget === undefined ? expectedSettingsScope : null,
+        params.pluginId,
+    );
     const expectedAccountLifetime = addressed ?? captureActiveServerAccountScopeLifetime();
     const homeServerIdentityId = getServerProfileById(addressed?.scope.serverId ?? expectedSettingsScope?.serverId ?? '')?.serverIdentityId;
     // `pluginExecutionOriginMachineSnapshots` already subscribes to `plugin.lastRunOn:${pluginId}`

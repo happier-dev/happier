@@ -21,6 +21,7 @@ import { SESSION_MACHINE_TARGET_UNAVAILABLE_ERROR_CODE } from '@/sync/runtime/se
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 import { sessionTagKey } from '../sessionTagUtils';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setMachineAdministrationTargetPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
@@ -39,7 +40,7 @@ const { clearMachineRequestReachabilityForTest } = await import('@/sync/domains/
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
-const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, setMachineAdministrationTargetPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
 const { parseToken } = await import('@/utils/auth/parseToken');
 
 const SERVER_A = 'srv_memory_a';
@@ -167,10 +168,10 @@ function setMachines(machineIds: readonly string[], serverId: string = SERVER_A)
 
 function selectMemoryMachine(machineId: string | null) {
     const key = MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory;
-    const selections = { ...storage.getState().settings.machineAdministrationTargetsLocalV1 };
+    const selections = { ...readMachineAdministrationTargetPreferencesFixture() };
     delete selections[key];
-    storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: machineId === null ? selections
-            : setMachineAdministrationTargetPreference(selections, key, { serverIdentityId: SERVER_A, machineId }) });
+    storage.getState().applySettingsLocal({ ...machineAdministrationTargetPreferencesFixture(machineId === null ? selections
+            : setMachineAdministrationTargetPreferenceFixture(selections, key, { serverIdentityId: SERVER_A, machineId }))});
 }
 
 function seedSessions(sessions: Readonly<Record<string, {
@@ -243,7 +244,7 @@ async function focusHome(serverId: string, activation?: 'switch') {
     storage.getState().applySettingsLocal({
         experiments: true,
         featureToggles: { 'memory.search': true },
-        machineAdministrationTargetsLocalV1: {},
+        ...machineAdministrationTargetPreferencesFixture({}),
     });
     for (const home of homes) {
         setMachines(home.serverId === SERVER_A ? ['machine-a'] : [], home.serverId);

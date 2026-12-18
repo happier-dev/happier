@@ -426,6 +426,7 @@ describe('desktop login-start service-backed Settings declaration', () => {
     });
 });
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 describe('exact Account Settings history purge declaration', () => {
     it('requires incumbent approval and refuses execution without an Account history transport', async () => {
@@ -2163,8 +2164,8 @@ async function offeredSummaryProfiles() {
     storage.setState({ settings: settingsDefaults });
     const account = await readSummaryCatalogAccount();
     const machine = createMachineFixture({ id: 'settings-summary-machine', activeAt: Date.now() });
-    storage.setState({ settings: { ...settingsDefaults, machineAdministrationTargetsLocalV1: {
-        [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl]: { serverIdentityId: 'srv_settings_summary', machineId: machine.id } } },
+    storage.setState({ settings: { ...settingsDefaults, ...machineAdministrationTargetPreferencesFixture({
+        [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl]: { serverIdentityId: 'srv_settings_summary', machineId: machine.id } })},
         profileScope: account.accountLifetime.scope, machineListStatusByServerId: { [account.serverId]: 'idle' } });
     // The Machine inventory writer fills the list and the per-id records that target admission reads (945927abd0a).
     storage.getState().applyMachines([machine], true, { sourceServerId: account.serverId, sourceAccountId: account.accountId });

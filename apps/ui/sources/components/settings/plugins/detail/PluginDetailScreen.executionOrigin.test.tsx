@@ -12,6 +12,7 @@ import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } fr
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DaemonPluginInvocationLogReadRequestV1Schema, DaemonPluginInvocationLogReadResponseV1Schema } from '@happier-dev/protocol/daemon/plugin-invocation-logs';
 import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
+import { readMachineAdministrationTargetPreferencesFixture, readPluginMachineExecutionTargetPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
@@ -35,7 +36,7 @@ const logDeliveries: Array<(value: ReturnType<typeof availableLogResponse>) => v
 const account = createProviderSettingsAccountHarness();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-const { readPluginMachineExecutionTargetPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+
 const { useAllProfileMachineInventorySnapshots } = await import('@/sync/domains/machines/useMachineInventorySnapshots');
 const { buildMachineAdministrationCandidatesFromSnapshots } = await import('@/sync/domains/machines/administration/targetState');
 
@@ -343,7 +344,7 @@ describe('PluginDetailScreen execution-origin ownership', () => {
         });
 
         expect(account.home.requestsFor('/v2/account/settings').filter(request => request.input !== null)).toHaveLength(0);
-        expect(readPluginMachineExecutionTargetPreference(storage.getState().settings.machineAdministrationTargetsLocalV1,
+        expect(readPluginMachineExecutionTargetPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(),
             'acme.plugin')).toBeNull();
         await act(async () => {
             await screen.update(<RerenderablePluginDetailScreen pluginId="acme.plugin" revision={2} />);

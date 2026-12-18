@@ -39,6 +39,7 @@ import type {
     MergedProviderProjectionEntry,
 } from '@/agents/backendCatalog/mergedProjectionTypes';
 import { installNewSessionComponentsCommonModuleMocks } from '../../new/components/newSessionComponentsTestHelpers';
+import { clearMachineAdministrationTargetPreferenceFixture, machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setMachineAdministrationTargetPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,10 +101,10 @@ const administrationTargetSelection = { controller: {
         const serverIdentityId = resolveServerProfileScopeIdForIdentifier(identity === serverB ? serverB : serverA);
         const state = fixtureStorage.getState();
         const targets = machineId === null
-            ? clearMachineAdministrationTargetPreference(state.settings.machineAdministrationTargetsLocalV1, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions)
-            : setMachineAdministrationTargetPreference(state.settings.machineAdministrationTargetsLocalV1,
+            ? clearMachineAdministrationTargetPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions)
+            : setMachineAdministrationTargetPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(),
                 MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions, { machineId, serverIdentityId });
-        fixtureStorage.setState({ settings: { ...state.settings, machineAdministrationTargetsLocalV1: targets } });
+        fixtureStorage.setState({ settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture(targets)} });
     },
     reset() { this.select('machine-1'); },
     async setMachines(machines: readonly Readonly<{ machineId: string; displayName?: string; homeDir?: string }>[]) {
@@ -353,7 +354,7 @@ const { AgentCatalogIdentityIcon } = await import('@/agents/presentation/AgentCa
 const { SessionContextChips } = await import('@/components/sessions/context/SessionContextChips');
 const { getStorage: getFixtureStorage } = await import('@/sync/domains/state/storageStore');
 const fixtureStorage = getFixtureStorage();
-const { clearMachineAdministrationTargetPreference, setMachineAdministrationTargetPreference, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } =
+const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } =
     await import('@/sync/domains/machines/administration/selectionPreferences');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { publishMachineContributionRegistryProjectionInvalidation, publishMachineContributionRegistryProjectionRefresh } =

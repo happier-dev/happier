@@ -71,6 +71,7 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { VoiceConversationsSettingsScreen } from '@/voice/settings/screens/VoiceConversationsSettingsScreen';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const daemon = vi.hoisted(() => ({ projection: null as PluginProjectionV2 | null, peerProjection: null as PluginProjectionV2 | null,
     mountedProjection: null as PluginProjectionV2 | null, peerMountedProjection: null as PluginProjectionV2 | null,
@@ -238,7 +239,7 @@ async function mountClientExecutableFixture(options: { waitForAdmission?: boolea
         sourceCustody: { kind: 'development' as const, registeredRootId: '/fixture/plugins/cleanup-peer' } } };
     storage.setState({ profileScope: lifetime.scope, settingsScope: lifetime.scope, endpointStatus: 'online', isDataReady: true,
         settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: { [`plugin.runOn:${pluginId}`]: { serverIdentityId, machineId: machine.id } } } });
+            ...machineAdministrationTargetPreferencesFixture({ [`plugin.runOn:${pluginId}`]: { serverIdentityId, machineId: machine.id } })} });
     // Restoring display rows after the prior Account transport retires does not
     // re-observe those Machines. This fixture supplies a fresh census ingress.
     await publishMachineInventoryForTest(lifetime.scope, [machine, peerMachine]);

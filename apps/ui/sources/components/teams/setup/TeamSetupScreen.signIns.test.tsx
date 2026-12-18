@@ -26,6 +26,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { teamProjectSourceFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -156,9 +157,9 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
   applyProjectAccountRowsFixture(storage);
   // The Machine this person last chose for Team Setup, as their device remembers it.
   await storage.getState().activateSettingsScope(scope);
-  const settings = { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {
+  const settings = { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({
     [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines]: { serverIdentityId: 'srv_setup_sign_ins', machineId },
-  } };
+  })};
   if (options.requirementsDisabled) {
     settings.actionsSettingsV1 = { v: 1, actions: {
       [PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1]: { enabled: false },

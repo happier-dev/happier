@@ -33,6 +33,7 @@ import * as sessionListQueryRuntime from '@/sync/domains/session/listing/session
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import * as targetState from '@/sync/domains/machines/administration/targetState';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -175,8 +176,8 @@ async function renderSection(Section: React.ComponentType = HubAttentionSection,
     if (presenceAnswered) publishMachineActivity(machine, machine, []);
     const target = { serverIdentityId: home.serverIdentityId!, machineId: machine.id };
     const seedAttentionState = () => storage.setState({ isDataReady: true, profile, profileScope: scope, settingsScope: scope,
-        settings: { ...initialStorageState.settings, machineAdministrationTargetsLocalV1: {
-            [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents]: target, [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins]: target } },
+        settings: { ...initialStorageState.settings, ...machineAdministrationTargetPreferencesFixture({
+            [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents]: target, [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins]: target })},
         machines: { [machine.id]: machine }, machineListByServerId: { [home.id]: [machine] },
         machineRecordsByServerId: { [home.id]: { [machine.id]: machine } }, machineListStatusByServerId: { [home.id]: 'idle' } });
     seedAttentionState();

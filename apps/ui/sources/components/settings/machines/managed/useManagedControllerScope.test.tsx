@@ -11,6 +11,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { machineAdministrationTargetPreferencesFixture, setMachineAdministrationTargetPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 installApprovalCommonModuleMocks({ text: async () => vi.importActual<typeof import('@/text')>('@/text') });
 const harness = createHomeGovernanceHarness();
@@ -95,7 +96,7 @@ describe('Managed controller scope', () => {
   it.each(['none', 'default', 'lastUsed', 'thisComputer'] as const)('never defaults Managed from implicitly to a managed guest, preserving its existing selection intent (%s)', async intent => {
     const serverId = await harness.addHome({ name: 'Build', serverUrl: 'https://build.example', serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
     const { storage } = await import('@/sync/domains/state/storage');
-    const { setMachineAdministrationTargetPreference, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
+    const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
     const { rememberMachineAdministrationTargetObservation } = await import('@/sync/domains/state/machineAdministrationUiState');
     const { getSystemTasksRunner } = await import('@/components/systemTasks/systemTasksRuntime');
     const { publishLocalDaemonStatus, readLocalDaemonSharedState } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
@@ -112,8 +113,8 @@ describe('Managed controller scope', () => {
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [guest, computer]);
     storage.setState({ machineListStatusByServerId: { srv_build: 'idle' },
       settingsScope: { serverId: 'srv_build', accountId: 'owner' }, settings: { ...previousSettings,
-        machineAdministrationTargetsLocalV1: intent === 'default' ? setMachineAdministrationTargetPreference({},
-          MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines, { serverIdentityId: 'srv_build', machineId: guest.id }) : {} } });
+        ...machineAdministrationTargetPreferencesFixture(intent === 'default' ? setMachineAdministrationTargetPreferenceFixture({},
+          MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines, { serverIdentityId: 'srv_build', machineId: guest.id }) : {})} });
     if (intent === 'lastUsed') rememberMachineAdministrationTargetObservation({ serverId: 'srv_build', accountId: 'owner' },
       MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.managedMachines, { serverIdentityId: 'srv_build', machineId: guest.id });
     if (intent === 'thisComputer') publishLocalDaemonStatus(runner,

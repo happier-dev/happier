@@ -1,9 +1,118 @@
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
+import { getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 
 import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { serverAccountScopeKeySuffix, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
+import {
+    machineAdministrationTargetPreferencesState,
+    selectionKeyFromScopedResourceKey,
+    writeMachineAdministrationTargetPreferenceToDevice,
+} from '@/sync/domains/state/machineAdministrationUiState';
 
 import { createMachineFixture } from './machineFixtures';
+
+/** Replaces a test's explicit Administration choices through the live device owner. */
+export function replaceMachineAdministrationTargetPreferencesFixture(
+    scope: ServerAccountScope,
+    targets: Readonly<Record<string, MachineAdministrationTargetV1>>,
+): void {
+    const prefix = serverAccountScopeKeySuffix(scope);
+    const desiredResourceKeys = new Set(Object.keys(targets).map(key => serverAccountScopedResourceKey(scope, key)));
+    for (const resourceKey of Object.keys(machineAdministrationTargetPreferencesState.observe(prefix).read())) {
+        if (!desiredResourceKeys.has(resourceKey)) machineAdministrationTargetPreferencesState.remove(resourceKey);
+    }
+    for (const [selectionKey, target] of Object.entries(targets)) {
+        if (!writeMachineAdministrationTargetPreferenceToDevice(scope, selectionKey, target)) {
+            throw new Error('Administration fixture target could not be persisted');
+        }
+    }
+}
+
+/**
+ * A concise fixture for settings-shaped test setup.  The empty projection keeps
+ * the retired field out of the Settings blob while the side effect uses the
+ * canonical device owner.
+ */
+export function machineAdministrationTargetPreferencesFixture(
+    targets: Readonly<Record<string, MachineAdministrationTargetV1>>,
+    scope: ServerAccountScope | null = storage.getState().settingsScope,
+): Record<never, never> {
+    if (!scope) throw new Error('Administration fixture requires a settings scope');
+    replaceMachineAdministrationTargetPreferencesFixture(scope, targets);
+    return {};
+}
+
+/** Reads a test assertion through the same scoped device owner as production. */
+export function readMachineAdministrationTargetPreferenceFixture(
+    scope: ServerAccountScope,
+    selectionKey: string,
+): MachineAdministrationTargetV1 | null {
+    return machineAdministrationTargetPreferencesState.read(serverAccountScopedResourceKey(scope, selectionKey)) ?? null;
+}
+
+/** Test-only map shaping for fixtures that immediately commit through the device owner. */
+export function setMachineAdministrationTargetPreferenceFixture(
+    current: Readonly<Record<string, MachineAdministrationTargetV1>>,
+    selectionKey: string,
+    target: MachineAdministrationTargetV1,
+): Record<string, MachineAdministrationTargetV1> {
+    return { ...current, [selectionKey]: target };
+}
+
+export function clearMachineAdministrationTargetPreferenceFixture(
+    current: Readonly<Record<string, MachineAdministrationTargetV1>>,
+    selectionKey: string,
+): Record<string, MachineAdministrationTargetV1> {
+    const next = { ...current };
+    delete next[selectionKey];
+    return next;
+}
+
+export function setPluginMachineExecutionOriginPreferenceFixture(
+    current: Readonly<Record<string, MachineAdministrationTargetV1>>,
+    pluginId: string,
+    origin: PluginMachineExecutionOriginV1,
+): Record<string, MachineAdministrationTargetV1> {
+    const ref = getPluginMachineExecutionOriginRef(origin);
+    if (ref.pluginId !== pluginId) throw new Error('Plugin execution origin does not match its plugin');
+    return setMachineAdministrationTargetPreferenceFixture(current, `plugin.runOn:${pluginId}`, {
+        serverIdentityId: origin.serverIdentityId,
+        machineId: ref.machineId,
+    });
+}
+
+export function clearPluginMachineExecutionOriginPreferenceFixture(
+    current: Readonly<Record<string, MachineAdministrationTargetV1>>,
+    pluginId: string,
+): Record<string, MachineAdministrationTargetV1> {
+    return clearMachineAdministrationTargetPreferenceFixture(current, `plugin.runOn:${pluginId}`);
+}
+
+export function readMachineAdministrationTargetPreferenceFixtureMap(
+    current: Readonly<Record<string, MachineAdministrationTargetV1>>,
+    selectionKey: string,
+): MachineAdministrationTargetV1 | null {
+    return current[selectionKey] ?? null;
+}
+
+export function readPluginMachineExecutionTargetPreferenceFixture(
+    current: Readonly<Record<string, MachineAdministrationTargetV1>>,
+    pluginId: string,
+): MachineAdministrationTargetV1 | null {
+    return readMachineAdministrationTargetPreferenceFixtureMap(current, `plugin.runOn:${pluginId}`);
+}
+
+export function readMachineAdministrationTargetPreferencesFixture(
+    scope: ServerAccountScope | null = storage.getState().settingsScope,
+): Readonly<Record<string, MachineAdministrationTargetV1>> {
+    if (!scope) return {};
+    const targets = machineAdministrationTargetPreferencesState.observe(serverAccountScopeKeySuffix(scope)).read();
+    return Object.fromEntries(Object.entries(targets).flatMap(([resourceKey, target]) => {
+        const key = selectionKeyFromScopedResourceKey(scope, resourceKey);
+        return key === null ? [] : [[key, target] as const];
+    }));
+}
 
 /** Real Administration selection/inventory state for screen subscription tests. */
 export async function createMachineAdministrationFixture(selectionKey: string) {
@@ -32,12 +141,10 @@ export async function createMachineAdministrationFixture(selectionKey: string) {
         };
     });
     const selectTarget = (target: MachineAdministrationTargetV1 | null) => {
-        storage.setState((state) => ({
-            settings: {
-                ...state.settings,
-                machineAdministrationTargetsLocalV1: target ? { [selectionKey]: target } : {},
-            },
-        }));
+        const scope = storage.getState().settingsScope ?? { serverId: profiles[0]!.id, accountId: 'account-a' };
+        if (!writeMachineAdministrationTargetPreferenceToDevice(scope, selectionKey, target)) {
+            throw new Error('Administration fixture target could not be persisted');
+        }
     };
     storage.setState({
         isDataReady: true,

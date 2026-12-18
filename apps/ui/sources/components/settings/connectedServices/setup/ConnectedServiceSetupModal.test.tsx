@@ -26,6 +26,7 @@ import { Modal } from '@/modal';
 import { presentConnectSheet } from './ConnectedServiceSetupModal';
 import type * as Testkit from '@/dev/testkit';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const account = { service, accountId: 'work' };
@@ -168,9 +169,9 @@ async function withCountedLoginSheet(
         const machine = createMachineFixture({ id: 'connect-count-machine', activeAt: Date.now() });
         const target = { serverIdentityId: account.home.serverIdentityId!, machineId: machine.id };
         storage.setState({ settings: { ...settingsDefaults,
-            ...(options?.nativeImportWithSoleMachine ? {} : { machineAdministrationTargetsLocalV1: {
+            ...(options?.nativeImportWithSoleMachine ? {} : { ...machineAdministrationTargetPreferencesFixture({
                 [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: { ...target, machineId: 'remembered-machine' },
-            } }) }, settingsVersion: 1, isDataReady: true });
+            })}) }, settingsVersion: 1, isDataReady: true });
         const machines = options?.nativeImportWithSoleMachine ? [machine] : [machine,
             createMachineFixture({ id: 'remembered-machine', activeAt: Date.now() })];
         await publishMachineInventoryForTest(scope, machines);

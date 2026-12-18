@@ -19,6 +19,7 @@ import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1 } from '@happier-dev/protocol/marketplace/marketplaceSourceRegistryV1';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 // The native modal host is a presentation boundary; its review body and
 // controls remain the production component.
@@ -217,9 +218,9 @@ describe('plugin-management Actions in the UI host', () => {
         });
         const { storage } = await import('@/sync/domains/state/storageStore');
         storage.getState().applyMachines([]);
-        storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: {
+        storage.getState().applySettingsLocal({ ...machineAdministrationTargetPreferencesFixture({
             agents: { serverIdentityId: 'srv_plugin_home', machineId: 'admitted' },
-        } });
+        })});
         const onOpenDefinition = vi.fn();
         const registryRead: { current: ReturnType<typeof useRegistryItem> | null } = { current: null };
         const administration = await renderHook(() => useAgentAdministrationCatalog({ loadProjection: false }));

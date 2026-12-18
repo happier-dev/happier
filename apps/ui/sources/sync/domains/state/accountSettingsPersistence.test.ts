@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { settingsDefaults, type Settings } from '../settings/settings';
 import { accountSettingsScopeKeySuffix } from '../settings/scope/accountSettingsScope';
+import { serverAccountScopedResourceKey } from '../scope/serverAccountScope';
 
 type AccountSettingsScope = Readonly<{
     serverId: string;
@@ -93,6 +94,42 @@ describe('accountSettingsPersistence', () => {
 
     beforeEach(() => {
         store.clear();
+    });
+
+    it('moves separate scoped-cache, global alias, and scoped legacy-alias Administration targets into device state', async () => {
+        const mod = await loadAccountSettingsPersistenceModule();
+        expect(mod, 'account settings persistence module should exist').not.toBeNull();
+        if (!mod) return;
+
+        const scopedTargets = {
+            agents: { serverIdentityId: 'srv_scoped', machineId: 'machine-agents' },
+            'plugin.runOn:acme.plugin': { serverIdentityId: 'srv_scoped', machineId: 'machine-plugin' },
+        };
+        writeLegacyAccountSettingsCache(scopeA, { machineAdministrationTargetsLocalV1: scopedTargets, useProfiles: true }, 7);
+
+        const globalLegacyTarget = { serverIdentityId: 'srv_global_legacy', machineId: 'machine-global-legacy' };
+        store.set('settings', JSON.stringify({ settings: {
+            machineAdministrationTargetsLocalV1: { 'mcpServers.settings': globalLegacyTarget },
+        }, version: 3 }));
+
+        expect(mod.loadAccountSettings(scopeA)).toEqual({ settings: { useProfiles: true }, version: 7 });
+        await mod.prepareAccountSettingsScopeForActivation(scopeA);
+
+        const legacyScope = { serverId: 'server-legacy', accountId: 'account-legacy' };
+        const scopedLegacyTarget = { serverIdentityId: 'srv_scoped_legacy', machineId: 'machine-scoped-legacy' };
+        writeLegacyAccountSettingsCache(legacyScope, { machineAdministrationTargetsLocalV1: { 'sourceControl.settings': scopedLegacyTarget } }, 3);
+        await mod.prepareAccountSettingsScopeForActivation(scopeA, [legacyScope]);
+        expect(mod.loadAccountSettings(legacyScope).settings).not.toHaveProperty('machineAdministrationTargetsLocalV1');
+
+        const device = await import('./machineAdministrationUiState');
+        const encodedKey = (scope: AccountSettingsScope, selectionKey: string) =>
+            `ui-state:machine-target-preferences-v1:${serverAccountScopedResourceKey(scope, selectionKey)}`;
+        const persistence = await import('./persistenceStorage');
+        expect(persistence.getPersistenceStorage().getString(encodedKey(scopeA, 'agents'))).toBe(JSON.stringify(scopedTargets.agents));
+        expect(persistence.getPersistenceStorage().getString(encodedKey(scopeA, 'plugin.runOn:acme.plugin'))).toBe(JSON.stringify(scopedTargets['plugin.runOn:acme.plugin']));
+        expect(persistence.getPersistenceStorage().getString(encodedKey(scopeA, 'mcpServers.settings'))).toBe(JSON.stringify(globalLegacyTarget));
+        expect(persistence.getPersistenceStorage().getString(encodedKey(scopeA, 'sourceControl.settings'))).toBe(JSON.stringify(scopedLegacyTarget));
+        expect(device.readMachineAdministrationTargetObservation(scopeA, 'agents')).toBeNull();
     });
 
     it('retains a released pending theme library as import-only input across ordinary preference flushes', async () => {

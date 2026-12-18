@@ -19,6 +19,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { buildRelayDriftRepairSystemTaskSpec } from '@/sync/domains/server/relayDrift/relayDriftSystemTask';
 import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const state = vi.hoisted(() => ({
     activeServerSnapshot: { serverId: 'server-a', serverUrl: 'https://relay.example.test', generation: 1 } as ActiveServerSnapshot,
@@ -111,11 +112,11 @@ async function renderScreen(element: React.ReactElement) {
     const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
     storage.getState().applyMachines(machine ? [machine] : [], true, { sourceServerId: connection.serverId, sourceAccountId: accountId });
     storage.getState().markMachineListSettled(connection.serverId);
-    storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: selected ? {
+    storage.getState().applySettingsLocal({ ...machineAdministrationTargetPreferencesFixture(selected ? {
         [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.relayDrift]: {
             serverIdentityId: 'srv_identity_a', machineId: selected.machine.id,
         },
-    } : {} });
+    } : {})});
     const { clearCachedMachineDoctorSnapshot, writeCachedMachineDoctorSnapshot } = await import('@/components/machines/doctorSnapshot/machineDoctorSnapshotCache');
     // The administration target resolves the portable identity to its saved profile.
     const cacheScope = { serverId: profile.id, machineId: selected?.machine.id ?? 'machine-1' };

@@ -18,6 +18,7 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { SEARCH_SETTINGS } from './searchSettings';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const machineRpcSpy = vi.hoisted(() => vi.fn());
 const modalConfirm = vi.hoisted(() => vi.fn());
@@ -373,7 +374,7 @@ describe('SearchSettingsView', () => {
         expect(option).not.toBeNull();
         expect(option!.props.disabled ?? option!.props.accessibilityState?.disabled ?? option!.props['aria-disabled']).not.toBe(true);
         await screen.pressByTestIdAsync('search-settings-target.picker-option:m1');
-        expect(storage.getState().settings.machineAdministrationTargetsLocalV1[MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory])
+        expect(readMachineAdministrationTargetPreferencesFixture()[MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory])
             .toEqual({ serverIdentityId, machineId: 'm1' });
         expect((await renderedControl(screen, 'search-settings-standard')).props.value).toBe(true);
         await enabledClearControl(screen);
@@ -517,7 +518,7 @@ describe('SearchSettingsView', () => {
         const readsBefore = daemons.m1.statusReads;
         // Changing the page's selected machine cannot retarget admitted custody.
         await act(async () => storage.setState((state) => ({ settings: { ...state.settings,
-            machineAdministrationTargetsLocalV1: { [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory]: { serverIdentityId, machineId: 'm2' } },
+            ...machineAdministrationTargetPreferencesFixture({ [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory]: { serverIdentityId, machineId: 'm2' } }),
         } })));
         await flushHookEffects({ runOnlyPendingTimers: true });
         await act(async () => confirmation.resolve(true));
@@ -661,7 +662,7 @@ describe('SearchSettingsView', () => {
         const screen = await renderSearchSettings();
         expect(screen.findHostByTestId('search-settings-standard')).toBeNull();
         await act(async () => storage.setState((state) => ({ settings: { ...state.settings,
-            machineAdministrationTargetsLocalV1: { [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory]: { serverIdentityId, machineId: 'm2' } },
+            ...machineAdministrationTargetPreferencesFixture({ [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.memory]: { serverIdentityId, machineId: 'm2' } }),
         } })));
         await flushHookEffects();
         expect((await renderedControl(screen, 'search-settings-standard')).props.value).toBe(false);

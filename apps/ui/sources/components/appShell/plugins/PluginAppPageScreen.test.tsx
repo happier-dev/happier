@@ -54,6 +54,7 @@ import {
     selectPluginPagePlacements,
 } from '@/components/plugins/pages/pluginPages';
 import { usePluginPageDestinationHandler } from '@/components/plugins/pages/pluginPageNavigation';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -240,7 +241,7 @@ async function restorePageAccount(serverId = 'server-1') {
         settingsScope: pluginSurfaceAccountLifetime.value.scope, endpointStatus: 'online', isDataReady: true,
         machines: { 'machine-1': machine }, machineListByServerId: { [serverId]: [machine] },
         machineListStatusByServerId: { [serverId]: 'idle' },
-        settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} } });
+        settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({}, pluginSurfaceAccountLifetime)} });
     replacePluginAccountAvailabilityProjection({ scope: pluginSurfaceAccountLifetime.value.scope,
         snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
 }
@@ -951,9 +952,9 @@ describe('plugin app page host route (EU-5b)', () => {
         const fallback = { ...storage.getState().machines['machine-1']!, activeAt: Date.now() };
         const addressed = createMachineFixture({ id: 'machine-a', installationId: 'installation-a', activeAt: Date.now() });
         await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [fallback, addressed]);
-        storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {
+        storage.setState({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({
             [`plugin.runOn:${NOTES_PLUGIN_ID}`]: { serverIdentityId: 'srv_account_one', machineId: fallback.id },
-        } } });
+        })} });
         const addressedDigest = `sha256:${'c'.repeat(64)}` as const;
         const projectionFor = (machineId: string) => daemonProjection({
             machineId, connectionResource: !coldActions, withoutContributionPoints: true,
@@ -1041,9 +1042,9 @@ describe('plugin app page host route (EU-5b)', () => {
         const addressed = createMachineFixture({ id: 'machine-a', installationId: 'installation-a', activeAt: Date.now(),
             ...(revoked ? { revokedAt: 1 } : {}) });
         await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, missing ? [fallback] : [fallback, addressed]);
-        storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: { [`plugin.runOn:${NOTES_PLUGIN_ID}`]: {
+        storage.setState({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({ [`plugin.runOn:${NOTES_PLUGIN_ID}`]: {
                 serverIdentityId: 'srv_account_one', machineId: fallback.id,
-            } } } });
+            } })} });
         const projectionFor = (id: string) => daemonProjection({ machineId: id, connectionResource: true,
             generation: id === addressed.id ? 9 : 10,
             refreshAvailable: id === addressed.id,
@@ -1207,9 +1208,9 @@ describe('plugin app page host route (EU-5b)', () => {
         // Observe real render calls; keep all identity, selection and Machine logic intact.
         const renderIdentity = vi.spyOn(identity, 'PluginPageIdentityHeaderProvider');
         storage.setState({ settings: { ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: { [`plugin.runOn:${NOTES_PLUGIN_ID}`]: {
+            ...machineAdministrationTargetPreferencesFixture({ [`plugin.runOn:${NOTES_PLUGIN_ID}`]: {
                 serverIdentityId: 'srv_account_one', machineId: 'machine-1',
-            } } } });
+            } })} });
         await renderPage();
         const headerRight = stackOptions.at(-1)?.headerRight;
         const header = await renderScreen((headerRight as () => React.ReactElement)());
@@ -1888,7 +1889,7 @@ describe('plugin app page host route (EU-5b)', () => {
 
         const context = readRenderContext();
         const mountedSurface = reactNativeSurfaceInstanceRefs.at(-1);
-        const selectedOrigins = storage.getState().settings.machineAdministrationTargetsLocalV1;
+        const selectedOrigins = readMachineAdministrationTargetPreferencesFixture();
         await header.pressByTestIdAsync('plugin-page-execution.chip');
         expect(header.findHostByTestId('plugin-page-execution.picker-list')).not.toBeNull();
         expect(screen.findByTestId('plugin-app-page-loading')).toBeNull();
@@ -1898,7 +1899,7 @@ describe('plugin app page host route (EU-5b)', () => {
         const chip = header.findHostByTestId('plugin-page-execution.chip');
         expect(chip?.props.accessibilityState?.expanded ?? chip?.props['aria-expanded']).toBe(false);
         expect(reactNativeSurfaceInstanceRefs.at(-1)).toBe(mountedSurface);
-        expect(storage.getState().settings.machineAdministrationTargetsLocalV1).toBe(selectedOrigins);
+        expect(readMachineAdministrationTargetPreferencesFixture()).toBe(selectedOrigins);
         expect(context.plugin.id).toBe(NOTES_PLUGIN_ID);
         expect(context.surface.mount).toEqual({
             kind: 'destination',

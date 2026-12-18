@@ -657,11 +657,11 @@ export function createProviderSettingsAccountHarness() {
         });
     }
     async function selectMachine(targetServerId: string, machineId: string | null, selectionKey?: string) {
-        const [{ storage }, { getSyncSingleton }, profiles, preferences] = await Promise.all([
+        const [{ storage }, profiles, preferences, machineAdministrationUiState] = await Promise.all([
             import('@/sync/domains/state/storage'),
-            import('@/sync/runtime/getSyncSingleton'),
             import('@/sync/domains/server/serverProfiles'),
             import('@/sync/domains/machines/administration/selectionPreferences'),
+            import('@/sync/domains/state/machineAdministrationUiState'),
         ]);
         const current = storage.getState();
         const key = selectionKey ?? preferences.MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers;
@@ -669,14 +669,11 @@ export function createProviderSettingsAccountHarness() {
         if (machineId !== null && !profile?.serverIdentityId) {
             throw new Error('Provider Machine selection requires a Home-published portable identity');
         }
-        const targets = machineId === null
-            ? preferences.clearMachineAdministrationTargetPreference(current.settings.machineAdministrationTargetsLocalV1, key)
-            : preferences.setMachineAdministrationTargetPreference(current.settings.machineAdministrationTargetsLocalV1, key, {
-                serverIdentityId: profile!.serverIdentityId!, machineId,
-            });
-        getSyncSingleton().applySettings({ machineAdministrationTargetsLocalV1: targets }, {
-            expectedSettingsScope: current.settingsScope, source: 'ui',
-        });
+        if (!current.settingsScope || !machineAdministrationUiState.writeMachineAdministrationTargetPreferenceToDevice(
+            current.settingsScope,
+            key,
+            machineId === null ? null : { serverIdentityId: profile!.serverIdentityId!, machineId },
+        )) throw new Error('Provider Machine selection could not be persisted');
     }
     return {
         home,

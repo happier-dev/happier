@@ -41,6 +41,7 @@ import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServi
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { AccountUsageResetsLine } from './AccountUsageFacts';
 import { useAccountUsageResetAction } from './useAccountUsageResetAction';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -91,9 +92,9 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
     storage.getState().activateProfileScope({ serverId: active.serverId, accountId: 'reset-account' });
     await storage.getState().activateSettingsScope({ serverId: active.serverId, accountId: 'reset-account' });
     storage.getState().applyProfile({ ...profileDefaults, id: 'reset-account' });
-    storage.setState({ settings: { ...settingsDefaults, actionsSettingsV1, machineAdministrationTargetsLocalV1: {
+    storage.setState({ settings: { ...settingsDefaults, actionsSettingsV1, ...machineAdministrationTargetPreferencesFixture({
         [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: { serverIdentityId: 'srv_reset_approval', machineId: machine.id },
-    } }, settingsVersion: 1 });
+    })}, settingsVersion: 1 });
     storage.getState().applyMachines(machines, true, { sourceServerId: active.serverId });
     const boundSession = boundMachine
         ? createSessionFixture({ id: 'profile-bound-session', active: true, activeAt: Date.now(), metadata: {
@@ -548,9 +549,9 @@ it.each([null, 'different-machine'])('refuses a usage reset outside the explicit
     storage.getState().activateProfileScope({ serverId: active.serverId, accountId: 'reset-account' });
     await storage.getState().activateSettingsScope({ serverId: active.serverId, accountId: 'reset-account' });
     storage.getState().applyProfile({ ...profileDefaults, id: 'reset-account' });
-    storage.setState({ settings: { ...settingsDefaults, machineAdministrationTargetsLocalV1: {
+    storage.setState({ settings: { ...settingsDefaults, ...machineAdministrationTargetPreferencesFixture({
         [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: { serverIdentityId: 'srv_reset_admission', machineId: machine.id },
-    } }, settingsVersion: 1 });
+    })}, settingsVersion: 1 });
     storage.getState().applyMachines([machine], true, { sourceServerId: active.serverId });
     storage.setState({ isDataReady: true });
     let applied = false;

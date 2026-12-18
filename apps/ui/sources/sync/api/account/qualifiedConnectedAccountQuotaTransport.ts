@@ -19,7 +19,7 @@ import { createProviderAccountUsageRecoveryReader } from '@happier-dev/protocol/
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { readMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
+import { readMachineAdministrationTargetObservation, readMachineAdministrationTargetPreferenceFromDevice } from '@/sync/domains/state/machineAdministrationUiState';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, readSelectedMachineAdministrationTarget } from '@/sync/domains/machines/administration/selectionPreferences';
 import { doesMachineAdministrationTargetMatchActiveAccount, resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -182,8 +182,8 @@ export async function refreshQualifiedConnectedAccountQuota(
     }
     const state = storage.getState();
     const selected = readSelectedMachineAdministrationTarget(
-        state.settings.machineAdministrationTargetsLocalV1,
-        MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts,
+        readMachineAdministrationTargetPreferenceFromDevice(state.settingsScope,
+            MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts),
         readMachineAdministrationTargetObservation(state.settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts),
     );
     if (!selected) {

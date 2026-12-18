@@ -127,6 +127,7 @@ import type { PoolMemberRow } from '../pools/PoolMemberRow';
 import { QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema,
     QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema,
     QualifiedConnectedAccountGroupCreateV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const platform = vi.hoisted(() => ({
     os: 'web' as 'web' | 'ios',
@@ -796,7 +797,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             if (capability === 'saved account without a Machine') {
                 machineRows = [];
                 storage.getState().applyMachines([], true, { sourceServerId: getActiveServerSnapshot().serverId });
-                storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: {} });
+                storage.getState().applySettingsLocal({ ...machineAdministrationTargetPreferencesFixture({})});
             }
             const page = <InjectedAuthProvider credentials={account.credentials}><ConnectedServicesSettingsView /></InjectedAuthProvider>;
             let screen = await renderScreen(page);
@@ -1103,7 +1104,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         machineRows.push(createPlainMachineRowFixture({ id: other.id, accountId: 'account-a' }));
         storage.getState().applyMachines([...Object.values(storage.getState().machines), other], true,
             { sourceServerId: getActiveServerSnapshot().serverId });
-        storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: {} });
+        storage.getState().applySettingsLocal({ ...machineAdministrationTargetPreferencesFixture({})});
     }
 
     function waiveConfigurationConfirmation() {
@@ -1346,7 +1347,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         // Seed a fresh Account snapshot; the versioned echo writer correctly
         // refuses version 1 after a preceding case persisted a later revision.
         storage.setState({ settings: { ...settingsDefaults,
-            machineAdministrationTargetsLocalV1: { [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: target },
+            ...machineAdministrationTargetPreferencesFixture({ [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: target }),
         }, settingsVersion: 1 });
         storage.getState().applyMachines([machine], true, { sourceServerId: active.serverId });
         storage.setState({ isDataReady: true });
@@ -2651,7 +2652,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
 
     it('fails closed before daemon effects for a machine belonging to another Home', async () => {
         storage.getState().applySettings({ ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: { [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: { serverIdentityId: 'srv_foreign_home', machineId: selection.selectedTarget!.machineId } },
+            ...machineAdministrationTargetPreferencesFixture({ [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: { serverIdentityId: 'srv_foreign_home', machineId: selection.selectedTarget!.machineId } }),
         }, 2);
         const screen = await focusedScreen();
         expect(screen.findHostByTestId('connected-account-account-scope-mismatch')).not.toBeNull();
@@ -2675,9 +2676,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
             storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
         }
         else storage.getState().applySettings({ ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: { [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: {
+            ...machineAdministrationTargetPreferencesFixture({ [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: {
                 serverIdentityId: 'srv_foreign_home', machineId: selection.selectedTarget!.machineId,
-            } },
+            } }),
         }, 2);
         if (machineState === 'offline') expect(readMachineActivity(storage.getState().machines[selection.selectedTarget!.machineId]).active).toBe(false);
         const screen = await focusedScreen(true);
@@ -2774,9 +2775,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
         try {
             if (pendingSave) await vi.waitFor(() => expect(boundary.readWriteSignal()).toBeInstanceOf(AbortSignal));
             await act(async () => storage.getState().applySettings({ ...storage.getState().settings,
-                machineAdministrationTargetsLocalV1: { [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: {
+                ...machineAdministrationTargetPreferencesFixture({ [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: {
                     serverIdentityId: account.home.serverIdentityId!, machineId: 'machine-second',
-                } },
+                } }),
             }, 2));
             if (phase === 'draft') {
                 expect(screen.findHostByTestId('qualified-account-detail:rename:input')?.props.value).toBe('Travel account');
@@ -2811,9 +2812,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await screen.pressByTestIdAsync('qualified-account-detail:action:reconnect');
         await vi.waitFor(() => expect(authenticationCommands.some(command => command.operation === 'beginReconnect')).toBe(true));
         await act(async () => storage.getState().applySettings({ ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: { [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: {
+            ...machineAdministrationTargetPreferencesFixture({ [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: {
                 serverIdentityId: account.home.serverIdentityId!, machineId: 'machine-second',
-            } },
+            } }),
         }, 2));
         await act(async () => late.resolve({ status: 'awaitingManual', attemptId: 'old-machine-attempt' }));
         expect(screen.findHostByTestId('qualified-account-detail')).not.toBeNull();
@@ -2850,7 +2851,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             createMachineFixture({ id: 'machine-key-b', activeAt: Date.now() }),
         ], true, { sourceServerId: getActiveServerSnapshot().serverId });
         await act(async () => storage.getState().applySettings({ ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: {} }, 2));
+            ...machineAdministrationTargetPreferencesFixture({})}, 2));
         const screen = await focusedScreen();
         await vi.waitFor(() => expect(JSON.stringify(screen.tree.toJSON()))
             .toContain(t('connectedServicesSettings.accountMachineInvitationKey')));
@@ -3947,7 +3948,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         };
         storage.getState().applyMachines([], true, { sourceServerId: getActiveServerSnapshot().serverId });
         machineRows = [];
-        if (selectedMachine === 'none') storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: {} });
+        if (selectedMachine === 'none') storage.getState().applySettingsLocal({ ...machineAdministrationTargetPreferencesFixture({})});
         storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [
             QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' }, status: 'connected',
                 authenticationModeId: mode.id, revisionSemantics: 'revisioned', credentialRevision,
@@ -3962,11 +3963,11 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-configuration-settings:oauth'),
             JSON.stringify({ rendered: screen.getTextContent(), httpPaths: httpRequests.map(request => request.pathname) })).not.toBeNull());
         const changeMachine = async (machineId: string) => {
-            await act(async () => storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: {
+            await act(async () => storage.getState().applySettingsLocal({ ...machineAdministrationTargetPreferencesFixture({
                 [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: {
                     serverIdentityId: account.home.serverIdentityId!, machineId,
                 },
-            } }));
+            })}));
         };
         await screen.pressByTestIdAsync('connected-service-configuration-settings:oauth');
         await vi.waitFor(() => {
@@ -4552,7 +4553,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved] });
         machineRows = [];
         storage.getState().applyMachines([], true, { sourceServerId: getActiveServerSnapshot().serverId });
-        storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: {} });
+        storage.getState().applySettingsLocal({ ...machineAdministrationTargetPreferencesFixture({})});
         const settings = ActionsSettingsV1Schema.parse({ v: 1,
             approvalWaivedSurfaces: { 'connectedServices.accounts.revoke': ['ui'] } });
         seedPurposeDefaults({ kind: 'account', account: saved.ref }, settings);

@@ -106,7 +106,7 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; ch
 // The body lends a live controller query whose inputs can be held in refs.
 const MACHINE_NOTICE_INPUTS = {
     machines: true, machineListByServerId: true, machineListStatusByServerId: true,
-    settings: ['machineAdministrationTargetsLocalV1'], profileScope: true,
+    profileScope: true,
 } satisfies StorageSubscriptionScope;
 const EMPTY_MACHINE_NOTICE_SCOPE: StorageSubscriptionScope = Object.freeze({});
 const NO_MACHINE_NOTICE = Object.freeze({

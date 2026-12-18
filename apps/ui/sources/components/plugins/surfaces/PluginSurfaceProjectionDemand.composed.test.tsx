@@ -87,6 +87,7 @@ import { ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { Dimensions } from 'react-native';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 /** A page presentation whose page owns its Machine picker, as the page screens do. */
 function ColdPagePresentation(props: Omit<React.ComponentProps<typeof PluginPagePresentation>, 'picker' | 'actions'>) {
@@ -1362,7 +1363,7 @@ it('wakes no per-Machine demand while its acquisition settles', async () => {
 
 it.each(['automatic', 'pinned'] as const)('advances the selected Machine to current or a settled refusal through every candidate transition (%s selection)', async choice => {
     const { PluginMachineExecutionOriginV1Schema } = await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
-    const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+
     const { usePluginSurfaceExecutionOrigin } = await import('./pluginSurfaceExecutionOrigin');
     const { readCurrentAppShellPluginUiProjection, subscribeCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
     const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
@@ -1432,9 +1433,9 @@ it.each(['automatic', 'pinned'] as const)('advances the selected Machine to curr
                     hostingCapability: { enabled: false }, intent: null, release: null, packageAssets: [], uiArtifacts: [] }) }], failedPluginIds: [] }));
         return undefined;
     } });
-    const priorTargets = storage.getState().settings.machineAdministrationTargetsLocalV1;
+    const priorTargets = readMachineAdministrationTargetPreferencesFixture();
     const pin = (machineId: string) => storage.setState({ settings: { ...storage.getState().settings,
-        machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference(priorTargets, pluginId, originsByMachineId.get(machineId)!) } });
+        ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(priorTargets, pluginId, originsByMachineId.get(machineId)!))} });
     type Observed = Readonly<{ state: string; reasons: string; loading: boolean; machine: string | null; supply: string | null; supplyReason: string | null }>;
     let observed: Observed | undefined;
     let tree: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
@@ -1503,10 +1504,10 @@ it.each(['automatic', 'pinned'] as const)('advances the selected Machine to curr
         storage.getState().applyMachines(machines.filter(machine => machine.id === selected), true, { sourceServerId: serverId });
         await settles('ineligible', value => !(value.machine === other && value.supply === 'current'));
         // Unpinned again, Auto falls back to the remaining eligible Machine and it becomes current.
-        storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: priorTargets } });
+        storage.setState({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture(priorTargets)} });
         await settles('fallback', currentOn(selected));
     } finally {
-        storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: priorTargets } });
+        storage.setState({ settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture(priorTargets)} });
         for (const id of releases.keys()) release(id);
         if (tree) await act(async () => tree.unmount());
         await home.dispose();

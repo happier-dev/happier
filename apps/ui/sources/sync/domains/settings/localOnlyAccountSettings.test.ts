@@ -11,18 +11,14 @@ import { LOCAL_ACCOUNT_SETTING_DEFINITIONS, parseLocalAccountSettings } from '@/
 import { normalizeAccountSettingsForLocalStorage } from './accountSettingsNormalization';
 
 describe('localOnlyAccountSettings', () => {
-    it('reads nested device targets with extras through their stored projection and keeps writer schemas strict', () => {
-        const target = { serverIdentityId: 'srv_one', machineId: 'machine-a' };
+    it('does not parse retired Administration targets as Settings while retaining other local projections', () => {
         const agent = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
         const retainedAgent = { ...agent, retired: true, identity: { ...agent.identity, retired: true } };
-        const retainedTarget = { ...target, retired: true };
         expect(parseLocalAccountSettings({
-            machineAdministrationTargetsLocalV1: { plugins: retainedTarget }, lastUsedBackendTarget: retainedAgent,
-        })).toMatchObject({ machineAdministrationTargetsLocalV1: { plugins: target }, lastUsedBackendTarget: agent });
-        expect(LOCAL_ACCOUNT_SETTING_DEFINITIONS.machineAdministrationTargetsLocalV1.schema.safeParse({ plugins: retainedTarget }).success)
-            .toBe(false);
-        expect(parseLocalAccountSettings({ machineAdministrationTargetsLocalV1: { plugins: { ...retainedTarget, machineId: null } } })
-            .machineAdministrationTargetsLocalV1).toEqual({});
+            machineAdministrationTargetsLocalV1: { plugins: { serverIdentityId: 'srv_one', machineId: 'machine-a' } },
+            lastUsedBackendTarget: retainedAgent,
+        })).toMatchObject({ lastUsedBackendTarget: agent });
+        expect(LOCAL_ACCOUNT_SETTING_DEFINITIONS).not.toHaveProperty('machineAdministrationTargetsLocalV1');
     });
 
     it('keeps device Administration memory out of Account writes without changing execution-origin policy', () => {
@@ -35,7 +31,7 @@ describe('localOnlyAccountSettings', () => {
         });
     });
 
-    it('preserves a deliberately cleared local target map across remote settings hydration', () => {
+    it('does not recreate a retired local target map during remote settings hydration', () => {
         const hydrated = normalizeAccountSettingsForLocalStorage({
             mode: 'plain', settingsSecretsKey: null,
             raw: { machineAdministrationSelectionsV1: {
@@ -45,11 +41,9 @@ describe('localOnlyAccountSettings', () => {
                     },
                 } },
             } },
-            localSettings: { machineAdministrationTargetsLocalV1: {} },
+            localSettings: {},
         });
-        expect(pickLocalOnlyAccountSettings(hydrated)).toMatchObject({
-            machineAdministrationTargetsLocalV1: {},
-        });
+        expect(pickLocalOnlyAccountSettings(hydrated)).not.toHaveProperty('machineAdministrationTargetsLocalV1');
         expect(hydrated).not.toHaveProperty('machineAdministrationSelectionsV1');
     });
 
@@ -114,7 +108,6 @@ describe('localOnlyAccountSettings', () => {
 
     it('keeps every device-local Account setting out of the Protocol persistence catalog', () => {
         const localOnlyKeys = [
-            'machineAdministrationTargetsLocalV1',
             'lastUsedAgent',
             'lastUsedBackendTarget',
             'lastNewSessionAgentPickerViewV1',

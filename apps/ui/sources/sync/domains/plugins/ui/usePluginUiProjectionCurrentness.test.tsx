@@ -31,6 +31,7 @@ import { renderWithAppProviders } from '@/dev/testkit/render/renderWithAppProvid
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const projectionRuntime = vi.hoisted(() => ({
     describe: vi.fn<(machineId: string, options?: unknown) => Promise<unknown>>(),
@@ -2931,10 +2932,9 @@ describe('usePluginUiProjectionCurrentness', () => {
             await loadDaemonMergedProjectionCacheEntry({ ...scope, machineId: peerMachineId, sections: PLUGIN_UI_SECTIONS });
         }
         if (demand === 'selected' || coldRead) {
-            const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
+
             const settings = storage.getState().settings;
-            storage.setState({ settings: { ...settings, machineAdministrationTargetsLocalV1:
-                setPluginMachineExecutionOriginPreference(settings.machineAdministrationTargetsLocalV1, pluginId, executionOrigin) } });
+            storage.setState({ settings: { ...settings, ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(readMachineAdministrationTargetPreferencesFixture(), pluginId, executionOrigin))} });
         }
         let selection: ReturnType<typeof usePluginSurfaceExecutionOrigin>['selection'] | undefined;
         let execution: ReturnType<typeof usePluginSurfaceExecutionOrigin> | undefined;

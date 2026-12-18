@@ -72,6 +72,7 @@ import { readPresentationNotice } from '@/components/sessions/presentation/prese
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import type { MemoryDocumentSource } from './useMemoryDocument';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -220,9 +221,9 @@ async function selectSummaryDaemon(
     isDataReady: true,
     settings: {
       ...state.settings,
-      machineAdministrationTargetsLocalV1: {
+      ...machineAdministrationTargetPreferencesFixture({
         'memory.settings': { serverIdentityId, machineId: machine.id },
-      },
+      }),
     },
   }));
 }
@@ -1235,9 +1236,9 @@ it('reads summary status only for a changed Account, custody, target, scope or d
   await act(async () => storage.setState(state => ({
     machines: { ...state.machines, [machine.id]: machine },
     machineListByServerId: { ...state.machineListByServerId, [serverId]: [machine] },
-    settings: { ...state.settings, machineAdministrationTargetsLocalV1: {
+    settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({
       'memory.settings': { serverIdentityId: 'srv_memory_body', machineId: machine.id },
-    } },
+    })},
   })));
   await sync.refreshMachines();
   await settled(() => expect(reads()).toHaveLength(6));

@@ -65,6 +65,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 
 import { createVoiceToolHandlers, serializeVoiceActionExecuteResult } from './handlers';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setPluginMachineExecutionOriginPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 // The daemon response is authored at the genuine Socket.IO boundary. Session
 // eligibility, scoped Account admission, RPC framing and response parsing run.
@@ -183,10 +184,10 @@ async function mountCurrentUiContext(wireResult: Readonly<Record<string, boolean
   const sourceCustody = { kind: 'development' as const, registeredRootId: 'voice-tools-current-ui' };
   const executionOrigin = { serverIdentityId: 'srv_voice_tools_a',
     sourceRef: { machineId: 'm1', pluginId: 'acme.triage', sourceCustody } };
-  const { setPluginMachineExecutionOriginPreference } = await import('@/sync/domains/machines/administration/selectionPreferences');
-  storage.getState().applySettingsLocal({ machineAdministrationTargetsLocalV1: setPluginMachineExecutionOriginPreference(
-    storage.getState().settings.machineAdministrationTargetsLocalV1, 'acme.triage', executionOrigin,
-  ) });
+
+  storage.getState().applySettingsLocal({ ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture(
+    readMachineAdministrationTargetPreferencesFixture(), 'acme.triage', executionOrigin,
+  ))});
   const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
       installedPackagesById: { 'acme.triage': { id: 'acme.triage', displayName: 'Triage', version: '1.0.0',
         enabled: true, source: { kind: 'localPath', locator: sourceCustody.registeredRootId },
@@ -648,7 +649,7 @@ function retainVoiceSessionReferenceCorpus(input: Readonly<{
       visibleSessionListIndex: [],
       hasHiddenInactiveSessions: false,
       folderFeatureEnabledServerIds: [],
-      
+
       showLoading: false,
       showEmptyState: false,
       query: {
@@ -682,7 +683,7 @@ function retainOrdinaryVoiceSessionReferenceCorpus(input: Readonly<{
       visibleSessionListIndex: [],
       hasHiddenInactiveSessions: false,
       folderFeatureEnabledServerIds: [],
-      
+
       showLoading: false,
       showEmptyState: false,
       query: {

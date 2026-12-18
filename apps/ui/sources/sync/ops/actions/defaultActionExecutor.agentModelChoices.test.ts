@@ -19,6 +19,7 @@ import { buildScmDiffSummaryModelProfiles } from '@/settings/scmDiffSummary/mode
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 // Native/browser storage and Home HTTP are boundaries; picker, declarations,
 // default executor, Account mutation/CAS and strict Run admission stay real.
@@ -55,8 +56,8 @@ describe('background model selection through Account Settings Actions', () => {
                     modelSelector: choice.modelSelector });
                 return { items: [], scmDiffSummaryCatalog: { profiles, automaticProfiles: profiles, discoveryTargetKeys: profiles.flatMap(profile => profile.modelSelector?.backendTargetKey ?? []) } };
             } });
-        const accountSettings = settingsParse({ machineAdministrationTargetsLocalV1: {
-            [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl]: { serverIdentityId, machineId: machine.id } },
+        const accountSettings = settingsParse({ ...machineAdministrationTargetPreferencesFixture({
+            [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl]: { serverIdentityId, machineId: machine.id } }),
             actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {},
             approvalWaivedSurfaces: { 'settings.set': ['agent', 'mcp'] } }) });
         const home = await serveActionHomes({ homes: [{ key: 'models', serverUrl,

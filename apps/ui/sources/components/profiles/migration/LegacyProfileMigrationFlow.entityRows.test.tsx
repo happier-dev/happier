@@ -39,6 +39,7 @@ import ProfileEditScreen from '@/app/(app)/new/pick/profile-edit';
 import { LaunchProfileEditForm } from '@/components/profiles/edit/LaunchProfileEditForm';
 import { ProfileDetailScreen } from '@/components/settings/profiles/ProfileDetailScreen';
 import { Alert } from 'react-native';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const routeBoundary = vi.hoisted(() => ({ params: {} as ExpoRouterParams, reset: () => {} }));
 
@@ -226,9 +227,9 @@ describe('Legacy Profile guided source preparation', () => {
         // The selection is device-local. A raw setState-only fixture is erased
         // by real Account settings hydration, which merges its persisted local
         // fields. Use the same local writer as the actual target controller.
-        getSyncSingleton().applySettings({ machineAdministrationTargetsLocalV1: {
+        getSyncSingleton().applySettings({ ...machineAdministrationTargetPreferencesFixture({
             [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers]: { serverIdentityId, machineId: selectedMachineId },
-        } }, { expectedSettingsScope: homeScope, source: 'ui' });
+        }, homeScope)}, { expectedSettingsScope: homeScope, source: 'ui' });
         // Finish the initial canonical read before a case changes its HTTP source.
         // Publishing a fixture snapshot leaves the actual loader's bootstrap in flight.
         await refreshProfileCatalog(homeScope);
@@ -262,7 +263,7 @@ describe('Legacy Profile guided source preparation', () => {
         expect(getServerProfileById(homeScope.serverId)?.serverIdentityId).toBe(serverIdentityId);
         expect(captureActiveServerAccountScopeLifetime()).toMatchObject({ scope: homeScope });
         expect(captureActiveServerAccountScopeLifetime()?.isCurrent()).toBe(true);
-        expect(getStorage().getState().settings.machineAdministrationTargetsLocalV1).toMatchObject({
+        expect(readMachineAdministrationTargetPreferencesFixture()).toMatchObject({
             [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers]: { serverIdentityId, machineId: selectedMachineId },
         });
         expect(getStorage().getState().machines[selectedMachineId]).toMatchObject({ kind: 'persistent', storageMode: 'plain',

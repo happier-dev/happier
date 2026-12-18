@@ -15,6 +15,7 @@ import { createMachineFixture, createPlainMachineReadHttpResponseFixture } from 
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -89,7 +90,7 @@ describe('MCP grant diagnostics demand through the real Action owner', () => {
     storage.setState({ profileScope: scope, settingsScope: scope, profile: profile(),
       machines: { m1: machine }, machineListByServerId: { [account.home.id]: [machine] },
       machineListStatusByServerId: { [account.home.id]: 'idle' },
-      settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} },
+      settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({})},
     });
     observeMachinePresenceForTest(scope, [machine.id]);
   });

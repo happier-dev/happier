@@ -30,6 +30,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const boundary = vi.hoisted(() => ({
     rpc: vi.fn<(request: Readonly<{ machineId: string; serverId?: string | null; method: string; payload: unknown }>) => Promise<unknown>>(),
@@ -143,7 +144,7 @@ async function renderRemovalOwner(
         'plugins.dev.submit': ['ui'], 'plugins.dev.unregister': ['ui'], 'plugins.dev.test': ['ui'], 'plugins.pack': ['ui'],
     } });
     let serverContent: unknown = { t: 'plain', v: {
-        machineAdministrationTargetsLocalV1: options.noTarget ? {} : { 'plugins.home': selectedTarget },
+        ...machineAdministrationTargetPreferencesFixture(options.noTarget ? {} : { 'plugins.home': selectedTarget }),
         actionsSettingsV1: developmentActionsSettings,
     } };
     let serverVersion = 1;
@@ -400,13 +401,13 @@ async function renderRemovalOwner(
     storage.getState().activateProfileScope(scope);
     await storage.getState().activateSettingsScope(scope);
     storage.getState().applySettings({ ...storage.getState().settings,
-        machineAdministrationTargetsLocalV1: options.noTarget ? {} : { 'plugins.home': selectedTarget },
+        ...machineAdministrationTargetPreferencesFixture(options.noTarget ? {} : { 'plugins.home': selectedTarget }),
         actionsSettingsV1: developmentActionsSettings,
     }, serverVersion);
     // The Machine choice is a device-local preference: write it where the selector's own writer
     // puts it. The Account settings write above carries the same version, so it cannot deliver it.
     storage.getState().applySettingsLocal({
-        machineAdministrationTargetsLocalV1: options.noTarget ? {} : { 'plugins.home': selectedTarget },
+        ...machineAdministrationTargetPreferencesFixture(options.noTarget ? {} : { 'plugins.home': selectedTarget }),
     });
     const machine = createMachineFixture({ id: 'controller-1', installationId: 'installation-1', activeAt: Date.now(),
         presenceProtocolVersion: 1 });
@@ -858,7 +859,7 @@ describe('My plugins presented demand and shared Add continuation', () => {
         expect(hook.getCurrent().readOnlySnapshotNotice).toEqual({ reason: 'noTarget' });
         expect(boundary.rpc.mock.calls).toHaveLength(0);
         await act(async () => { storage.getState().applySettings({ ...storage.getState().settings,
-            machineAdministrationTargetsLocalV1: { 'plugins.home': { serverIdentityId: scope.serverId, machineId: 'controller-1' } },
+            ...machineAdministrationTargetPreferencesFixture({ 'plugins.home': { serverIdentityId: scope.serverId, machineId: 'controller-1' } }),
         }, 2); });
         await vi.waitFor(() => expect(hook.getCurrent().daemonOperationsAvailable).toBe(true));
         expect(hook.getCurrent().readOnlySnapshotNotice).toBeNull();

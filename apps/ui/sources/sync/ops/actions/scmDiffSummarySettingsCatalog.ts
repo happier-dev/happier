@@ -2,11 +2,10 @@ import type { SettingsMutationServices } from '@/components/settings/catalog/set
 import { decodeScmDiffSummaryModelOverride, ScmDiffSummaryModelCatalogObservationV1Schema } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import type { ScmDiffSummaryModelSelector } from '@happier-dev/protocol/scm/diffSummary';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, readSelectedMachineAdministrationTarget } from '@/sync/domains/machines/administration/selectionPreferences';
-import { readMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
+import { readMachineAdministrationTargetObservation, readMachineAdministrationTargetPreferenceFromDevice } from '@/sync/domains/state/machineAdministrationUiState';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
-import { storage } from '@/sync/domains/state/storage';
 import type { captureLazyActionAccountContext } from './actionAccountContext';
 import { createUiAccountAction } from './accountActionDeps';
 
@@ -35,8 +34,9 @@ export function createScmDiffSummarySettingsCatalogReader(account: ActionAccount
         if (!account) return null;
         account.assertCurrent();
         const selectionKey = MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.sourceControl;
-        const readSelectedTarget = () => readSelectedMachineAdministrationTarget(storage.getState().settings.machineAdministrationTargetsLocalV1,
-            selectionKey, readMachineAdministrationTargetObservation(account.accountLifetime.scope, selectionKey));
+        const readSelectedTarget = () => readSelectedMachineAdministrationTarget(
+            readMachineAdministrationTargetPreferenceFromDevice(account.accountLifetime.scope, selectionKey),
+            readMachineAdministrationTargetObservation(account.accountLifetime.scope, selectionKey));
         const selectedMachine = readSelectedTarget();
         const executionTarget = resolveFreshMachineAdministrationExecutionTarget(selectedMachine, { accountScope: account.accountLifetime.scope });
         if (!executionTarget || !areServerProfileIdentifiersEquivalent(executionTarget.serverId, account.serverId)) return null;

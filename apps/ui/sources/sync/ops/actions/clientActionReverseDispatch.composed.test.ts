@@ -50,6 +50,7 @@ import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspa
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
+import { machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), segments: [] as string[], sessionId: '' }));
 // The cross-package daemon dispatcher can import Socket before the UI installs
@@ -694,7 +695,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const target = { serverIdentityId: 'srv_administration_destination', machineId: 'chosen-machine' };
     const sibling = { serverIdentityId: 'srv_other_destination', machineId: 'other-machine' };
     storage.setState(state => ({ settings: { ...state.settings,
-      machineAdministrationTargetsLocalV1: { preserved: sibling } } }));
+      ...machineAdministrationTargetPreferencesFixture({ preserved: sibling })} }));
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Restored Account lifetime is unavailable');
@@ -744,7 +745,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       .toEqual({ ok: true, result: { anchor: input.anchor, value: target } });
     expect(await caller.execute('settings.set', { ...input, value: null }, context))
       .toEqual({ ok: true, result: { anchor: input.anchor, value: null } });
-    expect(storage.getState().settings.machineAdministrationTargetsLocalV1).toEqual({ preserved: sibling });
+    expect(readMachineAdministrationTargetPreferencesFixture()).toEqual({ preserved: sibling });
     if (selectionKey === 'machines.managed') expect(readMachineAdministrationTargetObservation(scope, selectionKey)).toEqual(sibling);
     multipleClients = false;
     expect(await caller.execute('settings.get', { anchor: input.anchor, key: input.key }, context))

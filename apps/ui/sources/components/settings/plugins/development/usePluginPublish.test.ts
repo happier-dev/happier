@@ -25,6 +25,7 @@ import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/pro
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ View: 'View',
@@ -348,9 +349,9 @@ describe('mounted plugin publisher', () => {
                 createMachineFixture({ id: 'second-machine', activeAt: Date.now() }),
             ]);
             const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
-            getStorage().setState(state => ({ settings: { ...state.settings, machineAdministrationTargetsLocalV1: {
+            getStorage().setState(state => ({ settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({
                 [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins]: { serverIdentityId: 'srv_publisher', machineId: 'publisher-machine' },
-            } } }));
+            })} }));
             const { screen } = await mountPublisher();
             await vi.waitFor(() => expect(shownPrerequisite(screen)).toBe('form'), { timeout: 5_000 });
             await screen.unmount();

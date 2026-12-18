@@ -10,6 +10,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 import { useScopedPluginSettingsDaemonTargetBinding } from './scopedPluginSettingsTarget';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 // Transport is the boundary; Account qualification and target currentness stay real.
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -44,7 +45,7 @@ describe('useScopedPluginSettingsDaemonTargetBinding', () => {
                 isDataReady: true,
                 profileScope: scope,
                 settingsScope: scope,
-                settings: { ...state.settings, machineAdministrationTargetsLocalV1: { 'plugins.home': targetA } },
+                settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({ 'plugins.home': targetA })},
             }));
             await publishMachineInventoryForTest(scope, [machineA, machineB]);
             const hook = await renderHook(() => useScopedPluginSettingsDaemonTargetBinding('plugins.home', {
@@ -77,7 +78,7 @@ describe('useScopedPluginSettingsDaemonTargetBinding', () => {
             for (const target of [targetB, targetA]) {
                 await act(async () => {
                     storage.setState((state) => ({ settings: {
-                        ...state.settings, machineAdministrationTargetsLocalV1: { 'plugins.home': target },
+                        ...state.settings, ...machineAdministrationTargetPreferencesFixture({ 'plugins.home': target }),
                     } }));
                 });
             }

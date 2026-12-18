@@ -32,6 +32,7 @@ import { getActiveServerId, resolveServerProfileScopeIdForIdentifier, setActiveS
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 /**
  * The page renders under the app root's pane state: its details pane stands in the app's pane host
@@ -234,7 +235,7 @@ function syncAdministrationTargetBoundary(): void {
         machines: Object.fromEntries(activeMachines.map(machine => [machine.id, machine])),
         machineListByServerId: Object.fromEntries(Object.entries(machineListByServerId).map(([id, machines]) => [id, [...machines]])),
         machineListStatusByServerId: { ...machineListStatusByServerId },
-        settings: { ...state.settings, machineAdministrationTargetsLocalV1: target ? { [selectionKey]: target } : {} },
+        settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture(target ? { [selectionKey]: target } : {})},
         localSettings: { ...state.localSettings, pluginsCollectionViewV1: { installed: 'list', discover: 'list' } },
     }));
 }

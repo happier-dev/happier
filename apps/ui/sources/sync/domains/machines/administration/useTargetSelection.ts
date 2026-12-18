@@ -19,15 +19,14 @@ import {
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
-import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
-import type { Settings } from '@/sync/domains/settings/settings';
 import { readMachineAdministrationTargetObservation,
-    rememberMachineAdministrationTargetObservation, useMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
+    readMachineAdministrationTargetPreferenceFromDevice, rememberMachineAdministrationTargetObservation,
+    useMachineAdministrationTargetObservation, useMachineAdministrationTargetPreferenceFromDevice } from '@/sync/domains/state/machineAdministrationUiState';
 
 import {
     areMachineAdministrationInventoriesKnown,
@@ -45,7 +44,7 @@ import {
     type MachineAdministrationCandidateInventoryRowV1,
 } from './targetState';
 import { resolveFreshMachineAdministrationExecutionTarget } from './executionTarget';
-import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, readMachineAdministrationTargetPreference, readSelectedMachineAdministrationTarget } from './selectionPreferences';
+import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1, readSelectedMachineAdministrationTarget } from './selectionPreferences';
 export { resolveFreshMachineAdministrationExecutionTarget } from './executionTarget';
 
 export type MachineAdministrationExecutionTargetOptions = Readonly<{
@@ -162,11 +161,9 @@ export type MachineAdministrationTargetSelectionOptions = Readonly<{
 }>;
 
 function useStoredMachineAdministrationTarget(scope: AccountSettingsScope | null, selectionKey: string): MachineAdministrationTargetV1 | null {
+    const explicit = useMachineAdministrationTargetPreferenceFromDevice(scope, selectionKey);
     const observed = useMachineAdministrationTargetObservation(scope, selectionKey);
-    const select = React.useCallback((settings: Settings) => (
-        readSelectedMachineAdministrationTarget(settings.machineAdministrationTargetsLocalV1, selectionKey, observed)
-    ), [selectionKey, observed]);
-    return useSettingsSelector(select, ['machineAdministrationTargetsLocalV1']);
+    return readSelectedMachineAdministrationTarget(explicit, observed);
 }
 
 /** Consume the existing choice without mounting a picker or demanding its inventory. */
@@ -339,7 +336,7 @@ export function useMachineAdministrationTargetSelection(
         if (storedTarget || !allowSoleCandidate || targetState.kind !== 'online') return;
         const current = storage.getState();
         if (!expectedSettingsScope || !areAccountSettingsScopesEqual(expectedSettingsScope, current.settingsScope)) return;
-        if (readMachineAdministrationTargetPreference(current.settings.machineAdministrationTargetsLocalV1, selectionKey)) return;
+        if (readMachineAdministrationTargetPreferenceFromDevice(expectedSettingsScope, selectionKey)) return;
         rememberMachineAdministrationTargetObservation(expectedSettingsScope, selectionKey, targetState.target);
     }, [allowSoleCandidate, expectedSettingsScope, selectionKey, storedTarget, targetState]);
 
@@ -370,7 +367,8 @@ export function useMachineAdministrationTargetSelection(
         if (!enabled) return null;
         if (initialTargetIntent.current.key !== initialTargetKey) return null;
         const target = initialTargetKey !== undefined && !initialTargetIntent.current.applied
-            ? initialTarget : readSelectedMachineAdministrationTarget(storage.getState().settings.machineAdministrationTargetsLocalV1, selectionKey,
+            ? initialTarget : readSelectedMachineAdministrationTarget(
+                readMachineAdministrationTargetPreferenceFromDevice(expectedSettingsScope, selectionKey),
                 readMachineAdministrationTargetObservation(expectedSettingsScope, selectionKey));
         selectionRevisionRef.current = advanceMachineAdministrationSelectionRevision(
             selectionRevisionRef.current,

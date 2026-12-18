@@ -7,6 +7,7 @@ import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happi
 
 import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const boundary = vi.hoisted(() => ({
   execute: vi.fn(),
@@ -108,9 +109,9 @@ beforeEach(async () => {
     profileScope: { serverId: home.id, accountId: 'account' },
     machines: { [machine.id]: machine }, machineListByServerId: { [home.id]: [machine] },
     machineListStatusByServerId: { [home.id]: 'idle' },
-    settings: { ...getStorage().getState().settings, machineAdministrationTargetsLocalV1: {
+    settings: { ...getStorage().getState().settings, ...machineAdministrationTargetPreferencesFixture({
       'mcpServers.settings': { serverIdentityId: home.serverIdentityId!, machineId: machine.id },
-    } },
+    })},
   });
   setGrants([]);
 });
@@ -137,7 +138,7 @@ describe('useMcpServerSignIn', () => {
     getStorage().setState({ settingsScope: scope, profileScope: scope,
       machines: Object.fromEntries(machines.map(m => [m.id, m])), machineListByServerId: { [home.id]: machines },
       machineListStatusByServerId: { [home.id]: 'idle' }, settings: { ...getStorage().getState().settings,
-        machineAdministrationTargetsLocalV1: { 'mcpServers.settings': { serverIdentityId: home.serverIdentityId!, machineId: 'saved-second' } } } });
+        ...machineAdministrationTargetPreferencesFixture({ 'mcpServers.settings': { serverIdentityId: home.serverIdentityId!, machineId: 'saved-second' } })} });
     setGrants([grant('connected', 1)]);
     boundary.execute.mockImplementation(async (id: string) => id === 'connectedServices.configuration.get'
       ? { ok: true, result: configuration() }
@@ -230,9 +231,9 @@ describe('useMcpServerSignIn', () => {
         profileScope: { serverId: other.id, accountId: 'other-account' },
         machineListByServerId: { [other.id]: Object.values(getStorage().getState().machines) },
         machineListStatusByServerId: { [other.id]: 'idle' },
-        settings: { ...getStorage().getState().settings, machineAdministrationTargetsLocalV1: {
+        settings: { ...getStorage().getState().settings, ...machineAdministrationTargetPreferencesFixture({
           'mcpServers.settings': { serverIdentityId: other.serverIdentityId!, machineId: 'm1' },
-        } },
+        })},
       });
     });
     expect(hook.getCurrent().view?.state).toBe('connected');

@@ -24,6 +24,7 @@ import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScope
 import { storage } from '@/sync/domains/state/storageStore';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import { createPluginExecutionOriginActionDeps } from './pluginExecutionOriginActionDeps';
+import { readMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 // This owner imports the real mounted hook before test-time Home restoration;
 // install the canonical cold Socket transport before those static consumers.
@@ -145,19 +146,19 @@ describe('answering-client plugin origin preferences', () => {
             expect(await invokeRegistered('plugins.execution_origin.list', { pluginId })).toMatchObject({
                 status: 'available', selectionSource: 'pinned', selectedOrigin: origin,
             });
-            expect(Object.values(storage.getState().settings.machineAdministrationTargetsLocalV1))
+            expect(Object.values(readMachineAdministrationTargetPreferencesFixture()))
                 .toContainEqual({ serverIdentityId: 'srv_origin', machineId: 'machine' });
             expect(await invokeRegistered('plugins.execution_origin.clear', { pluginId }))
                 .toEqual({ status: 'applied' });
             expect(raw).toEqual(retainedAccountSettings);
-            expect(storage.getState().settings.machineAdministrationTargetsLocalV1).toEqual({});
+            expect(readMachineAdministrationTargetPreferencesFixture()).toEqual({});
             expect(await invokeRegistered('plugins.execution_origin.list', { pluginId })).toMatchObject({
                 status: 'available', selectionSource: 'auto', selectedOrigin: origin,
             });
             storage.setState({ settingsVersion: null });
             expect(await invokeRegistered('plugins.execution_origin.set', { pluginId, origin }, 'agent'))
                 .toEqual({ status: 'applied' });
-            expect(Object.values(storage.getState().settings.machineAdministrationTargetsLocalV1))
+            expect(Object.values(readMachineAdministrationTargetPreferencesFixture()))
                 .toContainEqual({ serverIdentityId: 'srv_origin', machineId: machine.id });
             expect(raw).toEqual(retainedAccountSettings);
             expect(await invokeRegistered('plugins.execution_origin.clear', { pluginId }, 'agent'))
@@ -199,13 +200,13 @@ describe('answering-client plugin origin preferences', () => {
             expect(await invokeUiPreference(() => hook.getCurrent().selectOrigin(origin))).toMatchObject({ status: 'applied' });
             expect(raw).toEqual(retainedAccountSettings);
             await hook.rerender();
-            const remembered = storage.getState().settings.machineAdministrationTargetsLocalV1;
+            const remembered = readMachineAdministrationTargetPreferencesFixture();
             const obsoleteSelections = { machineAdministrationSelectionsV1: { v: 1, pluginExecutionOriginsByPluginId: { [pluginId]: {
                 serverIdentityId: 'srv_elsewhere', sourceRef: { ...origin.sourceRef, machineId: 'another-device' },
             } } } };
             await act(async () => { storage.setState({ settings: { ...storage.getState().settings, ...obsoleteSelections } }); });
             expect(hook.getCurrent().selectedOrigin).toEqual(origin);
-            expect(storage.getState().settings.machineAdministrationTargetsLocalV1).toBe(remembered);
+            expect(readMachineAdministrationTargetPreferencesFixture()).toBe(remembered);
             const offlineMachine = { ...machine, active: false, activeAt: admittedAtMs + 2 };
             await act(async () => { await publishMachineInventoryForTest(scope, [offlineMachine]); });
             expect(hook.getCurrent().state).toMatchObject({ kind: 'unavailable',
@@ -237,9 +238,9 @@ describe('answering-client plugin origin preferences', () => {
             vi.mocked(Modal.confirm).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
             expect(await invokeUiPreference(() => hook.getCurrent().selectOrigin(origin)))
                 .toEqual({ status: 'refused', errorCode: 'approval_canceled' });
-            expect(storage.getState().settings.machineAdministrationTargetsLocalV1).toEqual({});
+            expect(readMachineAdministrationTargetPreferencesFixture()).toEqual({});
             expect(await invokeUiPreference(() => hook.getCurrent().selectOrigin(origin))).toMatchObject({ status: 'applied' });
-            expect(Object.values(storage.getState().settings.machineAdministrationTargetsLocalV1))
+            expect(Object.values(readMachineAdministrationTargetPreferencesFixture()))
                 .toContainEqual({ serverIdentityId: 'srv_origin', machineId: machine.id });
             expect(Modal.confirm).toHaveBeenCalledTimes(2);
             expect(artifacts.list()).toEqual([]);

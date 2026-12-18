@@ -20,6 +20,7 @@ import { migrateComposerBannerUiStateFromSettings } from './composerBannerUiStat
 import { migrateShellColumnUiStateFromSettings } from './shellColumnUiState';
 import { migratePrimaryModifierConfirmationBypassFromSettings, retainedPrimaryModifierConfirmationBypassKey } from './primaryModifierConfirmationBypassUiState';
 import { migrateMachineStorageViewFromSettings, retainedMachineStorageViewKey } from '../machines/storage/machineStorageViewState';
+import { retainLegacyMachineAdministrationTargetPreferences } from './machineAdministrationUiState';
 
 type LocalAttentionSettingsMutationListener = () => void;
 const localAttentionSettingsMutationListeners = new Set<LocalAttentionSettingsMutationListener>();
@@ -122,7 +123,10 @@ export function saveSettings(settings: Settings, version: number) {
     const persistedSettings = loadHomeViewState()
         ? stripServerSelectionSettingsProjection(sanitized)
         : sanitized;
-    mmkv.set(settingsKey(), JSON.stringify({ settings: persistedSettings, version }));
+    mmkv.set(settingsKey(), JSON.stringify({
+        settings: retainLegacyMachineAdministrationTargetPreferences(previous.settings, persistedSettings),
+        version,
+    }));
 }
 
 function migrateDeviceUiStateFromSettings(input: unknown): unknown {

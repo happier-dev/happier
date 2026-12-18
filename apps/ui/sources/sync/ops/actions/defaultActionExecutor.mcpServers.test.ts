@@ -29,6 +29,7 @@ import { act } from 'react-test-renderer';
 import { ConnectedAccountDaemonControlResponseSchema, ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const projectionRpc = vi.hoisted(() => vi.fn());
 // The daemon RPC is the boundary; projection admission, adaptation and the Action remain real.
@@ -160,9 +161,9 @@ describe('UI MCP per-Agent tool facts', () => {
         } });
         publishGrant();
         getStorage().setState({ settingsScope: scope, settings: { ...getStorage().getState().settings,
-            machineAdministrationTargetsLocalV1: { 'mcpServers.settings': {
+            ...machineAdministrationTargetPreferencesFixture({ 'mcpServers.settings': {
                 serverIdentityId: home.serverIdentityId!, machineId: 'facts-machine',
-            } } } });
+            } })} });
         const provider = createDeferred<unknown>();
         let providerPending = false;
         const service = MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1;
@@ -231,9 +232,9 @@ describe('UI MCP per-Agent tool facts', () => {
         const machines = [...Object.values(state.machines), selected];
         getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
             machineListByServerId: { [home.id]: machines }, settings: { ...state.settings,
-                machineAdministrationTargetsLocalV1: { 'mcpServers.settings': {
+                ...machineAdministrationTargetPreferencesFixture({ 'mcpServers.settings': {
                     serverIdentityId: home.serverIdentityId!, machineId: explicit ? 'facts-machine' : selected.id,
-                } } } });
+                } })} });
         const projection = PluginProjectionV2Schema.parse({ ...toolFactsProjection,
             familiesById: { ...toolFactsProjection.familiesById, mcp: { family: 'mcp', entriesById: {
                 'server:acme.mcp-facts/fixture': { id: 'server:acme.mcp-facts/fixture', pluginId: 'acme.mcp-facts',
@@ -307,10 +308,10 @@ describe('UI MCP per-Agent tool facts', () => {
         const machines = [...Object.values(state.machines), selected];
         getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
             machineListByServerId: { [home.id]: machines }, settings: { ...state.settings,
-                machineAdministrationTargetsLocalV1: {
+                ...machineAdministrationTargetPreferencesFixture({
                     'mcpServers.settings': { serverIdentityId: home.serverIdentityId!, machineId: explicit ? 'facts-machine' : selected.id },
                     'connectedAccounts.settings': { serverIdentityId: home.serverIdentityId!, machineId: 'facts-machine' },
-                } } });
+                })} });
         const { captureLazyActionAccountContext } = await import('./actionAccountContext');
         const { createUiMcpServerActionExecuteV1 } = await import('./mcpServerActionDeps');
         const account = await captureLazyActionAccountContext(home.id);
@@ -392,7 +393,7 @@ describe('UI MCP per-Agent tool facts', () => {
             // A failed read retains admitted rows; an unobserved scoped inventory
             // cannot resolve the saved preference until the recovery below.
             machineListByServerId: { [home.id]: machines }, machineListStatusByServerId: {},
-            settings: { ...state.settings, machineAdministrationTargetsLocalV1: {} } });
+            settings: { ...state.settings, ...machineAdministrationTargetPreferencesFixture({})} });
         const { captureLazyActionAccountContext } = await import('./actionAccountContext');
         const { createUiMcpServerActionExecuteV1 } = await import('./mcpServerActionDeps');
         const account = await captureLazyActionAccountContext(home.id);
@@ -406,9 +407,9 @@ describe('UI MCP per-Agent tool facts', () => {
             expect(projectionRpc.mock.calls.map(([request]) => request.machineId)).toEqual(['facts-machine']);
             projectionRpc.mockClear();
             getStorage().setState({ settings: { ...getStorage().getState().settings,
-                machineAdministrationTargetsLocalV1: { 'mcpServers.settings': {
+                ...machineAdministrationTargetPreferencesFixture({ 'mcpServers.settings': {
                     serverIdentityId: home.serverIdentityId!, machineId: selected.id,
-                } } } });
+                } })} });
             expect(await execute(request)).toMatchObject({ ok: false, errorCode: 'no_machine_online' });
             expect(projectionRpc).not.toHaveBeenCalled();
 
@@ -443,9 +444,9 @@ describe('UI MCP per-Agent tool facts', () => {
             profile: { ...getStorage().getState().profile, connectedAccountsV4: [grant] },
             machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
             machineListByServerId: { [home.id]: machines }, settings: { ...getStorage().getState().settings,
-                machineAdministrationTargetsLocalV1: selection === 'saved' ? { 'mcpServers.settings': {
+                ...machineAdministrationTargetPreferencesFixture(selection === 'saved' ? { 'mcpServers.settings': {
                     serverIdentityId: home.serverIdentityId!, machineId: selected.id,
-                } } : {} } });
+                } } : {})} });
         rememberMachineAdministrationTargetObservation(scope, 'mcpServers.settings', {
             serverIdentityId: home.serverIdentityId!, machineId: selection === 'observed' ? selected.id : machines[0]!.id,
         });
@@ -499,9 +500,9 @@ describe('UI MCP per-Agent tool facts', () => {
         const machines = [...Object.values(state.machines), selected];
         getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
             machineListByServerId: { [home.id]: machines }, settings: { ...state.settings,
-                machineAdministrationTargetsLocalV1: { 'mcpServers.settings': {
+                ...machineAdministrationTargetPreferencesFixture({ 'mcpServers.settings': {
                     serverIdentityId: home.serverIdentityId!, machineId: selected.id,
-                } } } });
+                } })} });
         const { recordMachineRequestFailed, clearMachineRequestReachabilityForScope } = await import('@/sync/domains/machines/reachability/machineReachability');
         const { captureLazyActionAccountContext } = await import('./actionAccountContext');
         const { createUiMcpServerActionExecuteV1 } = await import('./mcpServerActionDeps');

@@ -6,6 +6,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { refreshQualifiedConnectedAccountQuota } from '@/sync/api/account/qualifiedConnectedAccountQuotaTransport';
+import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -37,18 +38,18 @@ describe('qualified quota refresh Action authority', () => {
     });
 
     it('refuses a persisted foreign Home selection before any effect', async () => {
-        storage.getState().applySettings({ ...storage.getState().settings, machineAdministrationTargetsLocalV1: {
+        storage.getState().applySettings({ ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({
             [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: {
                 serverIdentityId: 'srv_another_home', machineId: 'machine-selected',
             },
-        } }, 2);
+        })}, 2);
         await expect(refreshQualifiedConnectedAccountQuota(boundary.context())).rejects.toBeDefined();
         expect(boundary.controls).toEqual([]);
         expect(boundary.refresh).not.toHaveBeenCalled();
     });
 
     it('refreshes through the automatic device target when the explicit preference is empty', async () => {
-        storage.getState().applySettings({ ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} }, 2);
+        storage.getState().applySettings({ ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({})}, 2);
         const scope = storage.getState().settingsScope;
         if (!scope) throw new Error('Expected active settings scope');
         rememberMachineAdministrationTargetObservation(scope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts, { serverIdentityId: boundary.account.home.serverIdentityId!, machineId: 'machine-selected' });
@@ -58,7 +59,7 @@ describe('qualified quota refresh Action authority', () => {
     });
 
     it('refuses a missing persisted selection even with available machines', async () => {
-        storage.getState().applySettings({ ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} }, 2);
+        storage.getState().applySettings({ ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({})}, 2);
         const error = await refreshQualifiedConnectedAccountQuota(boundary.context()).catch(error => error);
         expect(error).toMatchObject({ code: 'connected_account_machine_required' });
         expect(resolveConnectedServiceSettingsErrorMessage(error)).toBe('settingsPlugins.registriesNoMachine');
