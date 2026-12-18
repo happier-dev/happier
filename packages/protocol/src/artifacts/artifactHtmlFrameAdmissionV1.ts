@@ -37,6 +37,12 @@ function installFrameAdmission(hasNetworkHintRel: typeof isArtifactHtmlNetworkHi
   if (egressCeiling) for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel']) {
     Object.defineProperty(globalThis, name, { value: undefined, writable: false, configurable: false });
   }
+  // WKWebView gives every frame the app's message handlers, such as Tauri's command channel.
+  // WebKit locks `window.webkit` itself, so close the accessor that hands them out.
+  const webkit = (globalThis as { webkit?: object }).webkit;
+  if (webkit) {
+    Object.defineProperty(Object.getPrototypeOf(webkit), 'messageHandlers', { value: undefined, writable: false, configurable: false });
+  }
   // Capture native DOM operations before authored code can replace globals or
   // detach a node's JavaScript prototype without changing its browser brand.
   const NativeNode = Node;
