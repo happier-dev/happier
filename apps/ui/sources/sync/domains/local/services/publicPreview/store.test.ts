@@ -52,7 +52,7 @@ describe('local service public-preview store', () => {
         );
 
         expect(mod.selectLocalServicePublicPreviewRows(state)).toEqual([exposure]);
-        expect(mod.selectLocalServicePublicPreviewRowsForPreview(state, 'preview_1')).toEqual([exposure]);
+        expect(mod.selectLocalServicePublicPreviewRowsForBinding(state, { previewId: 'preview_1' })).toEqual([exposure]);
         expect(mod.selectLocalServicePublicPreviewExposure(state, 'public_preview_1')).toEqual(exposure);
     });
 

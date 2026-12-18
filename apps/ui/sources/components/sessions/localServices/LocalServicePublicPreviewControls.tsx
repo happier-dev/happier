@@ -35,7 +35,7 @@ import {
     isLocalServicePublicExposureLive,
     selectLocalServicePublicExposureExpiry,
     selectLocalServicePublicPreviewRows,
-    selectLocalServicePublicPreviewRowsForPreview,
+    selectLocalServicePublicPreviewRowsForBinding,
     type LocalServicePublicPreviewState,
     type LocalServiceTemporaryAddressOffer,
 } from '@/sync/domains/local/services/publicPreview/store';
@@ -51,7 +51,7 @@ import {
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { isActionApprovalRequiredForHome } from '@/sync/domains/settings/actionsSettings';
-import { canRegisterLocalServicePreview } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
+import { canRegisterLocalServicePreview, readLaunchPreviewServiceTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 
 import { useLocalServiceActionRunner, type LocalServiceActionRunner } from './localServiceActionOutcome';
 import type { LocalServiceCapabilityDisabledReasons } from './useLocalServicePublicPreviewFeature';
@@ -246,12 +246,12 @@ function hasExposureEnded(exposure: LocalServicePublicExposureV1, nowMs: number)
  * it. A revoked one is hidden because the user just revoked it and its disappearance IS the
  * confirmation. The last one to end stays and says so until a new link takes its place.
  */
-function visibleExposuresForPreview(
+function visibleExposuresForBinding(
     state: LocalServicePublicPreviewState,
-    previewId: string,
+    binding: Parameters<typeof selectLocalServicePublicPreviewRowsForBinding>[1],
 ): readonly LocalServicePublicExposureV1[] {
     const now = Date.now();
-    const exposures = selectLocalServicePublicPreviewRowsForPreview(state, previewId)
+    const exposures = selectLocalServicePublicPreviewRowsForBinding(state, binding)
         .filter((exposure) => exposure.state !== 'revoked');
     const open = exposures.filter((exposure) => !hasExposureEnded(exposure, now));
     if (open.length > 0) return open;
@@ -267,7 +267,9 @@ function visibleExposuresForTarget(
     state: LocalServicePublicPreviewState,
     target: PublicPreviewTarget,
 ): readonly LocalServicePublicExposureV1[] {
-    return hasPreviewId(target) ? visibleExposuresForPreview(state, target.previewId) : [];
+    if (hasPreviewId(target)) return visibleExposuresForBinding(state, { previewId: target.previewId });
+    const serviceTarget = 'id' in target.target ? readLaunchPreviewServiceTarget(target.target) : undefined;
+    return serviceTarget ? visibleExposuresForBinding(state, { serviceTarget }) : [];
 }
 
 const SECOND_MS = 1_000;

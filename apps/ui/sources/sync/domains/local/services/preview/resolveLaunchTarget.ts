@@ -31,9 +31,15 @@ export type LocalServiceBrowserTargetResult =
 
 export type LocalServiceBrowserOpenTarget = LocalServiceLaunchTargetV1 | LocalServiceDeclarationPreviewLocatorV1;
 
-function isSourceQualifiedService(target: LocalServiceLaunchTargetV1): boolean {
-    return target.sourceClass?.kind === 'managed_service' && target.sessionId === undefined
-        && (target.declaration !== undefined || target.cwd !== undefined);
+export function readLaunchPreviewServiceTarget(target: LocalServiceLaunchTargetV1) {
+    if (target.sourceClass?.kind !== 'managed_service' || target.sessionId !== undefined
+        || (target.declaration === undefined && target.cwd === undefined)) return undefined;
+    const binding = LocalServicePreviewServiceTargetV1Schema.safeParse({
+        kind: 'managed_service', machineId: target.machineId, managedServiceId: target.sourceClass.managedServiceId,
+        ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+        declaration: target.declaration, cwd: target.cwd,
+    });
+    return binding.success ? binding.data : null;
 }
 
 /** Registration intent, shared by Open and Share; the Action still owns admission. */
@@ -71,13 +77,8 @@ export async function resolveLocalServiceBrowserTarget(target: LocalServiceBrows
         if (startFailure) return { status: 'denied', reasonCode: startFailure.reasonCode };
         if (target.state === 'unavailable' || !target.machineId.trim()) return { status: 'denied', reasonCode: 'browser_target_unavailable' };
         const browserTarget = target.browserTarget;
-        const sourceQualifiedService = isSourceQualifiedService(target);
-        const parsedService = sourceQualifiedService && target.sourceClass?.kind === 'managed_service'
-            ? LocalServicePreviewServiceTargetV1Schema.safeParse({ kind: 'managed_service', machineId: target.machineId,
-                managedServiceId: target.sourceClass.managedServiceId, ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
-                declaration: target.declaration, cwd: target.cwd }) : null;
-        if (sourceQualifiedService && !parsedService?.success) return { status: 'denied', reasonCode: 'browser_target_unavailable' };
-        const serviceTarget = parsedService?.success ? parsedService.data : undefined;
+        const serviceTarget = readLaunchPreviewServiceTarget(target);
+        if (serviceTarget === null) return { status: 'denied', reasonCode: 'browser_target_unavailable' };
         if (!serviceTarget && !canRegisterLocalServicePreview(target) && browserTarget?.kind !== 'localServicePreview') return browserTarget
             ? { status: 'succeeded', target: browserTarget }
             : { status: 'denied', reasonCode: 'browser_target_unavailable' };

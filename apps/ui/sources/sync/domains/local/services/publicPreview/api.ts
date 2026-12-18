@@ -77,12 +77,12 @@ function exposureMatchesRequest(
 ): boolean {
     return exposure.machineId === request.machineId
         && exposure.sessionId === request.sessionId
-        && serviceBindingMatches(exposure.serviceTarget, request.serviceTarget)
+        && matchesLocalServicePublicPreviewServiceBinding(exposure.serviceTarget, request.serviceTarget)
         && exposure.previewId === request.previewId
         && (!request.exposureId || exposure.exposureId === request.exposureId);
 }
 
-function serviceBindingMatches(actual: LocalServicePreviewServiceTargetV1 | undefined, expected: LocalServicePreviewServiceTargetV1 | undefined): boolean {
+export function matchesLocalServicePublicPreviewServiceBinding(actual: LocalServicePreviewServiceTargetV1 | undefined, expected: LocalServicePreviewServiceTargetV1 | undefined): boolean {
     if (!actual || !expected) return actual === expected;
     return createCanonicalJsonSigningInput(actual) === createCanonicalJsonSigningInput(expected);
 }
@@ -94,7 +94,7 @@ function snapshotMatchesRequest(
     return snapshot.machineId === request.machineId
         && (!request.sessionId || snapshot.sessionId === request.sessionId)
         && (!request.previewId || snapshot.previewId === request.previewId)
-        && (!request.serviceTarget || snapshot.exposures.every(exposure => serviceBindingMatches(exposure.serviceTarget, request.serviceTarget)))
+        && (!request.serviceTarget || snapshot.exposures.every(exposure => matchesLocalServicePublicPreviewServiceBinding(exposure.serviceTarget, request.serviceTarget)))
         && (!request.exposureId || snapshot.exposures.every((exposure) => exposure.exposureId === request.exposureId));
 }
 
@@ -128,7 +128,7 @@ export function isPublicPreviewCopyUrlResponseForRequest(
 ): boolean {
     return response.machineId === request.machineId
         && response.sessionId === request.sessionId
-        && serviceBindingMatches(response.serviceTarget, request.serviceTarget)
+        && matchesLocalServicePublicPreviewServiceBinding(response.serviceTarget, request.serviceTarget)
         && response.previewId === request.previewId
         && response.exposureId === request.exposureId;
 }

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
 import { DEFAULT_LOCAL_SERVICE_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/localServiceCapabilities';
+import { createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -355,7 +356,9 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         const serviceTarget = { kind: 'managed_service' as const, machineId: 'machine_1', managedServiceId: 'managed_1',
             workspaceId: 'workspace_1', cwd: '/workspace/web',
             declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest' as const, name: 'web' } } };
-        const stableLocator = { kind: 'localServicePreview' as const, targetId: `project-service:${'b'.repeat(64)}`,
+        const stableLocator = { kind: 'localServicePreview' as const, targetId: createProjectServiceDeclarationTargetIdV1({
+                id: serviceTarget.workspaceId, serverId: 'home_1', machineId: serviceTarget.machineId,
+            }, serviceTarget.declaration.selection),
             machineId: 'machine_1', display: { title: 'Web' } };
         const launchTarget = { ...target, id: stableLocator.targetId, source: 'managed_service',
             sourceClass: { kind: 'managed_service', managedServiceId: 'managed_1' }, serviceState: 'running',
@@ -366,9 +369,10 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             owner: { kind: 'user', id: 'account_1' }, target: { scheme: 'http', host: '127.0.0.1', port: 42514 },
             initialPath: { pathname: '/', search: '' }, display: { title: 'Web', addressLabel: 'localhost:42514' }, originMode: 'host' } as const;
         const preview = { previewId: resource.previewId, resource, expiresAt: 61_000, diagnostics: [] };
+        const now = Date.now();
         const created = { exposureId: 'exposure_c41', previewId: resource.previewId, machineId: 'machine_1', serviceTarget,
             mode: 'secret_link' as const, state: 'active' as const, publicUrl: 'https://preview.happier.test/v1/local-services/public/exposure_c41',
-            issuedAt: 1_000, expiresAt: 601_000, auditEventIds: [], rateLimitProfileId: 'default' };
+            issuedAt: now, expiresAt: now + 600_000, auditEventIds: [], rateLimitProfileId: 'default' };
         // Registration runs through the real Action executor down to the Machine RPC boundary.
         executeOnMachine.mockResolvedValue({ protocolVersion: 1, status: 'created', preview,
             snapshot: { v: 1, machineId: 'machine_1', generatedAt: 1_000, refreshState: 'idle', resources: [resource], previews: [preview], diagnostics: [] } });
@@ -409,6 +413,25 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         } finally {
             await result.unmount();
             fixture.dispose();
+        }
+
+        // Reopening reconstructs the row from the stable launcher feed and a Home snapshot.
+        const otherOccurrence = { ...created, exposureId: 'other_occurrence', previewId: 'managed_2',
+            serviceTarget: { ...serviceTarget, managedServiceId: 'managed_2' } };
+        const reopenedState = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            ...snapshot, generatedAt: now, exposures: [otherOccurrence, created],
+        });
+        const reopened = await renderWithAppProviders(
+            <LocalServicePublicPreviewControls launchTargets={[launchTarget]} state={reopenedState} actions={actions} shareInActionLine />,
+        );
+        try {
+            const ids = reopened.tree.root.findAll(node => typeof node.props.testID === 'string').map(node => node.props.testID);
+            expect(ids).toContain('local-service-public-preview-controls-exposure:exposure_c41-copy');
+            expect(ids).toContain('local-service-public-preview-controls-exposure:exposure_c41-revoke');
+            expect(ids.some(id => id.includes('other_occurrence'))).toBe(false);
+            expect(resolveLocalServicePublicLinkOffer({ state: reopenedState, launchTarget })).toBeNull();
+        } finally {
+            await reopened.unmount();
         }
     });
 

@@ -6,6 +6,9 @@ import type {
     LocalServicePreviewDiagnosticV1,
 } from '@happier-dev/protocol/local/services/preview/diagnostics/v1';
 
+import type { LocalServicePreviewServiceTargetV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import { matchesLocalServicePublicPreviewServiceBinding } from './api';
+
 import { readLocalServicePreviewDiagnostics } from '../preview/diagnostics';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
@@ -140,11 +143,14 @@ export function selectLocalServicePublicPreviewRows(
         .filter((row): row is LocalServicePublicExposureV1 => Boolean(row));
 }
 
-export function selectLocalServicePublicPreviewRowsForPreview(
+export function selectLocalServicePublicPreviewRowsForBinding(
     state: LocalServicePublicPreviewState,
-    previewId: string,
+    binding: { previewId: string } | { serviceTarget: LocalServicePreviewServiceTargetV1 },
 ): readonly LocalServicePublicExposureV1[] {
-    return selectLocalServicePublicPreviewRows(state).filter((row) => row.previewId === previewId);
+    const rows = selectLocalServicePublicPreviewRows(state);
+    return 'serviceTarget' in binding
+        ? rows.filter((row) => matchesLocalServicePublicPreviewServiceBinding(row.serviceTarget, binding.serviceTarget))
+        : rows.filter((row) => row.previewId === binding.previewId);
 }
 
 export function selectLocalServicePublicPreviewExposure(
