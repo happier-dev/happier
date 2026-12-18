@@ -825,18 +825,16 @@ function AccountStorageItems(
       listTitle: itemTitle,
       // An Artifact's header is still being read for this page: its name shimmers in place.
       titlePending: (item) => item.pending,
-      // An item's name stays on one line, cut at its end, on a phone row as in the table (lab scene 1, 390).
-      titleTruncates: true,
-      // Where it lives reads quiet after the name in the table (Machines' rows do the same), as a phone row's line 2
-      // says it: every item at both widths ("Artifacts", "Artifacts › Marketing", "Checkout bug triage · from Mika").
+      titleTruncates: !props.compact,
       titleSuffix: (item) => itemLocation(item),
-      // Line 2 is where it lives; on a phone, which has no Kind column, "Kind · where", the kind said once (lab scene 1).
       byline: (item) => props.compact ? (
         <View style={stylesheet.phoneLine}>
-          <Text testID={`storage:item:${item.key}:line`} style={stylesheet.where} numberOfLines={1}>
-            {[itemKindSaid(item) ? null : itemKindLabel(item), itemLocation(item)].filter(Boolean).join(' · ')}
-          </Text>
-          {/* The meter under the line, against the largest listed item (lab 390). */}
+          <View style={stylesheet.phoneFacts}>
+            <Text testID={`storage:item:${item.key}:line`} style={[stylesheet.where, stylesheet.grow]} numberOfLines={1}>
+              {[itemKindSaid(item) ? null : itemKindLabel(item), itemLocation(item)].filter(Boolean).join(' · ')}
+            </Text>
+            <ItemSize item={item} />
+          </View>
           {item.listedBytes === undefined ? null : (
             <StorageSizeMeter label={itemTitle(item)} bytes={item.listedBytes} largest={largest}
               hatched={marks[item.kind].hatched} color={marks[item.kind].color} />
@@ -846,10 +844,6 @@ function AccountStorageItems(
         <Text testID={`storage:item:${item.key}:line`} style={stylesheet.where} numberOfLines={1}>{itemLocation(item)}</Text>
       ),
       fields,
-      // A phone row's size rides its title line at the row's end (lab 390); the table has its Size column.
-      ...(props.compact
-        ? { titleMeta: (item: AccountStorageItem) => <ItemSize item={item} /> }
-        : {}),
       accessibilityLabel: (item) =>
         t('artifacts.browser.storageView.items.rowLabel', {
           name: itemTitle(item),
@@ -1244,10 +1238,10 @@ function itemIcon(item: AccountStorageItem): IconName {
 function itemLocation(item: AccountStorageItem): string | null {
   if (item.messageUnavailable) return t('artifacts.browser.storageView.items.messageUnavailable');
   if (item.discussionFile) return [item.discussionFile.discussionTitle, item.discussionFile.from].filter(Boolean).join(' · ');
-  if (item.location.kind !== 'artifact') return null;
-  return item.folderName
-    ? `${t('artifacts.browser.storageView.items.where')} › ${item.folderName}`
-    : t('artifacts.browser.storageView.items.where');
+  if (item.location.kind === 'artifact' && item.folderName) {
+    return `${t('artifacts.browser.storageView.items.where')} › ${item.folderName}`;
+  }
+  return null;
 }
 
 /** Where an item lives: its Artifact's own page, or its Discussion at its message. */
@@ -1352,8 +1346,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     ...happierPageTextMetrics('rowDescription'),
     color: theme.colors.text.secondary,
   },
-  // A phone row's line 2 with its meter under it.
   phoneLine: {
+    gap: theme.space.s6,
+  },
+  phoneFacts: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: theme.space.s6,
   },
 }));

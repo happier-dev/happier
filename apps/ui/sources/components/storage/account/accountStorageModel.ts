@@ -70,7 +70,7 @@ export function isAccountStorageEmpty(inventory: StorageInventoryV1): boolean {
 
 /**
  * What the view's sentence says: near the limit leads with it; over the limit says nothing (the shipped quota notice
- * says it once); otherwise the total and the kind holding the most.
+ * says it once); a split across measured kinds describes the kind holding the most.
  */
 export type AccountStorageSay =
     | Readonly<{ kind: 'near'; limit: ArtifactLimitStanding }>
@@ -83,6 +83,7 @@ export function describeAccountStorage(inventory: StorageInventoryV1): AccountSt
     const limit = projectArtifactLimit(inventory);
     if (limit?.state === 'full' || isAccountStorageEmpty(inventory)) return { kind: 'none' };
     if (limit?.state === 'near') return { kind: 'near', limit };
+    if (projectShownAccountStorageKinds(inventory).filter((kind) => kind.bytes !== null).length < 2) return { kind: 'none' };
     const largest = MEASURED_ORDER.reduce<AccountStorageMeasuredKind | null>((best, id) =>
         inventory.byKind[id] > 0 && (best === null || inventory.byKind[id] > inventory.byKind[best]) ? id : best, null);
     return {

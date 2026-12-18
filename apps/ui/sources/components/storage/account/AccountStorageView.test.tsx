@@ -626,8 +626,8 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}:size`))).toBe(storage(192_000_000));
         expect(textOf(screen.findHostByTestId(`storage:item:discussionAttachments-${BLOB}:size`))).toBe(storage(50_000_000));
         await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('Q4 launch plan'));
-        // The wide row says where an unfiled Artifact lives, as its phone row does (ACCEPT-1120 final, nit 2).
-        expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('artifacts.browser.storageView.items.where');
+        // An unfiled Artifact has no specific location to repeat after its name.
+        expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).not.toContain('artifacts.browser.storageView.items.where');
         // One file is one Attachment: the Kind column names the item, not the kind's plural (nit 1).
         expect(textOf(screen.findHostByTestId(`storage:item:discussionAttachments-${BLOB}`)))
           .toContain('artifacts.browser.storageView.kinds.itemNames.discussionAttachments');
@@ -1387,7 +1387,7 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     }
   });
 
-  it("says a phone row's kind and where it lives on line 2, never the kind twice", async () => {
+  it('says the phone Kind and specific locations without a repeated generic location', async () => {
     vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
     const disconnect = await serve(null);
     try {
@@ -1401,7 +1401,7 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         const line = (key: string) => textOf(screen.findHostByTestId(`storage:item:${key}:line`));
         await vi.waitFor(() => expect(line(`artifactOldVersions-${SMALL}`)).not.toBe(''));
         expect(line(`artifactOldVersions-${SMALL}`)).toBe(
-          'artifacts.browser.storageView.kinds.itemNames.artifactOldVersions · artifacts.browser.storageView.items.where');
+          'artifacts.browser.storageView.kinds.itemNames.artifactOldVersions');
         // A Discussion file's line names its kind once, then its Discussion and who sent it (lab "Checkout bug triage · from Mika Tanaka").
         await vi.waitFor(() => expect(line(`discussionAttachments-${BLOB}`)).toBe(
           'artifacts.browser.storageView.kinds.itemNames.discussionAttachments · Checkout bug triage · '
@@ -1409,6 +1409,28 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         // A file the Home does not let this viewer read says its kind and that it is not available to them, never why.
         expect(line(`discussionAttachments-${OTHER_BLOB}`)).toBe(
           'artifacts.browser.storageView.kinds.itemNames.discussionAttachments · artifacts.browser.storageView.items.messageUnavailable');
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      await disconnect();
+    }
+  });
+
+  it('omits the composition sentence for a single measured kind while keeping its total visible', async () => {
+    const summary: StorageInventoryV1 = {
+      ...inventory(null),
+      totalBytes: 192_000_000,
+      byKind: { artifacts: 192_000_000, discussionAttachments: 0, accountPets: 0, pluginCollections: 0, pluginArtifacts: 0 },
+      unmeasuredKinds: ['profilePictures'],
+    };
+    const disconnect = await serve(null, { summary, pages: [[], []] });
+    try {
+      const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+      try {
+        await vi.waitFor(() => expect(textOf(screen.findHostByTestId('storage:kind:artifacts'))).toContain(storage(summary.totalBytes)));
+        expect(textOf(screen.findHostByTestId('storage:account-figure'))).toContain(storage(summary.totalBytes));
+        expect(screen.findHostByTestId('storage:say')).toBeNull();
       } finally {
         await screen.unmount();
       }
