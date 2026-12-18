@@ -776,6 +776,35 @@ describe('shared Provider Account Action producer', () => {
     expect(row.writes).toBe(0);
     expect(row.catalog.connections).toEqual([existing]);
   });
+  it('refuses enabled first Gateway creation without a source and accepts a disabled draft', async () => {
+    const row = accountRow();
+    const contributionKey = 'happier.provider.cliproxyapi/cliproxyapi';
+    row.setDefinitions([{ contributionKey, definition: ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION),
+      provenance: 'first_party' }]);
+    const input = {
+      action: 'createContribution', connectionId: 'pc_unbound', contributionKey, displayName: 'Unbound Gateway',
+      savedSecretId: null, deployment: { kind: 'managedLocal', purposeBindingDefaults: {} },
+    };
+    const create = (enable: boolean) => row.execute(
+      parseProviderActionRequestV1('providers.connections.create_contribution', { ...input, enable }), {});
+    const result = await create(true);
+    expect({ result, connections: row.catalog.connections, grants: row.catalog.accountGrants }).toMatchObject({
+      result: { ok: false, errorCode: 'provider_connection_invalid',
+        details: { connectionId: input.connectionId, reason: 'managed_purpose_bindings_missing' } },
+      connections: [],
+      grants: [],
+    });
+    expect(row.writes).toBe(0);
+    expect(await create(false)).toMatchObject({ ok: true, result: { created: true } });
+    expect(row.catalog.connections).toEqual([expect.objectContaining({ id: input.connectionId, deployment: { kind: 'managedLocal' } })]);
+    expect(row.catalog.accountGrants).toEqual([]);
+    const savedDraft = row.catalog.connections[0];
+    expect(await create(true)).toMatchObject({ ok: false, errorCode: 'provider_connection_invalid',
+      details: { connectionId: input.connectionId, reason: 'managed_purpose_bindings_missing' } });
+    expect({ connections: row.catalog.connections, grants: row.catalog.accountGrants, writes: row.writes })
+      .toEqual({ connections: [savedDraft], grants: [], writes: 1 });
+  });
+
   it('never persists a partial gateway when slot admission or the catalog CAS refuses creation', async () => {
     for (const failure of ['slot', 'external', 'conflict'] as const) {
       const row = accountRow();
@@ -786,8 +815,10 @@ describe('shared Provider Account Action producer', () => {
         action: 'createContribution', connectionId: 'pc_new', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi',
         displayName: 'Main gateway', savedSecretId: null, enable: true,
         gatewayPlacement: { kind: 'machine', machineId: 'offline-hub' },
-        deployment: failure === 'external' ? { kind: 'external' } : { kind: 'managedLocal', purposeBindingDefaults: failure === 'conflict' ? {} : {
-          'undeclared-slot': { kind: 'group', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'pool' },
+        deployment: failure === 'external' ? { kind: 'external' } : { kind: 'managedLocal', purposeBindingDefaults: {
+          [failure === 'conflict' ? 'openai-upstream' : 'undeclared-slot']: {
+            kind: 'group', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'pool',
+          },
         } },
       }), {});
       expect(result).toMatchObject({ ok: false, errorCode: failure === 'conflict' ? 'provider_connection_changed' : 'provider_connection_invalid' });

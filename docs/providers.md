@@ -2392,8 +2392,10 @@ connection id and detail route; there is no separate Gateway catalog. Pools
 remain single-vendor. Gateway vendor slots use the connection's existing
 `purposeBindingDefaults` and revision-checked update Action. Disabling a pool's
 gateway use clears its slot only while that exact pool still owns it; replacing
-a slot preserves other vendors. An empty saved configuration is allowed, but
-does not authorize an unbound runtime.
+a slot preserves other vendors. Contributions that require a source refuse
+enabled Create with an empty slot map before the Account catalog writes a
+connection or grant. A disabled draft can be saved empty. The app uses the same
+binding decision for Create and for Save when leaving the form.
 
 In 0.3 development, the gateway detail header changes only the selected Machine's
 grant in a Machine view. In the Account view, turning it off confirms how many

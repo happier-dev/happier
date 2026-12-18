@@ -11,6 +11,7 @@ import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/m
 import type { DaemonProviderContributionAuthoringPreviewV1 } from '@happier-dev/protocol/rpc';
 import { chooseProviderGatewayContributionV1, readProviderGatewayContributionPurposesV1 } from '@happier-dev/protocol/providers/gatewayContributionsV1';
 import { isProviderContributionAuthoringMachineRequiredV1 } from '@happier-dev/protocol/providers/connections/creationV1';
+import { resolveManagedPurposeBindingIntentsV1, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { readAccountProviderDeclaration, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
@@ -62,12 +63,10 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { ProviderFieldRow } from './authoring/ProviderFieldRow';
-import { providerGatewayHasSource } from './gateway/ProviderGatewaySections';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 
 const EMPTY_ENDPOINT_TEMPLATES = [] as const;
-const NO_GATEWAY_SLOTS: Readonly<Record<string, unknown>> = Object.freeze({});
 
 /** Form values; placement/helper settings become top-level fields of the existing Create Action. */
 export type ProviderManagedGatewayDraft = ProviderGatewayDraftConfiguration;
@@ -295,10 +294,21 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const managedFamilies = React.useMemo(() => managed && requestedContributionKey
         ? readProviderGatewayFamilyAvailability(requestedContributionKey, query.declarationContext) ?? []
         : [], [managed, query.declarationContext, requestedContributionKey]);
-    // Create waits until a family serves: the runtime binds only a chosen slot, so a gateway without one serves nothing.
-    const managedHasSource = providerGatewayHasSource(managedFamilies, managedDeployment?.purposeBindingDefaults ?? NO_GATEWAY_SLOTS);
-    // Create and Save in the leave prompt share this one answer.
-    const managedCanCreate = managedReady && managedHasSource;
+    const managedPurposeBindings = managedDeployment?.purposeBindingDefaults;
+    // Create and leave-prompt Save preview the Account Action's binding admission.
+    const managedCanCreate = React.useMemo(() => {
+        if (!managedReady || !requestedContributionKey) return false;
+        const implementationIdentity = parseProviderContributionIdentityV1(requestedContributionKey)?.identity;
+        const definition = readAccountProviderDeclaration(requestedContributionKey, query.declarationContext)?.definition;
+        if (!implementationIdentity || !definition?.managedRuntime) return false;
+        const managedRuntime = resolveProviderManagedRuntimeFromContributionV1({
+            implementationIdentity, definition: { ...definition, managedRuntime: definition.managedRuntime },
+        });
+        const bindings = resolveManagedPurposeBindingIntentsV1({ purposeBindingDefaults: managedPurposeBindings }, {
+            implementationIdentity, managedRuntime,
+        });
+        return bindings !== null && bindings !== 'unbound';
+    }, [managedPurposeBindings, managedReady, query.declarationContext, requestedContributionKey]);
     const managedPurposes = React.useMemo(() => managed && requestedContributionKey
         ? readProviderGatewayContributionPurposesV1(requestedContributionKey, readAccountProviderDeclarations(query.declarationContext)) ?? []
         : [], [managed, query.declarationContext, requestedContributionKey]);
@@ -892,7 +902,7 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
                     title: contributionDisplayName?.trim() || t('settingsProvidersCollection.gateway.mainGatewayName'),
                     ready: managedCanCreate,
                     // While the families load, Create waits without a reason; the reason is for a loaded draft.
-                    ...(managedReady && !managedHasSource ? { blockedReason: t('settingsProvidersCollection.gateway.createNeedsAccount') } : {}),
+                    ...(managedReady && !managedCanCreate ? { blockedReason: t('settingsProvidersCollection.gateway.createNeedsAccount') } : {}),
                     fields: props.renderManagedDeployment?.({ scope: addressedScope, deployment: managedDeployment,
                         declarations: managedPurposes, families: managedFamilies, modelRoles: managedModelRoles, machines: providerTarget.machineRows,
                         disabled: saveInProgress || !managedReady, onChange: next => {

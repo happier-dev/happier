@@ -4,6 +4,7 @@ import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import {
     createProviderConnectionsDescribeFixture,
@@ -668,9 +669,12 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(GATEWAY_CREATE(screen)?.props.disabled).toBe(true);
         expect(chooser().length).toBeGreaterThan(0);
         for (const row of chooser()) expect(row.props.onSelectSingleEligible).toBeUndefined();
-        const first = chooser()[0]!;
+        const service = services[0];
+        const selectedRow = chooser().find(row =>
+            buildQualifiedPluginContributionKey(row.props.declaration.service) === buildQualifiedPluginContributionKey(service));
+        expect(selectedRow).toBeDefined();
         await React.act(async () => {
-            first.props.onChange({ kind: 'account', account: { service: services[0], accountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8a0' } }, null);
+            selectedRow!.props.onChange({ kind: 'account', account: { service, accountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8a0' } }, null);
         });
         await vi.waitFor(() => expect(GATEWAY_CREATE(screen)?.props.disabled).toBe(false), GATEWAY_WAIT);
         expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(true);

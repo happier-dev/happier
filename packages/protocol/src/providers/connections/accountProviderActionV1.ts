@@ -258,7 +258,23 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       settings = { ...settings, accountGrants: enabled ? [...remaining, { v: 1, connectionId: connection.id,
         connectionSecurityFingerprint: securityFingerprint(connection, requireSource(connection)), confirmedAt: now }] : remaining };
     };
-    const updateConnection = (input: ProviderActionInputByIdV1['providers.connections.update']) => {
+    const validateManagedPurposeBindings = (connection: Pick<ProviderConnectionV1, 'id' | 'source' | 'purposeBindingDefaults'>,
+      source: ReturnType<typeof sourceFor>, requireBound: boolean) => {
+      const identity = connection.source.kind === 'contribution' ? parseProviderContributionIdentityV1(connection.source.contributionKey)?.identity : null;
+      const definition = source?.definition;
+      if (!identity || !definition || !('managedRuntime' in definition) || !definition.managedRuntime) {
+        return refuse('provider_connection_invalid', connection.id);
+      }
+      const managedRuntime = resolveProviderManagedRuntimeFromContributionV1({
+        implementationIdentity: identity, definition: { ...definition, managedRuntime: definition.managedRuntime },
+      });
+      const bindings = resolveManagedPurposeBindingIntentsV1(connection, { implementationIdentity: identity, managedRuntime });
+      if (bindings === null) refuse('provider_connection_invalid', connection.id);
+      if (bindings === 'unbound' && requireBound) {
+        throw createProviderErrorV1('provider_connection_invalid', { connectionId: connection.id, reason: 'managed_purpose_bindings_missing' });
+      }
+    };
+    const updateConnection = (input: ProviderActionInputByIdV1['providers.connections.update'], requireBound = false) => {
       const previous = find(input.connectionId); requireRevision(previous, input.expectedRevision);
       if (input.template && previous.source.kind !== 'custom') refuse('provider_connection_invalid', previous.id);
       const source = sourceFor(previous, definitions); const deployment = input.deployment ?? previous.deployment;
@@ -278,9 +294,11 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
         else delete candidate.modelSettings;
       }
       if (deployment.kind === 'managedLocal') {
-        if (input.deployment?.kind === 'managedLocal' && (!source || !('managedRuntime' in source.definition) || !source.definition.managedRuntime)) refuse('provider_connection_invalid', previous.id);
         delete candidate.endpointOverrides; delete candidate.endpointOverridesByMachineId;
-        if (input.deployment?.kind === 'managedLocal') candidate.purposeBindingDefaults = input.deployment.purposeBindingDefaults;
+        if (input.deployment?.kind === 'managedLocal') {
+          candidate.purposeBindingDefaults = input.deployment.purposeBindingDefaults;
+          validateManagedPurposeBindings(candidate, source, requireBound);
+        }
         if (input.gatewayPlacement !== undefined) { if (input.gatewayPlacement === null) delete candidate.gatewayPlacement; else candidate.gatewayPlacement = input.gatewayPlacement; }
         if (input.roleModels !== undefined) { if (input.roleModels === null) delete candidate.roleModels; else candidate.roleModels = input.roleModels; }
       } else { delete candidate.purposeBindingDefaults; delete candidate.gatewayPlacement; delete candidate.roleModels; }
@@ -297,11 +315,6 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
         settings = { ...settings,
           accountGrants: securityChanged() ? settings.accountGrants.filter(grant => grant.connectionId !== connection.id) : settings.accountGrants,
           machineGrants: settings.machineGrants.filter(grant => grant.connectionId !== connection.id || !securityChanged(grant.machineId)) };
-      }
-      if (input.deployment?.kind === 'managedLocal' && source && 'managedRuntime' in source.definition && source.definition.managedRuntime) {
-        const identity = previous.source.kind === 'contribution' ? parseProviderContributionIdentityV1(previous.source.contributionKey)?.identity : null;
-        if (!identity || resolveManagedPurposeBindingIntentsV1(connection, { implementationIdentity: identity,
-          managedRuntime: resolveProviderManagedRuntimeFromContributionV1({ implementationIdentity: identity, definition: { ...source.definition, managedRuntime: source.definition.managedRuntime } }) }) === null) refuse('provider_connection_invalid', previous.id);
       }
       if (changedMode) { const bindings = { ...settings.secretBindingsByConnectionId }; delete bindings[connection.id];
         settings = { ...settings, secretBindingsByConnectionId: bindings, accountGrants: settings.accountGrants.filter(grant => grant.connectionId !== connection.id),
@@ -408,7 +421,9 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             connection = updateConnection({ action: 'update', connectionId: connection.id,
               expectedRevision: connection.revision, deployment: input.deployment,
               ...(input.gatewayPlacement !== undefined ? { gatewayPlacement: input.gatewayPlacement } : {}),
-              ...(input.roleModels !== undefined ? { roleModels: input.roleModels } : {}) });
+              ...(input.roleModels !== undefined ? { roleModels: input.roleModels } : {}) }, input.enable);
+          } else if (managedCreate && input.enable) {
+            validateManagedPurposeBindings(connection, requireSource(connection), true);
           }
           if (input.enable) enable(connection, true);
           output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions), created };
