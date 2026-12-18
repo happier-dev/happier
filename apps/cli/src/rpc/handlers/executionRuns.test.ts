@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type {
@@ -69,6 +70,9 @@ import {
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { logger } from '@/ui/logger';
+import type { AgentStartContextV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
 import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
@@ -4166,12 +4170,15 @@ describe('installed Account Review custody for another Account Run on this Machi
     requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'execution-run-machine' } } as const;
 
   it.each([
-    { effect: 'publishes findings with the requester', roundAccess: undefined },
-    { effect: 'settles a round the requester owns', roundAccess: true },
-    { effect: 'surfaces Home refusal to settle a round', roundAccess: false },
-  ])('$effect for a detached Workflow Review', async ({ roundAccess }) => {
-    const reviewId = 'workflow-review';
+    { effect: 'publishes findings with the requester', roundAccess: undefined, route: 'Workflow' },
+    { effect: 'settles a round the requester owns', roundAccess: true, route: 'Workflow' },
+    { effect: 'surfaces Home refusal to settle a round', roundAccess: false, route: 'Workflow' },
+    { effect: 'publishes findings and settles a round for the requester', roundAccess: true, route: 'direct' },
+  ] as const)('$effect for a detached $route Review', async ({ roundAccess, route }) => {
+    const reviewId = route === 'Workflow' ? 'workflow-review' : 'direct-review';
     const reviewPath = `/v1/artifacts/${reviewId}`;
+    let hasReviewAccess = roundAccess === true;
+    let deniedRecordReads = 0;
     let persistedReview: ReviewArtifactBodyV1 = { v: 1, rounds: [
       { ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['reviewer'], runs: [] },
     ] };
@@ -4182,7 +4189,10 @@ describe('installed Account Review custody for another Account Run on this Machi
         if (new URL(url).pathname !== reviewPath) return undefined;
         expect(new URL(url).origin).toBe(f.bootstrap.serverHttpBaseUrl);
         expect(request?.headers?.Authorization).toBe(`Bearer ${f.bootstrap.credentials.token}`);
-        if (roundAccess !== true) return { status: 404, data: { error: 'Artifact not found' } };
+        if (!hasReviewAccess) {
+          deniedRecordReads++;
+          return { status: 404, data: { error: 'Artifact not found' } };
+        }
         return { status: 200, data: {
           id: reviewId, ownerAccountId: 'bob', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
           header: encodePlainArtifactStoredContent({ v: 1, kind: REVIEW_ARTIFACT_KIND_V1, reviewId, title: 'Workflow Review' }),
@@ -4201,7 +4211,8 @@ describe('installed Account Review custody for another Account Run on this Machi
       expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
       if (path === reviewPath) {
         expect(roundAccess).toBe(true);
-        expect(body.reviewMetadata).toMatchObject({ currentRoundOrdinal: 1, state: 'completed' });
+        expect(hasReviewAccess).toBe(true);
+        expect(body.reviewMetadata).toMatchObject({ currentRoundOrdinal: 1 });
         const content = decodePlainArtifactStoredContent(body.body);
         if (typeof content !== 'object' || content === null
           || !('body' in content) || typeof content.body !== 'string') throw new Error('Missing Review body');
@@ -4213,7 +4224,8 @@ describe('installed Account Review custody for another Account Run on this Machi
       const [item] = ReviewCommentMutationBatchRequestV1Schema.parse(body).items;
       if (!item?.principalHeader) throw new Error('Missing Workflow Review principal');
       const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item.principalHeader, 'base64url').toString('utf8')));
-      expect(principal.actor).toEqual({ kind: 'workflow', runId: workflowRunId });
+      expect(principal.actor).toEqual(route === 'Workflow' ? { kind: 'workflow', runId: workflowRunId }
+        : { kind: 'executionRun', runId: expect.any(String), agentId: 'claude' });
       expect(principal.proof).toMatchObject({ machineId: attribution.machineId, installationId: attribution.installationId });
       if (path.endsWith('/prepareBatch')) {
         const request = ReviewCommentPrepareMutationRequestV1Schema.parse(item.input);
@@ -4230,7 +4242,8 @@ describe('installed Account Review custody for another Account Run on this Machi
     });
     onTestFinished(() => { mutations.mockRestore(); vi.unstubAllGlobals(); });
     const nativeReview = roundAccess === undefined ? findings : JSON.stringify({
-      reviewOutcome: 'complete', summary: 'Clean', overviewMarkdown: 'Clean', findings: [], questions: [], assumptions: [],
+      reviewOutcome: 'complete', summary: 'Summary', overviewMarkdown: 'Summary',
+      findings: route === 'direct' ? JSON.parse(findings).findings : [], questions: [], assumptions: [],
     });
     const client = createEncryptedRpcTestClientBase({ scopePrefix: 'machine', registerHandlers: rpc => {
       registerExecutionRunHandlers(rpc, { sessionId: null, cwd: process.cwd(), parentProvider: 'daemon.executionRuns',
@@ -4244,32 +4257,41 @@ describe('installed Account Review custody for another Account Run on this Machi
           readCredentials: async () => ({ token: aliceToken, encryption: null }),
         }) });
     } });
-    const workflow = createWorkflowRunMachineTransport({ runId: workflowRunId, credentials,
+    const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: attribution.machineId,
+      installationId: attribution.installationId, role: 'use', encryptionMode: 'plain' } as const;
+    const workflow = route === 'Workflow' ? createWorkflowRunMachineTransport({ runId: workflowRunId, credentials,
       requesterWorkAttributionV1: attribution, boundary: { serverId: attribution.serverId, serverHttpBaseUrl,
         happyHomeDir: f.directory, getObservedServerIdentityId: () => 'srv_workflow_home' }, isCurrent: async () => true,
-      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: attribution.machineId,
-        installationId: attribution.installationId, role: 'use', encryptionMode: 'plain' },
+      machineAdmission,
       transport: { machineId: attribution.machineId, invoke: (method, request, options) => client.manager.invokeLocal(method, request, options) },
-    });
-    onTestFinished(() => workflow.dispose());
+    }) : undefined;
+    if (workflow) onTestFinished(() => workflow.dispose());
     const actionContext = buildWorkflowActionContext({ runId: workflowRunId, authorization: {
       principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only',
     } }, attribution);
     const reviewer = resolveRoleSelectionV1({ roleId: 'reviewer',
       defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } });
     if (!reviewer.ok) throw new Error('Built-in reviewer is unavailable');
-    const started = await workflow.transport.invoke(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+    const request = {
       sessionId: null, intent: 'review', roleId: 'reviewer', modelSelection: null, connectedServices: null,
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review.',
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
       ...(roundAccess === undefined ? {} : { intentInput: {
-        reviewRound: { reviewId, roundOrdinal: 1 }, reviewRoundSettlement: 'execution', reviewReviewerId: 'reviewer',
+        scope: 'repository' as const, reviewRound: { reviewId, roundOrdinal: 1 },
+        reviewRoundSettlement: 'execution', reviewReviewerId: 'reviewer',
       } }),
-    }, { localActionContext: { ...actionContext, agentStartContext: {
+    };
+    const agentStartContext: AgentStartContextV1 = {
       caller: { kind: 'originless', runId: workflowRunId, runDepth: 0 },
       baseline: { machineId: attribution.machineId, directory: defaultExecutionRunTestCwd },
       roles: { reviewer: reviewer.selection }, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'read-only',
-    } } });
+    };
+    const started = workflow ? await workflow.transport.invoke(SESSION_RPC_METHODS.EXECUTION_RUN_START, request,
+      { localActionContext: { ...actionContext, agentStartContext } })
+      : await client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, { ...request, roleId: undefined }, {
+        rpcContext: { machineAdmission, requesterSessionBootstrap: f.bootstrap,
+          verifyMachineAdmissionCurrent: async () => f.isHomeCurrent() },
+      });
     expect(started).toMatchObject({ runId: expect.any(String) });
     if (!started || typeof started !== 'object' || !('runId' in started) || typeof started.runId !== 'string') throw new Error('Run start failed');
     const manager = executionRunTestManagers.at(-1)!;
@@ -4278,7 +4300,8 @@ describe('installed Account Review custody for another Account Run on this Machi
     if (roundAccess === undefined) {
       expect(run, run?.error?.message).toMatchObject({ installedReviewCustody: 'refused', status: 'succeeded' });
       expect(stored?.structural).toMatchObject({ accountId: 'bob', runId: started.runId });
-      expect(mutations.mock.calls.map(([url]) => new URL(String(url)).pathname).filter(path => path.startsWith('/v1/reviews/'))).toEqual([
+      expect(mutations.mock.calls.map(([url]) => new URL(String(url)).pathname)
+        .filter(path => path.startsWith('/v1/reviews/comments/'))).toEqual([
         '/v1/reviews/comments/mutations/prepareBatch', '/v1/reviews/comments/mutations/commitBatch',
       ]);
     } else if (roundAccess) {
@@ -4286,6 +4309,27 @@ describe('installed Account Review custody for another Account Run on this Machi
       expect(persistedReview.rounds).toMatchObject([
         { state: 'completed', runs: [{ kind: 'execution', runId: started.runId }] },
       ]);
+      if (route === 'direct') {
+        expect(stored?.structural).toMatchObject({ accountId: 'bob', reviewId, runId: started.runId });
+        const retained = await readRetainedExecutionRunRecord(started.runId);
+        expect(retained?.state.runId).toBe(started.runId);
+        expect(JSON.stringify(retained).includes(credentials.token)).toBe(false);
+        logger.flushSync();
+        const log = readFileSync(logger.logFilePath, 'utf8');
+        expect(log.includes(credentials.token)).toBe(false);
+
+        // The same person can still reach their retained Run after Review access is withdrawn.
+        hasReviewAccess = false;
+        const nextAdmission = await f.createBootstrap();
+        const next = await client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
+          runId: started.runId, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { fresh: true },
+        }, { localActionContext: { surface: 'cli' }, rpcContext: { callerAuthority: 'present_user',
+          machineAdmission, requesterSessionBootstrap: nextAdmission,
+          verifyMachineAdmissionCurrent: async () => f.isHomeCurrent() } });
+        expect(next, JSON.stringify(next)).toMatchObject({ ok: false, errorCode: 'artifact_not_found' });
+        expect(deniedRecordReads).toBe(1);
+        expect(manager.listPublic().map(run => run.runId)).toEqual([started.runId]);
+      }
     } else {
       expect(run).toMatchObject({
         installedReviewCustody: 'refused', status: 'failed', error: { code: 'artifact_not_found' },
@@ -4320,7 +4364,7 @@ describe('installed Account Review custody for another Account Run on this Machi
         });
       },
     });
-    await client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+    const started = await client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
       sessionId: null, intent: 'review', modelSelection: null,
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review.',
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
@@ -4334,6 +4378,11 @@ describe('installed Account Review custody for another Account Run on this Machi
     if (allowed) {
       expect(reviewHttp).toEqual(expect.arrayContaining([expect.stringContaining('/v1/artifacts/alice-review')]));
     } else {
+      if ('callerInputAuthorization' in rpcContext) {
+        expect(started).toMatchObject({ ok: false, errorCode: 'review_comment_permission_denied',
+          details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+      }
+      expect(bridge?.listPublic()).toEqual([]);
       expect(reviewHttp).toEqual([]);
     }
   });
@@ -4381,8 +4430,8 @@ describe('installed Account Review custody for another Account Run on this Machi
   it.each([
     { actor: 'bob', stop: false, outcome: 'completed' },
     { actor: 'bob', stop: true, outcome: 'cancelled' },
-    { actor: 'charlie', stop: false, outcome: 'running' },
-  ])('settles the attached Review from its Session owner ($actor, stop=$stop)', async ({ actor, stop, outcome }) => {
+    { actor: 'charlie', stop: false, outcome: 'refused' },
+  ])('settles the attached Review or refuses missing requester custody ($actor, stop=$stop)', async ({ actor, stop, outcome }) => {
     const sessionId = 'sess_bob';
     const reviewId = 'bob-review';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption: null };
@@ -4416,8 +4465,7 @@ describe('installed Account Review custody for another Account Run on this Machi
       return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
     });
     onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
-    // The Session froze its reviewer Role at creation, so charlie's start reaches the round settlement
-    // without reading an Account this host has no sign-in for.
+    // The frozen Session Role lets this fixture exercise Review custody independently of Role lookup.
     const reviewer = resolveRoleSelectionV1({ roleId: 'reviewer',
       defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } });
     if (!reviewer.ok) throw new Error('Built-in reviewer is unavailable');
@@ -4457,16 +4505,27 @@ describe('installed Account Review custody for another Account Run on this Machi
         v: 1, token: 'fixture-signed-review-start', binding: { ...binding, accountId: actor, actionId: 'review.start' },
       }),
     });
-    expect(request).toMatchObject({ runId: expect.any(String) });
     const manager = executionRunTestManagers.at(-1)!;
+    if (outcome === 'refused') {
+      expect(request).toMatchObject({
+        ok: false,
+        errorCode: 'review_comment_permission_denied',
+        details: { executionRunStart: { runCreation: 'noRunCreated' } },
+      });
+      expect(manager.listPublic()).toEqual([]);
+      expect(get.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain(path);
+      expect(post).not.toHaveBeenCalled();
+      expect(review.rounds).toMatchObject([{ state: 'running', runs: [] }]);
+      return;
+    }
+    expect(request).toMatchObject({ runId: expect.any(String) });
     const [run] = manager.listPublic();
     if (stop) await manager.dispose();
     else await manager.waitForTerminal(run!.runId);
     expect(manager.get(run!.runId), JSON.stringify(manager.get(run!.runId)?.error)).toMatchObject({
-      status: outcome === 'completed' ? 'succeeded' : outcome === 'cancelled' ? 'cancelled' : 'failed',
-      ...(outcome === 'running' ? { error: { code: 'review_comment_permission_denied' } } : {}),
+      status: outcome === 'completed' ? 'succeeded' : 'cancelled',
     });
-    expect(review.rounds).toMatchObject([{ state: outcome, runs: outcome === 'running' ? [] : [
+    expect(review.rounds).toMatchObject([{ state: outcome, runs: [
       { kind: 'execution', runId: run!.runId, sessionId },
     ] }]);
   });

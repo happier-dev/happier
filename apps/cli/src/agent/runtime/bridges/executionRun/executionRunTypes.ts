@@ -69,6 +69,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   /** Start admission refused this Review Run the installed Account's Review ports. */
   installedReviewCustody?: 'refused';
+  /** Private ports already bound by Review admission, when a new round supplies them. */
+  requesterReviewPorts?: import('@/agent/executionRuns/profiles/review/reviewComments').RequesterReviewRunPorts;
   /** Session association is explicit; `null` is a daemon-owned detached run. */
   sessionId: string | null;
   /** Absolute depth stamped by host admission; parent refs are correlation only. */
@@ -233,6 +235,8 @@ export type ExecutionRunState = Readonly<{
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
   /** Start admission refused this Review Run the installed Account's Review ports. */
   installedReviewCustody?: 'refused';
+  /** Live requester ports. Never persisted or included in public state. */
+  requesterReviewPorts?: ExecutionRunManagerStartParams['requesterReviewPorts'];
   /** Resolved host runtime engine, rather than a requested launch preference. */
   effectiveEngine?: Readonly<{ agentId: string; modelId?: string }>;
   runId: string;
@@ -375,3 +379,6 @@ export type ExecutionRunActionResult = Readonly<Partial<Omit<ActionExecuteFailur
   updatedToolResult?: unknown;
   result?: unknown;
 }>;
+
+export type ExecutionRunReviewRoundCustody = Pick<ExecutionRunState,
+  'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1'>;

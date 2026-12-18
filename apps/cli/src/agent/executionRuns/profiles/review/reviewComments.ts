@@ -17,12 +17,16 @@ import { ReviewCommentActionOutputSchemasV1, ReviewCommentBulkTransitionResponse
 import type { ActionExecuteFailure, ReviewCommentAnchorV1, ReviewCommentCreateRequestV1, ReviewCommentFingerprintV1, ReviewCommentScopeV1, ReviewCommentV1, ReviewCommentPrincipalHeaderV1, ReviewFinding, ReviewTriageOverlay, ReviewTriageStatus } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 import { createCliReviewCommentActionExecutorFromCredentials, resolveCliReviewCommentPrincipalSigningContext, type ReviewCommentActionExecutor, type ReviewCommentCreateBatchItem } from '@/agent/reviews/comments/executor';
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { StoredCredentials } from '@/persistence';
 import { createReviewCommentSnapshotResolver, resolveDeferredHostedPatchSide } from '@/agent/reviews/comments/snapshots';
 import type { ExecutionRunActionResult, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
@@ -42,7 +46,56 @@ export type ReviewRunMaterialization = Readonly<{
 
 export type ReviewRunCommentService = ReturnType<typeof createReviewRunCommentService>;
 
-type WorkflowReviewRequester = Pick<AdmittedRequesterSessionBootstrap, 'credentials' | 'serverHttpBaseUrl' | 'attribution'>;
+export type RequesterReviewRunPorts = Readonly<{
+  execute: ReviewCommentActionExecutor;
+  reviewRecords: Pick<ReviewRecordPortV1, 'read' | 'start' | 'settle'>;
+}>;
+
+function createRequesterReviewRunPorts(requester: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  machineId: string;
+}>): RequesterReviewRunPorts {
+  const { credentials, serverHttpBaseUrl, machineId } = requester;
+  const comments = createCliReviewCommentActionExecutorFromCredentials({
+    credentials,
+    resolvePrincipalSigningContext: () => resolveCliReviewCommentPrincipalSigningContext(machineId),
+  });
+  const invoke = <T>(operation: () => T): T => runWithServerHttpBaseUrl(serverHttpBaseUrl, operation);
+  const records = invoke(() => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+    createCredentialedAccountArtifactStore(credentials),
+  )));
+  return {
+    execute: Object.assign((...args: Parameters<ReviewCommentActionExecutor>) => invoke(() => comments(...args)), {
+      createBatch: (...args: Parameters<NonNullable<ReviewCommentActionExecutor['createBatch']>>) =>
+        invoke(() => comments.createBatch!(...args)),
+    }),
+    reviewRecords: {
+      read: (...args) => invoke(() => records.read(...args)),
+      start: input => invoke(() => records.start(input)),
+      settle: input => invoke(() => records.settle(input)),
+    },
+  };
+}
+
+export function bindRequesterReviewRunPorts(input: Readonly<{
+  authorization?: ExternalActionExecutionAuthorizationV1;
+  bootstrap?: AdmittedRequesterSessionBootstrap;
+}>): RequesterReviewRunPorts | undefined {
+  const requester = readRequesterAccountActionTransportContext(input.authorization);
+  const binding = requester?.authorization.binding;
+  if (requester && binding && 'machineId' in binding && typeof binding.machineId === 'string') {
+    return createRequesterReviewRunPorts({ ...requester, machineId: binding.machineId });
+  }
+  if (input.bootstrap) {
+    return createRequesterReviewRunPorts({ ...input.bootstrap, machineId: input.bootstrap.attribution.machineId });
+  }
+  return undefined;
+}
+
+export function createReviewRunCustodyRefusal() {
+  return new RpcError('Review custody was not admitted for this Run', 'review_comment_permission_denied');
+}
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -85,19 +138,18 @@ export function createReviewRunCommentService(deps: Readonly<{
   resolveTriageActor?: () => Extract<ReviewCommentPrincipalHeaderV1['actor'], { kind: 'agent' }> | null;
 }>) {
   // These ports spend the installed Account; a Run consumes its start admission.
-  const requireInstalledCustody = (run: Pick<ExecutionRunState, 'installedReviewCustody'>) => {
-    if (run.installedReviewCustody === 'refused') {
-      throw Object.assign(new Error('Review custody was not admitted for this Run'), { code: 'review_comment_permission_denied' });
-    }
+  const readPorts = (run?: Pick<ExecutionRunState, 'requesterReviewPorts' | 'installedReviewCustody'>) => {
+    if (run?.requesterReviewPorts) return run.requesterReviewPorts;
+    if (run?.installedReviewCustody === 'refused') throw createReviewRunCustodyRefusal();
+    return deps;
   };
   return {
     async prepareNewRound(run: ExecutionRunState, captureOptions?: Readonly<{
       readPullRequestComparisonPage: ReadPullRequestComparisonPage;
       signal?: AbortSignal;
     }>, scope?: ReviewNewRoundScopeV1) {
-      requireInstalledCustody(run);
-      if (!deps.reviewRecords) throw Object.assign(new Error('Review records are unavailable'), { code: 'review_record_unavailable' });
-      const reviewRecords = deps.reviewRecords;
+      const { reviewRecords } = readPorts(run);
+      if (!reviewRecords) throw Object.assign(new Error('Review records are unavailable'), { code: 'review_record_unavailable' });
       const reviewInput = ReviewStartInputSchema.parse(run.intentInput);
       const reviewRound = ReviewRoundBindingV1Schema.parse(reviewInput.reviewRound);
       const cwd = run.launch?.cwd ?? deps.cwd;
@@ -136,17 +188,18 @@ export function createReviewRunCommentService(deps: Readonly<{
       };
       return await runWithScmExecutionRunAccountScope(run, prepare);
     },
-    async failUnstartedRound(reviewRound: ReviewRoundBindingV1): Promise<void> {
-      if (!deps.reviewRecords) throw Object.assign(new Error('Review records are unavailable'), { code: 'review_record_unavailable' });
-      await deps.reviewRecords.settle({ ...reviewRound, outcome: 'failed', finishedAt: Date.now(), runs: [] });
+    async failUnstartedRound(reviewRound: ReviewRoundBindingV1, run: ExecutionRunState): Promise<void> {
+      const { reviewRecords } = readPorts(run);
+      if (!reviewRecords) throw Object.assign(new Error('Review records are unavailable'), { code: 'review_record_unavailable' });
+      await reviewRecords.settle({ ...reviewRound, outcome: 'failed', finishedAt: Date.now(), runs: [] });
     },
-    async settleRound(run: ExecutionRunState, requester?: WorkflowReviewRequester): Promise<void> {
+    async settleRound(run: ExecutionRunState): Promise<void> {
       const input = record(run.intentInput);
       if (run.intent !== 'review' || input?.reviewRoundSettlement !== 'execution') return;
-      if (!requester) requireInstalledCustody(run);
+      const { reviewRecords } = readPorts(run);
       const binding = ReviewRoundBindingV1Schema.safeParse(input.reviewRound);
       if (!binding.success) return;
-      if ((!requester && !deps.reviewRecords) || !deps.scope.workspace) {
+      if (!reviewRecords || !deps.scope.workspace) {
         throw Object.assign(new Error('Artifact content is unavailable'), { code: 'artifact_content_unavailable' });
       }
       const evidence = ReviewPublicationEvidenceSchema.parse(record(run.structuredMeta?.payload) ?? record(run.latestToolResult) ?? {});
@@ -162,14 +215,7 @@ export function createReviewRunCommentService(deps: Readonly<{
         runs: [{ kind: 'execution', runId: run.runId, machineId: deps.scope.workspace.machineId,
           ...(run.sessionId ? { sessionId: run.sessionId } : {}) }],
       } satisfies Parameters<ReviewRecordPortV1['settle']>[0];
-      if (requester) {
-        await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, async () => {
-          const store = createCredentialedAccountArtifactStore(requester.credentials);
-          await createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(store)).settle(settlement);
-        });
-      } else {
-        await deps.reviewRecords!.settle(settlement);
-      }
+      await reviewRecords.settle(settlement);
     },
     async materialize(params: Readonly<{
       findings: readonly ReviewFinding[];
@@ -178,15 +224,19 @@ export function createReviewRunCommentService(deps: Readonly<{
       review?: ReviewRoundBindingV1;
       workflowRunId?: string;
       workflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
-      workflowRequester?: WorkflowReviewRequester;
     }> & (Readonly<{ run: ExecutionRunState; session?: never }> | Readonly<{ run?: never; session: Readonly<{
       sessionId: string; localInputId: string; workflowRunId: string; stepId: string; invocationId: string;
       agentId: string; reviewerId: string; cwd?: string; intentInput?: unknown;
     }> }>)): Promise<ReviewRunMaterialization> {
       const engineId = params.run ? params.run.backendId : params.session.agentId;
-      const requester = params.workflowRequester;
-      if (params.run?.installedReviewCustody === 'refused' && !requester) return { engineId, status: 'failed', commentIds: [], comments: [],
-        failures: params.findings.map(finding => ({ findingId: finding.id, errorCode: 'review_comment_permission_denied' })) };
+      let execute: ReviewCommentActionExecutor;
+      try {
+        ({ execute } = readPorts(params.run));
+      } catch (error) {
+        const failure = normalizeActionExecutorThrownError(error, 'review.comments.materialize');
+        return { engineId, status: 'failed', commentIds: [], comments: [],
+          failures: params.findings.map(finding => ({ findingId: finding.id, errorCode: failure.errorCode })) };
+      }
       const producingRunId = params.run ? params.run.runId : params.session.workflowRunId;
       const producingCallId = params.run ? params.run.callId : params.session.localInputId;
       const producingSessionId = params.run ? params.run.sessionId : params.session.sessionId;
@@ -283,16 +333,8 @@ export function createReviewRunCommentService(deps: Readonly<{
       }
       if (pending.length) {
         try {
-          const createBatch = async (execute: ReviewCommentActionExecutor) => {
-            if (!execute.createBatch) throw createActionExecuteFailureError({ ok: false, error: 'Review Comment batch transport is unavailable', errorCode: 'review_comment_request_failed' });
-            return await execute.createBatch(pending);
-          };
-          const results = requester
-            ? await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => createBatch(createCliReviewCommentActionExecutorFromCredentials({
-              credentials: requester.credentials,
-              resolvePrincipalSigningContext: () => resolveCliReviewCommentPrincipalSigningContext(requester.attribution.machineId),
-            })))
-            : await createBatch(deps.execute);
+          if (!execute.createBatch) throw createActionExecuteFailureError({ ok: false, error: 'Review Comment batch transport is unavailable', errorCode: 'review_comment_request_failed' });
+          const results = await execute.createBatch(pending);
           for (const [index, result] of results.entries()) {
             const finding = pending[index]!;
             if (!result.ok) {

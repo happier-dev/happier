@@ -134,7 +134,13 @@ export const CHAIN_SESSION_AGENT_IDENTITY = {
 // prepares the real captured comparison and parses this answer normally.
 const answer = JSON.stringify({
   summary: 'The captured comparison was reviewed.',
-  findings: [],
+  findings: [{
+    id: 'chain-finding',
+    title: 'Handle a missing value',
+    severity: 'high',
+    category: 'correctness',
+    summary: 'The caller needs a defined result when the reviewed value is missing.',
+  }],
 });
 const createReviewerRuntime: AgentRuntimeFactory = () => ({
   executionRuns: {

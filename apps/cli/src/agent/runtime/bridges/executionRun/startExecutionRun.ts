@@ -28,6 +28,8 @@ import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/r
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
+import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
+import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
@@ -450,6 +452,22 @@ async function startAdmittedExecutionRun(
   args: StartExecutionRunArgs, runId: string, requestBoundRunId: string | null,
   admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
 ): Promise<ExecutionRunStartResult> {
+  if (args.params.intent === 'review' || args.params.installedReviewCustody) {
+    const launch = args.params.projectLaunchContext;
+    const requesterReviewPorts = args.params.requesterReviewPorts ?? bindRequesterReviewRunPorts({
+      authorization: args.params.requesterExecutionAuthorization ?? admittedAuthorization ?? launch?.ingress?.callerInputAuthorization,
+      bootstrap: launch?.requester?.bootstrap ?? launch?.ingress?.requesterSessionBootstrap,
+    });
+    if (requesterReviewPorts) {
+      args = { ...args, params: { ...args.params, requesterReviewPorts } };
+    } else if (args.params.installedReviewCustody === 'refused') {
+      // A Follow up returns an answer on the retained Review without settling a round or publishing findings.
+      const followUp = args.params.intent === 'review'
+        && readRecord(args.params.intentInput)?.reviewRoundSettlement !== 'execution'
+        && ReviewFollowUpIntentInputSchema.safeParse(args.params.intentInput).success;
+      if (!followUp) throw createReviewRunCustodyRefusal();
+    }
+  }
   const native = await args.params.projectLaunchContext?.prepareNativeOperation?.(
     args.params.cwd ?? sessionWorkingDirectory(), args.params.signal ?? new AbortController().signal, runId);
   return await (native?.memberIdentity
@@ -851,6 +869,7 @@ async function startAdmittedExecutionRunInWorkspace(
       ...(readScmComparisonOperations() ? { scmComparisonOperations: readScmComparisonOperations() } : {}),
       ...(args.params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: args.params.requesterWorkAttributionV1 } : {}),
       ...(args.params.installedReviewCustody ? { installedReviewCustody: args.params.installedReviewCustody } : {}),
+      ...(args.params.requesterReviewPorts ? { requesterReviewPorts: args.params.requesterReviewPorts } : {}),
       callId,
       sidechainId,
       sessionId: args.params.sessionId,

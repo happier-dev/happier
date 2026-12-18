@@ -66,6 +66,7 @@ type ApplyExecutionRunActionArgs = Readonly<{
   effectiveCallerPermissionMode?: string;
   reviewComments?: ReviewRunCommentService;
   reviewRoundCapture?: Parameters<ReviewRunCommentService['prepareNewRound']>[1];
+  reviewRoundCustody?: import('./executionRunTypes').ExecutionRunReviewRoundCustody;
   promoteRun?: (runId: string) => Promise<ExecutionRunActionResult>;
   applyReviewNarrationAction?: (actionId: 'review.walkthrough' | 'review.explain_findings', input: unknown) => Promise<ExecutionRunActionResult>;
 }>;
@@ -141,8 +142,9 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     const continueRetained = continuity.continuity === 'continues' && !continuity.savedWork;
     const retainedStartContext = {
       ...(run.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: run.requesterWorkAttributionV1 } : {}),
-      // A later round consumes its parent's start admission.
+      // Follow-up turns consume the live admission of the Run they continue.
       ...(run.installedReviewCustody ? { installedReviewCustody: run.installedReviewCustody } : {}),
+      ...(run.requesterReviewPorts ? { requesterReviewPorts: run.requesterReviewPorts } : {}),
       ...(run.roleId ? { roleId: run.roleId } : {}),
     };
 
@@ -163,8 +165,9 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         return projectActionFailure(error, args.runId, 'invalid_input');
       }
       if (!args.reviewComments) return { ok: false, errorCode: 'review_record_unavailable', error: 'Review records are unavailable' };
+      const round = { ...run, requesterReviewPorts: undefined, ...args.reviewRoundCustody };
       let preparedReview: Awaited<ReturnType<ReviewRunCommentService['prepareNewRound']>>;
-      try { preparedReview = await args.reviewComments.prepareNewRound(run, args.reviewRoundCapture, newRound.data.scope); }
+      try { preparedReview = await args.reviewComments.prepareNewRound(round, args.reviewRoundCapture, newRound.data.scope); }
       catch (error) {
         return readActionFailureEnvelope(error) ?? projectActionFailure(error, args.runId, 'action_failed');
       }
@@ -180,6 +183,9 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       };
       try {
         const started = await args.startRun({ ...retainedStart, ...retainedStartContext,
+          requesterWorkAttributionV1: round.requesterWorkAttributionV1,
+          installedReviewCustody: round.installedReviewCustody,
+          requesterReviewPorts: round.requesterReviewPorts,
           sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,
           instructions: run.instructions,
           ...(newRound.data.scope === 'new_commits' && prepared.scmReviewScope
@@ -200,7 +206,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         return { ok: true, result: { ...started, reviewRound: prepared.reviewRound,
           ...(prepared.comparisonId ? { comparisonId: prepared.comparisonId } : {}) } };
       } catch (error) {
-        try { await args.reviewComments.failUnstartedRound(prepared.reviewRound); }
+        try { await args.reviewComments.failUnstartedRound(prepared.reviewRound, round); }
         catch (cleanupError) {
           logger.debug('[execution-run] Failed to settle an unstarted review round', {
             errorCode: readExecutionRunErrorCode(cleanupError) ?? 'action_failed',

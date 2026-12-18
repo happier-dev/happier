@@ -65,7 +65,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
     ? await profile.onTurnFailed?.({ ...params, diagnostic })
     : await profile.onTurnComplete?.(params);
   if (!completion || !current()) return false;
-  const reviewContext = readExecutionRunWorkflowReviewContext(run, args.controller);
+  const reviewContext = readExecutionRunWorkflowReviewContext(args.controller);
   const projected = await materializeReviewFindings({ run,
     toolResult: { output: completion.toolResultOutput, meta: completion.toolResultMeta },
     structuredMeta: completion.structuredMeta, expectFindings: !args.started && (completion.status === 'succeeded'
@@ -79,7 +79,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
   if (!args.started && (completion.status === 'succeeded' || completion.status === 'failed')) {
     await args.reviewComments?.settleRound({ ...run, status: completion.status, finishedAtMs: args.finishedAtMs,
       summary: completion.summary, latestToolResult: completion.toolResultOutput,
-      ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}) }, reviewContext.workflowRequester);
+      ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}) });
   }
   if (completion.nextInput && projected.structuredMeta?.kind === 'review_findings.v2') {
     const payload = ReviewFindingsV2Schema.safeParse(projected.structuredMeta.payload);

@@ -295,6 +295,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
     async start(input: ReviewRoundStartV1): Promise<ReviewRecordStartResultV1> {
       input.signal?.throwIfAborted();
       const start = async (row: Opened | null, update: ReviewArtifactTransportV1['update']): Promise<ReviewRecordStartResultV1> => {
+        if (input.newRound && !row) refused('artifact_not_found');
         const previous = row ? openReviewArtifactV1(row) : null;
         const retrySource = input.retryWorkflowRunId && previous?.rounds.find(round => round.runs.some(run =>
           run.kind === 'workflow' && run.runId === input.retryWorkflowRunId));
@@ -351,7 +352,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             return { reviewRound: { reviewId: input.reviewId, roundOrdinal: retained.rounds.at(-1)?.ordinal ?? 0 },
               updateHandle: { ...created, body: typeof created.body === 'string' ? created.body : content(retained).body } };
           } catch (error) {
-            if (input.newRound || readActionErrorCodeV1(error) !== 'conflict') throw error;
+            if (readActionErrorCodeV1(error) !== 'conflict') throw error;
             const existing = await transport.read(input.reviewId, { signal: input.signal });
             if (!existing) throw error;
             const retained = openReviewArtifactV1(existing);

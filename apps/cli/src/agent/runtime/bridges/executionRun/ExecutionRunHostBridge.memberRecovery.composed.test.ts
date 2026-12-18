@@ -36,6 +36,10 @@ import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSu
 import { buildPendingScmDiffSummaryOutput } from './kinds/scmDiffSummary/publishSavedScmDiffSummaryTurn';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
+import { createReviewRecordPortV1, type ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { createMachineExecutionRunAgentStartContextResolver } from '@/api/machine/resolveExecutionRunAgentStartContext';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -45,7 +49,7 @@ import { resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgent
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import type { ResolvedRolesSnapshotV1 } from '@happier-dev/protocol';
 import { ExecutionRunActionResponseSchema } from '@happier-dev/protocol/execution/runs/index';
-import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { buildRoleArtifactHeaderV1, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -66,9 +70,13 @@ it.each([
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false, hosted: true, agentIngress: true },
 ])('starts a new Review round with retained requester and authored Role under ambient Account $ambientAccountId (Machine ingress $machineIngress, CLI $cliIngress, hosted $hosted, Session Agent $agentIngress)', async ({ ambientAccountId, machineIngress, cliIngress, hosted, agentIngress }) => {
   const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-review-round-account-' });
-  const records = createInMemoryReviewRecordPortV1();
+  let reviewRecords: Pick<ReviewRecordPortV1, 'read' | 'start' | 'settle'>;
   const comments = createReviewRunCommentService({ cwd: repository.rootPath,
-    scope: { workspace: { machineId: 'machine', path: repository.rootPath } }, reviewRecords: records,
+    scope: { workspace: { machineId: 'machine', path: repository.rootPath } },
+    reviewRecords: {
+      start: input => reviewRecords.start(input),
+      settle: input => reviewRecords.settle(input),
+    },
     // Comment HTTP is unused while preparing a round; records and SCM owners remain real.
     execute: async () => { throw new Error('Unexpected comment publication during round preparation'); } });
   const roleArtifact = { name: 'Writable review', instructions: 'Inspect the selected comparison.',
@@ -76,7 +84,24 @@ it.each([
   let roleAvailable = true;
   try {
     await withAdmittedSessionRun({ directOwner: true, machineRunOwner: machineIngress && !agentIngress, reviewComments: comments,
-      readRoleArtifact: artifactId => artifactId === 'custom-review' && roleAvailable ? roleArtifact : null, run: async fixture => {
+      registerArtifactHome: (home, { accountId, token }) => {
+        home.addHook('onRequest', async (request, reply) => {
+          if (!request.url.startsWith('/v1/artifacts')) return;
+          if (request.headers.authorization !== `Bearer ${token}`) return reply.code(403).send();
+          if (!roleAvailable && request.url === '/v1/artifacts/custom-review') return reply.code(404).send();
+        });
+        const artifacts = registerPlainArtifactRoutes(home, accountId);
+        artifacts.seed('custom-review', encodePlainArtifactStoredContent(buildRoleArtifactHeaderV1(roleArtifact)),
+          encodePlainArtifactStoredContent({ body: JSON.stringify(roleArtifact) }));
+      },
+      run: async fixture => {
+      const store = createCredentialedAccountArtifactStore(fixture.credentials);
+      const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(store));
+      reviewRecords = {
+        read: (...args) => runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, () => records.read(...args)),
+        start: input => runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, () => records.start(input)),
+        settle: input => runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, () => records.settle(input)),
+      };
       const requester = fixture.requesterWorkAttributionV1;
       const role = resolveRoleSelectionV1({ roleId: 'custom-review', settingsRoles: { 'custom-review': {
         name: 'Writable review', instructions: 'Inspect the selected comparison.', runsAs: { kind: 'background_run', intent: 'review' },
@@ -102,7 +127,7 @@ it.each([
         source: hosted ? { kind: 'pullRequest', locator: { ...locator, sourceAction } } : { kind: 'workingTree' },
         ...(hosted ? { readPullRequestComparisonPage: async () => hostedPage('b'.repeat(40), 'original evidence') } : {}),
       }));
-      const { reviewRound: reviewRound } = await records.start({ reviewId: 'requester-round-review', title: 'Review', subjectKind: 'comparison',
+      const { reviewRound } = await reviewRecords.start({ reviewId: '00c13ff2-34d1-4f90-968b-83b077ea8d0d', title: 'Review', subjectKind: 'comparison',
         sourceKind: 'direct', reviewerIds: ['reviewer-1'], comparisonId: captured.comparison.id, startedAt: 1 });
       const modelId = 'meta/muse-spark-1.3';
       // External catalog boundary for the admitted Account's selected source.
@@ -123,7 +148,7 @@ it.each([
       let currentRoles: ResolvedRolesSnapshotV1 = { [role.selection.roleId]: role.selection };
       // Account Role content and Session metadata are storage snapshots.
       const sessionContext: Parameters<typeof createExecutionRunRpcActionDeps>[0]['context'] = {
-        sessionId, cwd: repository.rootPath, serverId: requester.serverId,
+        sessionId, cwd: repository.rootPath, serverId: requester.serverId, runtimeAccountId: requester.accountId,
         resolveAgentStartContext: async context => resolveCliAgentStartContextV1({ sessionId: fixture.session.sessionId,
           machineId: requester.machineId, directory: repository.rootPath, metadata: {}, roles: currentRoles,
           backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: `${fixture.agentIdentity.pluginId}/${fixture.agentIdentity.localId}` }),
@@ -296,14 +321,14 @@ it.each([
         if (directHostedIngress) {
           carryApprovalSigner = false;
           expect(await executeRound()).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable', effectAttempted: false });
-          expect((await records.read(reviewRound.reviewId))?.rounds).toHaveLength(2);
+          expect((await reviewRecords.read(reviewRound.reviewId))?.rounds).toHaveLength(2);
           carryApprovalSigner = true;
         } else if (hosted) {
           const denied = { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden',
             details: { actionHandlerInvocation: 'notStarted' }, effectAttempted: false } as const;
           requesterRead.mockResolvedValueOnce(denied);
           expect(await executeRound()).toMatchObject(denied);
-          expect((await records.read(reviewRound.reviewId))?.rounds).toHaveLength(2);
+          expect((await reviewRecords.read(reviewRound.reviewId))?.rounds).toHaveLength(2);
         }
         if (useRequesterModelReader) {
           readNativeOfferedModel.mockRejectedValueOnce(Object.assign(new Error('Selected source is unavailable.'), {

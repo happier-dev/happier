@@ -1,4 +1,6 @@
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
+import { bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
+import type { ExecutionRunReviewRoundCustody } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -679,6 +681,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         actionRequestId: _callerActionRequestId,
         requesterWorkAttributionV1: _callerAttribution,
         requesterExecutionAuthorization: _callerRequesterExecutionAuthorization,
+        requesterReviewPorts: _callerRequesterReviewPorts,
+        installedReviewCustody: _callerInstalledReviewCustody,
         nativeRequester: _callerNativeRequester,
         projectLaunchContext: _callerProjectLaunchContext,
         projectSetupOperation: _callerProjectSetupOperation,
@@ -1215,7 +1219,24 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (!childContext.ok) return childContext;
       const readNativeOfferedModel = runState && startsReview && sessionId === null
         ? readDetachedRunRequester(childContext.context.externalActionExecutionAuthorization, projectLaunchContext).readNativeOfferedModel : undefined;
-      const roundContext = parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 ? opts?.runtimeAccountContext : undefined;
+      const roundContext = parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+        ? opts?.runtimeAccountContext as RpcActionExecutorContext | undefined : undefined;
+      let reviewRoundCustody: ExecutionRunReviewRoundCustody | undefined;
+      if (parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
+        const requesterReviewPorts = bindRequesterReviewRunPorts({
+          authorization: roundContext?.callerInputAuthorization ?? opts?.externalActionExecutionAuthorization
+            ?? projectLaunchContext?.ingress?.callerInputAuthorization,
+          bootstrap: projectLaunchContext?.requester?.bootstrap ?? roundContext?.requesterSessionBootstrap,
+        });
+        reviewRoundCustody = {
+          requesterReviewPorts,
+          installedReviewCustody: !await canUseLocalRuntimeReviewAccount(
+            roundContext ?? { ...opts, serverId: opts?.serverId ?? params.context.serverId },
+            params.context.runtimeAccountId ?? null, params.context.serverId) ? 'refused' : undefined,
+          requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(roundContext, params.context.serverId)
+            ?? opts?.requesterWorkAttributionV1,
+        };
+      }
       const reviewRoundCapture = roundContext ? {
         signal: opts?.signal,
         // Use the signed request's Account executor for the retained forge selector.
@@ -1239,11 +1260,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(callerContext, params.context.serverId),
         } } : {}),
       }, opts?.causalPermissionAuthority || opts?.effectiveCallerPermissionMode || projectLaunchContext
-        || childContext.context.agentStartContext || readNativeOfferedModel || reviewRoundCapture
+        || childContext.context.agentStartContext || readNativeOfferedModel || reviewRoundCapture || reviewRoundCustody
         ? {
             ...(projectLaunchContext ? { projectLaunchContext } : {}),
             ...(childContext.context.agentStartContext ? { agentStartContext: childContext.context.agentStartContext } : {}),
             ...(reviewRoundCapture ? { reviewRoundCapture } : {}),
+            ...(reviewRoundCustody ? { reviewRoundCustody } : {}),
             ...(readNativeOfferedModel
               ? { readNativeOfferedModel: (request: Parameters<typeof readNativeOfferedModel>[0], signal?: AbortSignal) => (
                   readNativeOfferedModel(request, signal ?? opts?.signal)

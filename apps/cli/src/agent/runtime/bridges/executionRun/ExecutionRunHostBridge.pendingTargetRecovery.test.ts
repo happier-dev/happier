@@ -1,6 +1,6 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -39,7 +39,7 @@ import { buildReviewEngineInventoryItems } from '@/session/actions/inventory/bui
 import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
-import { ScmComparisonSchema, SessionInputAdmissionResultV1Schema, ScmDiffSummaryRefineInputSchema, ExecutionRunGetResponseSchema,
+import { ScmComparisonSchema, SessionInputAdmissionResultV1Schema, ScmDiffSummaryRefineInputSchema, ExecutionRunGetResponseSchema, readBackendTargetRefV2,
   type SessionInputAdmissionResultV1, type ScmActionExecute } from '@happier-dev/protocol';
 import { getAgentStaticModels } from '@happier-dev/agents';
 import { readMessageDisplayText } from '@happier-dev/session-core/messages';
@@ -47,12 +47,19 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import { ReviewProfile } from '@/agent/executionRuns/profiles/review/ReviewProfile';
+import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
+import { ReviewCommentCreateRequestV1Schema, ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { ExecutionRunProfileContributionCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
-import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { readCliSessionEngineBaselineV1, resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgentStartContextV1';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -242,7 +249,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     nativeModelRegistry?: ResolvedCliEngineRegistry['contributions'];
     runtimeAccountId?: string;
     readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
-  }) {
+  }, reviewComments?: ReturnType<typeof createReviewRunCommentService>) {
   const reviewer = reviewerRole ? resolveExecutionRunRoleV1({ roleId: 'reviewer',
     accountRoleOverrides: { status: 'ready', overrides: {} } }) : undefined;
   if (reviewerRole && !reviewer) throw new Error('Expected the reviewer role');
@@ -272,6 +279,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     return { persisted: true, delivered: true };
   });
   const manager = new ExecutionRunHostBridge({
+    ...(reviewComments ? { reviewComments } : {}),
     ...(resolution ? { resolveExecutionRunProfileCatalog: async () => resolution, runtimeAccountId: resolution.runtimeAccountId } : {}),
     ...(onPublicStateUpdated ? { onPublicStateUpdated } : {}),
     // External Account preference input for this recovery fixture.
@@ -964,6 +972,161 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       rpcObservation.mockRestore();
       vi.unstubAllGlobals();
       await app.close();
+    }
+  });
+
+  it.each(['account-1', 'account-2'])('follows up a settled attached Review admitted for %s', async accountId => {
+    const installedAccountId = 'account-1';
+    const sessionId = 'session-1';
+    const serverId = 'review-home';
+    const machineId = 'machine-1';
+    const credentials: StoredCredentials = { token: `review-${accountId}`, encryption: null };
+    const home = fastify();
+    const origin = 'http://review-home.test';
+    const homeStatuses: Array<{ path: string; status: number }> = [];
+    home.addHook('onResponse', async (request, reply) => {
+      homeStatuses.push({ path: request.url.split('?')[0]!, status: reply.statusCode });
+    });
+    home.get('/v1/account/profile', async (request, reply) => request.headers.authorization === `Bearer ${credentials.token}`
+      ? { id: accountId } : reply.code(403).send());
+    home.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain', settingsVersion: 1 }));
+    home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 0 }));
+    home.get('/v1/auth/ping', async () => ({}));
+    home.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
+    home.get('/v2/changes', async () => ({ changes: [], nextCursor: 0 }));
+    await home.ready();
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin });
+    const accountObservation = vi.spyOn(sessionSockets, 'createUserScopedSocketConnection').mockImplementation(options => {
+      expect(options.token).toBe(credentials.token);
+      const boundary = createApiSessionSocketStub();
+      // The stub supplies the Socket.IO surface used by the Account observer.
+      const socket = boundary as unknown as ReturnType<typeof sessionSockets.createUserScopedSocketConnection>['socket'];
+      return { socket, transport: createSocketTransportAdapter(boundary) };
+    });
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      return url.origin === origin && url.pathname.startsWith('/v1/features')
+        ? Promise.resolve(Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } } }))
+        : originalFetch(input, init);
+    });
+    onTestFinished(async () => { accountObservation.mockRestore(); vi.unstubAllGlobals(); restoreHttp(); await home.close(); });
+    onTestFailed(() => { console.info('Review requester Home responses', homeStatuses); });
+
+    execFileSync('git', ['init', directory], { stdio: 'ignore' });
+    writeFileSync(join(directory, 'code.ts'), 'export const enabled = true;\n');
+    const installedComments = vi.fn<NonNullable<ReviewCommentActionExecutor['createBatch']>>(async items => items.map(({ input }) => {
+      const { eventEnvelope, clientMutationId, authorIntent, appearance, ...content } = ReviewCommentCreateRequestV1Schema.parse(input);
+      const id = `saved-${content.findingId}`;
+      return { ok: true, replayed: false, comment: ReviewCommentV1Schema.parse({ ...content, v: 1, id, threadId: id,
+        accountId: installedAccountId, bodyVersion: 1, author: { kind: 'agent', agentId: 'claude', sessionId },
+        state: 'proposed', flags: {}, dispositions: {}, edits: [], transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 }) };
+    }));
+    const comments = createReviewRunCommentService({ cwd: directory, scope: { workspace: { machineId, path: directory } },
+      execute: Object.assign(async () => { throw new Error('Expected batched Review comment publication'); }, { createBatch: installedComments }),
+    });
+    const harness = createHarness(false, true, undefined, sessionId, undefined, undefined, undefined, undefined, comments);
+    const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
+    const resolvedBackend = readBackendTargetRefV2(backendTarget);
+    const appliedChildSelection = { status: 'applied', backendTarget, connectedServices: null,
+      modelId: getAgentStaticModels('claude', { catalogOnly: true })[0]!.id } as const;
+    const { defaultEngine } = readCliSessionEngineBaselineV1({ backendTarget: resolvedBackend, appliedChildSelection });
+    const role = resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} }, defaultEngine });
+    if (!role) throw new Error('Review Role unavailable');
+    const makeRpc = (manager: ExecutionRunHostBridge) => {
+      const executor = createExecutionRunRpcActionExecutor({ manager,
+        isExecutionRunsEnabled: () => true, policy: resolveExecutionRunPolicy(),
+        context: { sessionId, serverId, serverUrl: origin, machineId, cwd: directory, runtimeAccountId: installedAccountId,
+          resolveAgentStartContext: async context => resolveCliAgentStartContextV1({ sessionId, machineId, directory,
+            metadata: {}, roles: { reviewer: role }, backendTarget: resolvedBackend, appliedChildSelection,
+            callerPermissionMode: context.callerPermissionMode ?? 'read-only',
+            starterDepth: 0, turnDepth: 0, settings: null }),
+        },
+      });
+      const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
+      registerExecutionRunActionRpcHandlers(rpc, { executor, defaultSessionId: sessionId, machineId, serverId, runtimeAccountId: installedAccountId });
+      return rpc;
+    };
+    const admit = async (actionId: 'execution.run.start' | 'execution.run.action') => {
+      const requestId = randomUUID();
+      const custody = await admitRequesterAccountActionContext({
+        authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `admitted-${requestId}`, binding: {
+          accountId, custodianAccountId: installedAccountId,
+          ...(accountId === installedAccountId ? {} : { admittedMachineRole: 'use' }),
+          authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+          serverIdentityId: serverId, machineId, installationId: 'review-installation', actionId, requestId,
+          requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId },
+        } }),
+        credentials, serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin, isCurrent: async () => true,
+      });
+      if (!custody) throw new Error('Requester Account custody was not admitted');
+      onTestFinished(() => custody.dispose());
+      return { verifiedPeerAuthority: 'present_user' as const,
+        localActionContext: { surface: 'cli' as const, externalActionExecutionAuthorization: custody.authorization } };
+    };
+    let sequence = 0;
+    const deliver = vi.fn<(kind: AgentSessionOpenRequest['kind']) => void>();
+    nativeOpen.mockImplementation(async request => {
+      let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+      const event = () => ({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+      return {
+        watch(listener) { emit = listener; emit({ ...event(), kind: 'provider-session-id', providerSessionId: 'admitted-review-thread' });
+          return { dispose() { emit = undefined; } }; },
+        async send(input) {
+          const turnId = input.delivery.turnId;
+          deliver(request.kind);
+          emit?.({ ...event(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+          emit?.({ ...event(), kind: 'turn-start', turnId, startedBy: 'host' });
+          const ordinary = input.input.text.includes('Inspect the new finding.');
+          emit?.({ ...event(), kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify(request.kind === 'resume' && !ordinary
+            ? { answerMarkdown: 'The condition controls authorization.', updatedFindings: [], questions: [], assumptions: [] }
+            : { summary: 'Reviewed the changes.', reviewOutcome: 'complete', findings: ordinary
+              ? [{ id: 'new-finding', title: 'Handle missing input', severity: 'high', category: 'correctness', summary: 'Reject missing input.' }]
+              : [] }) });
+          emit?.({ ...event(), kind: 'turn-complete', turnId });
+          return { status: 'admitted' };
+        },
+        async dispose() { emit = undefined; },
+      };
+    });
+    const initialPrompt = 'Review the changes.';
+    const started = await makeRpc(harness.manager).invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      sessionId, cwd: directory, intent: 'review', backendTarget, roleId: 'reviewer', modelSelection: null,
+      instructions: initialPrompt, permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+    }, await admit('execution.run.start'));
+    expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
+    if (!started || typeof started !== 'object' || !('runId' in started) || typeof started.runId !== 'string') throw new Error('Run start failed');
+    const runId = started.runId;
+    expect(harness.manager.get(runId)?.requesterReviewPorts).toBeDefined();
+    await harness.firstEnqueuedInput;
+    const initialInput = harness.enqueueSessionUserMessageWithDisposition.mock.calls[0]![0];
+    await vi.waitFor(() => expect(harness.consume({ role: 'user', content: { type: 'text', text: initialInput.text },
+      localId: initialInput.localId, authorAccountId: accountId, inputAdmissionReceipt: null, pendingProviderAction: 'send' })).toBe(true));
+    await vi.waitFor(() => expect(harness.manager.getStructuredMeta(runId)?.kind).toBe('review_findings.v2'));
+    // Retire through normal host shutdown. The same Run Action must now use the
+    // retained Run, which carries its original custody decision without live ports.
+    await harness.manager.dispose();
+    expect(harness.manager.getPublic(runId)).toMatchObject({ status: 'succeeded' });
+    expect.soft(harness.manager.get(runId)?.requesterReviewPorts).toBeUndefined();
+    const replacement = createHarness(false, true, undefined, sessionId, undefined, undefined, undefined, undefined, comments);
+    const followUp = await makeRpc(replacement.manager).invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
+      runId, actionId: 'review.follow_up', input: { findingIds: [], messageMarkdown: 'Why does this matter?' },
+    }, await admit('execution.run.action'));
+    expect.soft(followUp, JSON.stringify(followUp)).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+    if (followUp && typeof followUp === 'object' && 'result' in followUp && followUp.result
+      && typeof followUp.result === 'object' && 'runId' in followUp.result && typeof followUp.result.runId === 'string') {
+      await replacement.manager.waitForTerminal(followUp.result.runId);
+      expect(replacement.manager.getStructuredMeta(followUp.result.runId)).toMatchObject({ kind: 'review_follow_up.v1',
+        payload: { answerMarkdown: 'The condition controls authorization.' } });
+      expect(deliver.mock.calls.flat()).toEqual(['create', 'resume']);
+    }
+    expect(installedComments).not.toHaveBeenCalled();
+    if (accountId === installedAccountId) {
+      expect(await replacement.manager.ensure(runId, { resume: true })).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(replacement.consume({ role: 'user', content: { type: 'text', text: 'Inspect the new finding.' },
+        localId: 'ordinary-review-input', authorAccountId: accountId, inputAdmissionReceipt: null, pendingProviderAction: 'send' })).toBe(true));
+      await vi.waitFor(() => expect(replacement.manager.getStructuredMeta(runId)).toMatchObject({ kind: 'review_findings.v2',
+        payload: { findings: [{ id: 'new-finding', comment: { id: 'saved-new-finding', sessionId } }] } }));
     }
   });
 

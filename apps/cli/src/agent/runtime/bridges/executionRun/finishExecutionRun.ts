@@ -154,7 +154,7 @@ export async function finishExecutionRun(args: Readonly<{
     runId: args.runId, retained: existing.inputTurns, controller,
     reader: createExecutionRunOccurrenceWitnessRegistry(args.controllers).reader,
   });
-  const reviewContext = readExecutionRunWorkflowReviewContext(existing, controller?.kind === 'backend' ? controller : undefined);
+  const reviewContext = readExecutionRunWorkflowReviewContext(controller?.kind === 'backend' ? controller : undefined);
   // Closing a retained runtime can settle the exact output already published by
   // its last turn. Reusing that host-owned object must not repeat comment writes.
   const reusesPublishedResult = next.status === 'succeeded' && toolResult.output !== undefined
@@ -197,7 +197,7 @@ export async function finishExecutionRun(args: Readonly<{
   };
 
   if (!reusesPublishedResult || updated.status !== 'succeeded' || updated.summary !== existing.summary) {
-    try { await args.reviewComments?.settleRound(updated, reviewContext.workflowRequester); }
+    try { await args.reviewComments?.settleRound(updated); }
     catch (error) { terminalizationError ??= error; }
   }
   // Required comment and Review record writes precede terminal observation.

@@ -130,7 +130,7 @@ type AdmittedSessionRunOptions = Readonly<{
   accountSettings?: Readonly<Record<string, unknown>>;
   prepareAccountRoleOverrides?: boolean;
   reviewComments?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['reviewComments'];
-  readRoleArtifact?: (artifactId: string) => import('@happier-dev/protocol/prompts/roles/roleArtifactV1').RoleArtifactV1 | null;
+  registerArtifactHome?: (home: import('fastify').FastifyInstance, owner: Readonly<{ accountId: string; token: string }>) => void;
   runReportPolicy?: import('@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1').FollowPolicyV1;
   runReportPreferencesUnavailable?: boolean;
   beforeRunReportPreferencesRead?: () => Promise<void>;
@@ -547,19 +547,14 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     projectAccountRowsReadHttpResponse((options?.projectWorkspaces?.({ serverId: attribution.serverId,
       machineId: attribution.machineId, directory }) ?? []).map(ref => createPlainProjectAccountRefRow(ref)), request.url, request.body).data);
   {
-    // Fresh host Agent-start admission reads real Account Role sources and
-    // their canonical private catalog before supplying the child context.
-    home.get('/v1/artifacts', async () => skillsScenario ? artifacts : []);
-    if (skillsScenario || options?.readRoleArtifact) home.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) => {
-      if (skillsScenario) return artifacts.find(artifact => artifact.id === request.params.id);
-      const role = options?.readRoleArtifact?.(request.params.id);
-      if (!role) return reply.code(404).send({ error: 'artifact-not-found' });
-      const { buildRoleArtifactHeaderV1 } = await import('@happier-dev/protocol/prompts/roles/roleArtifactV1');
-      return { id: request.params.id, ownerAccountId: accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
-        header: encodePlainArtifactStoredContent(buildRoleArtifactHeaderV1(role)),
-        body: encodePlainArtifactStoredContent({ body: JSON.stringify(role) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-    });
+    if (options?.registerArtifactHome) options.registerArtifactHome(home, { accountId, token });
+    else {
+      // Fresh host Agent-start admission reads real Account Role sources before
+      // supplying the child context.
+      home.get('/v1/artifacts', async () => skillsScenario ? artifacts : []);
+      if (skillsScenario) home.get<{ Params: { id: string } }>('/v1/artifacts/:id', async request =>
+        artifacts.find(artifact => artifact.id === request.params.id));
+    }
     home.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => PromptLibraryRowsListResponseV1Schema.parse({
       status: 'listed', rows: skillsScenario ? PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
         content: { t: 'plain', v: key === 'skill-rules' ? { key, value: { v: 1, rules: options?.skillRules ?? [

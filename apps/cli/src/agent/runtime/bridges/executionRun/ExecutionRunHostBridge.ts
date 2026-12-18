@@ -2621,6 +2621,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         if (this.runs.get(runId) === completedRun) {
           const {
             runtimeSettings: _runtimeSettings,
+            requesterReviewPorts: _requesterReviewPorts,
             scmComparisonOperations: _scmComparisonOperations,
             executionAuthorization: _executionAuthorization,
             projectSetup: _projectSetup,
@@ -4526,6 +4527,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       agentStartContext?: import('@happier-dev/protocol/account/settings/admitAgentStartV1').AgentStartContextV1;
       readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
       reviewRoundCapture?: Parameters<ReviewRunCommentService['prepareNewRound']>[1];
+      reviewRoundCustody?: import('./executionRunTypes').ExecutionRunReviewRoundCustody;
     } & Pick<ExecutionRunRuntimeCreateOptions, 'projectLaunchContext' | 'resolveAccountSettingsSnapshot'>>,
   ): Promise<ExecutionRunActionResult> {
     await this.recoverRetainedRun(runId);
@@ -4653,6 +4655,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           : {}),
         ...(this.reviewComments ? { reviewComments: this.reviewComments } : {}),
         ...(opts?.reviewRoundCapture ? { reviewRoundCapture: opts.reviewRoundCapture } : {}),
+        ...(opts?.reviewRoundCustody ? { reviewRoundCustody: opts.reviewRoundCustody } : {}),
         promoteRun: this.promoteRun.bind(this),
         applyReviewNarrationAction: async (actionId, input) => {
           const enqueue = this.sessionInteractionHost?.session.enqueueSessionUserMessageWithDisposition;

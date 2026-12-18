@@ -231,6 +231,10 @@ describe('durable Review rounds', () => {
 
   it('uses Artifact failures for an absent resource or an invalid round', async () => {
     const f = fixture();
+    await expect(f.records.start({ reviewId: 'missing', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'direct', reviewerIds: ['one'], startedAt: 1, newRound: true }))
+      .rejects.toMatchObject({ code: 'artifact_not_found' });
+    expect(f.writes()).toBe(0);
     const settlement = { reviewId: 'missing', roundOrdinal: 1, outcome: 'completed' as const, finishedAt: 2, runs: [] };
     await expect(f.records.settle(settlement)).rejects.toMatchObject({ code: 'artifact_not_found' });
     await f.records.start({ reviewId: 'present', title: 'Review', subjectKind: 'comparison', sourceKind: 'direct',

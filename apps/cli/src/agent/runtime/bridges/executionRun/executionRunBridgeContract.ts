@@ -20,6 +20,7 @@ import type {
   ExecutionRunActionParams,
   ExecutionRunActionResult,
   ExecutionRunManagerStartParams,
+  ExecutionRunReviewRoundCustody,
   ExecutionRunStartResult,
   ExecutionRunState,
 } from './executionRunTypes';
@@ -175,6 +176,7 @@ export interface ExecutionRunHostBridgeContract {
       effectiveCallerPermissionMode?: string;
       readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
       reviewRoundCapture?: Parameters<import('@/agent/executionRuns/profiles/review/reviewComments').ReviewRunCommentService['prepareNewRound']>[1];
+      reviewRoundCustody?: ExecutionRunReviewRoundCustody;
       projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
       agentStartContext?: import('@happier-dev/protocol/account/settings/admitAgentStartV1').AgentStartContextV1;
       resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;

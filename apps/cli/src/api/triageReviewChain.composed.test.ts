@@ -30,6 +30,13 @@ import {
   readAgentRoutingIdForContributionIdentity,
 } from '@happier-dev/agents';
 import { ReviewArtifactHeaderV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
+import {
+  deriveReviewCommentStructuralMutationV1,
+  ReviewCommentCommitMutationRequestV1Schema,
+  ReviewCommentPrepareMutationRequestV1Schema,
+} from '@happier-dev/protocol/reviews/comments/mutation';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -281,6 +288,44 @@ it(
         git('checkout', '--detach', baseSha);
 
         const app = fastify();
+        const reviewCommentAccounts: string[] = [];
+        const artifactRequests: Array<{ path: string; account: string | undefined }> = [];
+        type PreparedComment = ReturnType<typeof deriveReviewCommentStructuralMutationV1>['records'][number];
+        const preparedComments = new Map<string, PreparedComment>();
+        const committedComments: PreparedComment[] = [];
+        for (const phase of ['prepareBatch', 'commitBatch'] as const) {
+          app.post(`/v1/reviews/comments/mutations/${phase}`, async (request, reply) => {
+            const requester = admittedFixtureAccounts.get(request.headers.authorization?.slice('Bearer '.length) ?? '');
+            reviewCommentAccounts.push(requester ?? 'unrecognized');
+            if (requester !== accountId) return reply.code(403).send();
+            const { items } = ReviewCommentMutationBatchRequestV1Schema.parse(request.body);
+            return { items: items.map(item => {
+              if (!item.principalHeader) throw new Error('Review comment has no signed principal');
+              const principal = ReviewCommentPrincipalHeaderV1Schema.parse(
+                JSON.parse(Buffer.from(item.principalHeader, 'base64url').toString('utf8')),
+              );
+              if (phase === 'prepareBatch') {
+                const prepared = ReviewCommentPrepareMutationRequestV1Schema.parse(item.input);
+                const receipt = randomUUID();
+                const { records } = deriveReviewCommentStructuralMutationV1({
+                  mutation: prepared.mutation, accountId: requester, actor: principal.actor,
+                  current: [], runtime: { now: Date.now, createId: prefix => `${prefix}-${randomUUID()}` },
+                });
+                const [record] = records;
+                if (!record) throw new Error('Review comment mutation did not prepare a record');
+                preparedComments.set(receipt, record);
+                return { ok: true, value: { v: 1, receipt, request: prepared, records, replayed: false, failed: [] } };
+              }
+              const committed = ReviewCommentCommitMutationRequestV1Schema.parse(item.input);
+              const record = preparedComments.get(committed.receipt);
+              if (!record) throw new Error('Review comment commit has no preparation');
+              committedComments.push(record);
+              return { ok: true, value: { v: 1, comments: committed.records.map(({ sensitiveEnvelope }) => ({
+                v: 1, structural: record.structural, sensitiveEnvelope,
+              })), replayed: false, failed: [] } };
+            }) };
+          });
+        }
         const homeErrors: unknown[] = [];
         app.addHook('onError', async (request, _reply, error) => {
           homeErrors.push({
@@ -290,8 +335,10 @@ it(
           });
         });
         app.addHook('onRequest', async (request, reply) => {
-          if (request.url.split('?')[0] !== '/v1/account/profile') return;
+          const path = request.url.split('?')[0];
           const requester = admittedFixtureAccounts.get(request.headers.authorization?.slice('Bearer '.length) ?? '');
+          if (path.startsWith('/v1/artifacts/')) artifactRequests.push({ path, account: requester });
+          if (path !== '/v1/account/profile') return;
           return requester ? reply.send({ id: requester }) : reply.code(403).send();
         });
         let settings = normalizeActionsSettingsV1(undefined);
@@ -564,7 +611,7 @@ it(
               )!,
               readPromptCredentials: async () => installedCredentials,
               actionApprovalDeps: createExecutionRunRpcApprovalDeps({
-                readCredentials: async () => credentials,
+                readCredentials: async () => installedCredentials,
               }),
               resolveRunReportPolicy: createSessionRunReportPolicyReader({
                 serverId,
@@ -1415,8 +1462,13 @@ it(
                 expect.objectContaining({ intent: 'review' }),
               ]);
               for (const manager of runManagers)
-                for (const run of manager.listPublic())
+                for (const run of manager.listPublic()) {
                   await manager.waitForTerminal(run.runId);
+                  expect(manager.get(run.runId)?.requesterReviewPorts).toBeUndefined();
+                }
+              expect(runManagers.flatMap(manager => manager.listPublic())).toEqual([
+                expect.objectContaining({ intent: 'review', status: 'succeeded' }),
+              ]);
               expect(runAdmissions).toEqual([
                 { accountId, custodianAccountId: installedAccountId },
                 { accountId, custodianAccountId: installedAccountId },
@@ -1439,6 +1491,14 @@ it(
               }
               const review = continuation.result.review;
               expect(review.reviewId).toEqual(expect.any(String));
+              expect(reviewCommentAccounts).toEqual([accountId, accountId]);
+              const reviewRecordAccounts = artifactRequests
+                .filter(request => request.path === `/v1/artifacts/${review.reviewId}`)
+                .map(request => request.account);
+              expect(new Set(reviewRecordAccounts)).toEqual(new Set([accountId]));
+              expect(committedComments).toMatchObject([{ structural: {
+                accountId, reviewId: review.reviewId, sessionId: started.sessionId,
+              } }]);
               expect(relation).toMatchObject({
                 kind: 'read',
                 admittedReview: review,
