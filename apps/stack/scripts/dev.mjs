@@ -9,7 +9,7 @@ import { getComponentDir, getDefaultAutostartPaths, getRepoDir, getRootDir } fro
 import { killPortListeners, observeTcpPortAvailability } from './utils/net/ports.mjs';
 import { beginPendingSourceStart } from './runtime/shared/pending_source_start.mjs';
 import { fetchHappierHealth, getServerComponentName, resolveServerReadyTimeoutMs, waitForServerReady } from './utils/server/server.mjs';
-import { prepareStackRelay } from './utils/server/infra/iroh/runtime.mjs';
+import { createStackRelayStartup } from './utils/server/infra/iroh/runtime.mjs';
 import { resolveServerShutdownGraceMs } from './utils/server/shutdown_grace.mjs';
 import { ensureDepsInstalled, requireDir } from './utils/proc/pm.mjs';
 import { dirname, join, resolve } from 'node:path';
@@ -621,9 +621,11 @@ async function main() {
   }
 
   // One persistent host relay, not a child of this stack's teardown lifecycle.
-  baseEnv = (await prepareStackRelay({ repoDir, env: baseEnv, runtimeStatePath,
-    signal: startupAbort.signal, serverTarget: servicePlans.targets.find(plan => plan.services.server)?.target,
-    stackBaseDir: loadedDevTargets.path ? dirname(loadedDevTargets.path) : autostart.baseDir })).env;
+  const relayServerTarget = servicePlans.targets.find(plan => plan.services.server)?.target;
+  const relayStartup = await createStackRelayStartup({ repoDir, env: baseEnv, runtimeStatePath,
+    signal: startupAbort.signal, serverTarget: relayServerTarget,
+    stackBaseDir: loadedDevTargets.path ? dirname(loadedDevTargets.path) : autostart.baseDir });
+  baseEnv = relayStartup.env;
   if (remoteServerRuntimeConfig) remoteServerRuntimeConfig = resolveRemoteServerRuntimeConfig({ serverComponentName, env: baseEnv });
 
   // Start server (only if not already healthy)
@@ -885,6 +887,7 @@ async function main() {
       timeoutMs: resolveServerReadyTimeoutMs({ serverComponentName, env: baseEnv }),
     });
   }
+  if (!relayServerTarget) relayStartup.prepare();
   if (!startServer) {
     console.log(`${green('✓')} server: external ${cyan(internalServerUrl)}`);
   } else if (startupDecision.startServer && serverProc) {
@@ -1320,6 +1323,11 @@ async function main() {
       ...devTargetsStartOptions,
       remoteWorkspacePreparation,
     });
+    if (relayServerTarget) {
+      void devTargetsController.ready.then(controller => {
+        if (controller && !controller.isSuperseded) relayStartup.prepare();
+      }, () => {});
+    }
   }
   if (startUi) {
     const uiPort = expoRes?.port;

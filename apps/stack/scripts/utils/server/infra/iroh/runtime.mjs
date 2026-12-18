@@ -13,12 +13,12 @@ import { tailscaleEnableTimeoutMs, tailscaleProbeTimeoutMs } from '../../../net/
 import { STACK_LISTENER_OBSERVATION_TIMEOUT_MS } from '../../listener_ownership.mjs';
 import { resolveServerReadyTimeoutMs, waitForHttpOk } from '../../server.mjs';
 import { getStackRuntimeProcessInstanceFingerprint, isStackRuntimeProcessTrusted,
-  readStackRuntimeStateFile, recordStackRuntimeUpdate, writeStackRuntimeStateFile } from '../../../stack/runtime_state.mjs';
+  readStackRuntimeStateFile, recordStackRuntimeRelay, recordStackRuntimeUpdate, writeStackRuntimeStateFile } from '../../../stack/runtime_state.mjs';
 import { ensureRelayBinary } from './binary.mjs';
 import { recordedRelayListener, relayHttpsPortFromState, relayListenerFailure, selectRelayHttpsPort } from './listener.mjs';
 import { relayStartupFailure } from './failure.mjs';
 import { readRelayProfile, renderRelayConfiguration, resolveRelayRequest,
-  projectRelayEnvironment, relayFunnelEnabled, resolveRelayFunnelDecision } from './configuration.mjs';
+  projectRelayEnvironment, projectRetainedRelayEnvironment, relayFunnelEnabled, resolveRelayFunnelDecision } from './configuration.mjs';
 
 const HOST_RELAY_OWNER = 'host-iroh-relay';
 
@@ -373,16 +373,39 @@ export async function prepareStackRelay({ repoDir, env = process.env, runtimeSta
   serverTarget, stackBaseDir, executorDependencies } = {}) {
   const request = resolveRelayRequest(env);
   let relay;
-  if (serverTarget && request === 'managed') {
-    const { prepareRelayOnTarget } = await import('./placement.mjs');
-    relay = await prepareRelayOnTarget({ serverTarget, repoDir, stackBaseDir, env, signal, executorDependencies });
-  } else if (request !== 'managed') {
-    // A stack opt-out controls use, never the shared host relay's lifetime.
-    relay = { status: request === 'sandbox' ? 'disabled' : request, httpsUrl: null,
-      upstreamUrl: null, version: null, reason: null, remediation: null, target: null };
+  try {
+    if (serverTarget && request === 'managed') {
+      const { prepareRelayOnTarget } = await import('./placement.mjs');
+      relay = await prepareRelayOnTarget({ serverTarget, repoDir, stackBaseDir, env, signal, executorDependencies });
+    } else if (request !== 'managed') {
+      // A stack opt-out controls use, never the shared host relay's lifetime.
+      relay = { status: request === 'sandbox' ? 'disabled' : request, httpsUrl: null,
+        upstreamUrl: null, version: null, reason: null, remediation: null, target: null };
+    } else {
+      relay = await prepareHostRelay({ repoDir, env, signal });
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    relay = { ...relayStartupFailure(error, 'preparation'), target: serverTarget?.name ?? null };
   }
-  else relay = await prepareHostRelay({ repoDir, env, signal });
   signal?.throwIfAborted();
-  if (runtimeStatePath) await recordStackRuntimeUpdate(runtimeStatePath, { irohRelay: relay });
+  if (runtimeStatePath) await recordStackRuntimeRelay(runtimeStatePath, relay, { signal });
   return { env: projectRelayEnvironment(env, relay), relay };
+}
+
+export async function createStackRelayStartup(options) {
+  const { env, runtimeStatePath, signal, serverTarget } = options;
+  const recorded = runtimeStatePath ? (await readStackRuntimeStateFile(runtimeStatePath))?.irohRelay : null;
+  const retained = (recorded?.target ?? null) === (serverTarget?.name ?? null) ? recorded : null;
+  return {
+    env: projectRetainedRelayEnvironment(env, retained ?? { status: 'not_started' }),
+    prepare() {
+      if (signal?.aborted) return;
+      void prepareStackRelay(options).catch(error => {
+        if (signal?.aborted) return;
+        const { failure } = relayStartupFailure(error, 'state_write');
+        console.warn(`[iroh-relay] Could not record relay availability (${failure.code}).`);
+      });
+    },
+  };
 }

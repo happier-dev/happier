@@ -93,8 +93,8 @@ In current unreleased **0.3 development source**, a fresh `hstack start` or
 `hstack dev` ensures one persistent native Iroh relay on the stack's **server host**,
 shared by its stacks. Placed stacks prepare it through the existing server target
 command path and advertise that host's tailnet HTTPS name; local stacks prepare
-it locally. This is a development/QA transport relay, not a production relay
-deployment. Existing running stacks pick up the change at their owner's next start.
+it locally. Home HTTPS becomes available independently of relay preparation.
+This relay serves development and QA transport.
 
 The host must be signed into Tailscale with HTTPS certificates enabled and
 permission to configure Serve and obtain a certificate. Forwarding uses
@@ -131,9 +131,11 @@ hstack tools iroh-relay status
 Only a verified ready HTTPS URL is passed to stack-managed Home servers,
 Machine daemons and UI processes as `HAPPIER_IROH_RELAY_URLS`, with policy
 `automatic`, including placed processes and later stack CLI wrappers/service
-installation. Explicit external relay settings retain their values. If managed
-relay setup is disabled or degraded, hstack clears the relay URL and selects
-policy `disabled`; the usual Home HTTPS path remains available. Inspect
+installation. Explicit external relay settings retain their values. A start
+uses the last settled relay URL for its server host, when available. If no
+usable relay is recorded, the Home starts over HTTPS with relay use disabled.
+Once preparation succeeds, new CLI commands can use the relay. The next stack
+start passes the new URL to the server and daemon. Inspect
 `hstack stack info <name> --json` at `runtime.irohRelay` and `hstack doctor --json` at
 `irohRelay` for readiness, the typed failure reason and remediation. Run
 `hstack tools iroh-relay status --json` on the server host, using the same Stack

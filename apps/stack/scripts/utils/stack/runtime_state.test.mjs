@@ -8,11 +8,12 @@ import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
 
 import * as runtimeStateModule from './runtime_state.mjs';
 
-test('completed stop retains controller and per-host server port choices without live runtime custody', async t => {
+test('completed stop retains port choices and the settled relay without live runtime custody', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'hstack-stable-ports-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const statePath = join(dir, 'stack.runtime.json');
-  await recordStackRuntimeStart(statePath, { stackName: 'stable-ports', ownerPid: null,
+  const irohRelay = { status: 'ready', target: 'nl3', httpsUrl: 'https://relay.example.test' };
+  await recordStackRuntimeStart(statePath, { stackName: 'stable-ports', ownerPid: null, irohRelay,
     ports: { server: 43123 }, remoteTargets: { nl3: { services: { server: true },
       servicePorts: { server: 14321 }, status: 'stopped', serviceStatus: { server: 'stopped' } } } });
   const expected = await captureStackRuntimeStopSnapshot(statePath);
@@ -20,12 +21,14 @@ test('completed stop retains controller and per-host server port choices without
   const stopped = await readStackRuntimeStateFile(statePath);
   assert.equal(stopped?.portAllocations?.controller?.port, 43123);
   assert.equal(stopped?.portAllocations?.servers?.nl3?.port, 14321);
+  assert.deepEqual(stopped?.irohRelay, irohRelay);
   assert.deepEqual(getStackRuntimeProcessEntries(stopped), []);
   assert.deepEqual(getStackRuntimePendingRemoteTargets(stopped), []);
   assert.equal(stopped.ownerPid, null);
   assert.equal(stopped.ports, undefined, 'a remembered choice is not a published live endpoint');
-  await recordStackRuntimeStart(statePath, { stackName: 'stable-ports', ownerPid: null, ports: { server: 43123 } });
-  assert.equal((await readStackRuntimeStateFile(statePath)).portAllocations.servers.nl3.port, 14321);
+  const restarted = await recordStackRuntimeStart(statePath, { stackName: 'stable-ports', ownerPid: null, ports: { server: 43123 } });
+  assert.equal(restarted.portAllocations.servers.nl3.port, 14321);
+  assert.deepEqual(restarted.irohRelay, irohRelay);
 });
 
 test('publication component updates derive the aggregate phase without losing neighboring outcomes', async (t) => {

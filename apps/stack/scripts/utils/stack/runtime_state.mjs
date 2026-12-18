@@ -737,6 +737,16 @@ export async function recordStackRuntimeUpdate(statePath, patch = {}) {
   });
 }
 
+export async function recordStackRuntimeRelay(statePath, irohRelay, { signal } = {}) {
+  return await withStackRuntimeStateMutationLock(statePath, async () => {
+    const existing = (await readStackRuntimeStateFile(statePath)) ?? {};
+    signal?.throwIfAborted();
+    return await writeStackRuntimeStateFileUnlocked(statePath, {
+      ...existing, irohRelay, updatedAt: new Date().toISOString(),
+    });
+  });
+}
+
 export async function mutateStackRuntimeDaemonMembership(statePath, mutate) {
   if (typeof mutate !== 'function') throw new Error('[stack] missing daemon membership mutation');
   return await withStackRuntimeStateMutationLock(statePath, async () => {
@@ -1177,12 +1187,14 @@ async function finalizeStackRuntimeStopUnlocked(statePath, {
     // step; stale placement/ports must not advertise a running local Stack.
     const next = { version: current.version ?? 1, stackName: current.stackName, ownerPid: null,
       ...(portAllocations ? { portAllocations } : {}),
+      ...(current.irohRelay ? { irohRelay: current.irohRelay } : {}),
       processes: {}, remoteTargets, stopRequest: null, updatedAt: new Date().toISOString() };
     await writeStackRuntimeStateFileUnlocked(statePath, next);
     return { finalized: true, reason: 'remote_retirement_pending', runtimeState: next };
   }
   if (portAllocations) {
     const next = { version: current.version ?? 1, stackName: current.stackName, ownerPid: null,
+      ...(current.irohRelay ? { irohRelay: current.irohRelay } : {}),
       portAllocations, processes: {}, stopRequest: null, updatedAt: new Date().toISOString() };
     await writeStackRuntimeStateFileUnlocked(statePath, next);
     return { finalized: true, reason: 'ports_retained', runtimeState: next };
