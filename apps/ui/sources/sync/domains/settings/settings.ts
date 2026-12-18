@@ -369,7 +369,7 @@ function tryFastParseCleanSettings(input: unknown): Settings | null {
     }
     if (overrides === null) return settingsDefaults;
     const result: Record<string, unknown> = {};
-    const descriptors = Object.getOwnPropertyDescriptors(settingsDefaults);
+    const descriptors: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(settingsDefaults);
     for (const [key, value] of Object.entries(overrides)) {
         descriptors[key] = {
             value,
