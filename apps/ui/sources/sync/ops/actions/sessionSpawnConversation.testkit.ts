@@ -12,11 +12,12 @@ export async function createSessionSpawnConversationFixture(input: Readonly<{
     disconnectNativeReplyEvents: boolean;
     disconnectAgentRegistration?: boolean;
     voiceNativeStorePath?: string;
+    fixedDefaultPermission?: true;
 }>) {
     if (input.ownAccount) {
         const fixture = input.voiceNativeStorePath
             ? createHiddenCarrierAgentFixture(firstInput, { nativeStorePath: input.voiceNativeStorePath })
-            : createFirstConversationAgentFixture(firstInput);
+            : createFirstConversationAgentFixture(firstInput, { fixedDefaultPermission: input.fixedDefaultPermission });
         if (input.voiceNativeStorePath) return { pluginId: fixture.manifest.id, localId: 'agent', ...fixture, firstInput };
         const assistantEvent = "emit({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text });";
         if (fixture.files['agent.mjs'].split(assistantEvent).length !== 2) {

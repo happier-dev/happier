@@ -76,7 +76,7 @@ export default defineConfig({
             projects: [
                 resolve('./tsconfig.vitest.json'),
                 resolve('../server/tsconfig.json'),
-                resolve('../cli/tsconfig.json'),
+                resolve('../cli/tsconfig.vitest.json'),
             ],
         }),
     ],
@@ -113,6 +113,8 @@ export default defineConfig({
             // and fails in `commitLayoutEffects` with `target.addEventListener is not a function` -
             // a resolution error wearing a red badge.
             NATIVE_LEGEND_INTEGRATION_INCLUDE_GLOB,
+            // Its dedicated lane prepares the real daemon's native launch prerequisites.
+            'sources/sync/ops/actions/ownFullCloudBotCopyE2ee.composed.real.integration.test.ts',
         ],
         testTimeout: 120_000,
         hookTimeout: 120_000,

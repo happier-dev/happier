@@ -26,6 +26,8 @@ import { stopDaemonSession } from '@/daemon/controlClient';
 import { createInstalledDaemonMountInventory } from './installedDaemonMounts.testkit';
 import type { ExternalActionForwardRpcCall } from '../../../../server/sources/app/api/socket/externalActionDispatcher';
 
+type HomeFixtureInput = NonNullable<Parameters<typeof import('../../../../server/sources/testkit/workflowApprovedOperationServer.testkit').startWorkflowApprovedOperationServer>[0]>;
+
 type FullDaemonHome = Readonly<{
   accountId: string;
   token: string;
@@ -52,6 +54,10 @@ type FullDaemonHome = Readonly<{
 export async function startInstalledDaemonFixture(input: Readonly<{
   /** Replace only the socket/vendor delivery boundary in managed wake journeys. */
   forwardRpc?: ExternalActionForwardRpcCall;
+  accountContent?: Readonly<{
+    e2ee: NonNullable<HomeFixtureInput['e2ee']>;
+    initialize(home: FullDaemonHome, installation: MachineInstallationIdentityV1, machineId: string): Promise<void>;
+  }>;
   plugins?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['plugins'];
   env?: Readonly<Record<string, string | undefined>>;
   /** OS process boundary for probing a produced CLI with this fixture's Home. */
@@ -179,10 +185,12 @@ export async function startInstalledDaemonFixture(input: Readonly<{
     const server: Readonly<{ startWorkflowApprovedOperationServer(input: Readonly<{
       installedMachine: Readonly<{ machineId: string; installation: MachineInstallationIdentityV1; happyHomeDir: string }>;
       forwardRpc?: ExternalActionForwardRpcCall;
+      e2ee?: HomeFixtureInput['e2ee'];
     }>): Promise<FullDaemonHome> }> = await import(serverPath);
     input.onStartupPhase?.('homeStart');
     home = await server.startWorkflowApprovedOperationServer({ installedMachine: { machineId, installation, happyHomeDir: homeDirectory },
-      ...(input.forwardRpc ? { forwardRpc: input.forwardRpc } : {}) });
+      ...(input.forwardRpc ? { forwardRpc: input.forwardRpc } : {}),
+      ...(input.accountContent ? { e2ee: input.accountContent.e2ee } : {}) });
     if (!home.installedToken) throw new Error('Home did not mint the installed terminal credential');
     const serverId = 'installed-daemon-fixture';
     environment.patch({ HAPPIER_HOME_DIR: homeDirectory, HAPPIER_ACTIVE_SERVER_ID: serverId,
@@ -201,6 +209,7 @@ export async function startInstalledDaemonFixture(input: Readonly<{
     input.onStartupPhase?.('credentials');
     await seedTestServerProfile({ id: serverId, homeId: home.homeId, serverUrl: home.baseUrl });
     await writeCredentialsTokenOnly({ token: home.installedToken });
+    await input.accountContent?.initialize(home, installation, machineId);
     const installedCredentials = await readStoredCredentialsForServerId(serverId);
     if (!installedCredentials) throw new Error('Installed daemon credentials were not retained by their storage owner');
     if (input.plugins?.length) {

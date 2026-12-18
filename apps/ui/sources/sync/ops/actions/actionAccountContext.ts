@@ -706,7 +706,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             throwIfAborted(operationSignal);
             if (admittedIdentity) return loadAccountEncryption(operationSignal, admittedIdentity);
             if (accountEncryption !== null) return Promise.resolve(accountEncryption);
-            return accountEncryptionReads.run('encryption', loadAccountEncryption, {
+            return accountEncryptionReads.run('encryption', signal => loadAccountEncryption(signal), {
                 signal: operationSignal,
                 onResolved: (value, live) => { if (live) accountEncryption = value; },
             });
