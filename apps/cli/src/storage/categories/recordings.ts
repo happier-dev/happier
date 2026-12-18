@@ -34,7 +34,7 @@ export const recordings: StorageCategoryDefinition = {
         for (const recording of context.recordings) if (await isCategoryPathInScope(recording.path, context.discoveryPaths)
             && await exists(recording.path, unavailableDirectory(context, 'recordings'))) result.push(item('recordings', recording.path,
             recording.active ? inUse : { verdict: 'caution', reason: { code: 'not_rebuildable' }, collectable: true, loses: [{ code: 'not_rebuildable' }] },
-            { title: recording.title ?? recording.recordingId, evidence: ['browser_recording_owner',
+            { title: recording.title ?? recording.recordingId, requesterAccountId: recording.requesterAccountId, evidence: ['browser_recording_owner',
                 ...(recording.expiresAtMs !== undefined && recording.expiresAtMs <= context.now ? ['recording_expired'] satisfies StorageCategoryItem['evidence'] : [])] }));
         return result;
     },

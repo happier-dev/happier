@@ -9,11 +9,15 @@ import {
   createPlainSessionOwnerMetadataEnvelopeV1,
   ExternalActionExecutionAuthorizationV1Schema,
 } from '@happier-dev/protocol';
+import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/protocol/actions/actionIds';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { createComputerCaptureSource } from './source';
 import { createComputerRecording } from './recording';
+import { createComputerRoutes, type ComputerActionContext } from './routes';
 import {
   native,
   target,
@@ -39,7 +43,7 @@ const DAEMON_TOKEN = 'owner-daemon';
  * that requester's own Session with the requester's bearer, never the daemon's.
  */
 async function recordAsAgent(
-  input: Readonly<{ account: 'owner' | 'guest'; sessionReadable?: boolean }>,
+  input: Readonly<{ account: 'owner' | 'guest'; sessionReadable?: boolean; capture?: true }>,
 ) {
   const root = await mkdtemp(join(tmpdir(), 'computer-agent-custody-'));
   const sessionId = `${input.account}-agent-session`;
@@ -130,9 +134,13 @@ async function recordAsAgent(
         : { structuredContent: { x11: true, xsend_event: true } },
   );
   const registry = createMachineLiveStreamCaptureRegistry();
+  const requester = { serverId: 'stable-home', accountId: input.account, machineId: 'machine', installationId: 'installation' };
+  // The already-selected native source belongs to the guest desktop. Start and later Actions resolve their own caller.
+  const desktopKey = input.capture ? deriveAgentIsolationMemberIdentity({ requester, homeServerIdentityId: 'stable-home' }).digest : undefined;
   const source = createComputerCaptureSource({
     sessionId,
     target,
+    desktopKey,
     executablePath: '/managed/cua-driver',
   });
   registry.register({
@@ -183,27 +191,31 @@ async function recordAsAgent(
       });
     },
   });
-  const recording = createComputerRecording({
-    machineId: 'machine',
-    registry,
-    options: {
-      workingDirectory: root,
-      encoderFactory,
-      ...createRecordingSessionMediaHost({
-        credentials: { token: DAEMON_TOKEN, encryption: null },
-        serverHttpBaseUrl,
-        machineId: 'machine',
-        currentMachineHost: metadata.host,
-        currentMachineHomeDir: metadata.homeDir,
-        mutationCustody: {
-          stageTranscriptMessage: async () => {
-            throw new Error(
-              'daemon Account custody must not stage requester media',
-            );
-          },
+  const recordingOptions = {
+    workingDirectory: root,
+    encoderFactory,
+    ...createRecordingSessionMediaHost({
+      credentials: { token: DAEMON_TOKEN, encryption: null },
+      serverHttpBaseUrl,
+      machineId: 'machine',
+      currentMachineHost: metadata.host,
+      currentMachineHomeDir: metadata.homeDir,
+      mutationCustody: {
+        stageTranscriptMessage: async () => {
+          throw new Error(
+            'daemon Account custody must not stage requester media',
+          );
         },
-        title: 'Computer recording',
-      }),
+      },
+      title: 'Computer recording',
+    }),
+  };
+  const recording = createComputerRecording({ machineId: 'machine', registry, options: recordingOptions });
+  const routes = createComputerRoutes({ machineId: 'machine', registry, recording: recordingOptions,
+    executablePath: '/managed/cua-driver', requesterHost: {
+      custodianAccountId: 'owner', installationId: 'installation',
+      readHomeServerIdentityId: async () => 'stable-home',
+      async prepareNativeOperation() { throw new Error('Already selected the native source'); },
     },
   });
 
@@ -254,38 +266,44 @@ async function recordAsAgent(
   });
   if (!projected)
     throw new Error('Session issuer custody projection refused the fixture');
+  const bearerCountAtAdmission = bearers.length;
   try {
-    const started = await recording.start(
-      {
-        machineId: 'machine',
-        sourceId: source.sourceId,
-        mediaTarget: { sessionId, messageLocalId: 'agent-recording' },
-        retentionClass: 'preSend',
-      },
-      source,
-      {
-        externalActionExecutionAuthorization: projected,
-        defaultSessionId: sessionId,
-      },
-    );
-    if (!('recording' in started))
-      return { started, stopped: null, bearers, messages, files: [] as string[], frames: encodedFrames, requesterToken };
+    const selection = { machineId: 'machine', sourceId: source.sourceId };
+    const agent: ComputerActionContext = {
+      authority: 'account_automation', surface: 'agent', bypassApprovals: true, defaultSessionId: sessionId,
+      externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({ authorization: projected, isCurrent: async () => true }),
+    };
+    const started = input.capture
+      ? await routes.dispatch(recordingIds.start, { ...selection, destination: { kind: 'capture' } }, agent)
+      : await recording.start({ ...selection, mediaTarget: { sessionId, messageLocalId: 'agent-recording' }, retentionClass: 'preSend' },
+        source, { externalActionExecutionAuthorization: projected, defaultSessionId: sessionId });
+    if (!started || typeof started !== 'object' || !('recording' in started))
+      return { started, stopped: null, bearers, bearerCountAtAdmission, messages, files: [] as string[], frames: encodedFrames, requesterToken };
     await new Promise<void>((ready) => setTimeout(ready, 50));
-    const stopped = await recording.service.stopRecording({
-      recordingId: started.recording.recordingId,
-    });
+    const { recording: { recordingId } } = started as { recording: { recordingId: string } };
+    const clip = { ...selection, recordingId };
+    const stopped = input.capture ? await routes.dispatch(recordingIds.stop, clip, agent)
+      : await recording.dispatch(recordingIds.stop, clip, source.sourceIdentity);
+    if (input.capture) {
+      // Both calls know the same Session and source. Only the admitted Account can read its recording.
+      expect(await routes.dispatch(recordingIds.status, clip, { authority: 'present_user', surface: 'ui', defaultSessionId: sessionId })).toBeNull();
+      expect(await routes.dispatch(recordingIds.status, clip, agent)).toMatchObject({ recordingId, status: 'finalized' });
+      expect(routes.recordingStorage.getStorageRecording(recordingId)).toMatchObject({ requesterAccountId: input.account });
+    }
     const files = (await readdir(root, { recursive: true })).map(String);
     return {
       started,
       stopped,
       bearers,
+      bearerCountAtAdmission,
       messages,
       files,
       frames: encodedFrames,
       requesterToken,
     };
   } finally {
-    await recording.closeSource(source.sourceId);
+    await routes.dispose();
+    await recording.service.dispose();
     await new Promise<void>((done, reject) =>
       server.close((error) => (error ? reject(error) : done())),
     );
@@ -334,4 +352,18 @@ it('refuses at START, before any capture, a recording whose Session its requeste
       (bearer) => bearer === `Bearer ${result.requesterToken}`,
     ),
   ).toBe(true);
+});
+
+it.skipIf(process.platform !== 'linux')('retains a guest Agent’s explicit capture without acquiring Session media custody', async () => {
+  const result = await recordAsAgent({ account: 'guest', sessionReadable: false, capture: true });
+  expect(result.started).toMatchObject({ status: 'started' });
+  expect(result.stopped).toMatchObject({
+    status: 'finalized',
+    recording: { status: 'finalized', destination: { kind: 'capture' }, mimeType: 'video/mp4' },
+  });
+  expect(result.stopped).not.toHaveProperty('recording.mediaRef');
+  expect(result.bearers.slice(result.bearerCountAtAdmission)).toEqual([]);
+  expect(result.messages).toEqual([]);
+  expect(result.frames).toBeGreaterThan(0);
+  expect(result.files.filter(file => file.endsWith('.mp4'))).toHaveLength(1);
 });

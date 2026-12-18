@@ -1,4 +1,5 @@
 import { execFile, spawn as spawnProcess, type SpawnOptions } from 'node:child_process';
+import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
 import { observeProcessLaunch } from '@/processes/launchNotification';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { randomUUID } from 'node:crypto';
@@ -372,10 +373,12 @@ export function createFfmpegBrowserRecordingStreamFrameEncoderFactory(
   const resolveFfmpegBinaryPath = options.resolveFfmpegBinaryPath ?? resolveFfmpegStaticBinaryPath;
   const spawnFfmpeg = options.spawnFfmpeg ?? defaultSpawnFfmpeg;
   const randomId = options.randomId ?? randomUUID;
-  const outputDirectory = options.outputDirectory
-    ?? join(options.workingDirectory, '.happier', 'tmp', 'browser-recordings');
+  const paths = resolveCliHomeStoragePaths(options.workingDirectory);
 
   const factory: BrowserRecordingStreamFrameEncoderFactory = async ({ recording, outputMimeType, registeredSource }) => {
+    const outputDirectory = recording.destination?.kind === 'capture'
+      ? paths.privateCaptureRecordingsDir
+      : options.outputDirectory ?? paths.recordingsDir;
     if (outputMimeType !== 'video/webm' && outputMimeType !== 'video/mp4') {
       throw new Error('Browser recording ffmpeg encoder requires a video output type.');
     }

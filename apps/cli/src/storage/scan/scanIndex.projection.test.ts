@@ -8,6 +8,21 @@ import { openProtectedSqliteDatabaseSync } from '@/daemon/persistence/sqliteSync
 import { createStorageScanIndex } from './scanIndex';
 import { seedRetainedScanIndex } from './scanIndex.retained.testkit';
 
+it.each([
+    { platform: 'darwin', parent: '/Happier', privateRoot: '/Happier/standalone', alias: '/happier/STANDALONE' },
+    { platform: 'win32', parent: 'C:\\Happier', privateRoot: 'C:\\Happier\\standalone', alias: 'c:\\happier\\STANDALONE' },
+] as const)('rejects case-only aliases of private scan roots on $platform', ({ platform, parent, privateRoot, alias }) => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...original, value: platform });
+    const index = createStorageScanIndex({ activeServerDir: parent, excludedPaths: [privateRoot] });
+    const volume = { id: 'fixture', mountPath: parent, usedBytes: 100 };
+    try {
+        expect(() => index.exclusionsForScan(alias, volume)).toThrow(expect.objectContaining({ code: 'storage_scan_unavailable' }));
+        expect(index.exclusionsForScan(parent.toLowerCase(), volume)).toEqual([privateRoot]);
+        expect(index.exclusionsForScan(`${alias}-public`, volume)).toEqual([]);
+    } finally { index.close(); Object.defineProperty(process, 'platform', original); }
+});
+
 it('publishes running progress for committed folder contents before the next helper heartbeat', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'scan-progress-projection-'));
     const volumeId = 'progress'; const root = '/scanning'; const index = createStorageScanIndex({ activeServerDir });

@@ -12,6 +12,7 @@ import { dropScanRelations, scanDataTables, scanIndexSchema } from './scanIndexS
 import { logger } from '@/ui/logger';
 import { directoryEvidence, installScanAggregation, reaggregateScan } from './scanIndexAggregation';
 import { prepareScanBaseline, retainsParentScanHistory, scanStateMatchesTarget } from './scanIndexHistory';
+import { storagePathContains } from '../storagePath';
 
 export type StorageScanVolume = Readonly<{ id: string; mountPath: string; usedBytes: number; deviceId?: string; reservedBytes?: number; apfsContainerId?: string }>;
 export type ScanAdmission = Readonly<{ volumeId: string; root: string; target: DiskScanStateV1['target'];
@@ -417,15 +418,24 @@ async function prepareScanAdmission(db: SqliteDatabaseSync, input: ScanAdmission
     // successful-completion boundary reclaims anything it does not reuse;
     // admission need not walk the retained tree again just to reclaim it.
 }
-export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string; nowMs?: () => number; readTrashBytes?: () => number }>) {
+export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string; nowMs?: () => number; readTrashBytes?: () => number;
+    excludedPaths?: readonly string[] }>) {
     const now = deps.nowMs ?? Date.now;
     const directory = join(deps.activeServerDir, 'storage', 'scans');
     const databases = new Map<string, SqliteDatabaseSync>();
+    const excludedPaths = deps.excludedPaths ?? [];
+    // The Windows comparator already folds case. Fold macOS aliases only for privacy checks.
+    const normalizeExclusionPath = (path: string) => process.platform === 'darwin' && !path.startsWith('bytes:') ? path.toLowerCase() : path;
+    const exclusionContains = (parent: string, child: string) => storagePathContains(normalizeExclusionPath(parent), normalizeExclusionPath(child));
+    const scopedVolumes = new Set<string>();
+    const usesPrivateScope = (mountPath: string) => excludedPaths.some(path =>
+        exclusionContains(mountPath, path) || exclusionContains(path, mountPath));
     type ScopedReader = { volumeId: string; db: SqliteDatabaseSync; retired: boolean };
     const readers = new Set<ScopedReader>();
     const progressBases = new WeakMap<SqliteDatabaseSync, Pick<DiskScanStateV1['progress'], 'sizedBytes' | 'items'>>();
     let closed = false;
-    const fileName = (id: string) => `${createHash('sha256').update(id).digest('hex')}.sqlite`;
+    const fileName = (id: string, scoped = scopedVolumes.has(id)) => `${createHash('sha256')
+        .update(scoped ? JSON.stringify([id, excludedPaths]) : id).digest('hex')}.sqlite`;
     const file = (id: string) => join(directory, fileName(id));
     const previousFile = (id: string) => join(directory, fileName(id).replace('.sqlite', '.previous.sqlite'));
     const dbFor = (id: string) => {
@@ -553,13 +563,36 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
         }
     }
     return {
+        exclusionsForScan(root: string, volume: StorageScanVolume) {
+            if (excludedPaths.some(path => exclusionContains(path, root))) {
+                throw Object.assign(new Error('Folder is outside the Storage scan scope'), { code: 'storage_scan_unavailable' });
+            }
+            const excluded = excludedPaths.filter(path => exclusionContains(root, path));
+            const scoped = excluded.length > 0 || usesPrivateScope(volume.mountPath);
+            // Admission may observe a newly mounted volume before lifecycle initialization.
+            if (scoped && !scopedVolumes.has(volume.id)) {
+                retireReaders(volume.id);
+                databases.get(volume.id)?.close();
+                databases.delete(volume.id);
+                scopedVolumes.add(volume.id);
+            }
+            return excluded;
+        },
         async initialize(volumes: readonly StorageScanVolume[], enabled: boolean, activeScanIds: ReadonlySet<string> = new Set(), isCurrent: () => boolean = () => true) {
             if (!isCurrent() || closed) return;
             await mkdir(directory, { recursive: true, mode: 0o700 });
             if (!isCurrent() || closed) return;
             const present = new Set(enabled ? volumes.map(value => value.id) : []);
-            for (const [id, db] of databases) if (!present.has(id)) { retireReaders(id); db.close(); databases.delete(id); }
-            const keep = new Set([...present].flatMap(id => [fileName(id), fileName(id).replace('.sqlite', '.previous.sqlite')]));
+            const nextScoped = new Set(volumes.filter(volume => usesPrivateScope(volume.mountPath)).map(volume => volume.id));
+            for (const [id, db] of databases) if (!present.has(id) || scopedVolumes.has(id) !== nextScoped.has(id)) {
+                retireReaders(id); db.close(); databases.delete(id);
+            }
+            scopedVolumes.clear();
+            for (const id of nextScoped) scopedVolumes.add(id);
+            // Legacy indexes on these volumes may include excluded bytes in historical aggregates.
+            // Keep their files under volume retention without opening or comparing their snapshots.
+            const keep = new Set([...present].flatMap(id => [fileName(id), fileName(id, false)]
+                .flatMap(name => [name, name.replace('.sqlite', '.previous.sqlite')])));
             const entries = await readdir(directory); if (!isCurrent() || closed) return;
             for (const name of entries) {
                 if (!isCurrent() || closed) return;

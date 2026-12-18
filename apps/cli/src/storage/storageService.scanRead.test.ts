@@ -269,7 +269,7 @@ async function retainedFixture(files = 1414, packages = 0, wholeVolume = false, 
     await Promise.all(children.map(path => mkdir(path)));
     await mkdir(join(home, 'logs'));
     await Promise.all(Array.from({ length: logCount }, (_, index) => writeFile(join(home, 'logs', `${index}.log`), 'fixture')));
-    const volume = { id: 'retained', mountPath: wholeVolume ? scanRoot : root, usedBytes: 0 };
+    const volume = { id: 'retained', mountPath: scanRoot, usedBytes: 0 };
     const index = createStorageScanIndex({ activeServerDir: home });
     await index.initialize([volume], true);
     const state = await index.begin({ volumeId: volume.id, root: scanRoot,
@@ -303,7 +303,7 @@ async function retainedFixture(files = 1414, packages = 0, wholeVolume = false, 
             CASE WHEN ref<${firstFile} THEN 'folder' ELSE 'file' END,
             CASE WHEN ref<${firstPackage} THEN ${files * (packages || 1) * 81920} WHEN ref<${firstFile} THEN ${files * 81920} ELSE 81920 END,2000,
             CASE WHEN ref<${firstPackage} THEN ${1 + (packages ? packages * (files + 1) : files)} WHEN ref<${firstFile} THEN ${files + 1} ELSE 1 END,1,
-            '{"logicalBytes":0,"size":{"freesBytes":0,"sharedBytes":0,"sharedExtentsUnmeasured":false,"atLeast":false},"flags":{"happier":false,"protection":"none","atLeast":false,"inUse":false},"childCount":0}',1,0
+            '{"logicalBytes":0,"size":{"freesBytes":0,"sharedBytes":0,"sharedExtentsUnmeasured":false,"atLeast":false},"flags":{"happier":false,"protection":"none","atLeast":false,"inUse":false},"childCount":0,"verdict":"check","collectable":false}',1,0
             FROM paths WHERE ref>1;
         INSERT INTO dirs SELECT p.path,1,100,0,0,0,0,e.allocated,1,0,1,1 FROM paths p JOIN entries e USING(ref) WHERE ref BETWEEN 2 AND ${firstFile - 1};
         INSERT INTO coverage SELECT id,100,1 FROM dirs WHERE complete=1;

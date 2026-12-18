@@ -178,7 +178,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       if (isComputerRecordingActionIdV1(actionId) && actionId !== COMPUTER_RECORDING_ACTION_IDS_V1.start) {
         // Retained records remain stoppable/readable after provider removal or target closure.
         const request = parsed.data as ComputerRecordingActionInput;
-        return recording.dispatch(actionId, request, sourceIdentity, desktopKey, context);
+        return recording.dispatch(actionId, request, sourceIdentity, desktopKey, context, scope.requesterAccountId);
       }
       const selected = (provider: ComputerProviderIdV1) => findSelected(sourceIdentity, provider, desktopKey);
       const selection = (provider: ComputerProviderIdV1) => selectionFor(sourceIdentity, provider, desktopKey);
@@ -312,7 +312,9 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       }
       const identity = { target: source.target, sourceId, provider };
       try {
-        if (actionId === COMPUTER_RECORDING_ACTION_IDS_V1.start) return recording.start(parsed.data as ComputerRecordingActionInput, source, context);
+        if (actionId === COMPUTER_RECORDING_ACTION_IDS_V1.start) {
+          return recording.start(parsed.data as ComputerRecordingActionInput, source, context, scope.requesterAccountId);
+        }
         if (clipboard) return await source.clipboard(actionId === 'computer.clipboard.read' ? { kind: 'read' }
           : { kind: 'write', text: ComputerClipboardWriteRequestV1Schema.parse(parsed.data).text },
           context.authority === 'present_user' ? 'human' : 'agent', context.signal);
@@ -376,7 +378,8 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
       try { await closeSession(); }
       finally {
         lifetime.abort();
-        const cleanup = await Promise.allSettled([...personalDesktops.values()].map(async pending => (await pending).dispose()));
+        const cleanup = await Promise.allSettled([recording.service.dispose(),
+          ...[...personalDesktops.values()].map(async pending => (await pending).dispose())]);
         await desktop.dispose();
         const failed = cleanup.find(result => result.status === 'rejected');
         if (failed?.status === 'rejected') throw failed.reason;

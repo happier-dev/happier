@@ -18,10 +18,15 @@ const RECORDING_ID_PREFIX = 'browser_recording';
 // Lifecycle facts shared by Browser views and Computer targets; identity stays with each source.
 export type RecordingSession = Omit<BrowserRecordingSessionV1,
   'browserSessionId' | 'viewId' | 'profileId' | 'targetKind' | 'adapterKind' | 'renderEngineKind'
-  | 'fidelity' | 'navigationGenerationStart' | 'navigationGenerationEnd'>;
+  | 'fidelity' | 'navigationGenerationStart' | 'navigationGenerationEnd'> & Readonly<{
+    destination?: Readonly<{ kind: 'capture' }>;
+  }>;
 export type RecordingStartInput = Pick<BrowserRecordingRuntimeStartInput,
   'captureKind' | 'captureSource' | 'mimeType' | 'retentionClass' | 'policyState' | 'startedAtMs' | 'recordingId'>
-  & Readonly<{ recordingCapabilities: Pick<BrowserRecordingCapabilities, 'maxFps'> }>;
+  & Readonly<{
+    recordingCapabilities: Pick<BrowserRecordingCapabilities, 'maxFps'>;
+    captureRequesterAccountId?: string;
+  }>;
 type BrowserRecordingTarget = Readonly<{ browserSessionId: string; viewId: string }>;
 
 export type BrowserRecordingInputControlResolver = (view: Readonly<{
@@ -81,6 +86,7 @@ export type BrowserRecordingStorageRecord = Readonly<{
   recordingId: string;
   path: string;
   title?: string;
+  requesterAccountId?: string;
   expiresAtMs?: number;
   active: boolean;
 }>;
@@ -95,6 +101,7 @@ export type BrowserRecordingDaemonService<R extends RecordingSession = BrowserRe
     failedRecordingIds: readonly string[];
   }>>;
   getRecordingStatus(recordingId: string): R | null;
+  readCaptureRequesterAccountId(recordingId: string): string | undefined;
   listRecordingsForView(input: Q): readonly R[];
   getStorageRecording(recordingId: string): BrowserRecordingStorageRecord | null;
   listStorageRecordings(): readonly BrowserRecordingStorageRecord[];
@@ -272,7 +279,8 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   const adaptersByCaptureKind = new Map(
     input.captureAdapters.map((adapter) => [adapter.captureKind, adapter]),
   );
-  const sessionsById = new Map<string, R>();
+  type RetainedCapture = Readonly<{ path: string; cleanup: () => Promise<void>; requesterAccountId: string }>;
+  const sessionsById = new Map<string, Readonly<{ recording: R; capture?: RetainedCapture; captureRequesterAccountId?: string }>>();
   const storageChangeListeners = new Set<() => void>();
   const sessionOrder: string[] = [];
   const activeRecordingIdByView = new Map<string, string>();
@@ -289,11 +297,13 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     return { status: 'unavailable', reason: createUnavailable('browser_recording_policy_denied', 'Browser recording is held for confidential input.') };
   }
 
-  async function putRecording(recording: R, activeForView: boolean): Promise<void> {
-    if (!sessionsById.has(recording.recordingId)) {
-      sessionOrder.push(recording.recordingId);
-    }
-    sessionsById.set(recording.recordingId, recording);
+  async function putRecording(recording: R, activeForView: boolean, capture?: RetainedCapture,
+    captureRequesterAccountId?: string): Promise<void> {
+    const current = sessionsById.get(recording.recordingId);
+    if (!current) sessionOrder.push(recording.recordingId);
+    sessionsById.set(recording.recordingId, {
+      recording, capture, captureRequesterAccountId: current?.captureRequesterAccountId ?? captureRequesterAccountId,
+    });
     const viewKey = input.model.targetKey(recording);
     if (activeForView) {
       activeRecordingIdByView.set(viewKey, recording.recordingId);
@@ -310,12 +320,17 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   }
 
   function readRecording(recordingId: string): R | null {
-    return sessionsById.get(recordingId) ?? null;
+    return sessionsById.get(recordingId)?.recording ?? null;
+  }
+
+  function readCaptureRequesterAccountId(recordingId: string): string | undefined {
+    return sessionsById.get(recordingId)?.captureRequesterAccountId;
   }
 
   function projectStorageRecording(recording: R | null): BrowserRecordingStorageRecord | null {
     if (!recording) return null;
-    const storage = input.mediaWriter.getRecordingStorage?.(recording.recordingId);
+    const capture = sessionsById.get(recording.recordingId)?.capture;
+    const storage = capture ? { path: capture.path, attached: false } : input.mediaWriter.getRecordingStorage?.(recording.recordingId);
     // Transcript custody owns attached uploads; they are sized as session folders.
     if (!storage || storage.attached) return null;
     return {
@@ -323,7 +338,21 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       path: storage.path,
       expiresAtMs: recording.expiresAtMs,
       active: isActiveStatus(recording.status),
+      ...(capture ? { requesterAccountId: capture.requesterAccountId } : {}),
     };
+  }
+
+  async function discardStoredRecording(recording: R,
+    reason: Parameters<BrowserRecordingMediaWriter<R>['discardRecording']>[0]['reason'],
+    beforeEffect?: () => Promise<void>,
+  ): Promise<void> {
+    const capture = sessionsById.get(recording.recordingId)?.capture;
+    if (capture) {
+      await beforeEffect?.();
+      await capture.cleanup();
+    } else {
+      await input.mediaWriter.discardRecording({ recording, reason, beforeEffect });
+    }
   }
 
   async function discardCapture(
@@ -365,10 +394,10 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   ): Promise<BrowserRecordingRuntimeTerminalResult<R>> {
     let effectAdmitted = beforeEffect === undefined;
     try {
-      await input.mediaWriter.discardRecording({ recording, reason, ...(beforeEffect ? { beforeEffect: async () => {
+      await discardStoredRecording(recording, reason, beforeEffect ? async () => {
         await beforeEffect();
         effectAdmitted = true;
-      } } : {}) });
+      } : undefined);
     } catch (error) {
       if (!effectAdmitted) throw error;
       return {
@@ -406,8 +435,18 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       artifact = await adapter.stop({ recordingId: recording.recordingId, recording });
       // Capture has ended. Decide its cause once, before persistence can outlive a later hold.
       const stopped = { ...recording, outcomeReason: control?.hasConfidentialityHold() ? 'policy_revoked' as const : 'user_stopped' as const };
-      const mediaRef = await input.mediaWriter.persistRecording({ recording: stopped, artifact, captureStopped: true,
-        context: activeAdapterByRecordingId.get(recording.recordingId)?.context });
+      let capture: RetainedCapture | undefined;
+      let mediaRef: BrowserEvidenceSessionMediaReferenceV1 | undefined;
+      if (recording.destination?.kind === 'capture') {
+        const requesterAccountId = readCaptureRequesterAccountId(recording.recordingId);
+        if (artifact.source.kind !== 'local-file' || !artifact.cleanup || !requesterAccountId) {
+          throw new RecordingSaveError('workspace_write_failed');
+        }
+        capture = { path: artifact.source.path, cleanup: artifact.cleanup, requesterAccountId };
+      } else {
+        mediaRef = await input.mediaWriter.persistRecording({ recording: stopped, artifact, captureStopped: true,
+          context: activeAdapterByRecordingId.get(recording.recordingId)?.context });
+      }
       const stoppedAtMs = stopInput.stoppedAtMs ?? now();
       const finalized = parseRecordingSession({
         ...stopped,
@@ -422,7 +461,8 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         mediaRef,
         expiresAtMs: stopInput.expiresAtMs,
       });
-      await putRecording(finalized, false);
+      await putRecording(finalized, false, capture);
+      if (capture) artifact = null;
       return { status: 'finalized', recording: finalized };
     } catch (error) {
       const diagnostic = {
@@ -466,10 +506,15 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         const recording = readRecording(recordingId);
         if (recording) await terminalOutcome(recording, 'session_closed', now());
       }
+      for (const { recording, capture } of sessionsById.values()) {
+        if (!capture) continue;
+        const discarded = await discardFinalizedStoredMedia(recording, 'session_closed', now());
+        if (discarded.status === 'unavailable') logger.warn('[recording] capture cleanup failed', { reason: discarded.reason.code });
+      }
     },
     nextExpiryAtMs() {
       let earliest: number | null = null;
-      for (const recording of sessionsById.values()) {
+      for (const { recording } of sessionsById.values()) {
         if ((recording.status === 'completed' || recording.status === 'finalized') && recording.expiresAtMs !== undefined) {
           earliest = Math.min(earliest ?? Infinity, recording.expiresAtMs);
         }
@@ -520,7 +565,8 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       });
       // Who may save where is decided once, here, before any capture: a save that cannot succeed
       // is refused now rather than losing a finished recording at Stop.
-      const admission = await input.mediaWriter.admitRecording?.({ recording, context });
+      const admission = recording.destination?.kind === 'capture' ? undefined
+        : await input.mediaWriter.admitRecording?.({ recording, context });
       if (admission && !admission.ok) return { status: 'unavailable', reason: admission.reason };
       const refuse = async (result: Extract<BrowserRecordingRuntimeStartResult<R>, { status: 'unavailable' }>) => {
         await admission?.release();
@@ -566,12 +612,13 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       const releaseCustody = async () => { await releaseRequester?.(); await admission?.release(); };
       activeAdapterByRecordingId.set(recordingId, { adapter, control, unregisterConfidentialityDrain,
         context: admission?.context ?? context, releaseCustody });
-      await putRecording(recording, true);
+      await putRecording(recording, true, undefined, startInput.captureRequesterAccountId);
       const start = async (): Promise<BrowserRecordingRuntimeStartResult<R>> => {
         let adapterStart: BrowserRecordingCaptureAdapterStartResult;
         try {
           adapterStart = await adapter.start({
-            recording, captureSource: startInput.captureSource, principalAccountId: readActionPrincipalAccountId(context),
+            recording, captureSource: startInput.captureSource,
+            principalAccountId: startInput.captureRequesterAccountId ?? readActionPrincipalAccountId(context),
           });
         } catch {
           await terminalOutcome(recording, 'capture_failed', now());
@@ -656,7 +703,8 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
           reason: createUnavailable('browser_recording_missing', 'Browser recording is no longer available.'),
         };
       }
-      if ((recording.status === 'finalized' || recording.status === 'completed') && recording.mediaRef) {
+      if ((recording.status === 'finalized' || recording.status === 'completed')
+        && (recording.mediaRef || sessionsById.get(recording.recordingId)?.capture)) {
         if (!isStoredMediaDiscardReason(cancelInput.reason)) {
           return {
             status: 'unavailable',
@@ -689,11 +737,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
         if (recording.status !== 'completed' && recording.status !== 'finalized') continue;
         if (cleanupInput.includeRecording && !cleanupInput.includeRecording(recording)) continue;
         try {
-          await input.mediaWriter.discardRecording({
-            recording,
-            reason: 'retention_limit',
-            beforeEffect: cleanupInput.beforeEffect,
-          });
+          await discardStoredRecording(recording, 'retention_limit', cleanupInput.beforeEffect);
         } catch {
           failedRecordingIds.push(recordingId);
           continue;
@@ -715,6 +759,8 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
       return readRecording(recordingId);
     },
 
+    readCaptureRequesterAccountId,
+
     listRecordingsForView(viewInput) {
       const viewKey = input.model.targetKey(viewInput);
       return sessionOrder
@@ -727,7 +773,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     },
 
     listStorageRecordings() {
-      return [...sessionsById.values()].flatMap((recording): BrowserRecordingStorageRecord[] => {
+      return [...sessionsById.values()].flatMap(({ recording }): BrowserRecordingStorageRecord[] => {
         const storage = projectStorageRecording(recording);
         return storage ? [storage] : [];
       });

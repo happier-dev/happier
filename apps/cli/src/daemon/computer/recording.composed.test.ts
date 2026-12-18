@@ -1,10 +1,12 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionId } from '@happier-dev/protocol';
+import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/protocol/actions/actionIds';
+import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createComputerRoutes } from './routes';
 import { createComputerCaptureSource } from './source';
 import { createComputerRecording } from './recording';
@@ -67,6 +69,58 @@ async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-fai
 }
 
 describe('Computer recording through the real Action entry', () => {
+  it('lets the admitted Machine requester retain and discard a standalone clip without Session media', async () => {
+    const fixture = await setup();
+    const machineContext = (actorAccountId: string) => buildActionExecutorContextForRpc({
+      callerAuthority: 'present_user',
+      localActionContext: { surface: 'ui' },
+      machineAdmission: {
+        actorAccountId, custodianAccountId: 'owner', role: 'manage', machineId: 'machine',
+        installationId: 'installation', encryptionMode: 'plain',
+      },
+    });
+    const requester = machineContext('requester');
+    const custodian = machineContext('owner');
+    try {
+      await fixture.routes.closeSession('session');
+      const selected = await fixture.routes.dispatch('computer.target.select', { machineId: 'machine', target }, requester);
+      expect(selected).toMatchObject({ selectedTarget: target, sourceId: expect.any(String) });
+      if (!selected || typeof selected !== 'object' || !('sourceId' in selected)) throw new Error('Selection failed');
+      const selection = { machineId: 'machine', sourceId: selected.sourceId };
+      expect(await fixture.routes.dispatch(recordingIds.start, {
+        ...selection, mediaTarget: { sessionId: 'session', messageLocalId: 'must-not-write' },
+      }, requester)).toMatchObject({ ok: false, errorCode: 'computer_session_required' });
+
+      const started = await fixture.routes.dispatch(recordingIds.start, { ...selection, destination: { kind: 'capture' } }, requester);
+      expect(started).toMatchObject({ status: 'started', recording: { sourceId: selected.sourceId } });
+      const { recording: { recordingId } } = started as { recording: { recordingId: string } };
+      const clip = { ...selection, recordingId };
+      const stopped = await fixture.routes.dispatch(recordingIds.stop, { ...clip, expiresAtMs: Date.now() }, requester);
+      expect(stopped).toMatchObject({ status: 'finalized', recording: { recordingId, mimeType: 'video/mp4' } });
+      expect(stopped).not.toHaveProperty('recording.mediaRef');
+      expect(await fixture.routes.dispatch(recordingIds.status, clip, custodian)).toBeNull();
+      expect(await fixture.routes.dispatch(recordingIds.list, selection, custodian)).toEqual([]);
+      expect(await fixture.routes.dispatch(recordingIds.cleanupExpired, selection, custodian)).toEqual({
+        discardedRecordingIds: [], failedRecordingIds: [],
+      });
+      expect(await fixture.routes.dispatch(recordingIds.discard, clip, custodian)).toMatchObject({
+        ok: false, errorCode: 'computer_recording_missing',
+      });
+      expect(await fixture.routes.dispatch(recordingIds.list, selection, requester)).toMatchObject([
+        { recordingId, status: 'finalized', destination: { kind: 'capture' } },
+      ]);
+      const retained = fixture.routes.recordingStorage.getStorageRecording(recordingId);
+      if (!retained) throw new Error('Finalized clip has no retained storage');
+      await expect(readFile(retained.path)).resolves.toEqual(mp4HeaderFixture);
+      expect(fixture.frames()).toBeGreaterThan(0);
+      expect(fixture.commits).toEqual([]);
+      expect(await fixture.routes.dispatch(recordingIds.discard, clip, requester)).toMatchObject({ status: 'discarded' });
+      expect(await fixture.routes.dispatch(recordingIds.status, clip, requester)).toMatchObject({ recordingId, status: 'discarded' });
+      expect(fixture.routes.recordingStorage.getStorageRecording(recordingId)).toBeNull();
+      await expect(stat(retained.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await fixture.close(); }
+  });
+
   it('carries a failed Stop through Computer Action output validation with its invocation identity', async () => {
     const fixture = await setup('stop-failed');
     try {
