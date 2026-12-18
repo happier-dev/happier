@@ -1759,10 +1759,11 @@ describe('createActionExecutor (inventory/discovery)', () => {
       platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
       dependencies: [], ...overrides,
     });
-    const machinesAgentsList = vi.fn(async () => ({ items: [
+    const machinesAgentsList = vi.fn(async ({ machineId }: { machineId: string }) => ({ items: [
       fact('claude', { signIn: { status: 'signedOut', loginSupport: 'login_terminal' } }),
-      fact('codex', { installed: false }),
+      fact('codex', { installed: machineId === 'm2' }),
       fact('gemini', { signIn: { status: 'signedOut', loginSupport: 'login_terminal' } }),
+      fact('opencode', { platform: machineId === 'm2' ? { supported: true } : { supported: false, reason: 'arch' } }),
     ] }));
     const agentsConnectedDefaultRoutesRead = vi.fn(async () => ({ claude: 'connected' as const, codex: 'native' as const, gemini: 'native' as const }));
     const deps = { ...createDeps(), machinesAgentsList, agentsConnectedDefaultRoutesRead };
@@ -1776,15 +1777,27 @@ describe('createActionExecutor (inventory/discovery)', () => {
 
     const listed = await executor.execute('agents.backends.list', { machineId: 'm1' });
     expect((listed as any).result.items.map((item: any) => [item.targetKey, item.readiness])).toEqual([
-      ['backend:claude', 'ready'], ['backend:codex', 'notInstalled'], ['backend:gemini', 'needsSignIn'], ['backend:opencode', undefined],
+      ['backend:claude', 'ready'], ['backend:codex', 'notInstalled'], ['backend:gemini', 'needsSignIn'], ['backend:opencode', 'unsupported'],
     ]);
 
-    const options = await executor.execute('action.options.resolve', {
-      actionId: 'subagents.plan.start', fieldPath: 'backendTargetKeys', sessionId: 's1', machineId: 'm1',
+    const pickerInput = { actionId: 'subagents.plan.start', fieldPath: 'backendTargetKeys' };
+    const context = { surface: 'ui', authority: 'present_user', defaultSessionId: 's1', defaultSessionMachineId: 'm1' } as const;
+    const invokingMachine = await executor.execute('action.options.resolve', { ...pickerInput, sessionId: 's1' }, context);
+    const anotherSession = await executor.execute('action.options.resolve', { ...pickerInput, sessionId: 's2' }, context);
+    const detachedInput = { ...pickerInput, draftInput: { sessionId: null, machineId: 'unadmitted' } };
+    const unplaced = await executor.execute('action.options.resolve', detachedInput, context);
+    const admittedMachine = await executor.execute('action.options.resolve', detachedInput, {
+      ...context, externalActionTarget: { kind: 'machine', machineId: 'm2' },
     });
-    const byLabel = Object.fromEntries((options as any).result.options.map((option: any) => [option.label, option.disabled === true]));
-    expect(byLabel).toEqual({ Claude: false, Codex: true, Gemini: true, OpenCode: false });
-    expect(agentsConnectedDefaultRoutesRead.mock.calls[0]?.[0]).toMatchObject({ agentIds: ['claude', 'codex', 'gemini'] });
+    for (const [result, blocked] of [[invokingMachine, true], [anotherSession, false], [unplaced, false], [admittedMachine, false]] as const) {
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(result.errorCode);
+      const { options } = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(result.result);
+      const byLabel = Object.fromEntries(options.map(option => [option.label, option.disabled === true]));
+      expect(byLabel).toEqual({ Claude: false, Codex: blocked, Gemini: false, OpenCode: blocked });
+    }
+    expect(machinesAgentsList.mock.calls.map(([input]) => input.machineId)).toEqual(['m1', 'm1', 'm2']);
+    expect(agentsConnectedDefaultRoutesRead.mock.calls[0]?.[0]).toMatchObject({ agentIds: ['claude', 'codex', 'gemini', 'opencode'] });
   });
 
   it.each([true, false])('carries the selected Cloud Machine update fact (supported=%s) without reading connected defaults', async (supported) => {

@@ -6,7 +6,7 @@ import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actio
 import { actionInputIssueFailure } from '../actions/executor/actionInputValidation.js';
 import { isSessionSpawnNewActionIdV1, REVIEW_IMPORT_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
 import type { PublicActionResultById } from '../actions/actionSpecs.js';
-import { AgentInventoryProbeInputSchema } from '../actions/actionSpecs.js';
+import { AgentInventoryProbeInputSchema, findActionSpec } from '../actions/actionSpecs.js';
 import { projectAgentModelInventoryLimit } from '../actions/specs/agentCatalog.js';
 import { AgentModelSearchRankSchema } from '../models/descriptor.js';
 import { parseWorkflowDefinitionRefV1, formatWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
@@ -17,6 +17,7 @@ import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { BackendTargetKeyV2InputSchema } from '../backends/targets/backendTargetRefV2.js';
 import { SessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 import { buildCloudAgentInventoryDescriptorV1 } from '../sessions/metadata/runtimeDescriptorV1.js';
+import { isAgentStartReadinessBlockingV1, listAgentBackendsWithReadinessV1 } from '../actions/executor/agents/agentBackendReadiness.js';
 import { AgentSessionProviderEnvironmentV1Schema, AgentSessionProviderResumeV1Schema,
   readAgentSessionCloudLaunchV1 } from '../runtime/agentSessionConfigurationV1.js';
 import { readCapabilitySelectionCarrierV1, SessionCapabilitySelectionAuthoringV1Schema, setSessionCapabilitySelectionItemV1 } from '../reach/sessionCapabilitySelectionV1.js';
@@ -235,6 +236,24 @@ function readDynamicOptionMachineId(
   }
   return readNonEmptyString(input.machineId)
     ?? (actionId === 'execution.run.start' ? readNonEmptyString(context?.defaultSessionMachineId) : undefined);
+}
+
+const RUN_AGENT_READINESS_DESCRIPTIONS = Object.freeze({
+  needsSignIn: 'Needs sign-in on this machine',
+  notInstalled: 'Not installed on this machine',
+  unsupported: 'Not available for this machine',
+} as const);
+
+function readRunOptionsMachineId(input: unknown, ctx: ActionExecutorContext,
+  machineDemand: NonNullable<ReturnType<typeof findActionSpec>>['machineRuntimeDemandForInput'],
+): string | undefined {
+  const target = machineDemand?.(input, ctx)?.target;
+  if (target?.kind === 'machine') return target.machineId;
+  if (target?.kind !== 'session') return undefined;
+  if (ctx.expectedSessionAddress?.sessionId === target.sessionId && ctx.expectedSessionMachineId) {
+    return ctx.expectedSessionMachineId;
+  }
+  return target.sessionId === ctx.defaultSessionId ? ctx.defaultSessionMachineId ?? undefined : undefined;
 }
 
 function readDynamicOptionModelId(
@@ -798,28 +817,40 @@ export async function resolveInputOptions(params: Readonly<{
 
   if (optionsSourceId === EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID || optionsSourceId === 'agents.backends.enabled') {
     if (!deps.agentsBackendsList) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:agents.backends.list' };
-    const result = await deps.agentsBackendsList({
+    const runMachineDemand = optionsSourceId === EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID && actionId
+      ? findActionSpec(actionId)?.machineRuntimeDemandForInput : undefined;
+    // The declaration needs the authored placement, which is not an inventory filter.
+    const optionsMachineId = runMachineDemand ? readRunOptionsMachineId(params.input, ctx, runMachineDemand) : machineId;
+    const args = {
       ...(typeof input.includeDisabled === 'boolean' ? { includeDisabled: input.includeDisabled } : { includeDisabled: false }),
       ...(typeof input.limit === 'number' ? { limit: input.limit } : {}),
-      ...(actionId === 'session.spawn_new' ? { sessionCreateOnly: true } : {}),
-      ...(machineId === undefined ? {} : { machineId }),
-    });
+      ...(actionId && isSessionSpawnNewActionIdV1(actionId) ? { sessionCreateOnly: true } : {}),
+      ...(optionsMachineId === undefined ? {} : { machineId: optionsMachineId }),
+    };
+    const result = runMachineDemand
+      ? await listAgentBackendsWithReadinessV1(deps, args, ctx)
+      : await deps.agentsBackendsList(args);
     const failure = params.readFailure(result);
     if (failure) return failure;
+    const readinessByTargetKey = new Map(runMachineDemand && Array.isArray(result?.items)
+      ? result.items.map(item => [item.targetKey, item.readiness] as const) : []);
     return {
       ok: true,
-      result: normalizeResolvedOptions(result)
-        .map((option) => {
-          const normalizedValue = tryNormalizeExecutionBackendOptionValue(option.value);
-          if (!normalizedValue) {
-            return null;
-          }
-          return {
-            ...option,
-            value: normalizedValue,
-          };
-        })
-        .filter((option): option is NonNullable<typeof option> => Boolean(option)),
+      result: normalizeResolvedOptions(result).flatMap<InputOption>(option => {
+        const value = tryNormalizeExecutionBackendOptionValue(option.value);
+        if (!value) return [];
+        const readiness = readinessByTargetKey.get(option.value);
+        if (isAgentStartReadinessBlockingV1(readiness)) {
+          return [{ ...option, value, disabled: true,
+            description: deps.formatAgentReadinessDescription?.(readiness) ?? RUN_AGENT_READINESS_DESCRIPTIONS[readiness] }];
+        }
+        // Native sign-in is advisory here. The selected credential is decided at launch.
+        if (readiness === 'needsSignIn') {
+          return [{ ...option, value,
+            description: deps.formatAgentReadinessDescription?.(readiness) ?? RUN_AGENT_READINESS_DESCRIPTIONS[readiness] }];
+        }
+        return [{ ...option, value }];
+      }),
     };
   }
 
@@ -990,8 +1021,9 @@ export async function resolveInputOptions(params: Readonly<{
   if (optionsSourceId === 'teams.credential_models.available') {
     const selectionArgs = await buildAgentInventorySelectionArgs({ deps, actionId, input });
     if ('ok' in selectionArgs) return selectionArgs;
+    const runMachineDemand = actionId ? findActionSpec(actionId)?.machineRuntimeDemandForInput : undefined;
     return await resolveTeamCredentialModelOptionsV1({ deps, ctx, actionId,
-      machineId: machineId ?? ctx.defaultSessionMachineId ?? undefined,
+      machineId: runMachineDemand ? readRunOptionsMachineId(params.input, ctx, runMachineDemand) : machineId ?? ctx.defaultSessionMachineId ?? undefined,
       agentTargetKey: selectionArgs.backendTargetKey,
       executeOwnerAction: params.executeOwnerAction, readFailure: params.readFailure });
   }

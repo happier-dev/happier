@@ -177,7 +177,7 @@ export function useInputFieldOptions(params: Readonly<{
     const signature = requests.length === 0
         ? 'empty'
         : JSON.stringify([accountScope?.accountId, params.accountLifetime?.revision, optionServerId, machineId,
-            { sessionId: params.sessionId }, params.hostedDeploymentTarget, producerRoutes, pickerRelays, requests.map((request) => ({
+            { sessionId: params.sessionId }, params.hostedDeploymentTarget, sessionMachines, producerRoutes, pickerRelays, requests.map((request) => ({
                 actionId: request.actionId,
                 consumer: request.consumer,
                 values: request.values,
@@ -243,10 +243,12 @@ export function useInputFieldOptions(params: Readonly<{
                 ...(requestSessionId ? { sessionId: requestSessionId } : {}),
                 ...(producer?.unavailableReasonCode ? { unavailable: true } : {}),
             };
+            const requestSessionMachineId = requestSessionId ? sessionMachines[index] ?? params.machineId : undefined;
             const context = { ...(serverId ? { serverId } : {}),
                 ...(requestMachineId ? { externalActionTarget: { kind: 'machine' as const, machineId: requestMachineId } } : {}),
                 ...(accountScope?.accountId ? { runtimeAccountId: accountScope.accountId } : {}),
-                ...(requestSessionId ? { defaultSessionId: requestSessionId } : {}) };
+                ...(requestSessionId ? { defaultSessionId: requestSessionId } : {}),
+                ...(requestSessionMachineId ? { defaultSessionMachineId: requestSessionMachineId } : {}) };
             const hostedDeploymentTarget = hostedTarget && serverId ? {
                 ...hostedTarget, serverId, fieldPath: request.field.path, fields: input.draftInput,
                 query: request.query, cursor: request.cursor,

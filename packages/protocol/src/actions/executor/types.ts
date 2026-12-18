@@ -148,7 +148,7 @@ import type { WorkflowWebhookInputV1Schema, WorkflowWebhookOutputV1Schema,
 import type { ApiTokenGrantV1, CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
 import type { SessionPermissionRespondActionDecisionV1, SessionPermissionRespondRpcParamsV1 } from '../../sessions/permissions/respondRpcParamsV1.js';
 import type { AgentsBackendsListOutput } from '../agentBackendInventory.js';
-import type { MachineAcpInventoryDefinition, MachinesAgentsListInput, MachinesAgentsListOutput } from '../../capabilities/machineAgentInventory.js';
+import type { MachineAcpInventoryDefinition, MachineAgentExecutionStateV1, MachinesAgentsListInput, MachinesAgentsListOutput } from '../../capabilities/machineAgentInventory.js';
 import type { WorkflowEventsListInputV1, WorkflowEventsListOutputV1 } from '../specs/workflowEvents.js';
 import type { OrganizationPolicyLoadResult } from '../../organizationPolicy/organizationPolicyV1.js';
 import type { DaemonWorkspaceFileSearchResponse } from '../../machines/workspaceFiles.js';
@@ -2770,6 +2770,7 @@ export type ActionExecutorDeps = Readonly<{
     agentId: string;
     backendTargetKey: string;
   }> | null;
+  formatAgentReadinessDescription?: (state: MachineAgentExecutionStateV1) => string;
   agentsBackendsList?: (args: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; cloudTargetKey?: string }>) => Promise<AgentsBackendsListOutput>;
   /** Per Agent routing id: the Account's connected-service default satisfies authentication, cannot be read, or is native. */
   agentsConnectedDefaultRoutesRead?: (args: Readonly<{ agentIds: readonly string[]; signal?: AbortSignal }>, context: ActionExecutorContext) => Promise<Readonly<Record<string, 'connected' | 'unavailable' | 'native'>>>;

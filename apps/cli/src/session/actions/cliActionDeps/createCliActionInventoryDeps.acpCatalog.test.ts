@@ -5,6 +5,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2HistoryMutationRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { MachineAcpInventoryRequestSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { ACP_CATALOG_ROWS_ROUTE_V1, type AcpCatalogRecordV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -176,6 +177,60 @@ describe('ACP Action inventory row authority', () => {
       if (count === undefined) expect(parsed.items.filter(item => item.backendId?.startsWith('backend-'))).toHaveLength(202);
       else expect(parsed.items).toHaveLength(count);
     }
+  });
+
+  it('uses the admitted Session Machine for CLI Run Agent readiness and reflects recovery', async () => {
+    const initialRecord = { v: 1, definitions: [{ ...record.definitions[0],
+      launch: { kind: 'command', command: process.execPath, args: [] } }] } satisfies AcpCatalogRecordV1;
+    const { deps, credentials } = await createInventory('ready', { initialRecord, admitPurposes: true });
+    const capability = createAcpAgentInventoryCapability({ accountId: 'custodian' });
+    const machine = createCapabilitiesService({ capabilities: [capability],
+      checklists: { 'machine-details': [], 'new-session': [] }, buildContext: async () => ({ cliSnapshot: null }) });
+    let targetInstalled = false;
+    const queriedMachines: string[] = [];
+    const machineDeps = createCliMachineInventoryActionDeps({ credentials }, {
+      inventoryDeps: deps,
+      async callMachineAction(input) {
+        if (input.method === 'daemon.extensions.contributionRegistryProjection.describe') {
+          return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {} } };
+        }
+        if (input.method !== 'capabilities.detect') throw new Error('Unexpected Machine RPC');
+        queriedMachines.push(input.machineId);
+        const request = input.request as CapabilitiesDetectRequest;
+        // This transport simulates two Machines with different executable availability.
+        if (input.machineId === 'target-machine' && !targetInstalled) {
+          return await machine.detect({ ...request, requests: request.requests?.map(entry => {
+            if (!entry.params || typeof entry.params !== 'object' || !('definitions' in entry.params)) return entry;
+            const parsed = MachineAcpInventoryRequestSchema.parse(entry.params);
+            return { ...entry, params: { ...parsed, definitions: parsed.definitions.map(definition => ({ ...definition,
+              launch: { kind: 'command', command: 'happier-test-missing-configured-agent-617', args: [] },
+            })) } };
+          }) });
+        }
+        return await machine.detect(request);
+      },
+    });
+    const executor = createActionExecutor({ ...deps, ...machineDeps });
+    const context = { surface: 'cli', authority: 'present_user', serverId: 'home',
+      defaultSessionId: 'target-session', defaultSessionMachineId: 'target-machine',
+    } as const;
+    const readChoice = async (sessionId: string) => {
+      const result = await executor.execute('action.options.resolve', {
+        actionId: 'subagents.plan.start', fieldPath: 'backendTargetKeys', sessionId,
+      }, context);
+      if (!result.ok) throw new Error(`${result.errorCode}: ${result.error}`);
+      return PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(result.result).options
+        .find(option => option.label === 'Row Review');
+    };
+    expect(await readChoice('target-session')).toMatchObject({ disabled: true, description: expect.any(String) });
+    const foreignChoice = await readChoice('another-session');
+    expect(foreignChoice?.label).toBe('Row Review');
+    expect(foreignChoice?.disabled).toBeFalsy();
+    targetInstalled = true;
+    const recovered = await readChoice('target-session');
+    expect(recovered?.label).toBe('Row Review');
+    expect(recovered?.disabled).toBeFalsy();
+    expect(queriedMachines).toEqual(['target-machine', 'target-machine']);
   });
 
   it.each(['guest', 'custodian'] as const)('keeps the host Account ACP catalog private for an admitted %s list', async actor => {

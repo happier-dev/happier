@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { matchSpokenSpawnModelOptions, projectSpokenSpawnModelChoices } from './inputOptions.js';
 import { decodeVoiceAssistantActions } from '../voice/actions.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
+import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '../actions/actionSpecs.js';
 import { resolveMachineAgentTeamCredentialDemandV1 } from '../teams/credentials/teamCredentialModelCatalogV1.js';
 import { openPrivateLabelV1 } from '../crypto/privateLabelV1.js';
 import { NO_TEAM_CAPABILITIES_V1 } from '../teams/capabilities.js';
@@ -180,7 +181,7 @@ describe('teams.credential_models.available', () => {
     }
   });
 
-  it('offers the Team credential models the Session Machine can run for the selected Agent', async () => {
+  it('offers the Team credential models the Session Machine can run for an installed Agent signed out natively', async () => {
     const homeCalls: unknown[] = [];
     const homeDomainAction = vi.fn(async ({ actionId, input }: { actionId: string; input: unknown }) => {
       homeCalls.push([actionId, input]);
@@ -195,11 +196,29 @@ describe('teams.credential_models.available', () => {
     });
     const providerActionExecute = vi.fn(async (request: any) => ({ ok: true as const, result: { status: 'success', agentTargetKey: CODEX, groups: [],
       teamCredentialResources: request.input.teamCredentialResources } }));
-    const deps = { privateLabelOpen: async (request: Parameters<NonNullable<ActionExecutorDeps['privateLabelOpen']>>[0]) => openPrivateLabelV1(request), machinePluginProjectionRead: vi.fn(async () => projection), homeDomainAction, providerActionExecute } as unknown as ActionExecutorDeps;
-    const result = await createActionExecutor(deps).execute('action.options.resolve', {
-      actionId: 'subagents.delegate.start', fieldPath: 'teamCredentialModel', sessionId: 's1',
-      draftInput: { backendTargetKeys: [CODEX] },
-    }, { surface: 'ui', authority: 'present_user', defaultSessionMachineId: 'm1' });
+    const deps = { privateLabelOpen: async (request: Parameters<NonNullable<ActionExecutorDeps['privateLabelOpen']>>[0]) => openPrivateLabelV1(request), machinePluginProjectionRead: vi.fn(async () => projection), homeDomainAction, providerActionExecute,
+      agentsBackendsList: async () => ({ items: [{ targetKey: CODEX, label: 'Codex', enabled: true }] }),
+      machinesAgentsList: async () => ({ items: [{ agentId: 'codex', title: 'Codex', installed: true, version: '1', latestVersion: null,
+        update: { supported: false, command: null }, signIn: { status: 'signedOut', loginSupport: 'login_terminal' },
+        platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+      }] }),
+      agentsConnectedDefaultRoutesRead: async () => ({ codex: 'native' }),
+    } as unknown as ActionExecutorDeps;
+    const executor = createActionExecutor(deps);
+    const input = { actionId: 'subagents.delegate.start', sessionId: 's1' };
+    const context = { surface: 'ui', authority: 'present_user', defaultSessionId: 's1', defaultSessionMachineId: 'm1' } as const;
+    const agents = await executor.execute('action.options.resolve', { ...input, fieldPath: 'backendTargetKeys' }, context);
+    expect(agents.ok).toBe(true);
+    if (!agents.ok) throw new Error(agents.errorCode);
+    const { options: agentChoices } = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(agents.result);
+    const codexChoice = agentChoices.find(option => option.value === CODEX);
+    expect(codexChoice).toMatchObject({ description: expect.any(String) });
+    expect(codexChoice?.disabled ?? false).toBe(false);
+    if (!codexChoice || codexChoice.disabled) throw new Error('Team model picker requires a selectable Agent');
+
+    const result = await executor.execute('action.options.resolve', { ...input, fieldPath: 'teamCredentialModel',
+      draftInput: { backendTargetKeys: [codexChoice.value] },
+    }, context);
 
     expect(result).toMatchObject({ ok: true });
     const options = (result as any).result.options;

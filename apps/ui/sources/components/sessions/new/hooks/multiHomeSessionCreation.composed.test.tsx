@@ -55,6 +55,8 @@ const socketBoundary = vi.hoisted(() => ({
     cliInventory: null as (() => Promise<void>) | null,
     machineRpcCipher: null as import('@/sync/encryption/machineEncryption').MachineEncryption | null,
     nativeSignInStatus: 'signedIn' as 'signedIn' | 'signedOut',
+    uninstalledAgentId: null as string | null,
+    runReadinessProbeCount: 0,
     controls: new Map<string, Readonly<{ disconnect: () => void; reconnect: () => void }>>(),
 }));
 const modalBoundary = vi.hoisted(() => ({
@@ -242,9 +244,10 @@ vi.mock('socket.io-client', async () => {
                     }
                     if (payload.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`)) {
                         await socketBoundary.cliInventory?.();
+                        if (socketBoundary.uninstalledAgentId) socketBoundary.runReadinessProbeCount++;
                         return reply({ protocolVersion: 1,
                             results: Object.fromEntries(Object.keys(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES).map(agentId => [`cli.${agentId}`, {
-                                ok: true, checkedAt: Date.now(), data: { agentId, title: agentId, installed: true,
+                                ok: true, checkedAt: Date.now(), data: { agentId, title: agentId, installed: agentId !== socketBoundary.uninstalledAgentId,
                                     version: '1', latestVersion: null, update: { supported: false, command: null },
                                     signIn: { status: socketBoundary.nativeSignInStatus, loginSupport: 'status_only' }, platform: { supported: true },
                                     install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [] },
@@ -426,6 +429,8 @@ describe('multi-Home Session creation composition', () => {
         socketBoundary.machineRpcCipher = null;
         modalBoundary.confirm.mockClear();
         socketBoundary.nativeSignInStatus = 'signedIn';
+        socketBoundary.uninstalledAgentId = null;
+        socketBoundary.runReadinessProbeCount = 0;
         routeBoundary.replace.mockClear();
         routeBoundary.push.mockClear();
         routeBoundary.params = { machineId: 'machine-b', directory: '/workspace/project', spawnServerId: 'srv_home_b' };
@@ -2748,17 +2753,19 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'replace-closed-launch' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model' | 'retained-incompatible-direct') {
+    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'replace-closed-launch' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model' | 'retained-incompatible-direct' | 'run-agent-readiness') {
         const replaceClosedLaunch = journey === 'replace-closed-launch';
         const incompatibleDirect = journey === 'retained-incompatible-direct';
-        const exactProjectionCase = journey === 'exact-projected-model';
+        const runReadinessCase = journey === 'run-agent-readiness';
+        const exactProjectionCase = journey === 'exact-projected-model' || runReadinessCase;
         const managedPresetCase = journey === 'managed-preset' || journey === 'managed-preset-empty';
         const noSelectableTeamModels = journey === 'empty-team-models' || journey === 'incompatible-team-models' || journey === 'managed-preset-empty';
         const sourceCase = journey !== 'acquisition' && !replaceClosedLaunch;
         const launchCase = journey === 'launch' || journey === 'reopen' || noSelectableTeamModels || incompatibleDirect;
         const retainedTeamSelection = journey === 'reopen' || incompatibleDirect || !sourceCase || managedPresetCase || noSelectableTeamModels;
         const resourceRevision = journey === 'resume' ? 0 : 7;
-        if (launchCase || journey === 'resume') socketBoundary.nativeSignInStatus = 'signedOut';
+        if (launchCase || journey === 'resume' || runReadinessCase) socketBoundary.nativeSignInStatus = 'signedOut';
+        if (runReadinessCase) socketBoundary.uninstalledAgentId = 'claude';
         // The first genuine Home baseline owns this preference. Re-publishing
         // changed bytes at the same Settings revision would correctly be ignored.
         const useEnhancedSessionWizard = !replaceClosedLaunch;
@@ -2791,6 +2798,7 @@ describe('multi-Home Session creation composition', () => {
         const { RunnerArtifactAvailabilityProjectionV1Schema } = await import('@happier-dev/protocol/ephemeralRunner/runnerArtifact');
         const { EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1, EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1 } = await import('@happier-dev/protocol/ephemeralRunner/routes');
         const { writeNewSessionDraft, writeSessionDraftLocalSupplement } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
         const scope = { serverId: homeBScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
         const activationId = replaceClosedLaunch ? crypto.randomUUID() : null;
@@ -2899,9 +2907,17 @@ describe('multi-Home Session creation composition', () => {
                 row => row.contributionKey === 'happier.provider.cliproxyapi/cliproxyapi',
             )!;
             const agent = BUNDLED_CANONICAL_AGENT_DECLARATIONS.codex;
+            const inventoryCapabilities = { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } };
             const projection = PluginProjectionV2Schema.parse({
                 v: 2, generation: 1,
-                agentsById: { codex: { id: 'codex', identity: agent.identity, providerRequirements: agent.providerRequirements } },
+                agentsById: {
+                    codex: { id: 'codex', identity: agent.identity, providerRequirements: agent.providerRequirements,
+                        ...(runReadinessCase ? { cli: agent.cli ?? undefined, capabilities: inventoryCapabilities } : {}) },
+                    ...(runReadinessCase ? { claude: {
+                        id: 'claude', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude.identity,
+                        cli: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude.cli ?? undefined, capabilities: inventoryCapabilities,
+                    } } : {}),
+                },
                 settingsById: { 'settings-fixture': { id: 'settings-fixture', pluginId: 'example.settings', version: 1,
                     title: 'Machine settings fixture', scope: { kind: 'account' },
                     presentation: { sections: [], subagentSections: [] }, target: { kind: 'plugin' }, fields: [] } },
@@ -3002,6 +3018,7 @@ describe('multi-Home Session creation composition', () => {
             }
             if (closed && (init?.method ?? 'GET') === 'GET'
                 && parsed.pathname.startsWith(EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1)) return Response.json(closed);
+            if (runReadinessCase && parsed.pathname === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json({ status: 'absent' });
             if (parsed.pathname === EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1) return Response.json(publication);
             if (parsed.pathname === EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1) {
                 if (init?.method === 'POST') activationEffects.push(url);
@@ -3080,6 +3097,54 @@ describe('multi-Home Session creation composition', () => {
             await vi.waitFor(() => expect(hook.getCurrent().managedMachineDraft?.selection).toEqual(selection));
         };
         try {
+            if (runReadinessCase) {
+                await hook.unmount();
+                hookMounted = false;
+                const { createSessionFixture } = await import('@/dev/testkit');
+                const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+                const { useInputFieldOptions } = await import('@/components/sessions/actions/useInputFieldOptions');
+                const action = getActionSpec('subagents.delegate.start');
+                const agentField = action.inputHints?.fields.find(field => field.path === 'backendTargetKeys');
+                const teamField = action.inputHints?.fields.find(field => field.path === 'teamCredentialModel');
+                if (!agentField || !teamField) throw new Error('Expected Run Agent and Team model field hints');
+                const sessionId = 'run-parent';
+                await act(async () => { storage.getState().applySessions([createSessionFixture({
+                    id: sessionId, serverId: homeBScopeId, metadata: { path: '/workspace', host: 'home-b-machine', machineId: 'machine-b' },
+                })]); });
+                const optionFields = await renderHook(({ selected }: { selected?: string }) => {
+                    const fields = useInputFieldOptions({ enabled: true, serverId: homeBScopeId, machineId: 'machine-b', sessionId,
+                        requests: [
+                            { actionId: action.id, field: agentField },
+                            ...(selected ? [{ actionId: action.id, field: teamField, draftInput: { backendTargetKeys: [selected] } }] : []),
+                        ] });
+                    return { agent: fields.state(agentField), team: fields.state(teamField) };
+                }, { initialProps: {}, wrapper: ({ children }) => <InjectedAuthProvider credentials={{ token: homeBToken }}>{children}</InjectedAuthProvider> });
+                try {
+                    const codexKey = 'agent:happier.agent.codex/codex';
+                    const claudeKey = 'agent:happier.agent.claude/claude';
+                    await vi.waitFor(() => expect(optionFields.getCurrent().agent).toMatchObject({
+                        status: 'ready', options: expect.arrayContaining([expect.objectContaining({ value: codexKey }),
+                            expect.objectContaining({ value: claudeKey })]),
+                    }));
+                    const agents = optionFields.getCurrent().agent.options;
+                    expect(agents.find(choice => choice.value === claudeKey),
+                        `Expected Claude disabled after native probes: ${socketBoundary.runReadinessProbeCount}`).toMatchObject({
+                        disabled: true, description: 'machineAgents.notInstalled',
+                    });
+                    const codex = agents.find(choice => choice.value === codexKey);
+                    expect(codex).toMatchObject({ description: 'machineAgents.needsSignIn' });
+                    if (!codex || typeof codex.value !== 'string' || codex.disabled) {
+                        throw new Error('Expected the signed-out Codex to allow a Team credential');
+                    }
+                    await optionFields.rerender({ selected: codex.value });
+                    await vi.waitFor(() => expect(optionFields.getCurrent().team).toMatchObject({
+                        status: 'ready', options: expect.arrayContaining([expect.objectContaining({
+                            label: expect.stringContaining('Muse Spark 1.3 Contributor'),
+                        })]),
+                    }));
+                } finally { await optionFields.unmount(); }
+                return;
+            }
             if (exactProjectionCase) {
                 await vi.waitFor(() => {
                     const model = hook.getCurrent();
@@ -3373,6 +3438,10 @@ describe('multi-Home Session creation composition', () => {
             publicationFetch.mockRestore();
         }
     }
+
+    it('carries App Run Agent readiness and Team options from the selected Session Machine', async () => {
+        await runTemporaryTeamModelJourney('run-agent-readiness');
+    });
 
     it('explains a hydrated incompatible Direct model and offers Choose model', async () => {
         await runTemporaryTeamModelJourney('retained-incompatible-direct');

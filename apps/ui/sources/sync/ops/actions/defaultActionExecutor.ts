@@ -553,6 +553,7 @@ import { getAutomationDefinition } from '@/sync/api/automations/apiAutomations';
 import {
   WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema,
 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { formatMachineAgentExecutionState } from '@/components/machines/agents/machineAgentCopy';
 import { createUiOccurrenceAction } from './occurrenceAction';
 import { createUiNotificationActionDeps } from './notificationActionDeps';
 import { createPlanActionDeps } from './planActionDeps';
@@ -4712,6 +4713,7 @@ function deferActionPort<T>(create: () => T): () => T {
         ? await executePluginWebhookAction(publicEndpointActionId, input, { signal })
         : await executePluginWebhookAction(publicEndpointActionId, input);
     },
+    formatAgentReadinessDescription: formatMachineAgentExecutionState,
     agentsBackendsList: async (args) => {
       const { includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey } = args as AgentsBackendsListArgs;
       if (!accountContext) throw new AcpCatalogOperationError('not_authenticated');
