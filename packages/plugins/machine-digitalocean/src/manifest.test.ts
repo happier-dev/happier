@@ -48,6 +48,12 @@ async function activated(response: unknown, status = 200, replyForUrl?: (url: st
   return { handlers, context, requests };
 }
 describe('public digitalocean machine provisioner', () => {
+  it('declares hosted controller support through the public manifest parser', () => {
+    expect(parsePluginManifest(exports.PLUGIN_MANIFEST)).toMatchObject({
+      ok: true, manifest: { contributes: { machineProvisioners: [{ id: 'digitalocean', hostedController: true }] } },
+    });
+  });
+
   it('preserves a typed HTTP refusal through activated options', async () => {
     const refusal = new PluginError({ code: 'plugin_fetch_interceptor_failed', message: 'Interceptor activation failed',
       details: { phase: 'activation' } });

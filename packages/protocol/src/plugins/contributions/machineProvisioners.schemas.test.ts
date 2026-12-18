@@ -21,6 +21,16 @@ import { compilePluginJsonSchema } from '../actions/jsonSchemaValidation.js';
 import { ManagedControllerIntentReportV1Schema, ManagedControllerReportV1Schema } from '../../machines/managed/actionsV1.js';
 import { PLUGIN_CONTRIBUTION_CATALOG_V2 } from './catalog.js';
 
+it('preserves explicit hosted controller capability and accepts older declarations', () => {
+  const descriptor = nativeDurationManifest().contributes.machineProvisioners[0]!;
+  const schema = provisioners.MachineProvisionerContributionV1Schema;
+  expect(schema.parse(descriptor)).not.toHaveProperty('hostedController');
+  for (const hostedController of [true, false]) {
+    expect(schema.safeParse({ ...descriptor, hostedController })).toMatchObject({ success: true, data: { hostedController } });
+  }
+  expect(schema.safeParse({ ...descriptor, hostedController: 'true' }).success).toBe(false);
+});
+
 it('admits only JSON Options refusals while preserving the Check finding', () => {
   const details = { available: false, code: 'sign_in_required',
     nativeCredentialDelivery: { status: 'unsupported' } };

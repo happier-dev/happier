@@ -45,6 +45,7 @@ async function preparationRuntime(context: PluginAccountActionContext | PluginIn
 export const MACHINE_PROVISIONER = {
   title: 'Hetzner', icon: 'hard-drives', resourceKind: 'hetzner-server', schemaVersion: 1,
   enrollmentRole: 'server',
+  hostedController: true,
   kindTitle: machinePresentationLabel('kind'), description: machinePresentationLabel('description'),
   launchSchema: HetznerLaunchV1Schema.jsonSchema, resourceSchema: HetznerResourceV1Schema.jsonSchema, resourceIdPath: 'serverId',
   platforms: ['darwin', 'linux', 'win32'], prerequisites: [],

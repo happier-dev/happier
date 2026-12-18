@@ -864,6 +864,20 @@ The target daemon reads its local organization policy at startup and applies V3 
 
 The daemon publishes an optional `organizationPolicySummaryV1` in its existing Account-mode Machine content envelope. The summary records the target policy's status and display fields. A Machine produced by an older daemon has unknown policy status. Launches and `policy.show` use the target's policy snapshot even when the client has a different local policy. Use matching 0.3 development clients and daemons for the typed launch refusal and the Machine policy Actions.
 
+## Hosted Machine controller declarations (unreleased 0.3)
+
+The Machine provisioner declaration accepts an optional Boolean `hostedController`.
+The normalized daemon projection, managed configuration results, and resize
+admission carry the same declaration. Use matching 0.3 development builds of
+Protocol, the Plugin SDK, the daemon, and the App. Earlier strict development
+readers can reject a declaration containing the field. Omission remains valid.
+
+New sealed Managed Machine and preset content can retain the declaration in
+`reviewedFacts.provisioner`. Updated readers open existing records that omit
+it. The existing content envelope and database schema remain unchanged.
+The inspected `../0.2` frontier `da817c02ba08` has no corresponding Machine
+provisioner declaration, managed Machine schemas, or SDK authoring contract.
+
 ## Workflow wait input facts (unreleased 0.3)
 
 The closed Workflow wait declaration accepts optional `input` value references.

@@ -1390,6 +1390,13 @@ means false. Predicate paths must belong to the declared launch schema. These ar
 unreleased 0.3 author-contract additions: matching SDK and host readers move
 together, and older strict development readers reject the new declaration.
 
+A Machine provisioner can opt into hosted controller placement with
+`hostedController: true`. An omitted or false value leaves that placement
+unavailable. The one-off Machine form checks this declaration before offering
+the selected Home as a controller. The Home’s Always-On offer and the
+Account’s content-encryption mode still govern availability. The matching
+unreleased 0.3 SDK and host are required for declarations that include this field.
+
 For existing workspaces, `workspaceAttachment.resourceIdentityPaths` names stable
 text or numeric fields in every resource schema arm. Choose fields that identify
 the native target across launch and template updates. Coder uses the workspace

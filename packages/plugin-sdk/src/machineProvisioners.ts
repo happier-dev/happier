@@ -30,6 +30,8 @@ export type MachineProvisionerContributionV1 = Readonly<{
   platforms: readonly ('darwin' | 'linux' | 'win32')[];
   /** Qualified whole browser API/bootstrap path; absence does not qualify browser acquisition. */
   browserReachable?: boolean;
+  /** The provider supports unattended native provisioning from a hosted controller. */
+  hostedController?: canonical.MachineProvisionerContributionV1['hostedController'];
   sessionPlacement?: canonical.MachineProvisionerContributionV1['sessionPlacement'];
   effectReview?: canonical.MachineProvisionerContributionV1['effectReview'];
   prerequisites: readonly Readonly<canonical.MachineProvisionerContributionV1['prerequisites'][number]>[];

@@ -132,6 +132,8 @@ export const MachineProvisionerContributionV1Schema = lazyZodSchema(() => z.stri
   platforms: z.array(z.enum(['darwin', 'linux', 'win32'])).check(z.minLength(1), z.refine(values => new Set(values).size === values.length)),
   /** All required endpoints allow browser access and bootstrap needs no native SSH transport. */
   browserReachable: z.optional(z.boolean()),
+  /** The provider supports unattended native provisioning from a hosted controller. */
+  hostedController: z.optional(z.boolean()),
   sessionPlacement: z.optional(z.strictObject({
     kind: z.enum(['controller-local', 'remote']),
     when: z.optional(InputPredicateSchema),

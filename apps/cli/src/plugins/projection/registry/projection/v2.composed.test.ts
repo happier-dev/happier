@@ -1621,6 +1621,22 @@ describe('buildPluginProjectionV2', () => {
         ).not.toHaveProperty('executionRuns');
     });
 
+    it.each([
+        ['happier.machine.hetzner', 'hetzner'],
+        ['happier.machine.digitalocean', 'digitalocean'],
+    ])('carries hosted controller support for the bundled %s provisioner', (pluginId, localId) => {
+        const builtIns = resolveBuiltInContributions({ pluginIds: [pluginId], contributionDomain: 'daemonRuntime' });
+        const registry = createResolvedContributionRegistry({
+            ...builtIns,
+            occurrenceIdsByPluginId: { [pluginId]: createPluginRuntimeOccurrenceId(pluginId) },
+        });
+        const projection = buildPluginProjectionV2({ registry, generation: 1 });
+        const admitted = parseDaemonContributionRegistryProjectionDescribeResponse({ protocolVersion: 1, projection });
+
+        expect(admitted?.projection.familiesById.machineProvisioners?.entriesById[`${pluginId}/${localId}`]?.definition)
+            .toMatchObject({ hostedController: true });
+    });
+
     it('projects declared built-in external-session Agents', () => {
         const builtIns = resolveBuiltInContributions();
         const registry = {

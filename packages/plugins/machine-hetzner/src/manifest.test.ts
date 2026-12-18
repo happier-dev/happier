@@ -45,6 +45,12 @@ async function activated(response: unknown, status = 200, errorOnCreate?: { stat
   return { handlers, context, requests };
 }
 describe('public hetzner machine provisioner', () => {
+  it('declares hosted controller support through the public manifest parser', () => {
+    expect(parsePluginManifest(exports.PLUGIN_MANIFEST)).toMatchObject({
+      ok: true, manifest: { contributes: { machineProvisioners: [{ id: 'hetzner', hostedController: true }] } },
+    });
+  });
+
   it('preserves authored failure details through acquisition, power and deletion Actions', async () => {
     const refusal = new PluginError({ code: 'credential_unavailable', message: 'Reconnect this account', details: { phase: 'materialization' } });
     const host = await activated(undefined);
