@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
 function runFixture(checkout, worktree, files, installDir = process.env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR ?? checkout, overrides = {}) {
@@ -238,7 +238,30 @@ test('rejects on the first run only', async () => {
   await writeFile(join(worktree, 'apps/cli/package.json'), JSON.stringify({
     ...JSON.parse(treeFiles['apps/cli/package.json']), happierSourceTestTools: ['go'],
   }));
-  const blocked = runFixture(checkout, worktree, [files[0], files[3]]);
+  // Observe the actual preparation child before the absent setup stops it.
+  // A worker can have both an explicit Cargo cache and a Home-relative Rust pin.
+  const workerHome = join(worktree, 'worker-home');
+  const cargo = join(worktree, 'custom-cargo');
+  const probe = join(worktree, 'observe-worker.mjs');
+  const observed = join(worktree, 'native-environment.json');
+  await mkdir(workerHome);
+  await writeFile(probe, `import { writeFileSync } from 'node:fs';
+if (process.argv[1]?.endsWith('native_custody_preparation.mjs') && process.argv.includes('--worker')) {
+  const { HOME, CARGO_HOME, RUSTUP_HOME } = process.env;
+  writeFileSync(${JSON.stringify(observed)}, JSON.stringify({ HOME, CARGO_HOME, RUSTUP_HOME }), { flag: 'wx' });
+}`);
+  const blocked = runFixture(checkout, worktree, [files[0], files[3]], undefined, {
+    HOME: workerHome, USERPROFILE: workerHome, CARGO_HOME: cargo, RUSTUP_HOME: undefined,
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + pathToFileURL(probe).href].filter(Boolean).join(' '),
+  });
   assert.deepEqual(blocked.report.rows.map(row => row.status), ['unavailable', 'unavailable'], blocked.output);
-  for (const row of blocked.report.rows) assert.match(row.detail, /native process custody preparation/iu);
+  const native = JSON.parse(await readFile(observed, 'utf8'));
+  assert.notEqual(native.HOME, workerHome);
+  assert.equal(native.CARGO_HOME, cargo);
+  assert.equal(native.RUSTUP_HOME, join(workerHome, '.rustup'));
+  for (const row of blocked.report.rows) {
+    assert.match(row.detail, /native process custody preparation/iu);
+    assert.match(row.detail, /source-runtime/u);
+    assert.match(row.detail, /registerSourceRuntime\.mjs/u);
+  }
 });

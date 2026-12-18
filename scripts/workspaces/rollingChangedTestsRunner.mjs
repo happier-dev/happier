@@ -8,7 +8,7 @@ import { nativeTestPreparationDeclaration } from '../../apps/stack/scripts/utils
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { SOURCE_UI_ASSET_RECORD_FILENAME } from '../../apps/ui/scripts/sourceUiAssetPaths.mjs';
 import { readWorkspacePackages } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { installTestHomeEnvironment } from '../testing/testHomeEnvironment.mjs';
+import { installTestHomeEnvironment, resolveTestRustEnvironment } from '../testing/testHomeEnvironment.mjs';
 import { mountCapturedWorkspaceDependencies } from './buildInputConvergence.mjs';
 
 const NODE_TEST_IMPORT = /(?:\bimport\s*(?:[^;]*?\sfrom\s*)?|\brequire\(\s*)['"]node:test['"]/u;
@@ -123,7 +123,7 @@ async function runVitestConfig(createVitest, root, config, files, results, repla
   }
 }
 
-async function prepareCliTests(worktree, root, files) {
+async function prepareCliTests(worktree, root, files, rustEnv) {
   const tooling = join(worktree, 'apps/stack/scripts/utils/dev_targets');
   const { resolveRemoteCommandPolicy } = await import(pathToFileURL(join(tooling, 'remote_commands.mjs')).href);
   const { requiredTools } = resolveRemoteCommandPolicy(['vitest', 'run', ...files], { repoRoot: worktree, cwd: root });
@@ -132,7 +132,7 @@ async function prepareCliTests(worktree, root, files) {
     await import(pathToFileURL(join(tooling, 'remote_validation_workspace.mjs')).href);
   await prepareRemoteValidationWorkspace({
     repoDir: worktree, componentRelativeDir: 'apps/cli', validationKind: 'source-test', focusedTest: true,
-    requiredTools, preparationScope: sourceTestNativeScope?.('apps/cli', files, root),
+    requiredTools, preparationScope: sourceTestNativeScope?.('apps/cli', files, root), env: { ...process.env, ...rustEnv },
   });
 }
 
@@ -166,18 +166,19 @@ export async function runChangedTests({ worktree, installDir, tree, files }) {
   const dirs = [...packages.values()].map(workspace => relative(worktree, workspace.root)).filter(Boolean);
   await mountCapturedWorkspaceDependencies({ sourceDir: installDir, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true });
   process.chdir(worktree);
+  const rustEnv = resolveTestRustEnvironment();
   const home = installTestHomeEnvironment();
   // This checkout consumes the prepared lane installation mounted above.
   // Set this after Home isolation, which clears inherited Stack settings.
   process.env.HAPPIER_STACK_SKIP_REFRESH_DEPS = '1';
   try {
-    return { tree, rows: await runFiles(worktree, dirs, files, tree, packages) };
+    return { tree, rows: await runFiles(worktree, dirs, files, tree, packages, rustEnv) };
   } finally {
     home.cleanup();
   }
 }
 
-async function runFiles(worktree, dirs, files, tree, packages) {
+async function runFiles(worktree, dirs, files, tree, packages, rustEnv) {
   const load = path => import(pathToFileURL(join(worktree, 'scripts/testing', path)).href);
   const rows = [];
   const vitestBatches = new Map();
@@ -274,12 +275,15 @@ async function runFiles(worktree, dirs, files, tree, packages) {
       if (root === join(worktree, 'apps/cli')) {
         // All CLI projects consume the same native outputs. Include every selected target.
         cliPreparation ??= prepareCliTests(worktree, root, [...vitestBatches.values()]
-          .filter(batch => batch.root === root).flatMap(batch => batch.files.map(file => join(worktree, file))));
+          .filter(batch => batch.root === root).flatMap(batch => batch.files.map(file => join(worktree, file))), rustEnv);
         await cliPreparation;
       }
       results = await runFocusedVitest(root, files.map(file => join(worktree, file)), configs);
     } catch (error) {
-      results = files.map(() => ({ status: 'unavailable', detail: diagnostic(error) }));
+      const cause = error?.cause;
+      const detail = cause?.step && Array.isArray(cause.errorLines)
+        ? diagnostic([error.message, cause.step, ...cause.errorLines].join('\n')) : diagnostic(error);
+      results = files.map(() => ({ status: 'unavailable', detail }));
     }
     indices.forEach((index, i) => Object.assign(rows[index], results[i]));
   }

@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -12,6 +11,7 @@ import { runPnpmCommand } from './lib/runPnpmCommand.ts';
 import { CORE_E2E_SLOW_TEST_SUFFIX } from './lib/testFileNames.mjs';
 import { discoverWorkspaceManifests, resolveOwningWorkspaceDirectory } from './lib/workspaceManifests.ts';
 import { resolveRootUnitCommandOwners, runRootTests } from './runRootTests.ts';
+import { resolveTestRustEnvironment } from './testHomeEnvironment.mjs';
 
 /**
  * `pnpm test:affected`: the tests that reach a change, selected by Vitest's own related mode
@@ -69,8 +69,7 @@ export function planAffectedTestCommands(selection: Readonly<{
   if (journey.includes(DBW_NATIVE_DEPLOYMENT)) commands.push({ id: 'native deployment telemetry',
     args: ['run', 'test:db-contract:postgres:docker', '--contract-workspace', 'cli',
       '--contract-file', DBW_NATIVE_DEPLOYMENT.slice('apps/cli/'.length)],
-    env: { HAPPIER_RUN_DBW_TELEMETRY_F14: '1', CARGO_HOME: process.env.CARGO_HOME ?? resolve(homedir(), '.cargo'),
-      RUSTUP_HOME: process.env.RUSTUP_HOME ?? resolve(homedir(), '.rustup') } });
+    env: { HAPPIER_RUN_DBW_TELEMETRY_F14: '1', ...resolveTestRustEnvironment() } });
   if (selection.agentFiles?.length) commands.push({ id: 'agents', args: ['--dir', TESTS_DIR, 'run', 'test:agents', ...selection.agentFiles.map(toTestsRelative)], env: resolveProviderRunPreset('codex_acp_stub', 'smoke')!.env });
   for (const entry of selection.providerMatrix ?? []) commands.push({
     id: `providers:${entry.preset}:${entry.tier}`,

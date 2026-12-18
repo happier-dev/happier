@@ -1,6 +1,16 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { createTestTempDirectory } from './process/temporaryDirectories.mjs';
+
+// Capture the worker's installed tools before isolating HOME. Only native
+// preparation needs these paths, so leave the test environment unchanged.
+export function resolveTestRustEnvironment() {
+  return {
+    CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), '.cargo'),
+    RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), '.rustup'),
+  };
+}
 
 // Shared by config-time admission and worker setup. No application imports:
 // configuration and its persistence readers must only see disposable roots.
