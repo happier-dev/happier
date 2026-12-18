@@ -101,7 +101,8 @@ export type HappierSelectionActionBarHost = Readonly<{
   }>>;
   /**
    * The runtime's help text around one control: its name (labels can give way to glyphs) and the keys of its
-   * command, as a tooltip and a held-modifier badge. A runtime without either omits it.
+   * command, as a tooltip and a held-modifier badge. Empty: the control's own words say it all. A runtime without
+   * either omits it.
    */
   ActionHint?: ComponentType<Readonly<{ label: string; shortcutCommandId?: string; hidden?: boolean; children: ReactNode }>>;
 }>;
@@ -509,7 +510,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
             justifyContent: capsule && !layout.scrolling ? 'space-around' : 'flex-start' }}>
           {layout.inline.map((action) => (
             <View key={action.id} onLayout={event => { verbLayouts.current.set(action.id, event.nativeEvent.layout); }} ref={(node) => { verbAnchor(action.id).current = node; }} collapsable={false}>
-            {hinted(action.label, action.shortcutCommandId, action.id, (
+            {/* Words already on the verb need no help text of their own; its keys, or a lone glyph's name, do. */}
+            {hinted(layout.labels === 'shown' && action.shortcutCommandId === undefined ? '' : action.label, action.shortcutCommandId, action.id, (
             <HappierPressable
               tabIndex={action.id === tabStop ? 0 : -1}
               controlRef={node => { if (node) controls.current.set(action.id, node as View); else controls.current.delete(action.id); }}

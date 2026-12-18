@@ -15,6 +15,7 @@ import {
   createSurfaceContext,
 } from '../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport';
 
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresentationHost';
 
 (
@@ -119,8 +120,8 @@ function installGeometry(): void {
   );
 }
 
-function ChooserHarness(props: Readonly<{ onOpenChange?: (open: boolean) => void }>) {
-  const [open, setOpen] = React.useState(true);
+function ChooserHarness(props: Readonly<{ onOpenChange?: (open: boolean) => void; opener?: boolean }>) {
+  const [open, setOpen] = React.useState(props.opener !== true);
   const context = React.useMemo(() => createSurfaceContext(), []);
   const host = React.useMemo(
     () => createPluginUiPrivatePresentationHost(undefined),
@@ -129,6 +130,11 @@ function ChooserHarness(props: Readonly<{ onOpenChange?: (open: boolean) => void
   return (
     <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
       <PluginUiPresentationHostProviderInternal host={host}>
+        {props.opener ? (
+          <Tooltip testID="opener" label="Export selected" focusable={false}>
+            <button type="button" aria-label="Export selected" onClick={() => setOpen(true)} />
+          </Tooltip>
+        ) : null}
         <div data-testid="toolbar-slot">
           {/* A composed control (the selection bar) opened it; its own trigger is hidden. */}
           <Popover
@@ -168,13 +174,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function openChooser(onOpenChange?: (open: boolean) => void): Promise<void> {
+async function openChooser(onOpenChange?: (open: boolean) => void, opener = false): Promise<void> {
   installGeometry();
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   await act(async () => {
-    root?.render(<ChooserHarness onOpenChange={onOpenChange} />);
+    root?.render(<ChooserHarness onOpenChange={onOpenChange} opener={opener} />);
   });
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -220,4 +226,34 @@ it('closes that chooser on Escape', async () => {
     await new Promise((resolve) => setTimeout(resolve, 400));
   });
   expect(document.querySelector('[data-testid="save-file"]')).toBeNull();
+});
+
+// LIVE-QA-SETTINGS on repo-dev 5c73a9ee551: the opener's help came back under the resting pointer and took this Escape.
+it('closes on the first Escape while the pointer still rests on the control that opened it', async () => {
+  const onOpenChange = vi.fn();
+  await openChooser(onOpenChange, true);
+  const host = document.querySelector<HTMLElement>('[data-testid="opener"]')!;
+  const opener = host.querySelector('button')!;
+  const tooltip = () => document.querySelector('[data-testid="opener-tooltip"]');
+  await act(async () => { host.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })); });
+  await vi.waitFor(() => expect(tooltip()).not.toBeNull(), { timeout: 10000 });
+  await act(async () => {
+    host.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    opener.focus();
+    opener.click();
+  });
+  const save = await vi.waitFor(() => {
+    const button = document.querySelector<HTMLElement>('[data-testid="save-file"]');
+    expect(button).not.toBeNull();
+    return button!;
+  });
+  await act(async () => { save.focus(); });
+  // Longer than a cold hover waits before it shows help.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1500)); });
+
+  await act(async () => {
+    save.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  expect(onOpenChange).toHaveBeenCalledWith(false);
 });

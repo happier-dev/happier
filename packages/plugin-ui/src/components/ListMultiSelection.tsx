@@ -310,9 +310,13 @@ function PluginSelectionBarText(props: Readonly<{
   accessibilityLabel?: string;
   tabularNumbers?: boolean;
 }>): ReactElement {
+  const { fontWeight, ...style } = props.style;
   return (
+    // The role brings the app's face for the weight the bar asks for; the bar keeps its own size.
     <HappierText
-      style={props.style}
+      variant="meta"
+      emphasis={fontWeight === '600' ? 'semiBold' : fontWeight === '500' ? 'medium' : 'regular'}
+      style={style}
       tabularNumbers={props.tabularNumbers}
       numberOfLines={props.numberOfLines}
       testID={props.testID}

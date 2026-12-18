@@ -62,6 +62,38 @@ it('shows the labeled selection verb and current shortcut on keyboard focus with
     }
 });
 
+it('leaves out help that only repeats a verb’s visible words, and keeps the dismiss glyph’s name', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 100, y: 100, width: 150, height: 44, top: 100, left: 100, right: 250, bottom: 144, toJSON: () => ({}),
+    });
+    const tooltip = () => document.body.querySelector('[role="tooltip"]');
+    try {
+        await act(async () => {
+            root.render(<HappierSelectionActionBar visible reducedMotion label="2 selected"
+                colors={{ foreground: '#111', primary: { background: '#111', foreground: '#fff' } }}
+                host={{ Text: (props) => <Text style={props.style as never}>{props.children}</Text>, ActionHint: CoreSelectionBarActionHint, OverflowMenu: CoreSelectionBarOverflowMenu, renderGlyph: () => null }}
+                actions={[{ id: 'export', label: 'Export', testID: 'export-verb', renderIcon: () => null, onPress() {} }]}
+                dismiss={{ label: 'Clear selection', testID: 'clear', onPress() {} }} />);
+        });
+        const verb = container.querySelector<HTMLElement>('[data-testid="export-verb"]')!;
+        const clear = container.querySelector<HTMLElement>('[data-testid="clear"]')!;
+        expect(verb.textContent).toBe('Export');
+        await act(async () => { verb.dispatchEvent(new Event('pointerover', { bubbles: true })); });
+        // Longer than a cold hover waits before it shows help.
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 1500)); });
+        expect(tooltip()).toBeNull();
+        await act(async () => { clear.dispatchEvent(new Event('pointerover', { bubbles: true })); });
+        await vi.waitFor(() => expect(tooltip()?.textContent).toContain('Clear selection'), { timeout: 10000 });
+    } finally {
+        await act(async () => { root.unmount(); });
+        container.remove();
+        vi.restoreAllMocks();
+    }
+});
+
 it.each(['2 selected', 'More actions'])('hides the %s tooltip throughout its opened menu', async (name) => {
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -138,7 +170,7 @@ it('hides a held verb tooltip until its placement menu closes', async () => {
         return <><HappierSelectionActionBar visible reducedMotion label="2 selected"
             colors={{ foreground: '#111', primary: { background: '#111', foreground: '#fff' } }}
             host={{ Text: (props) => <Text style={props.style as never}>{props.children}</Text>, ActionHint: CoreSelectionBarActionHint, OverflowMenu: CoreSelectionBarOverflowMenu, renderGlyph: () => null }}
-            actions={[{ id: 'copy', label: 'Copy', testID: 'held-copy', hintHidden: held,
+            actions={[{ id: 'copy', label: 'Copy', testID: 'held-copy', hintHidden: held, shortcutCommandId: 'commandPalette.open',
                 renderIcon: () => null, onPress() {}, onLongPress: () => setHeld(true) }]} />
             {held ? <button data-testid="close-held-menu" onClick={() => setHeld(false)}>Close placement menu</button> : null}</>;
     }

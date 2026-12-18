@@ -80,7 +80,9 @@ export function Tooltip(props: Readonly<{
                 onPointerDown: suppress,
             } : {})}
             onFocus={props.showOnFocus === false ? undefined : () => setFocused(true)}
-            onBlur={() => { setFocused(false); resetSuppression(); }}
+            // Focus moving on (a press opened a chooser) takes the help with it, even under a resting pointer: the next
+            // pointer enter or keyboard focus shows it again.
+            onBlur={() => { setFocused(false); setHovered(false); resetSuppression(); }}
             onLongPress={touchReadout ? () => setHeld(true) : undefined}
             onPressOut={touchReadout ? () => setHeld(false) : undefined}
             style={props.style}

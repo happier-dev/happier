@@ -171,6 +171,50 @@ it.each(['icon button', 'row action'] as const)('suppresses the %s tooltip after
     }
 });
 
+// The pressed control opens a chooser that takes focus while the pointer still rests on it (a selection bar's Export):
+// help coming back there would cover the page and take the chooser's first Escape.
+it('keeps help text away after a press while focus moves on, until the pointer or the keyboard returns', async () => {
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1024);
+    vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(768);
+    window.dispatchEvent(new Event('resize'));
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 100, y: 100, width: 28, height: 28,
+        top: 100, left: 100, right: 128, bottom: 128, toJSON: () => ({}),
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const tooltip = () => document.body.querySelector('[data-testid="export-tooltip"]');
+    try {
+        await act(async () => { root.render(<>
+            <Tooltip testID="export" label="Export selected" focusable={false}><button>Export</button></Tooltip>
+            <input aria-label="Format" />
+        </>); });
+        const host = container.querySelector<HTMLElement>('[data-testid="export"]')!;
+        const point = (type: string) => act(async () => { host.dispatchEvent(new MouseEvent(type, { bubbles: true })); });
+        await point('pointerover');
+        await vi.waitFor(() => expect(tooltip()).not.toBeNull(), { timeout: 10000 });
+        await point('pointerdown');
+        await act(async () => { host.querySelector('button')!.focus(); });
+        await act(async () => { container.querySelector('input')!.focus(); });
+        // Longer than a cold hover waits before it shows help.
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 1500)); });
+        expect(tooltip()).toBeNull();
+        // Keyboard focus brings it back although the pointer never moved; so does the pointer leaving and returning.
+        await act(async () => { host.querySelector('button')!.focus(); });
+        await vi.waitFor(() => expect(tooltip()).not.toBeNull(), { timeout: 10000 });
+        await act(async () => { container.querySelector('input')!.focus(); });
+        await vi.waitFor(() => expect(tooltip()).toBeNull());
+        await point('pointerout');
+        await point('pointerover');
+        await vi.waitFor(() => expect(tooltip()).not.toBeNull(), { timeout: 10000 });
+    } finally {
+        await act(async () => { root.unmount(); });
+        container.remove();
+        vi.restoreAllMocks();
+    }
+});
+
 // Owner-approved UI system timing (2026-12-01): a cold hover waits; browsing stays warm.
 it('delays pointer help across icon, help and direct RoundButton triggers while focus stays immediate', async () => {
     const { RoundButton } = await import('./RoundButton');

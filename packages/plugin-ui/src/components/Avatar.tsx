@@ -47,7 +47,7 @@ export function Avatar(props: AvatarProps): ReactElement {
         backgroundColor: theme.colors.control,
       }}
     >
-      <HappierText accessible={false} style={{ fontSize: Math.round(size * 0.5), lineHeight: size, color: theme.colors.secondaryText }}>
+      <HappierText variant="micro" accessible={false} style={{ fontSize: Math.round(size * 0.5), lineHeight: size, color: theme.colors.secondaryText }}>
         {monogram(props.name)}
       </HappierText>
     </View>

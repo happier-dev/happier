@@ -198,12 +198,12 @@ const statusMarkStyle = { width: 4, height: 12, borderRadius: 2 } as const;
 const statusWordsStyle = { flexShrink: 1 } as const;
 const segmentAnchorStyle = { flexShrink: 1, minWidth: 0 } as const;
 /**
- * A hidden trigger still gives its chooser a place: a control-sized box ending at the trigger's spot, out of the
- * layout, unseen and inert. An empty slot measures 0×0, which the host refuses as an anchor, so the chooser stayed
+ * A hidden trigger still gives its chooser a place: a control-sized box ending at the trigger's spot and centred on
+ * its line (a row stretches the empty slot to its neighbours' height), out of the layout, unseen and inert. An empty slot measures 0×0, which the host refuses as an anchor, so the chooser stayed
  * unplaced and invisible above the window (DBW-QA-DEPLOYED-1214, Export opened from the selection bar).
  */
 const hiddenTriggerAnchorStyle = {
-  position: 'absolute', end: 0, top: -HAPPIER_ICON_BUTTON_SIZE / 2,
+  position: 'absolute', end: 0, top: '50%', marginTop: -HAPPIER_ICON_BUTTON_SIZE / 2,
   width: HAPPIER_ICON_BUTTON_SIZE, height: HAPPIER_ICON_BUTTON_SIZE, opacity: 0,
 } as const;
 /** A composed control's part: as tall as a quiet token, its words and glyph on one line. */

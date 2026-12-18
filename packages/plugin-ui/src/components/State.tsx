@@ -765,7 +765,7 @@ export function FreshnessLine(props: FreshnessLineProps): ReactElement {
           onPress={props.action.onPress}
           style={{ minHeight: metrics.minHeightPx, justifyContent: 'center', paddingHorizontal: 4 }}
         >
-          <HappierText tone="secondary" style={{ ...metrics.text, fontWeight: '600', textDecorationLine: 'underline' }}>
+          <HappierText variant="meta" emphasis="semiBold" tone="secondary" style={{ ...metrics.text, textDecorationLine: 'underline' }}>
             {props.action.label}
           </HappierText>
         </HappierPressable>
@@ -773,10 +773,10 @@ export function FreshnessLine(props: FreshnessLineProps): ReactElement {
     >
       <View accessible accessibilityLabel={parts.text}>
         <HappierFreshnessClauses
-          asOf={parts.asOf === null ? null : <HappierText tone="secondary" numberOfLines={1} tabularNumbers style={metrics.text}>{parts.asOf}</HappierText>}
-          reason={parts.reason ? <HappierText tone="secondary" numberOfLines={2} tabularNumbers style={metrics.text}>{parts.reason}</HappierText> : null}
+          asOf={parts.asOf === null ? null : <HappierText variant="meta" tone="secondary" numberOfLines={1} tabularNumbers style={metrics.text}>{parts.asOf}</HappierText>}
+          reason={parts.reason ? <HappierText variant="meta" tone="secondary" numberOfLines={2} tabularNumbers style={metrics.text}>{parts.reason}</HappierText> : null}
           separator={(hidden) => (
-            <HappierText tone="secondary" accessible={false} tabularNumbers style={[metrics.text, hidden ? { opacity: 0 } : null]}>{' · '}</HappierText>
+            <HappierText variant="meta" tone="secondary" accessible={false} tabularNumbers style={[metrics.text, hidden ? { opacity: 0 } : null]}>{' · '}</HappierText>
           )}
         />
       </View>
