@@ -9354,6 +9354,12 @@ sends one baseline and recomputes the selected page on committed changes in that
 partition. An idle watch and changes in another capture partition trigger zero
 reads. Selected detail and older pages still use the finite capture Actions.
 
+Product Live uses the same signed Resource for the selected Environment's
+`events/live` Action. Its reference omits the rolling window because the
+collector owns the Live Now horizon. While the panel is open, committed
+analytics changes in that Environment advance the snapshot through the
+existing Resource watch.
+
 The 0.3 development Workbench follows a selected Insight source's declared
 `changeResourceRef` through the same signed Resource continuation. The selected
 Action input and mounted contribution custody travel in the sealed requester
