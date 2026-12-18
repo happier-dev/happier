@@ -807,7 +807,11 @@ export async function prepareMemoryWorker(params: Readonly<{
       const unchangedAfterSeq = change.pushed?.indexableAppendUnchanged && priorSeq !== undefined
         && (observedSeq === priorSeq || observedSeq === priorSeq + 1)
         ? queued.transcriptSuffix?.unchangedAfterSeq ?? priorSeq : undefined;
-      pendingSessionChanges.set(sessionId, { sessionId, transcriptSuffix: { observedSeq, unchangedAfterSeq } });
+      // Only an uninterrupted series of explicit zeros proves an empty transcript.
+      // Keep the suffix for known Sessions, without carrying forward a locality proof.
+      pendingSessionChanges.set(sessionId, { sessionId, transcriptSuffix: { observedSeq, unchangedAfterSeq },
+        ...(queued.pushed?.transcriptSeq === 0 && observedSeq === 0 ? { pushed: { transcriptSeq: 0 } } : {}),
+      });
     }
     await persistUnappliedRevisions();
     lifetime.throwIfAborted();

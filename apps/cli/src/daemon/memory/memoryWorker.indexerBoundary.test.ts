@@ -289,6 +289,57 @@ describe('Memory daemon/indexer boundary', () => {
     } finally { await worker.stop(); Object.assign(configuration, { isDaemonProcess: previous }); }
   });
 
+  it('skips only never-indexed Sessions with exclusively zero sequences while launch defers eligibility', async () => {
+    const { createSpawnRequestCoalescer } = await import('@/daemon/spawn/spawnRequestCoalescer');
+    const { SessionReadBatchRequestV1Schema } = await import('@happier-dev/protocol/sessions/read/sessionReadBatchV1');
+    const { configuration } = await import('@/configuration');
+    const axios = (await import('axios')).default;
+    const batches: string[][] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (new URL(url).pathname !== '/v2/sessions/read-batch') throw new Error('Unexpected Memory request');
+      const { sessionIds } = SessionReadBatchRequestV1Schema.parse(body);
+      batches.push([...sessionIds].sort());
+      return { status: 200, data: { results: sessionIds.map(sessionId => ({
+        sessionId, detail: { status: 404, body: { error: 'Session not found' } },
+      })) } };
+    });
+    const launchActivity = createSpawnRequestCoalescer();
+    const launch = deferred();
+    const wasDaemon = configuration.isDaemonProcess;
+    Object.assign(configuration, { isDaemonProcess: true });
+    const admitted: unknown[] = [];
+    try {
+      const { worker, enable, publish } = await setup({
+        inventory: async (_signal, observations = []) => { admitted.push(...observations); },
+      }, undefined, undefined, launchActivity);
+      await enable({ backfillPolicy: 'all_history' });
+      publish('idle', true, [], { candidateSessionIds: ['known'], observedSeqBySessionId: [['known', 1]] });
+      const inFlight = launchActivity.run({ kind: 'new', key: 'main' }, async () => {
+        await launch.promise;
+        return { type: 'success', sessionId: 'other' };
+      });
+      const push = async (sessionId: string, ...seqs: (number | undefined)[]) => {
+        for (const transcriptSeq of seqs) {
+          await worker.noteSessionChanged!(transcriptSeq === undefined ? { sessionId } : { sessionId, pushed: { transcriptSeq } });
+        }
+      };
+      await push('empty', 0, 0, 0);
+      await push('known', 0, 0);
+      await push('unknown-first', undefined, 0, 0);
+      await push('positive-first', 1, 0, 0);
+      await push('unknown-last', 0, undefined);
+      await push('positive-last', 0, 1);
+      expect(batches).toEqual([]);
+      launch.resolve();
+      await inFlight;
+      await vi.waitFor(() => expect(admitted).toContainEqual({ sessionId: 'known', eligibility: null }));
+      expect(batches).toEqual([['known', 'positive-first', 'positive-last', 'unknown-first', 'unknown-last']]);
+    } finally {
+      launch.resolve();
+      Object.assign(configuration, { isDaemonProcess: wasDaemon });
+    }
+  });
+
   it.each([
     { homeSeq: 5, checkedSuffix: 4 },
     { homeSeq: 6, checkedSuffix: undefined },
