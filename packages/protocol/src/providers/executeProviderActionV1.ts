@@ -98,7 +98,7 @@ export async function verifySavedProviderConnectionV1(request: ProviderActionReq
 
 /** One dispatch owner: Account catalog semantics and exact-machine runtime effects. */
 export function createProviderActionExecuteV1(host: Readonly<{
-  assertCurrent(context: ActionExecutorContext): void;
+  assertCurrent(context: ActionExecutorContext, request: ProviderActionRequestV1): void;
   /** Authenticated owner-only snapshot; no Provider decision is made by the host. */
   readSessionMetadata?(input: Readonly<{ machineId: string; sessionId: string }>, context: ActionExecutorContext): Promise<Readonly<Record<string, unknown>> | null>;
   rpc(input: Readonly<{ machineId: string; method: string; request: ProviderActionRequestV1; context: ActionExecutorContext;
@@ -107,7 +107,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
   account?(request: ProviderActionRequestV1, context: ActionExecutorContext): Promise<ActionExecuteResult>;
 }>): NonNullable<ActionExecutorDeps['providerActionExecute']> {
   return async (request, context): Promise<ActionExecuteResult> => {
-    host.assertCurrent(context);
+    host.assertCurrent(context, request);
     if (resolveProviderActionOwnerV1(request) === 'accountCatalog' && host.account) {
       const saved = await host.account(request, context);
       if (!saved.ok) return saved;
@@ -195,7 +195,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
     if (readRecord(result).kind === 'approval_request_created') {
       const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result);
       if (pending.success && pending.data.actionId === request.actionId) {
-        host.assertCurrent(context);
+        host.assertCurrent(context, request);
         return { ok: true, result: pending.data };
       }
     }
@@ -207,7 +207,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
       return { ok: false, errorCode: error.code, error: error.code, details: error };
     }
     // Mutation ACKs survive post-commit Account retirement; reads never disclose stale content.
-    if (!mutation) host.assertCurrent(context);
+    if (!mutation) host.assertCurrent(context, request);
     if (bindingConfirmation && parsed.data.status === 'changed' && 'nextBindingSecurityFingerprint' in parsed.data) {
       return { ok: true, result: { ...parsed.data, providerBindingSecurityChangeConfirmationV1: {
         ...bindingConfirmation, nextBindingSecurityFingerprint: parsed.data.nextBindingSecurityFingerprint,

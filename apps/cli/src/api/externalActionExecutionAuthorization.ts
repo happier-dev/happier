@@ -3617,6 +3617,7 @@ export function projectChildExternalActionRequesterInvocation(input: Readonly<{
       reviewedParent: _review,
       actionRequestAttributionV1: _attribution,
       sessionCreationDefaults: _creationDefaults,
+      selectedProviderConnection: _selectedProviderConnection,
       ...caller
     } = input.retainedInvocation;
     return caller;

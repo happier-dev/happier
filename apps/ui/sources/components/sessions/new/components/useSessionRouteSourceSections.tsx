@@ -7,6 +7,7 @@ import type { SelectionListSectionDescriptor } from '@/components/ui/selectionLi
 import { readProviderGatewayViewDeclarations } from '@/components/settings/providers/collection/providerCollectionModel';
 import { SessionModelSourceBrowseHandoffContext } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
+import { useProviderPickerMachineIsShared } from '@/providers/hooks/useProviderModelProjection';
 import { useProviderConnections } from '@/providers/hooks/useProviderConnections';
 import { buildSessionRouteSourceRows, presentSessionRouteSourceSubtitle, type SessionRouteSourceRow } from '@/providers/session/buildSessionRouteSourceRows';
 import { t } from '@/text';
@@ -44,9 +45,10 @@ export function useSessionRouteSourceSections(
 ): readonly SelectionListSectionDescriptor[] {
     const handoff = React.useContext(SessionModelSourceBrowseHandoffContext);
     const browse = handoff?.browse;
+    const sharedMachine = useProviderPickerMachineIsShared(sources?.serverId, sources?.machineId);
     const connections = useProviderConnections({
         enabled: sources !== undefined && browse !== undefined,
-        machineId: sources?.machineId ?? null,
+        machineId: sharedMachine ? null : sources?.machineId ?? null,
         serverId: sources?.serverId ?? null,
     });
     const views = connections.data?.connections;

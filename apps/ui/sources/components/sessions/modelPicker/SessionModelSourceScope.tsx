@@ -25,8 +25,11 @@ export type SessionModelBrowseOrigin = Readonly<{
   attachOrigin: ReturnType<typeof useInlineLevelFocusReturn>['attachOrigin'];
 }>;
 
+type SessionModelBrowseSource = Pick<SessionModelHiddenSource,
+  'connectionId' | 'providerName' | 'connectionName' | 'connectionRole' | 'connectionDisplayNameMode'>;
+
 export function sessionModelBrowseScope(
-  source: SessionModelHiddenSource,
+  source: SessionModelBrowseSource,
 ): SessionModelBrowseScope {
   return {
     connectionId: source.connectionId,
@@ -35,12 +38,12 @@ export function sessionModelBrowseScope(
 }
 
 /**
- * The sources switched off for the picker, each a row that opens that source in the same pane,
+ * The sources available to browse, each a row that opens that source in the same pane,
  * so it stays one tap away without changing the session.
  */
 export function SessionModelHiddenSources(
   props: Readonly<{
-    sources: readonly SessionModelHiddenSource[];
+    sources: readonly SessionModelBrowseSource[];
     onBrowse: (scope: SessionModelBrowseScope) => void;
     focusOrigin?: SessionModelBrowseOrigin;
     nativeSource?: Readonly<{ label: string; onSelect: () => void }>;

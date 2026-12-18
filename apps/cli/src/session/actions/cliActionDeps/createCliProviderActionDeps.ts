@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 import { isProviderBatchActionRequestV1, resolveProviderActionOwnerV1 } from '@happier-dev/protocol/providers/providerActionsV1';
-import { readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliActionDepsParams } from './types';
 import type { StoredCredentials } from '@/persistence';
@@ -101,8 +101,9 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
 }>): NonNullable<ActionExecutorDeps['providerActionExecute']> {
   const scopeKey = runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(params.credentials));
   const execute = createProviderActionExecuteV1({
-    assertCurrent: context => {
+    assertCurrent: (context, request) => {
       context.signal?.throwIfAborted();
+      if (request.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 && params.operationContext?.selectedProviderConnection) return;
       const active = params.operationContext ? params.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
       if (params.operationContext && !active || active && active.scopeKey !== scopeKey) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
     },
@@ -163,6 +164,10 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
       const requesterAction = params.executeProviderForAccount
         && !(request.actionId === 'providers.probe' && 'kind' in request.input)
         && (requesterActionRole || request.actionId === 'providers.models.refresh' && 'connectionId' in request.input);
+      if (requesterProjection && request.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1
+        && params.operationContext?.selectedProviderConnection) {
+        return params.projectModelsForAccount!({ ...request.input, machineId }, context);
+      }
       if (params.operationContext && (requesterProjection || requesterAction)) {
         const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: scopeKey,
           operationContext: params.operationContext, signal: context.signal });

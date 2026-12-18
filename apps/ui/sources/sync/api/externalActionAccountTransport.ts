@@ -54,6 +54,9 @@ import { deriveAccountScopedArtifactIdV1 } from '@happier-dev/protocol/artifacts
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
@@ -641,7 +644,18 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
     }
     const transportMaterial = accountCrypto?.kind === 'recipient_transport' ? accountCrypto.material : undefined;
-    if (transportMaterial && 'authentication' in binding && !params.invocation?.requesterPolicy) {
+    const projection = binding.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 && foreignGuest
+        ? readRecord(input) : null;
+    const sourceConnectionId = typeof projection?.sourceConnectionId === 'string' ? projection.sourceConnectionId : undefined;
+    if (projection && !sourceConnectionId && projection.connectedAccountTarget === undefined && projection.connectedServices === undefined) {
+        return failure('provider_authorization_changed');
+    }
+    const selectedProviderConnection = sourceConnectionId && receivingMachineId
+        ? projectSelectedProviderConnectionV1({ connectionId: sourceConnectionId, machineId: receivingMachineId,
+            snapshot: await readProviderCatalogForAction(account.accountLifetime.scope, params.signal) })
+        : undefined;
+    if (sourceConnectionId && !selectedProviderConnection) return failure('provider_catalog_unavailable');
+    if ((transportMaterial || selectedProviderConnection) && 'authentication' in binding && !params.invocation?.requesterPolicy) {
         try {
             // The receiver checks this decision against the Home's Settings version, so read both
             // from the Home: held Settings can be older, or carry a change the Home has not saved.
@@ -664,6 +678,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
             return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
         }
+    }
+
+    if (selectedProviderConnection) {
+        account.assertCurrent();
+        params.signal?.throwIfAborted();
+        if (!params.invocation?.requesterPolicy) return failure('admission_unavailable');
+        params = { ...params, invocation: { ...params.invocation, selectedProviderConnection } };
     }
 
     const material = codecMaterial && (telemetryRead || custody?.accountMode === 'e2ee') ? codecMaterial : accountCrypto?.material;

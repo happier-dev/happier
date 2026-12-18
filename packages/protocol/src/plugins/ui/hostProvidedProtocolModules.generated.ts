@@ -2379,6 +2379,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1': () => import('../../providers/connections/normalizeCustomTemplateV1.js'),
     '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1': () => import('../../providers/connections/providerConnectionsCatalogV1.js'),
     '@happier-dev/protocol/providers/connections/reconcileCatalogV1': () => import('../../providers/connections/reconcileCatalogV1.js'),
+    '@happier-dev/protocol/providers/connections/selectedConnectionV1': () => import('../../providers/connections/selectedConnectionV1.js'),
     '@happier-dev/protocol/providers/connections/sourceFactsV1': () => import('../../providers/connections/sourceFactsV1.js'),
     '@happier-dev/protocol/providers/connections/tombstoneV1': () => import('../../providers/connections/tombstoneV1.js'),
     '@happier-dev/protocol/providers/connections/v1': () => import('../../providers/connections/v1.js'),

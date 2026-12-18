@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import nacl from 'tweetnacl';
+import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
@@ -21,7 +24,9 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
 import { t } from '@/text';
+import { encodeBase64 } from '@/encryption/base64';
 import { sessionModelSelectionKey } from './sessionModelSelectionKey';
 import type { SessionModelSourceBrowseHandoff } from './SessionModelSourceBrowseHandoff';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
@@ -331,6 +336,51 @@ describe('SessionModelPicker source browsing', () => {
     await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(exact)}`);
     expect(choose).toHaveBeenCalledWith(exact, binding);
   });
+  it('lists the guest’s saved Provider before dispatching any Machine model discovery', async () => {
+    await account.reset();
+    const connectionId = ProviderConnectionIdSchema.parse('pc_guest_models');
+    const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
+      name: 'Guest models', baseUrl: 'https://models.example/v1', requiresApiKey: false });
+    const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(), isShared: true,
+      installationPublicKey: encodeBase64(nacl.box.keyPair().publicKey),
+      access: { custodian: { accountId: 'picker-owner', displayName: 'Machine owner' },
+        role: 'use', resourceMode: 'plain', accessState: 'ready' } });
+    rpc.state.machines.splice(0, rpc.state.machines.length, machine);
+    const guest = await account.restore({ accountId: 'picker-guest', currentAccount: true,
+      serverIdentityId: 'srv_provider_guest_picker',
+      machines: [machine], catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
+        v: 1, id: connectionId, source: { kind: 'custom', template }, role: 'named',
+        displayName: 'Guest models', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+      }] } });
+    const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] })
+      .find(candidate => candidate.backendTargetKey === AGENT);
+    const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+    const profile = getServerProfileById(guest.serverId);
+    const token = profile && account.home.findByServerUrl(profile.serverUrl)?.token;
+    if (!entry || !token) throw new Error('Expected the guest New Session fixture');
+    const { readProviderCatalogForAction } = await import('@/sync/engine/settings/providerCatalogEngine');
+    const catalog = await readProviderCatalogForAction({ serverId: guest.serverId, accountId: guest.accountId });
+    expect(catalog).toMatchObject({ status: 'ready', catalog: { connections: [{ id: connectionId }] } });
+    const { NewSessionEngineOptionDetail } = await import('../new/components/NewSessionEngineOptionDetail');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}>
+      <NewSessionEngineOptionDetail backendTarget={entry.backendTarget}
+        selectedMachineId={machine.id} capabilityServerId={guest.serverId} includeProviderConnectedAccounts />
+    </InjectedAuthProvider>);
+
+    const projectionAdmission = bindExternalActionExecutionAuthorizationHttpPathV1('providers.models.projection');
+    const guestProviderRow = `model-picker-hidden-source:${connectionId}`;
+    await waitForHomeGovernance(() => {
+      const picker = screen.findByType(SessionModelPicker);
+      expect(picker.props.sourceBrowse).toMatchObject({ machineId: machine.id, serverId: guest.serverId });
+      const discoveryRequests = account.home.requestsFor(projectionAdmission).length + projectionRequests.length;
+      const guestProviderVisible = screen.findByTestId(guestProviderRow) !== null;
+      const projectionError = picker.props.projectionError?.code;
+      expect({ discoveryRequests, guestProviderVisible, projectionError }).toEqual({
+        discoveryRequests: 0, guestProviderVisible: true, projectionError: undefined,
+      });
+    });
+  });
+
   it('retains a hidden gateway model through the real Agent panel and target-scoped New Session owner', async () => {
     const row = gatewayRow('gateway-codex-model', 'Codex');
     describeProviderModels.mockImplementation((payload: { agentTargetKey: string; sourceConnectionId?: string }) => {
@@ -373,7 +423,9 @@ describe('SessionModelPicker source browsing', () => {
         onSelect={id => engine.selectBackendTarget(entries.find(entry => entry.backendTargetKey === id)!)}
         onRequestClose={closed} />;
     }
-    const screen = await renderScreen(<Composer />);
+    const token = account.home.findByServerUrl('https://provider-settings-account.test')?.token;
+    if (!token) throw new Error('Expected the signed Provider fixture');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token }}><Composer /></InjectedAuthProvider>);
     expect(current!.modelMode).toBe('haiku');
     await screen.pressByTestIdAsync(`agent-input-chip-picker.option:${AGENT}`);
     expect(currentTarget).toBe(AGENT);

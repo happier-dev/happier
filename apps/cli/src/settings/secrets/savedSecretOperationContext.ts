@@ -6,6 +6,7 @@ import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/pr
 import type { NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
+import type { SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import type { ProviderConnectionsCatalogSnapshotV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import { readPromptLibraryCatalogRecordV1, type PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -37,6 +38,8 @@ export type SavedSecretOperationContextV1 = Readonly<{
   /** The executing runtime's already held contribution projection. */
   secretSources?: TargetSecretSourcesV1;
   credentials: StoredCredentials;
+  /** Only the Provider projection root can consume this installation-sealed connection. */
+  selectedProviderConnection?: SelectedProviderConnectionV1;
   serverHttpBaseUrl: string;
   readSnapshot(): ActiveAccountSettingsSnapshot | null;
   subscribeAccountSettings(listener: () => void, keys: ActiveAccountSettingsKeys): () => void;
@@ -93,6 +96,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   credentials: StoredCredentials;
   snapshot: ActiveAccountSettingsSnapshot | null;
   settingsWithheld?: boolean;
+  selectedProviderConnection?: SelectedProviderConnectionV1;
   captureLaunchCatalogRead?: LaunchCatalogCapture;
   /** A long-lived Session refreshes source observations without replacing an in-flight reader. */
   readSourceSnapshot?: () => ActiveAccountSettingsSnapshot | null;
@@ -202,6 +206,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     }) } : {}),
     ...(input.secretSources ? { secretSources: input.secretSources } : {}),
     credentials: input.credentials,
+    ...(input.selectedProviderConnection ? { selectedProviderConnection: input.selectedProviderConnection } : {}),
     serverHttpBaseUrl: input.serverHttpBaseUrl,
     readSnapshot: input.snapshot ? readSnapshot : () => {
       throw input.credentials.encryptionUnavailable ? createActionExecuteFailureError(input.credentials.encryptionUnavailable)

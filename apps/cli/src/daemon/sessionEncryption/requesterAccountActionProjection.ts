@@ -1,6 +1,7 @@
 import { isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { requesterTelemetryArtifact, type RequesterAccountActionContext, type TelemetryArtifactAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -1034,8 +1035,15 @@ async function admitRequesterAccountActionContextForAccount(
     const hasWarmSettingsCandidate = expectedSettingsBaseKey !== null
       && hasWarmVerifiedRequesterAccountSettings(expectedSettingsBaseKey);
     const invocationRoot = parsed.data.binding;
-    const foreignInvocation = input.purpose?.kind === 'external_action' && parsed.data.invocationTransportKey !== undefined
-      && invocationRoot.accountId !== invocationRoot.custodianAccountId && expectedMode === 'e2ee';
+    const selectedProviderConnection = input.invocation?.selectedProviderConnection;
+    const foreignRequester = input.purpose?.kind === 'external_action'
+      && invocationRoot.accountId !== invocationRoot.custodianAccountId;
+    if (selectedProviderConnection && (!foreignRequester || invocationRoot.actionId !== PROVIDER_MODEL_PROJECTION_ACTION_ID_V1
+      || invocationRoot.target.kind !== 'machine' || invocationRoot.target.machineId !== selectedProviderConnection.machineId)) {
+      return refused('selected_provider_connection');
+    }
+    const foreignInvocation = foreignRequester && (selectedProviderConnection !== undefined
+      || parsed.data.invocationTransportKey !== undefined && expectedMode === 'e2ee');
     const childRootEnvelope = input.deploymentChildExecution?.originalActionEnvelope;
     // The verified Deploy child carries the source's admission. The receiver
     // has neither the source invocation key nor authority to read its Settings.
@@ -1193,6 +1201,7 @@ async function admitRequesterAccountActionContextForAccount(
         role: binding.admittedMachineRole },
       snapshot: accountSettingsContext, serverHttpBaseUrl: input.serverHttpBaseUrl,
       settingsWithheld: foreignInvocation,
+      ...(selectedProviderConnection ? { selectedProviderConnection } : {}),
       isCurrent: authorization.requesterAccountProjection!.isCurrent,
       captureLaunchCatalogRead: observation.captureLaunchCatalogRead });
     savedSecrets = savedSecretOperationContext;

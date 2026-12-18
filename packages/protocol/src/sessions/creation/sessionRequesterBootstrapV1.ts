@@ -38,6 +38,7 @@ import { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRe
 import { ExternalActionPrivateRequesterCallerV1Schema, ExternalActionRequesterInvocationBaseV1Schema } from './externalActionRequesterInvocationBaseV1.js';
 import { PrivateMountedSelectedActionInputV1Schema } from '../../plugins/ui/selectedActionInput.js';
 import { readRestrictedRequesterAccountRefusalV1 } from '../../auth/restrictedMachineCredentialScope.js';
+import { SelectedProviderConnectionV1Schema } from '../../providers/connections/selectedConnectionV1.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { AgentPermissionIntentV1Schema, parseAgentPermissionIntentV1Alias } from '../../runtime/permissionIntentV1.js';
 import { openXWingBoxV1, sealXWingBoxV1, type XWingDraft11Kem, type XWingDraft11Recipient } from '../../crypto/xWingBoxV1.js';
@@ -179,6 +180,7 @@ type ExternalActionRequesterInvocationV1Shape = {
     approvalRequired: z.ZodMiniBoolean;
     settingsVersion: z.ZodMiniOptional<z.ZodMiniNumber>;
   }, z.core.$strict>>;
+  selectedProviderConnection: z.ZodMiniOptional<typeof SelectedProviderConnectionV1Schema>;
   reviewedParent: z.ZodMiniOptional<typeof WorkflowApprovedOperationParentV1Schema>;
   presentUserConfirmation: z.ZodMiniOptional<z.ZodMiniObject<{
     actionId: typeof ActionIdSchema;
@@ -230,6 +232,8 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     /** The saved Settings behind this decision; the receiver refuses one older than the Home attests. */
     settingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
   })),
+  /** One requester-owned Provider connection, sealed to the addressed installation. */
+  selectedProviderConnection: z.optional(SelectedProviderConnectionV1Schema),
   /** Admitted host operation facts; the receiving issuer still matches the declared child plan. */
   reviewedParent: z.optional(WorkflowApprovedOperationParentV1Schema),
   /** The designed host confirmation, bound before dispatch; the common review owner admits it once. */

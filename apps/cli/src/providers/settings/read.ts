@@ -1,10 +1,32 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import type { ProviderSettingsReadResultV1 } from '@happier-dev/protocol';
+import { accountSettingsParse, type ProviderSettingsReadResultV1 } from '@happier-dev/protocol';
+import { readSelectedProviderConnectionCatalogV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ProviderConnectionsCatalogSnapshotV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 export type { ProviderSettingsReadResultV1 } from '@happier-dev/protocol';
+
+/** Adapt the selected catalog to the Provider resolver. It never replaces Account Settings. */
+export function readProviderProjectionSnapshot(
+  operation: SavedSecretOperationContextV1,
+): ActiveAccountSettingsSnapshot | null {
+  const selected = operation.selectedProviderConnection;
+  if (!selected) return operation.readSnapshot();
+  return {
+    source: 'none',
+    scopeKey: runWithServerHttpBaseUrl(operation.serverHttpBaseUrl,
+      () => resolveAccountSettingsScopeKey(operation.credentials)),
+    settings: accountSettingsParse({}),
+    settingsVersion: 0,
+    loadedAtMs: 0,
+    settingsSecretsReadKeys: [],
+    providerConnectionsCatalog: readSelectedProviderConnectionCatalogV1(selected),
+  };
+}
 
 /** The admitted catalog is the only Provider authority; preferences retain default intent. */
 export function readProviderSettingsForCli(

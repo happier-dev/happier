@@ -62,7 +62,7 @@ import type { ProviderCatalogRowPresentation, ProviderConnectionCatalog, Provide
 import { prepareProviderModelCompatibility } from '@/providers/catalog/compatibility';
 import { readCurrentManagedSourceModelCatalogs } from './catalog';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { readProviderSettingsForCli } from '@/providers/settings/read';
+import { readProviderProjectionSnapshot, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli, refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { configuration } from '@/configuration';
 import type { ProviderModelSettingsMutationIntent } from '@/providers/connections';
@@ -1971,7 +1971,23 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   const resolveBindingStatusForAccount: RuntimeProviderModelManagementServices['resolveBindingStatusForAccount'] =
     (request, context) => resolveBindingStatus(request, undefined, context);
   const projectModelsForAccount: RuntimeProviderModelManagementServices['projectModelsForAccount'] =
-    (request, context) => projectModels({ ...request, refreshPolicy: request.forceRefresh ? undefined : 'current_only' }, context);
+    async (request, context) => {
+      const operation = context.savedSecretOperationContext;
+      const selected = operation?.selectedProviderConnection;
+      if (!selected || !operation) {
+        return projectModels({ ...request, refreshPolicy: request.forceRefresh ? undefined : 'current_only' }, context);
+      }
+      if (request.machineId !== selected.machineId || request.sourceConnectionId !== selected.catalog.connections[0]?.id
+        || request.forceRefresh || request.application || request.connectedAccountTarget || request.connectedServices
+        || request.nativeSource || request.sourceCatalog || request.teamCredentialResources
+        || request.includeDirectMaterialization || request.includeTeamCredentialRequestPolicySupport) {
+        return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };
+      }
+      const snapshot = readProviderProjectionSnapshot(operation);
+      return projectModels({ ...request, refreshPolicy: 'current_only' }, {
+        ...context, getAccountSettingsSnapshot: () => snapshot,
+      });
+    };
   const nativeSourceServices = createTeamCredentialNativeSourceServices({ machineId: input.machineId,
     isFeatureEnabled: () => input.featureGate.isEnabled('providers'),
     context: input.teamCredentialNativeSource,

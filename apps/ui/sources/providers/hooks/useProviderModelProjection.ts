@@ -17,6 +17,8 @@ import { modelProjectionScopeKey } from './modelProjectionScopeKey';
 import { useProviderModelQueryRetention } from './useProviderModelQueryRetention';
 import { beginProviderModelProjectionRead, getProviderCatalogSnapshot, getProviderModelProjectionSnapshot, readProviderCatalogSourceProjectionInput, subscribeProviderModelProjectionSnapshot, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
+import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
@@ -53,6 +55,13 @@ type ProjectionState = Readonly<{
     loading: boolean;
 }>;
 
+/** Presentation consumes the settled Machine inventory without loading Machine content. */
+export function useProviderPickerMachineIsShared(serverId: string | null | undefined, machineId: string | null | undefined) {
+    const targets = React.useMemo(() => machineId ? [{ serverId, machineId }] : [], [serverId, machineId]);
+    return useServerScopedMachineRecordSelection(targets,
+        state => machineId ? resolveServerScopedMachine(state, serverId, machineId)?.isShared === true : false);
+}
+
 export function useProviderModelProjection(input: Readonly<{
     enabled: boolean;
     active?: boolean;
@@ -73,12 +82,25 @@ export function useProviderModelProjection(input: Readonly<{
     /** One gathered Home catalog; only the exact execution Machine resolves delivery. */
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
 }>) {
-    const scopeEnabled = Boolean(input.enabled && input.agentTargetKey);
+    const sharedMachine = useProviderPickerMachineIsShared(input.serverId, input.enabled ? input.machineId : null);
     // Provider projection accepts Account/native refs. A Team source is already
     // represented by its resource catalog; it must never become a native tuple.
     const currentSelection = input.currentSelection;
     const providerSelection = currentSelection && 'providerConnectionId' in currentSelection
         ? currentSelection : undefined;
+    const personalProjection = input.connectedServices === undefined && input.teamCredentialResources === undefined;
+    const guestPersonalProjection = sharedMachine && personalProjection;
+    const sourceConnectionId = input.sourceConnectionId ?? (guestPersonalProjection
+        && providerSelection && !('source' in providerSelection) ? providerSelection.providerConnectionId ?? undefined : undefined);
+    const requestedSelection = guestPersonalProjection && providerSelection?.providerConnectionId !== sourceConnectionId
+        ? undefined : providerSelection;
+    const requestedFavorites = guestPersonalProjection
+        ? input.favoriteSelections?.filter(ref => ref.providerConnectionId === sourceConnectionId)
+        : input.favoriteSelections;
+    const emptyConnectedSources = input.connectedServices !== undefined
+        && Object.keys(input.connectedServices.bindingsByServiceId).length === 0;
+    const unselectedGuestSources = sharedMachine && ((personalProjection && !sourceConnectionId) || emptyConnectedSources);
+    const scopeEnabled = Boolean(input.enabled && input.agentTargetKey && !unselectedGuestSources);
     const { describeProviderModels, ready, pendingApproval, accountScope: { resolution, binding } } = useProviderActionClient(scopeEnabled ? input.serverId : []);
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     const [state, setState] = React.useState<ProjectionState>({
@@ -90,7 +112,6 @@ export function useProviderModelProjection(input: Readonly<{
     const generation = React.useRef(0);
     const pendingRead = React.useRef<AbortController | null>(null);
     const active = input.active !== false && input.open !== false;
-    const sourceConnectionId = input.sourceConnectionId;
     const selectCatalogContentForQuery = React.useCallback((snapshot: ProviderCatalogSnapshot | null) =>
         sourceConnectionId ? readProviderCatalogSourceProjectionInput(snapshot?.scope, sourceConnectionId)
             : selectCatalogContent(snapshot), [sourceConnectionId]);
@@ -100,11 +121,11 @@ export function useProviderModelProjection(input: Readonly<{
     const readKey = React.useMemo(() => ({ catalogContent, upstream: input.readOnOpenKey }), [catalogContent, input.readOnOpenKey]);
     const activeRef = React.useRef(active);
     activeRef.current = active;
-    const selectionKey = providerSelection ? sessionModelSelectionKey(providerSelection) : '';
-    const favoriteKeys = input.favoriteSelections?.map(sessionModelSelectionKey) ?? [];
+    const selectionKey = requestedSelection ? sessionModelSelectionKey(requestedSelection) : '';
+    const favoriteKeys = requestedFavorites?.map(sessionModelSelectionKey) ?? [];
     const accountScopeKey = resolution.kind === 'bound' ? serverAccountScopeKeySuffix(resolution.scope) : input.serverId;
     const credentialKey = binding?.credentialKey ?? null;
-    const baseScopeKey = modelProjectionScopeKey({ ...input, selectionKey: '', favoriteKeys, accountScopeKey, credentialKey });
+    const baseScopeKey = modelProjectionScopeKey({ ...input, sourceConnectionId, selectionKey: '', favoriteKeys, accountScopeKey, credentialKey });
     const retainedSelectionRef = React.useRef<{ baseScopeKey: string; selectionKey: string; scopeKey: string } | null>(null);
     let effectiveSelectionKey = selectionKey;
     if (scopeEnabled && binding?.credentialKey && binding.isCurrent() && (accountLifetime?.isCurrent() ?? true)
@@ -116,7 +137,7 @@ export function useProviderModelProjection(input: Readonly<{
             effectiveSelectionKey = retainedSelectionRef.current.selectionKey;
         }
     }
-    const scopeKey = modelProjectionScopeKey({ ...input, selectionKey: effectiveSelectionKey, favoriteKeys, accountScopeKey, credentialKey });
+    const scopeKey = modelProjectionScopeKey({ ...input, sourceConnectionId, selectionKey: effectiveSelectionKey, favoriteKeys, accountScopeKey, credentialKey });
     retainedSelectionRef.current = { baseScopeKey, selectionKey: effectiveSelectionKey, scopeKey };
     const stateMatchesScope = state.scopeKey === scopeKey
         && state.accountLifetime === accountLifetime;
@@ -157,7 +178,7 @@ export function useProviderModelProjection(input: Readonly<{
     const startRead = React.useCallback(async (forceRefresh: boolean = true) => {
         if (!activeRef.current) return null;
         const requestGeneration = ++generation.current;
-        if (!input.enabled || !input.agentTargetKey) {
+        if (!scopeEnabled || !input.agentTargetKey) {
             setState({ scopeKey, accountLifetime, error: null, loading: false });
             return null;
         }
@@ -179,17 +200,17 @@ export function useProviderModelProjection(input: Readonly<{
         try {
             const result = await describeProviderModels({
                 // Keep the refresh discriminator correlated with its required machine.
-                ...(forceRefresh && input.machineId
+                ...(forceRefresh && input.machineId && !guestPersonalProjection
                     ? { machineId: input.machineId, forceRefresh: true as const }
                     : input.machineId ? { machineId: input.machineId } : {}),
                 serverId: input.serverId,
                 agentTargetKey: input.agentTargetKey,
                 ...(input.mode ? { mode: input.mode } : {}),
-                ...(providerSelection ? { currentSelection: providerSelection } : {}),
-                ...(input.sourceConnectionId ? { sourceConnectionId: input.sourceConnectionId } : {}),
+                ...(requestedSelection ? { currentSelection: requestedSelection } : {}),
+                ...(sourceConnectionId ? { sourceConnectionId } : {}),
                 ...(input.connectedServices ? { connectedServices: input.connectedServices } : {}),
                 ...(input.connectedAccountSourcePurpose ? { connectedAccountSourcePurpose: input.connectedAccountSourcePurpose } : {}),
-                ...(input.favoriteSelections ? { favoriteSelections: [...input.favoriteSelections] } : {}),
+                ...(requestedFavorites ? { favoriteSelections: [...requestedFavorites] } : {}),
                 ...(input.teamCredentialResources ? { teamCredentialResources: [...input.teamCredentialResources] } : {}),
             }, { signal: controller.signal });
             if (requestGeneration !== generation.current || !requestStillCurrent()) return null;
@@ -244,7 +265,9 @@ export function useProviderModelProjection(input: Readonly<{
         describeProviderModels,
         ready,
         input.agentTargetKey,
-        input.enabled,
+        scopeEnabled,
+        guestPersonalProjection,
+        sourceConnectionId,
         input.machineId,
         input.mode,
         input.serverId,

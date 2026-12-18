@@ -33,7 +33,7 @@ import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprov
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
+import { useProviderModelProjection, useProviderPickerMachineIsShared } from '@/providers/hooks/useProviderModelProjection';
 import { useProviderConnections } from '@/providers/hooks/useProviderConnections';
 import { useProviderConnectionUsageForSource } from '@/providers/hooks/useProviderConnectionUsageForSource';
 import { providerConnectionSourceLabel } from '@/providers/session/resolveSessionRoutePresentation';
@@ -197,6 +197,7 @@ export function resolveSessionModelPickerSelection(input: Readonly<{
 }
 
 const EMPTY_NATIVE_MODELS: readonly SessionNativeModelOption[] = [];
+const EMPTY_HIDDEN_SOURCES: readonly SessionModelHiddenSource[] = [];
 const EMPTY_PROJECTION_GROUPS: readonly SessionModelProjectionGroup[] = [];
 
 export type SessionModelPickerProps = Readonly<{
@@ -359,10 +360,11 @@ function SessionAccountModelPicker({ picker, connectedServices, sourceBrowse }: 
         if (!picker.projectionFailures?.length) return accountFailures;
         return [...picker.projectionFailures, ...accountFailures];
     }, [accountFailures, picker.projectionFailures]);
-    const probe = React.useMemo(() => accountSources ? mergeOptionPickerProbes([picker.probe, {
+    const accountProjectionEnabled = projection.status !== 'disabled';
+    const probe = React.useMemo(() => accountProjectionEnabled ? mergeOptionPickerProbes([picker.probe, {
         phase: projection.loading ? 'loading' : 'idle', onRefresh: () => { void projection.refresh(); },
-    }]) : picker.probe, [accountSources, picker.probe, projection.loading, projection.refresh]);
-    if (!accountSources) return <SessionModelPickerContent {...picker} />;
+    }]) : picker.probe, [accountProjectionEnabled, picker.probe, projection.loading, projection.refresh]);
+    if (!accountProjectionEnabled) return <SessionModelPickerContent {...picker} />;
     return <SessionModelPickerContent {...picker}
         providerGroups={providerGroups}
         providerProjectionAuthoritative={picker.providerProjectionAuthoritative && projection.status === 'success'}
@@ -448,8 +450,9 @@ function SessionModelSourceBrowse(props: Readonly<{
     attachEntry: ReturnType<typeof useInlineLevelFocusReturn>['attachEntry'];
 }>) {
     const { picker } = props;
+    const sharedMachine = useProviderPickerMachineIsShared(props.sourceBrowse.serverId, props.sourceBrowse.machineId);
     const sourceUsage = useProviderConnectionUsageForSource({ ...props.sourceBrowse,
-        connectionId: props.scope.connectionId, declarationContext: picker.declarationContext, active: true });
+        connectionId: props.scope.connectionId, declarationContext: picker.declarationContext, active: !sharedMachine });
     const projection = useProviderModelProjection({
         enabled: true,
         machineId: props.sourceBrowse.machineId,
@@ -760,7 +763,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 ? { ...quiet, attribution: selectedAttribution } : quiet;
         }) }));
     }, [labeledSections, paneSaysUnavailable, selectedAttribution, selectedKey]);
-    const hiddenSources = props.hiddenSources ?? [];
+    const hiddenSources = props.hiddenSources ?? EMPTY_HIDDEN_SOURCES;
     const favoriteSlots = React.useMemo(() => assignFavoriteModelSlots(props.favoriteKeys ?? []), [props.favoriteKeys]);
     const favoriteOptions = React.useMemo<OptionPickerFavoriteOptions<SessionModelPickerOptionValue> | undefined>(() => {
         if (!props.favoriteKeys || !props.onToggleFavorite) return undefined;
@@ -1037,12 +1040,19 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     const unnamedFailure = failedConnectionIds.some((id) => !props.providerGroups.some((group) => group.connectionId === id));
     // The same connection read names the band's Provider sources through the Runs-through content model.
     const bandListsProviderSources = selectedSourceGroup?.sources.some(source => source.providerConnectionId !== null) === true;
+    const sharedMachine = useProviderPickerMachineIsShared(props.sourceBrowse?.serverId, props.sourceBrowse?.machineId);
+    const browseLocalSources = sharedMachine && !props.scope && props.onBrowseSource !== undefined;
     const sourceConnections = useProviderConnections({
-        enabled: (unnamedFailure || bandListsProviderSources) && props.sourceBrowse !== undefined,
-        machineId: props.sourceBrowse?.machineId ?? null,
+        enabled: browseLocalSources || (unnamedFailure || bandListsProviderSources) && props.sourceBrowse !== undefined,
+        machineId: sharedMachine ? null : props.sourceBrowse?.machineId ?? null,
         serverId: props.sourceBrowse?.serverId ?? null,
     });
     const sourceConnectionViews = sourceConnections.data?.connections;
+    const browseSources = React.useMemo(() => browseLocalSources
+        ? sourceConnectionViews?.map(connection => ({ connectionId: connection.connectionId,
+            providerName: connection.providerName, connectionName: connection.displayName,
+            connectionRole: connection.role, connectionDisplayNameMode: connection.displayNameMode })) ?? EMPTY_HIDDEN_SOURCES
+        : hiddenSources, [browseLocalSources, hiddenSources, sourceConnectionViews]);
     const routeRows = React.useMemo(() => {
         if (!sourceConnectionViews || !bandListsProviderSources) return undefined;
         const rows = buildSessionRouteSourceRows({ declarationContext: sourceConnections.declarationContext,
@@ -1125,8 +1135,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         label: t('connectedServices.authModal.nativeAuthTitle'),
         onSelect: () => { void commitSelection({ agentTargetKey: props.agentTargetKey, providerConnectionId: null, modelId: 'default' }); },
     } : undefined;
-    const hiddenSourcesLine = !props.scope && (nativeSource || (props.onBrowseSource && hiddenSources.length > 0))
-        ? <SessionModelHiddenSources sources={props.onBrowseSource ? hiddenSources : []}
+    const hiddenSourcesLine = !props.scope && (nativeSource || (props.onBrowseSource && browseSources.length > 0))
+        ? <SessionModelHiddenSources sources={props.onBrowseSource ? browseSources : []}
             onBrowse={scope => props.onBrowseSource?.(scope)} nativeSource={nativeSource} focusOrigin={props.focusOrigin} />
         : null;
     const emptyFailureContent = props.scope && !presentedSections.some(section => section.options.length > 0)

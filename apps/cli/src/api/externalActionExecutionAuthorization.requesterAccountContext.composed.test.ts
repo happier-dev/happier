@@ -1,3 +1,4 @@
+import '../../../ui/sources/dev/vitestSetup';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalExecutionOriginV1Schema, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -39,7 +40,7 @@ import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/ses
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAccountArtifactRoutes, registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
-import { admitRequesterAccountActionContext, prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { admitRequesterAccountActionContext, prepareInstalledRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -74,7 +75,7 @@ import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/man
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { requesterMachineNoticeEnglish, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
-import { projectExternalActionContributedActionEnvelopeV1, projectExternalActionManagedAdmissionV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionHttpError, projectExternalActionContributedActionEnvelopeV1, projectExternalActionManagedAdmissionV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createExternalActionSourceMachineRpcExecution, dispatchManagedSessionStart, dispatchOriginalAccountAction, readExternalActionRequesterInvocation, readReviewedDeploymentChildRoot, requiresOriginalAccountMachineActionProof } from './externalActionExecutionAuthorization';
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -124,6 +125,21 @@ import { computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from 
 import { MachineRolesSetInputV1Schema } from '@happier-dev/protocol/actions/specs/machineRoles';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { SIMULATOR_ACTION_ROUTE_UNAVAILABLE_RESULT_V1 } from '@happier-dev/protocol/devices/simulator/runtimeActionClient';
+
+import { isDeepStrictEqual } from 'node:util';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
+import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
+import { splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, sealProviderConnectionsContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { serveSessionActionHome } from '../../../ui/sources/dev/testkit/harness/sessionActionHome';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createMachineReadBatchResponseFixture } from '../../../ui/sources/dev/testkit/fixtures/machineFixtures';
+import { createDefaultActionExecutor } from '../../../ui/sources/sync/ops/actions/defaultActionExecutor';
 
 // Terminal reads and controlling-TTY availability are genuine user/OS boundaries;
 // the consent owner and its default-no answer parsing stay real.
@@ -429,6 +445,149 @@ it('uses the foreign installation transport after the requester Account switches
   expect(JSON.stringify(replay)).not.toContain(token());
   expect(JSON.stringify(replay)).not.toContain(encodeBase64(predecessorKey));
   expect(JSON.stringify(replay)).not.toContain('contentRoot');
+});
+
+it('projects only the switched guest’s selected Provider connection on a shared Machine', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'foreign-provider-projection-' }, async () => {
+    const fixture = await createManagedRunLaunchFixture({ externalProvider: true });
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const phaseDiagnostics = vi.spyOn(logger, 'warnLocalFile');
+    const fetchHome = globalThis.fetch;
+    const secret = new Uint8Array(32).fill(23);
+    const credentials = { token: token(), secret: encodeBase64(secret, 'base64url') };
+    const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+    if (!currentness.contentKeyFingerprint) throw new Error('Expected switched guest credentials');
+    const accountCrypto = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) };
+    const installed: StoredCredentials = { token: token('account', 'alice'), encryption: null, credentialProvenance: 'stored_session' };
+    const serverId = configuration.activeServerId;
+    const actionId = 'providers.models.projection';
+    const machineTarget = { kind: 'machine', machineId: 'alice-machine' } as const;
+    const installationId = 'alice-installation';
+    const connectionId = fixture.record.connectionId;
+    const providerSettings = { ...fixture.providerSettings,
+      machineGrants: fixture.providerSettings.machineGrants.map(grant => ({ ...grant, machineId: machineTarget.machineId })),
+    };
+    const guestCatalog = sealProviderConnectionsContentV1({ mode: 'e2ee', material: accountCrypto,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      catalog: splitProviderSettingsV1(providerSettings).catalog,
+    });
+    const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({
+      features: { providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } },
+    }) };
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected non-Provider effect'); };
+    const registry = resolveProviderContributionRegistryView(fixture.contributes,
+      fixture.lease.registry.generation, fixture.lease.registry.readPluginOccurrenceId);
+    const custodianConnection = { ...fixture.providerSettings.connections[0]!,
+      id: ProviderConnectionIdSchema.parse('custodian-provider'), displayName: 'Custodian provider' };
+    const custodianCatalog = splitProviderSettingsV1({ ...fixture.providerSettings, connections: [custodianConnection],
+      accountGrants: [], machineGrants: [], secretBindingsByConnectionId: {}, manualModelsByConnectionId: {},
+    }).catalog;
+    const providers = createRuntimeProviderModelManagementServices({ registry, machineId: machineTarget.machineId,
+      acquireRuntimeLease: async () => ({ ...fixture.lease, release: async () => undefined }),
+      featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => ({
+        source: 'network', scopeKey: 'custodian-scope', settings: accountSettingsParse({}), settingsVersion: 0,
+        loadedAtMs: 0, settingsSecretsReadKeys: [],
+        providerConnectionsCatalog: { status: 'ready', catalog: custodianCatalog, revision: 1 },
+      }),
+      resolveAddresses: async () => ['93.184.216.34'], modelSettingsMutation: unexpected,
+    });
+    let receive: NonNullable<Parameters<typeof home>[2]>['deliverInstallationAction'];
+    const deliveries: string[] = [];
+    const target = await home('e2ee', deliveries, { originalOwnAction: actionId, publishedMachineContent: true,
+      switchedRequesterFingerprint: currentness.contentKeyFingerprint,
+      deliverInstallationAction: request => {
+        if (!receive) throw new Error('Provider receiver has not started');
+        return receive(request);
+      },
+    });
+    const executorFor = (actor: StoredCredentials,
+      operation?: Parameters<typeof createCliActionExecutor>[0]['savedSecretOperationContext'],
+    ) => createCliActionExecutor({ token: actor.token, credentials: actor, savedSecretOperationContext: operation,
+      serverId, serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url, sessionId: '', mode: 'plain', ctx: null,
+      runtimeActionMachineId: machineTarget.machineId, externalActionMachineInstallationId: installationId,
+      externalActionMachineRequestPrivateKey: target.privateKey,
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+      resolveServerFeaturesSnapshot: async () => features,
+      machineActionDirectTargetTransport: { machineId: machineTarget.machineId, invoke: unexpected },
+      ...(operation ? { projectModelsForAccount: (request, context) => providers.projectModelsForAccount(request, {
+        signal: context.signal ?? new AbortController().signal,
+        getAccountSettingsSnapshot: operation.readSnapshot,
+        savedSecretOperationContext: operation,
+        resolveManagedPurposeBindingIntent: unexpected,
+        isCurrent: () => operation.isCurrent(context.signal),
+      }) } : {}),
+    });
+    const verifyExecutionAuthorization: NonNullable<Parameters<typeof executeExternalAction>[0]['verifyExecutionAuthorization']> = request =>
+      verifyExternalActionExecutionAuthorizationCurrent({ ...request, serverHttpBaseUrl: target.url,
+        installationId, privateKey: target.privateKey });
+    receive = request => executeExternalAction({ actionId, envelope: request.envelope,
+      executionAuthorization: request.executionAuthorization,
+      principal: { accountId: 'bob', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 7 } },
+      currentMachineId: machineTarget.machineId, currentAccountId: 'alice', currentServerId: serverId,
+      currentServerHttpBaseUrl: target.url, currentInstallationId: installationId,
+      externalActionMachineRequestPrivateKey: target.privateKey, verifyExecutionAuthorization,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installed, serverApiUrl: target.url }),
+      executor: executorFor(installed),
+      prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ ...request,
+        purpose: request.purpose ?? { kind: 'external_action' }, machineId: machineTarget.machineId, installationId,
+        installationPrivateKey: target.privateKey, ownCredentials: installed, serverId, serverIdentityId: homeIdentityId,
+        serverHttpBaseUrl: target.url, isCurrent: () => verifyExecutionAuthorization({ authorization: request.authorization,
+          effectActionId: request.authorization.binding.actionId, target: request.authorization.binding.target }),
+        createExecutor: context => executorFor(context.credentials, context.savedSecretOperationContext),
+      }),
+    });
+    const app = await serveSessionActionHome({ homes: [{ key: 'member', serverUrl: target.url, serverIdentityId: homeIdentityId,
+      accountId: 'bob', credentials, accountMode: 'e2ee', currentAccount: true,
+      encryptionCurrentness: () => ({ ...currentness, settingsVersion: 0, accountScopedWriteV2At: 1 }),
+    }], route: async request => {
+      if (request.path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+        if (request.headers.get('authorization') !== `Bearer ${credentials.token}`) return Response.json({ error: 'forbidden' }, { status: 403 });
+        return Response.json({ status: 'present', revision: 1, content: guestCatalog });
+      }
+      if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features.features);
+      if (request.headers.get('authorization') !== `Bearer ${credentials.token}` && request.path === '/v1/machines/read-batch') {
+        return createMachineReadBatchResponseFixture(JSON.stringify(request.body), () => null);
+      }
+      const response = await fetchHome(request.url, { method: request.method, headers: request.headers,
+        ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}), signal: request.signal });
+      return response.status === 404 ? undefined : response;
+    } });
+    try {
+      async function project(requestId: string) {
+        return createDefaultActionExecutor().execute(actionId, { machineId: machineTarget.machineId,
+          agentTargetKey: fixture.agentTargetKey, sourceConnectionId: connectionId,
+          mode: 'management', refreshPolicy: 'current_only',
+        }, { authority: 'present_user', surface: 'ui', actionCaller: { kind: 'host' }, serverId: app.serverId,
+          actionRequestId: requestId });
+      }
+      const result = await project('request-1');
+      expect(deliveries).toContain('dispatch');
+      await app.switchAccount('member', 'stranger');
+      await expect(project('request-2')).resolves.toMatchObject({ ok: false });
+      expect(deliveries.filter(event => event === 'dispatch')).toHaveLength(1);
+      if (!result.ok) {
+        const cause = result.failureCause ?? ProviderErrorV1Schema.safeParse(result.details).data?.failureCause;
+        const phases = phaseDiagnostics.mock.calls.flatMap(([label, detail]) => {
+          if (label !== '[external-action-phase]' || typeof detail !== 'object' || detail === null
+            || !('phase' in detail) || typeof detail.phase !== 'string') return [];
+          const reason = 'refusalBranch' in detail && typeof detail.refusalBranch === 'string'
+            ? detail.refusalBranch : undefined;
+          const status = 'httpStatus' in detail && typeof detail.httpStatus === 'number' ? detail.httpStatus : undefined;
+          return [{ phase: detail.phase, reason, status }];
+        });
+        expect(result.ok, `Guest Provider projection refused (${result.errorCode}, ${cause?.errorCode ?? 'none'}, ${cause?.phase ?? 'none'}, ${cause?.nativeErrorReason ?? 'none'}). Phases: ${JSON.stringify(phases)}`).toBe(true);
+        return;
+      }
+      expect(result).toMatchObject({ ok: true, result: { status: 'success',
+        groups: [{ connectionId, rows: [expect.objectContaining({ descriptor: expect.objectContaining({ id: 'model-a' }) })] }],
+      } });
+    } finally {
+      phaseDiagnostics.mockRestore();
+      await app.dispose();
+      await channel.close();
+      await fixture.cleanup();
+    }
+  });
 });
 
 it('reopens a switched foreign Deploy approval and signed native child on the original installation', async () => {
@@ -1011,6 +1170,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   machineContentInstallationPublicKey?: Uint8Array;
   switchedRequesterFingerprint?: string;
   requesterSettingsCiphertext?: string;
+  /** Home relays the client's own sealed carrier to an installed receiver. */
+  deliverInstallationAction?: (request: z.infer<typeof ExternalActionExecutionAuthorizationRequestV1Schema>) => ReturnType<typeof executeExternalAction>;
   /** Serve the full published Machine row (versioned metadata and daemon state) an own-Account reader opens. */
   publishedMachineContent?: boolean;
 } = {}) {
@@ -1027,6 +1188,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     encryptionMode: 'plain' as const, metadataLayoutVersion: 1 as const, metadata: stopFields.sharedMetadata.ciphertext,
     ownerMetadata: stopFields.ownerMetadata, agentState: stopFields.agentState } : null;
   let received: unknown;
+  let deliveredRoot: ExternalActionExecutionAuthorizationV1 | undefined;
   const retiredRequests: Array<Readonly<{ path: string; authorization: string | undefined; body?: unknown }>> = [];
   const securityPrincipals: Array<Readonly<{ authority: ReturnType<typeof effectiveCredentialAuthority>; authorization: string | undefined }>> = [];
   const server = createServer(async (request, response) => {
@@ -1078,6 +1240,13 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     const controller = { ...machine, id: 'alice-controller', installationId: 'controller-installation',
       installationPublicKey: encodeBase64(controllerPublicKey),
       access: { ...machine.access, custodian: { accountId: options.controllerCustodianAccountId ?? 'alice', displayName: 'Alice' } } };
+    if (options.deliverInstallationAction && request.url === '/v1/machines/read-batch') {
+      let raw = '';
+      for await (const chunk of request) raw += String(chunk);
+      const batch = createMachineReadBatchResponseFixture(raw, id => id === machine.id
+        ? { ...machine, managedMachineRef: null } : null);
+      return respond(await batch.json());
+    }
     if (request.url === '/v1/features' || request.url === '/v1/features/authenticated') {
       return respond(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }));
     }
@@ -1261,6 +1430,22 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       response.statusCode = 401;
       return respond({ error: 'invalid_token' });
     }
+    if (options.deliverInstallationAction && deliveredRoot && request.method === 'POST'
+      && request.url === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(deliveredRoot.binding.actionId)) {
+      const { token, binding } = deliveredRoot;
+      const frame = decodeExternalActionHttpBodyV1(body);
+      const proof = ExternalActionExecutionAuthorizationVerifyRequestV1Schema.safeParse(frame?.body ?? body);
+      const headers = frame?.headers ?? request.headers;
+      const signature = headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+      const valid = proof.success && headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === token
+        && typeof signature === 'string'
+        && isDeepStrictEqual(proof.data.binding, binding)
+        && verifyExternalActionMachineRequestV1({ authorizationToken: token, effectActionId: binding.actionId,
+          target: binding.target, installationId: binding.installationId, requestId: binding.requestId,
+          method: 'POST', path: request.url, body: proof.data, publicKey, signature });
+      if (!valid) { response.statusCode = 403; return respond({ error: 'invalid_token' }); }
+      return respond({ ok: true });
+    }
     if (request.url?.endsWith('/execution-authorization')) {
       events.push('home-authorized');
       if (options.contributedInvocationDenied && actionId === 'action.invoke') {
@@ -1293,9 +1478,11 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         serverIdentityId: homeIdentityId, custodianAccountId: options.custodianAccountId ?? 'alice', machineId: 'alice-machine',
         installationId: 'alice-installation', actionId, requestId: prepared.envelope.requestId,
         target: prepared.envelope.target!, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(prepared.envelope),
+        ...(options.deliverInstallationAction ? { admittedMachineRole: machine.access.role } : {}),
         ...(contributed ? { contributedActionId: formatQualifiedPluginActionId(contributed) } : {}),
         ...(teamCredentialResourceId ? { teamCredentialResourceId } : {}),
-        ...(prepared.envelope.v === 2 ? { machineRuntimeDemand: prepared.envelope.machineRuntimeDemand } : {}),
+        ...(prepared.envelope.v === 2 && prepared.envelope.machineRuntimeDemand
+          ? { machineRuntimeDemand: prepared.envelope.machineRuntimeDemand } : {}),
         ...(workspaceSync ? { workspaceSyncAdmission: {
           relationshipId: workspaceSync.relationshipId ?? deriveWorkspaceSyncRelationshipId(prepared.envelope.requestId),
           sourceWorkspaceRefId: workspaceSync.sourceWorkspaceRefId,
@@ -1322,6 +1509,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         installationXWingPublicKey: encodeBase64(new Uint8Array(1216).fill(22), 'base64url'),
       };
       if (options.mutateRoot) authorization.binding.requestId = 'different-request';
+      if (options.deliverInstallationAction) deliveredRoot = authorization;
       return respond(authorization);
     }
     // The Action delivery oracle only observes the Action POST. The Account
@@ -1412,6 +1600,20 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       ? { ok: true, result: ownMachineResult }
       : { ok: false, errorCode: 'fixture_receipt', error: 'fixture_receipt' });
     if (options.switchedRequesterFingerprint && dispatched.data.envelope.v === 2) {
+      if (options.deliverInstallationAction) {
+        try {
+          const result = await options.deliverInstallationAction(dispatched.data);
+          if (result.kind === 'response') return respond(result.prepared.response);
+          const refusal = projectExternalActionHttpError(result.errorCode, dispatched.data.envelope.requestId,
+            undefined, undefined, undefined, undefined, result.failureCause, 'daemon');
+          response.statusCode = refusal.statusCode;
+          return respond(refusal.payload);
+        } catch {
+          const refusal = projectExternalActionHttpError('internal_error', dispatched.data.envelope.requestId);
+          response.statusCode = refusal.statusCode;
+          return respond(refusal.payload);
+        }
+      }
       const { envelope, executionAuthorization } = dispatched.data;
       const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
         actionId, requestId: envelope.requestId, target: { kind: 'machine' as const, machineId: machine.id } };

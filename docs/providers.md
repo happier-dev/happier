@@ -2868,15 +2868,15 @@ Foreign Machine Use admits only the existing Team-model worker compatibility
 projection; it does not admit generic or competing-source projection of the
 custodian catalog. That Team slice neither reads custodian settings nor borrows
 custodian compatibility consent; the requesting Account supplies its own consent.
-Personal picker, current-selection, source-browse and refresh requests from the
-UI use the existing Account Action carrier when the selected worker belongs to
-another Account. The shared Provider Action adapter proves the exact Machine
-and seals the requester's Account custody to its installation key; an absent key
-refuses before raw projection dispatch. The worker's existing Account projection
-owner reads the admitted requester catalog rather than the custodian's private
-catalog. Same-Account workers and Team worker-compatibility reads retain their
-existing paths. This is a 0.3 development contract, not a claim of loaded
-cross-Account picker verification.
+For another person's Machine, the model picker lists saved personal Provider
+connections from the requester's Account catalog in the app. Choosing a source
+sends its selected connection facts in the existing Action invocation sealed to
+the addressed Machine installation. The existing Provider projection owner reads
+those facts for the selected connection's current model list. Account Settings
+and the Account content root stay with the requester. The app refuses the
+request before dispatch if the installation key is missing. Refresh requires
+the existing Provider operation authority. This behavior is in unreleased 0.3
+development source.
 Session launch on a shared Machine uses the already admitted requester's Account
 context for current-only reads of personal Provider models on that Machine.
 Local model projection uses the same Saved Secret admission as a catalog probe
