@@ -112,7 +112,7 @@ export const actions = {
         inputSchema: prepareMediaInput, run: prepareMedia,
     },
     [ids.mediaPreview]: {
-        ...safe, returnsContent: 'files', hostAccess: [workspace], title: 'Preview an attached Social image',
+        ...safe, returnsContent: 'files' as const, hostAccess: [workspace], title: 'Preview an attached Social image',
         inputSchema: previewImageInput, run: previewImage,
     },
     [ids.publish]: {

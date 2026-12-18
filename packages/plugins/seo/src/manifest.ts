@@ -93,7 +93,7 @@ const actions = {
         inputSchema: saveSiteInput, run: (value: ReturnType<typeof saveSiteInput.parse>, context: PluginInvocationContext) => saveSite(value, context) },
     [ids.siteMove]: accountDefinition.actions[ids.siteMove],
     [ids.sitePlacement]: accountDefinition.actions[ids.sitePlacement],
-    [ids.historyExport]: { ...safe, returnsContent: 'download', surfaces: ['plugin'] as const, title: 'Export local SEO history page',
+    [ids.historyExport]: { ...safe, returnsContent: 'download' as const, surfaces: ['plugin'] as const, title: 'Export local SEO history page',
         inputSchema: historyExportInput, run: exportHistory },
     [ids.historyImportBegin]: { ...writesLocal, surfaces: ['plugin'] as const, title: 'Begin local SEO history import',
         inputSchema: historyLocalInput, run: beginHistoryImport },

@@ -104,7 +104,7 @@ export const dataForSeoActions = {
         },
     },
     [ids.audit]: {
-        ...accountAction, title: 'Read SEO audit extension', readOnly: true, returnsContent: 'none',
+        ...accountAction, title: 'Read SEO audit extension', readOnly: true, returnsContent: 'none' as const,
         surfaces: audit.surfaces, dangerLevel: audit.dangerLevel,
         inputSchema: audit.input.schema, resultSchema: audit.resultSchema,
         run() { return { findings: [] }; },
