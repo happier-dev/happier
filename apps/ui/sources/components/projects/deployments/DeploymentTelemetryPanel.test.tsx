@@ -1,5 +1,5 @@
 import { Profiler, type ContextType } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
@@ -10,6 +10,8 @@ import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeader
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { CaptureEndpoints } from '@happier-dev/plugins-telemetry/capture-views';
+import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from '../../../../../../packages/plugins/telemetry/src/analytics/sqliteStore';
+import { createCaptureSqliteFixture } from '../../../../../../packages/plugins/telemetry/src/testing/sqlite';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -2503,10 +2505,26 @@ describe('Environment Telemetry capability views', () => {
       receiveBatch = onChanged;
       return observeHostedChanges(address, onChanged);
     };
+    const fixture = createCaptureSqliteFixture();
+    onTestFinished(() => fixture.close());
+    await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+    const partition = hostedDetail.environment.id;
+    let publishCommitted = false;
+    const analytics = createSqliteAnalyticsStore(fixture.db, (changedPartition) => {
+      if (publishCommitted && changedPartition === partition) receiveBatch();
+    });
+    const eventAt = Math.max(now - 60_000, Math.floor(now / 86_400_000) * 86_400_000);
+    const event = (id: string, actorId: string) => ({
+      id, actorId, at: eventAt, name: '$pageview', path: '/pricing?from=campaign',
+    });
+    expect(await analytics.ingest(partition, [event('first-view', 'first-visitor')])).toEqual({ accepted: 1 });
     const releaseStart = now - 120_000;
-    homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: rawInput => {
+    homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: async rawInput => {
       const request = HostedAnalyticsQueryInputV1Schema.parse(rawInput);
       hostedCalls.push(request);
+      if (request.operation === 'retention') {
+        return { body: { ok: true, result: await analytics.queryRetention({ ...request.input, partition }) } };
+      }
       const trend = { totalEvents: 12, uniqueActors: 5, buckets: [
         { at: now - 660_000, events: 3, uniqueActors: 2 },
         { at: now - 60_000, events: 9, uniqueActors: 3 },
@@ -2540,7 +2558,6 @@ describe('Environment Telemetry capability views', () => {
               dropoffFromPrevious: 1 - actors / 8, medianSecondsFromPrevious: null };
           }),
         } : undefined,
-        retention: { cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null } },
         names: { events: [], hasMore: false },
         properties: { propertyKeys: [], hasMore: false },
         live: {
@@ -2667,12 +2684,24 @@ describe('Environment Telemetry capability views', () => {
       expect(screen.findByTestId('project-deployments.telemetry.product.trend')).not.toBeNull();
       expect(hostedCalls.map(c => c.input.environmentId)).toEqual(hostedCalls.map(() => hostedDetail.environment.id));
       const testId = 'project-deployments.telemetry.product';
+      const activeActorCounts = (value: string) => ['dau', 'wau', 'mau'].map(period =>
+        screen.findByTestId(`${testId}.retention.${period}`)
+          ?.findAll(node => typeof node.type === 'string' && node.props.children === value).length ?? 0);
+      await waitForHomeGovernance(() => expect(activeActorCounts('1').every(count => count > 0)).toBe(true));
+      const retentionReads = () => hostedCalls.filter(call => call.operation === 'retention').length;
+      expect(retentionReads()).toBe(1);
       eventName = 'first-purchase';
-      await act(async () => receiveBatch());
+      publishCommitted = true;
+      await act(async () => {
+        expect(await analytics.ingest(partition, [event('second-view', 'second-visitor'),
+          event('repeat-view', 'second-visitor')])).toEqual({ accepted: 2 });
+      });
       await waitForHomeGovernance(() => {
         expect(screen.findByTestId(`${testId}.events.row.first-purchase`)).not.toBeNull();
       });
       expect(hostedCalls.filter(call => call.operation === 'overview')).toHaveLength(2);
+      await waitForHomeGovernance(() => expect(activeActorCounts('2').every(count => count > 0)).toBe(true));
+      expect(retentionReads()).toBe(2);
       const beforeComparison = hostedCalls.length;
       const chart = screen.findAll(node => node.props.testID === `${testId}.trend.chart` && typeof node.props.onLayout === 'function')[0];
       await act(async () => {

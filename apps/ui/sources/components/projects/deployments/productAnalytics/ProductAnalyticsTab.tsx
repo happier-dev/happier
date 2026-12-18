@@ -280,31 +280,24 @@ export function ProductAnalyticsTab(
       }
     }
   }, [funnelSelection, attempt, funnelAttempt, collectorReadiness]));
-  // Retention reads only once the Environment is receiving: beside the page's reads when the collector already pushed
-  // an event, otherwise after the first read finds one. Onboarding and redeploy states read none.
-  // 30-day daily cohorts do not change on every incoming event millisecond; bucket by UTC day instead.
+  // Active-user counts can change within a UTC day. Follow the selected source's existing push while receiving.
   const sourceObserved = overviewResult?.kind === 'ready' && overviewResult.selection.source === reads
     && overviewResult.value.data.readiness === 'receiving';
   const receiving = collectorReadiness !== 'redeploy_required' && (typeof refreshKey === 'number' || sourceObserved);
-  const retentionReady = refreshKey !== undefined;
-  const retentionDay = typeof refreshKey === 'number' ? Math.floor(refreshKey / 86_400_000) : null;
-  React.useEffect(() => {
-    if (!active || !retentionReady || !receiving) return;
-    const controller = new AbortController();
-    readProductRetention(retentionSelection.source, { now: Date.now(), filters: retentionSelection.filters }, controller.signal).then(
-      (next) => {
-        if (controller.signal.aborted) return;
-        setRetentionResult({ selection: retentionSelection, kind: 'ready', value: next });
-      },
-      (error: unknown) => {
-        if (controller.signal.aborted) return;
+  useProductAnalyticsRead(receiving ? presentedRefreshKey : undefined, props.refreshRevision,
+    React.useCallback(async (_lastEventAt, signal) => {
+      try {
+        const value = await readProductRetention(retentionSelection.source, {
+          now: Date.now(), filters: retentionSelection.filters,
+        }, signal);
+        if (!signal.aborted) setRetentionResult({ selection: retentionSelection, kind: 'ready', value });
+      } catch (error) {
+        if (signal.aborted) return;
         const failure = { code: telemetryCaptureFailure(error).code };
         setRetentionResult((current) => current?.selection === retentionSelection && current.kind === 'ready'
           ? current : { selection: retentionSelection, kind: 'failed', failure });
-      },
-    );
-    return () => controller.abort();
-  }, [retentionSelection, active, retentionReady, retentionDay, receiving, attempt, retentionAttempt]);
+      }
+    }, [retentionSelection, attempt, retentionAttempt]));
   const retentionState = React.useMemo<ProductRetentionState>(() => {
     if (retentionResult?.selection !== retentionSelection) return RETENTION_READING;
     return retentionResult.kind === 'ready' ? { kind: 'ready', retention: retentionResult.value }

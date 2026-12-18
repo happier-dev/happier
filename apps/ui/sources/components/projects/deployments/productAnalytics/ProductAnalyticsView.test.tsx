@@ -277,20 +277,26 @@ function productTab(
 }
 
 describe('ProductAnalyticsView', () => {
-  it('reads retention once for same-day event pushes and refreshes it at the next UTC day', async () => {
-    const { reads, calls } = productReads();
-    const retentionRequests = () => calls.filter(({ actionId }) => actionId === database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1);
+  it('coalesces same-day collector pushes behind the in-flight Retention read', async () => {
+    let finishRead!: () => void;
+    const pending = new Promise<void>(resolve => { finishRead = resolve; });
+    const retentionAction = database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1;
+    const { reads, calls } = productReads({
+      beforeRead: actionId => actionId === retentionAction ? pending : Promise.resolve(),
+    });
+    const retentionRequests = () => calls.filter(({ actionId }) => actionId === retentionAction);
     const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
     try {
       await vi.waitFor(() => expect(retentionRequests()).toHaveLength(1));
-      for (const offset of [5_000, 10_000, 15_000, 20_000, 25_000]) {
+      for (const offset of [5_000, 10_000, 15_000]) {
         await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + offset));
       }
       expect(retentionRequests()).toHaveLength(1);
 
-      await screen.update(productTab(reads, DAY_START + 86_400_000));
+      await act(async () => { finishRead(); });
       await vi.waitFor(() => expect(retentionRequests()).toHaveLength(2));
     } finally {
+      finishRead();
       await screen.unmount();
     }
   });
