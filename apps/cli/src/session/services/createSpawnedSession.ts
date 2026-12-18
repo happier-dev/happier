@@ -5,6 +5,7 @@ import type {
   SessionMcpSelectionV1,
   SessionSpawnSourceContextV1,
 } from '@happier-dev/protocol';
+import { readFirstMessageTitle } from '@happier-dev/protocol';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { createPendingFirstInput } from '@/daemon/spawn/pendingFirstInput';
@@ -143,6 +144,18 @@ export type CreateSpawnedSessionParams = Readonly<{
   /** Tracked-operation cooperative cancellation; never kills a spawned process. */
   signal?: AbortSignal;
 }>;
+
+/**
+ * An explicit title travels with the first message as its `TITLE:` directive, so the runner seeds it
+ * into the new Session's metadata before the first turn's prompt is built. Applying it only after the
+ * spawn (below) races that first turn: the prompt can still ask the agent to name an already-named
+ * session, and the agent's change_title call is then refused (session_title_updates_disabled).
+ */
+export function withFirstMessageTitle(title: string | undefined, text: string): string {
+  const oneLine = typeof title === 'string' ? title.replace(/\s+/g, ' ').trim() : '';
+  if (!oneLine || readFirstMessageTitle(text)) return text;
+  return `TITLE: ${oneLine}\n${text}`;
+}
 
 const DEFAULT_SPAWNED_SESSION_FETCH_TIMEOUT_MS = 10_000;
 const DEFAULT_SPAWNED_SESSION_FETCH_POLL_INTERVAL_MS = 200;
@@ -560,7 +573,11 @@ export async function createSpawnedSession(
     ...(params.pendingFirstInput
       ? { pendingFirstInput: params.pendingFirstInput }
       : typeof params.initialMessage === 'string' && params.initialMessage.trim().length > 0
-        ? { pendingFirstInput: createPendingFirstInput({ text: params.initialMessage, spawnNonce }) }
+        ? { pendingFirstInput: createPendingFirstInput({
+            // A replay-seeded child attaches to an existing row, where the runner reads no directive.
+            text: params.replaySeededCreation ? params.initialMessage : withFirstMessageTitle(params.title, params.initialMessage),
+            spawnNonce,
+          }) }
         : {}),
     ...(params.profileId ? { profileId: params.profileId } : {}),
     ...(params.environmentVariables ? { environmentVariables: params.environmentVariables } : {}),

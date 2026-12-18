@@ -28,6 +28,7 @@ describe('happier session create (integration)', () => {
   function expectSpawnFirstInput(
     body: Record<string, unknown> | null,
     backendTarget: Readonly<{ kind: 'builtInAgent'; agentId: string }>,
+    text = 'Plan the refactor',
   ): void {
     const spawnNonce = typeof body?.spawnNonce === 'string' ? body.spawnNonce : '';
     expect(spawnNonce).not.toBe('');
@@ -35,7 +36,7 @@ describe('happier session create (integration)', () => {
       directory: process.cwd(),
       backendTarget,
       spawnNonce,
-      pendingFirstInput: createPendingFirstInput({ text: 'Plan the refactor', spawnNonce }),
+      pendingFirstInput: createPendingFirstInput({ text, spawnNonce }),
     }));
     expect(body).not.toHaveProperty('initialPrompt');
   }
@@ -466,10 +467,11 @@ describe('happier session create (integration)', () => {
       expect(parsed.data?.session?.title).toBe('My Title');
       expect(parsed.data?.session?.active).toBe(true);
       expect(parsed.data?.session?.encryption?.type).toBe('dataKey');
+      // The explicit title rides with the first input so the runner seeds it before the first turn.
       expectSpawnFirstInput(observedSpawnBody, {
         kind: 'builtInAgent',
         agentId: DEFAULT_CATALOG_AGENT_ID,
-      });
+      }, 'TITLE: My Title\nPlan the refactor');
       expect(observedSpawnBody).toEqual(expect.objectContaining({ permissionMode: 'yolo' }));
       expect(callerSessionGetAttempts).toBeGreaterThan(0);
       expect(observedInitialMessageRpc).toBe(false);
@@ -592,10 +594,11 @@ describe('happier session create (integration)', () => {
       const parsed = output.json();
       expect(parsed.ok).toBe(true);
       expect(parsed.kind).toBe('session_create');
+      // The explicit title rides with the first input so the runner seeds it before the first turn.
       expectSpawnFirstInput(observedSpawnBody, {
         kind: 'builtInAgent',
         agentId: DEFAULT_CATALOG_AGENT_ID,
-      });
+      }, 'TITLE: My Title\nPlan the refactor');
       expect(observedInitialMessageRpc).toBe(false);
     } finally {
       output.restore();
