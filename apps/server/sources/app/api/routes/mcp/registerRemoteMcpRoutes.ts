@@ -406,9 +406,8 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         ...ownMachineRequired,
         ...(machineSelectable && target === undefined ? { retryWith: "machineId" } : {}),
     });
-    // Machine calls share HTTP dispatcher admission; the receiver opens MCP policy.
-    const receiverOwned = actionId === ACTION_INVOKE_ACTION_ID_V1 || !tryHome
-        || (generic && !homeAccountRead && !homeDomain);
+    // Home owns approval for Account Actions with a Home transport. Machine receivers own the rest.
+    const receiverOwned = !tryHome || (!homeAccountRead && spec.serverTransport === undefined);
     if (request.apiTokenPrincipal && !receiverOwned) {
         const grantCheck = evaluateApiTokenGrantV1({
             grant: request.apiTokenPrincipal.grant,

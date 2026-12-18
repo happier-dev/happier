@@ -29,6 +29,11 @@ import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actio
 import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { WORKFLOW_ACTION_IDS_V1, WorkflowActionOutputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
 import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
+import {
+    buildAccountStoredContentCompatibilityHttpHeadersV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from "@happier-dev/protocol";
+import { createPlainSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1";
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from "@happier-dev/protocol/reports/reportDigestActionV1";
 import {
     MCP_PROTOCOL_VERSION_2025_11_25,
@@ -40,6 +45,7 @@ import { UsageModelPriceCatalogSchema } from "@happier-dev/protocol/usage/usageM
 
 import { auth } from "@/app/auth/auth";
 import { registerAccountUsageRoutes } from "@/app/api/routes/account/registerAccountUsageRoutes";
+import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { createExternalActionDaemonDispatcher, type ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
@@ -790,6 +796,99 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             await app.close();
         }
     });
+
+    it.each([
+        { actionId: "session.access.grant.set", ingress: "named", scope: "selected" },
+        { actionId: "session.access.grant.set", ingress: "generic", scope: "selected" },
+        { actionId: "session.access.grant.remove", ingress: "named", scope: "selected" },
+        { actionId: "session.access.grant.remove", ingress: "generic", scope: "selected" },
+        { actionId: "session.access.grant.set", ingress: "named", scope: "different" },
+        { actionId: "session.access.grant.set", ingress: "generic", scope: "different" },
+    ] as const)(
+        "checks $actionId for a hosted Session through $ingress remote MCP with $scope Session scope",
+        async ({ actionId, ingress, scope }) => {
+            vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+            vi.stubEnv("HAPPIER_FEATURE_TEAMS__ENABLED", "1");
+            const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+            const recipient = await db.account.create({ data: { encryptionMode: "plain" } });
+            await db.team.create({ data: { name: "Session access parity", memberships: { create: [
+                { accountId: owner.id, role: "owner" }, { accountId: recipient.id, role: "member" },
+            ] } } });
+            const accountHeaders = async (accountId: string) => ({
+                authorization: `Bearer ${await auth.createToken(accountId, undefined, {
+                    kind: "account", authority: "present_user", signIn: "new",
+                })}`,
+                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+            });
+            const [ownerHeaders, recipientHeaders] = await Promise.all([
+                accountHeaders(owner.id), accountHeaders(recipient.id),
+            ]);
+            const app = createComposedParityApp(createExternalActionDaemonDispatcher({ io: new Server() }));
+            sessionRoutes(app);
+            const toolName = getActionSpec(actionId).bindings?.mcpToolName;
+            if (!toolName) throw new Error(`Missing named MCP binding for ${actionId}`);
+            try {
+                async function createHostedSession(): Promise<string> {
+                    const created = await app.inject({ method: "POST", url: "/v1/sessions", headers: ownerHeaders,
+                        payload: { tag: crypto.randomUUID(), metadataLayoutVersion: 1, encryptionMode: "plain",
+                            sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
+                            ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 }), dataEncryptionKey: null, agentState: null },
+                    });
+                    expect(created.statusCode, created.body).toBe(200);
+                    return created.json().session.id;
+                }
+                const sessionId = await createHostedSession();
+                const grantedSessionId = scope === "selected" ? sessionId : await createHostedSession();
+                const { token } = await auth.createApiToken({
+                    accountId: owner.id, tokenId: crypto.randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(owner.id, "Scoped Session access parity"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                        actions: { families: [], ids: [actionId] }, targets: { sessions: [grantedSessionId], machines: [] } }),
+                });
+                const subject = { kind: "account", accountId: recipient.id };
+                const setGrant = { sessionId, subject, accessLevel: "view", canApprovePermissions: false };
+                const removesGrant = actionId === "session.access.grant.remove";
+                const input = removesGrant ? { sessionId, subject } : setGrant;
+                const recipientStatus = removesGrant ? 200 : 404;
+                if (removesGrant) {
+                    const seeded = await app.inject({ method: "POST", url: "/v2/sessions/access-grants/set",
+                        headers: ownerHeaders, payload: setGrant });
+                    expect(seeded.statusCode, seeded.body).toBe(200);
+                    expect(seeded.json()).toMatchObject({ changed: true });
+                }
+                const readRecipient = () => app.inject({ method: "GET", url: `/v2/sessions/${sessionId}`,
+                    headers: recipientHeaders });
+                expect((await readRecipient()).statusCode).toBe(recipientStatus);
+                const ownerArtifactCount = () => db.artifact.count({ where: { accountId: owner.id } });
+                const artifactsBefore = await ownerArtifactCount();
+                const params = ingress === "named" ? { name: toolName, arguments: input }
+                    : { name: "action_execute", arguments: { actionId, input } };
+                const result = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+                    headers: { authorization: `Bearer ${token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2025_11_25 },
+                    payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params },
+                }));
+                expect(result.statusCode, result.body).toBe(200);
+                const reply = readRemoteMcpTestResponse(result) as { result: { isError: boolean; content: Array<{ text: string }> } };
+                expect(reply.result.isError).toBe(true);
+                const refusal: { errorCode?: string; error?: string; details?: { artifactId?: string; status?: string } } =
+                    JSON.parse(reply.result.content[0]!.text);
+                if (scope === "different") {
+                    expect.soft(refusal.errorCode ?? refusal.error).toBe("credential_scope_denied");
+                    expect(await ownerArtifactCount()).toBe(artifactsBefore);
+                } else {
+                    expect.soft(refusal.errorCode ?? refusal.error).toBe("approval_required");
+                    expect.soft(refusal.details).toMatchObject({ artifactId: expect.any(String), status: "open" });
+                    if (refusal.details?.artifactId) {
+                        expect(await db.artifact.findUnique({ where: { id: refusal.details.artifactId },
+                            select: { accountId: true } })).toEqual({ accountId: owner.id });
+                    }
+                }
+                expect((await readRecipient()).statusCode).toBe(recipientStatus);
+            } finally {
+                await app.close();
+            }
+        },
+    );
 
     it("publishes Team billing Actions with role checks and approval through MCP", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
