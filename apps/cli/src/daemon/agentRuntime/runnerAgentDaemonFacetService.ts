@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { configuration } from '@/configuration';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { withExternalSessionFollowRequestId } from '@/session/external/followFailureDiagnostic';
 import { getActiveAccountSettingsSnapshot, resolveActiveAccountConfiguredExternalSessionSourceRevision } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
@@ -494,6 +495,11 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
               retainedAgent,
             })
             ?? null;
+          const activeServerId = configuration.activeServerId;
+          const serverIdentityId = agentContribution?.richDefinition?.definition.surfaces?.externalSession.sources.some(source =>
+            source.instances?.some(instance => 'byServerIdSettingId' in instance && instance.byServerIdSettingId))
+            ? await resolveServerProfileHomeIdentityId(activeServerId)
+            : null;
           const stillAuthorized = await authorizeBinding();
           if (
             disposed
@@ -510,7 +516,7 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
             sessionId,
             machineId: input.machineId,
             readAccountRevision: () => resolveActiveAccountConfiguredExternalSessionSourceRevision(getActiveAccountSettingsSnapshot(),
-              agentContribution?.richDefinition?.definition.surfaces?.externalSession.sources, configuration.activeServerId),
+              agentContribution?.richDefinition?.definition.surfaces?.externalSession.sources, activeServerId, false, serverIdentityId),
             isOccurrenceCurrent: () =>
               binding !== null && isCurrentBinding(binding),
             ...(agentContribution ? { agentContribution } : {}),

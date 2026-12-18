@@ -1105,11 +1105,12 @@ export function resolveActiveAccountConfiguredExternalSessionSourceRevision(
   sources: readonly ExternalSessionSourceDeclarationInput[] = [],
   activeServerId: string | null = null,
   settingsFromPluginRecords = false,
+  serverIdentityId: string | null = null,
 ): string {
   const slot = snapshot?.scopeKey ? slotFor(snapshot.scopeKey) : currentSlot();
   const sourceSettings = settingsFromPluginRecords ? [] : sources.filter(source => source.instances?.some(instance =>
     instance.kind === 'agentSetting' || instance.kind === 'agentSettingOverride')).map(declaration =>
-    materializeExternalSessionSourceInstances({ declaration, agentSettings: snapshot?.settings, activeServerId }));
+    materializeExternalSessionSourceInstances({ declaration, agentSettings: snapshot?.settings, activeServerId, serverIdentityId }));
   // Key withdrawal must still fence retained source reads. Private source
   // settings and key material must not appear in revision diagnostics.
   const facts = createHash('sha256').update(JSON.stringify(sourceSettings));
@@ -1165,17 +1166,18 @@ export function subscribeActiveAccountConfiguredExternalSessionSourceRevision(
   sources: readonly ExternalSessionSourceDeclarationInput[] = [],
   activeServerId: string | null = null,
   settingsFromPluginRecords = false,
+  serverIdentityId: string | null = null,
 ): () => void {
   const services = configuredExternalSessionSourceServiceIds(sources);
-  const notify = () => listener(resolveActiveAccountConfiguredExternalSessionSourceRevision(currentSlot().active, sources, activeServerId, settingsFromPluginRecords));
+  const notify = () => listener(resolveActiveAccountConfiguredExternalSessionSourceRevision(currentSlot().active, sources, activeServerId, settingsFromPluginRecords, serverIdentityId));
   const onProjection = (serviceIds?: ReadonlySet<string>) => {
     if (services.size > 0 && (serviceIds === undefined || Array.from(serviceIds).some(serviceId => services.has(serviceId)))) notify();
   };
   const unsubscribe = subscribeActiveAccountSettingsKeys({ settings: settingsFromPluginRecords ? [] : configuredExternalSessionSourceSettingsKeys(sources) }, (previous, next) => {
     if (previous === next) return;
     if (!previous || !next || !belongsToSameAccount(previous, next)
-      || resolveActiveAccountConfiguredExternalSessionSourceRevision(previous, sources, activeServerId, settingsFromPluginRecords)
-        !== resolveActiveAccountConfiguredExternalSessionSourceRevision(next, sources, activeServerId, settingsFromPluginRecords)) notify();
+      || resolveActiveAccountConfiguredExternalSessionSourceRevision(previous, sources, activeServerId, settingsFromPluginRecords, serverIdentityId)
+        !== resolveActiveAccountConfiguredExternalSessionSourceRevision(next, sources, activeServerId, settingsFromPluginRecords, serverIdentityId)) notify();
   });
   const unsubscribeProjection = subscribeInCurrentSlot(slot => slot.connectedServiceProjectionListeners, onProjection);
   return () => { unsubscribe(); unsubscribeProjection(); };

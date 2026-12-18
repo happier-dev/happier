@@ -3,6 +3,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { configuration } from '@/configuration';
 import { readStoredCredentials } from '@/persistence';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { readConfiguredExternalSessionSettings, type ConfiguredExternalSessionSettings } from './configuredSourceSettings';
 
@@ -116,6 +117,11 @@ export function createExternalSessionFollowTargetHostOperation(params: Readonly<
                         dependencies.readAccount(agent, admissionSignal),
                         dependencies.readConfiguredSettings(agent, admissionSignal),
                     ]);
+                    const activeServerId = dependencies.readActiveServerId();
+                    const serverIdentityId = request.accountContext?.homeServerIdentityId
+                        ?? (activeServerId && configuredSettings.size
+                            ? await resolveServerProfileHomeIdentityId(activeServerId)
+                            : null);
                     if (admissionSignal.aborted) {
                         throw admissionSignal.reason;
                     }
@@ -125,7 +131,8 @@ export function createExternalSessionFollowTargetHostOperation(params: Readonly<
                             ? agent.catalogEntry ?? null : null,
                         account,
                         configuredSettings,
-                        activeServerId: dependencies.readActiveServerId(),
+                        activeServerId,
+                        serverIdentityId,
                         activeServerDir: request.accountContext ? request.accountContext.activeServerDir : configuration.activeServerDir,
                         basis,
                         readCurrentBasis: () => basis,

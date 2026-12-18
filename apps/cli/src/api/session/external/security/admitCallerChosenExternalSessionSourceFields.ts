@@ -88,6 +88,7 @@ function resolveApplicableInstances(params: Readonly<{
   requestedSource: ExternalSessionsSource;
   agentSettings: unknown;
   activeServerId: string | null;
+  serverIdentityId?: string | null;
 }>): Readonly<{
   supplied: readonly string[];
   settingFields: ReadonlySet<string>;
@@ -102,6 +103,7 @@ function resolveApplicableInstances(params: Readonly<{
     declaration: params.declaration,
     agentSettings: params.agentSettings,
     activeServerId: params.activeServerId,
+    serverIdentityId: params.serverIdentityId,
   });
   const settingFields = agentSettingOwnedFields(params.declaration);
   return {
@@ -148,6 +150,7 @@ export function admitCallerChosenExternalSessionSourceFieldsOnRequestedValue(par
   requestedSource: ExternalSessionsSource;
   agentSettings: unknown;
   activeServerId: string | null;
+  serverIdentityId?: string | null;
 }>): CallerChosenExternalSessionSourceFieldsAdmission {
   const { supplied, settingFields, applicable } = resolveApplicableInstances(params);
   if (supplied.length === 0 || applicable.length > 0) return ADMITTED;
@@ -165,6 +168,7 @@ export async function admitCallerChosenExternalSessionSourceFields(params: Reado
   canonicalSource: ExternalSessionsSource;
   agentSettings: unknown;
   activeServerId: string | null;
+  serverIdentityId?: string | null;
   /** The Agent leaf's canonicalization, used to resolve an authorized instance. */
   canonicalize: (source: ExternalSessionsSource) => Promise<ExternalSessionsSource | null>;
 }>): Promise<CallerChosenExternalSessionSourceFieldsAdmission> {

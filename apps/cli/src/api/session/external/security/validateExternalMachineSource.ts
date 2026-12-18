@@ -2,6 +2,7 @@ import type { ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-d
 import { isDeepStrictEqual } from 'node:util';
 
 import { configuration } from '@/configuration';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveExternalSessionSourceSurface } from '@/session/actions/externalSessions/providerOpsResolution';
 import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import type { ExternalSessionCloudReadScope } from '@/session/actions/externalSessions/externalSessionCloudReadScope';
@@ -102,11 +103,17 @@ export async function validateExternalMachineSource(params: Readonly<{
   // by `validateSource`. The half of the admission rule the request's own value
   // already decides therefore runs first, so a source the materialization does
   // not govern at all is refused before anything dials it.
+  const activeServerId = configuration.activeServerId;
+  const serverIdentityId = !retainedNativeSession && resolved.configuredAgentSettings
+    && resolved.declaration.instances?.some((instance) => 'byServerIdSettingId' in instance && instance.byServerIdSettingId)
+    ? await resolveServerProfileHomeIdentityId(activeServerId)
+    : null;
   const candidate = {
     declaration: resolved.declaration,
     requestedSource: resolved.source,
     agentSettings: resolved.configuredAgentSettings,
-    activeServerId: configuration.activeServerId,
+    activeServerId,
+    serverIdentityId,
   };
   if (!retainedNativeSession) {
     const ungoverned = admitCallerChosenExternalSessionSourceFieldsOnRequestedValue(candidate);

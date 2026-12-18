@@ -2556,10 +2556,18 @@ export async function resolveExecutablePluginRuntimeRegistry(
         ) {
             return;
         }
+        const activeServerId = params?.externalSessionsActiveServerId ?? null;
+        const admittedHomeIdentityId = activeServerId === sessionCredentialsServerId
+            ? sessionCredentialsHomeServerIdentityId : undefined;
+        const serverIdentityId = activeServerId
+            ? admittedHomeIdentityId ?? await resolveServerProfileHomeIdentityId(activeServerId)
+            : null;
         const accountRevision = resolveActiveAccountConfiguredExternalSessionSourceRevision(
             getActiveAccountSettingsSnapshot(),
             agents.flatMap(agent => agent.richDefinition?.definition.surfaces?.externalSession.sources ?? []),
-            params?.externalSessionsActiveServerId ?? null,
+            activeServerId,
+            false,
+            serverIdentityId,
         );
         const previous = currentGlobalExternalSessions;
         try {
@@ -2585,9 +2593,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 ...(params?.externalSessionsActiveServerDir
                     ? { activeServerDir: params.externalSessionsActiveServerDir }
                     : {}),
-                ...(params?.externalSessionsActiveServerId
-                    ? { activeServerId: params.externalSessionsActiveServerId }
-                    : {}),
+                ...(activeServerId ? { activeServerId } : {}),
+                serverIdentityId,
                 readCredentials: readSessionCredentials,
                 resolveMachineId: () =>
                     params?.resolveExternalSessionCurrentMachineId?.() ?? null,

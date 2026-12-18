@@ -123,6 +123,7 @@ import {
 } from '@/plugins/runtime/context/terminalHost';
 import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWebhook';
 import { configuration as happierConfiguration } from '@/configuration';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { buildActiveTerminalHostHandleFromMetadata } from '@/terminal/runtime/terminalMetadata';
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
@@ -5165,7 +5166,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 const readsConnectedProfiles = !isSessionAccountWithheld() && hasConnectedServiceProfileSourceInstances(params.agent);
                 let lifecyclePromise: ReturnType<typeof createLiveConfiguredPluginExternalSessionsAdapter> | null = null;
                 let externalSessionsDisposed = false;
-                const createExternalSessions = () => openPhases.measureHostService('external_sessions', () => createLiveConfiguredPluginExternalSessionsAdapter({
+                const createExternalSessionsForHome = (activeServerId: string, serverIdentityId: string | null) => openPhases.measureHostService('external_sessions', () => createLiveConfiguredPluginExternalSessionsAdapter({
+                    activeServerId,
+                    serverIdentityId,
                     agents: [params.agent],
                     resolveCatalogEntry: async agentId => params.pluginMcpRuntimeRegistry
                         ? await readRegistryCatalogHook(params.pluginMcpRuntimeRegistry, agentId, entry => entry)
@@ -5180,13 +5183,15 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     readAccountRevision: () => hostRuntimeParams.accountSettingsAuthority === 'session'
                         ? ''
                         : resolveActiveAccountConfiguredExternalSessionSourceRevision(getActiveAccountSettingsSnapshot(),
-                            params.agent.richDefinition?.definition.surfaces?.externalSession.sources, happierConfiguration.activeServerId),
+                            params.agent.richDefinition?.definition.surfaces?.externalSession.sources, activeServerId, false, serverIdentityId),
                     subscribeAccountRevision: hostRuntimeParams.accountSettingsAuthority === 'session'
                         ? () => () => {}
                         : (listener) => subscribeActiveAccountConfiguredExternalSessionSourceRevision(
                             listener,
                             params.agent.richDefinition?.definition.surfaces?.externalSession.sources,
-                            happierConfiguration.activeServerId,
+                            activeServerId,
+                            false,
+                            serverIdentityId,
                         ),
                     isCurrent: identity.isCurrent,
                     resolveAgentOccurrence: () => Object.freeze({
@@ -5240,7 +5245,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 }));
                 const readExternalSessions = async () => {
                     if (externalSessionsDisposed || signal.aborted || !identity.isCurrent()) return undefined;
-                    lifecyclePromise ??= createExternalSessions();
+                    lifecyclePromise ??= (async () => {
+                        const activeServerId = hostRuntimeParams.session.getServerBinding().serverId;
+                        const serverIdentityId = await resolveServerProfileHomeIdentityId(activeServerId);
+                        return createExternalSessionsForHome(activeServerId, serverIdentityId);
+                    })();
                     const lifecycle = await lifecyclePromise.catch(() => undefined);
                     return externalSessionsDisposed || signal.aborted || !identity.isCurrent()
                         ? undefined : lifecycle?.compositionPort;

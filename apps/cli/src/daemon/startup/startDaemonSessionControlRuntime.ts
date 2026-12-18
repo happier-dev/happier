@@ -17499,6 +17499,7 @@ export async function startDaemonSessionControlRuntime(
                 credentials: context.bootstrap.credentials,
                 pluginSettingsSource: createRequesterPluginSettingsSource({ bootstrap: context.bootstrap, signal: request.signal }),
                 serverId: context.bootstrap.attribution.serverId,
+                homeServerIdentityId: context.bootstrap.homeServerIdentityId,
                 activeServerDir: context.activeServerDir,
               } : undefined,
             })), undefined, request.signal),

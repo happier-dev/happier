@@ -2,6 +2,7 @@ import { QualifiedConnectedAccountIdSchema, type QualifiedConnectedAccountRef } 
 import type { QualifiedConnectedAccountProfileV4 } from '../connect/qualifiedConnectedAccountsV4.js';
 import { buildQualifiedPluginContributionKey } from './contributionKey.js';
 import type { PluginContributionIdentityV1 } from './contributionIdentity.js';
+import { readPluginSettingBoundValueV1 } from './contributions/settings.js';
 import { ConnectedServiceProfileIdSchema } from '../connect/connectedServiceBindings.js';
 import { isConnectedServiceCredentialHealthStatusUsable } from '../connect/connectedServiceSchemas.js';
 import {
@@ -170,28 +171,26 @@ export function normalizeExternalSessionSourceHttpOrigin(raw: unknown): string |
   return originFromManagedEndpointUrl(read);
 }
 
-/**
- * Mirrors the `perActiveServer` settings binding: an explicit entry for the
- * active server wins, and the unscoped setting is the fallback only when the
- * active server has no entry at all.
- */
 function readAgentSettingRawValue(params: Readonly<{
   instance: ExternalSessionSourceInstanceInput;
   settingId: string;
   agentSettings: unknown;
-  activeServerId: string | null;
+  activeServerId?: string | null;
+  serverIdentityId?: string | null;
 }>): unknown {
   const settings = readRecord(params.agentSettings);
   if (!settings) return undefined;
   const byServerIdSettingId = params.instance.byServerIdSettingId;
-  const activeServerId = params.activeServerId?.trim() ?? '';
-  if (byServerIdSettingId && activeServerId) {
-    const byServerId = readRecord(settings[byServerIdSettingId]);
-    if (byServerId && Object.prototype.hasOwnProperty.call(byServerId, activeServerId)) {
-      return byServerId[activeServerId];
-    }
-  }
-  return settings[params.settingId];
+  if (!byServerIdSettingId) return settings[params.settingId];
+  return readPluginSettingBoundValueV1({
+    values: settings,
+    field: {
+      key: params.settingId,
+      binding: { kind: 'perActiveServer', fallbackSettingId: params.settingId, byServerIdSettingId },
+    },
+    serverIdentityId: params.serverIdentityId?.trim() || null,
+    legacyServerId: params.activeServerId?.trim() || null,
+  });
 }
 
 export function materializeExternalSessionSourceInstances(params: Readonly<{
@@ -200,6 +199,7 @@ export function materializeExternalSessionSourceInstances(params: Readonly<{
   qualifiedConnectedAccounts?: readonly ExternalSessionSourceQualifiedAccount[];
   agentSettings?: unknown;
   activeServerId?: string | null;
+  serverIdentityId?: string | null;
 }>): ExternalSessionSourceInstanceMaterialization {
   const sourceKind = params.declaration.sourceKind;
   const instances: MaterializedExternalSessionSourceInstance[] = [];
@@ -231,7 +231,8 @@ export function materializeExternalSessionSourceInstances(params: Readonly<{
         instance,
         settingId,
         agentSettings: params.agentSettings,
-        activeServerId: params.activeServerId ?? null,
+        activeServerId: params.activeServerId,
+        serverIdentityId: params.serverIdentityId,
       });
       // An omitted/blank setting means the ordinary managed default is the
       // only configured source. It is not a rejected override.

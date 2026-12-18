@@ -27,6 +27,7 @@ export type ExternalSessionHostAccountContext = Readonly<{
     credentials: StoredCredentials;
     pluginSettingsSource: AgentPluginAccountSettingsSource;
     serverId: string;
+    homeServerIdentityId?: string | null;
     activeServerDir: string;
 }>;
 

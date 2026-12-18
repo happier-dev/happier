@@ -6,9 +6,12 @@ import { join } from 'node:path';
 
 import { accountSettingsParse } from '@happier-dev/protocol';
 
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveConnectedServiceMaterializedHomeRoot } from '@/daemon/connectedServices/catalogHooks';
 import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
+import { materializeConfiguredExternalSessionSourceCandidates } from '@/session/external/configuredSourceMaterializer';
+import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import {
   resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot,
@@ -23,7 +26,7 @@ import { validateExternalMachineSource } from './validateExternalMachineSource';
 describe('validateExternalMachineSource', () => {
   let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 
-  let scopedOpenCodeEndpoint: string | undefined;
+  let scopedOpenCodeEndpoints: Readonly<Record<string, string>> | undefined;
 
   beforeAll(async () => {
     const accountSettingsRecordAdapter = createAccountPluginSettingsRecordStorage({
@@ -33,9 +36,9 @@ describe('validateExternalMachineSource', () => {
       http: {
         get: async (url: string) => ({ status: 200, data: url.endsWith('/encryption')
           ? { mode: 'plain', updatedAt: 1 }
-          : scopedOpenCodeEndpoint
+          : scopedOpenCodeEndpoints
             ? { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: {
-              opencodeServerBaseUrlByServerIdV1: { [configuration.activeServerId]: scopedOpenCodeEndpoint },
+              opencodeServerBaseUrlByServerIdV1: scopedOpenCodeEndpoints,
             } } } }
             : { status: 'absent' },
         }),
@@ -67,7 +70,7 @@ describe('validateExternalMachineSource', () => {
   });
 
   afterEach(() => {
-    scopedOpenCodeEndpoint = undefined;
+    scopedOpenCodeEndpoints = undefined;
     vi.unstubAllEnvs();
     resetActiveAccountSettingsSnapshotForTests();
   });
@@ -313,7 +316,7 @@ describe('validateExternalMachineSource', () => {
    */
   it('admits a Claude source that names a project inside the configured config dir', async () => {
     const configDir = realpathSync(mkdtempSync(join(tmpdir(), 'happier-claude-config-')));
-    vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+    vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
     await expect(
       validateExternalMachineSource({
         agentId: 'claude',
@@ -488,7 +491,7 @@ describe('validateExternalMachineSource', () => {
     const other = await listenOnLoopback();
     try {
       publishAgentSettings({});
-      scopedOpenCodeEndpoint = configured.baseUrl;
+      scopedOpenCodeEndpoints = { [configuration.activeServerId]: configured.baseUrl };
       const settings = runtime.registry.createPluginSettingsService?.({
         pluginId: 'happier.agent.opencode', scope: { kind: 'account' },
       });
@@ -507,6 +510,81 @@ describe('validateExternalMachineSource', () => {
       await other.close();
     }
   });
+
+  it.each(['public_only', 'conflicting_alias', 'blank_public', 'invalid_public'] as const)(
+    'selects the OpenCode endpoint using the public Home identity (%s)',
+    async (scope) => {
+      const configured = await listenOnLoopback();
+      const legacy = await listenOnLoopback();
+      const publicHomeId = `srv_external_admission_${scope}`;
+      const homeUrl = `https://${scope.replaceAll('_', '-')}.external-admission.test`;
+      try {
+        const profile = await addServerProfile({ name: `External admission ${scope}`, serverUrl: homeUrl, webappUrl: homeUrl });
+        await adoptServerProfileHomeConnectionDescriptor({
+          expectedProfileId: profile.id,
+          observation: 'exact',
+          descriptor: { v: 1, revision: 1, homeServerIdentityId: publicHomeId, canonicalServerUrl: homeUrl,
+            endpoints: [{ kind: 'https', url: homeUrl }] },
+        });
+        vi.stubEnv('HAPPIER_SERVER_URL', homeUrl);
+        vi.stubEnv('HAPPIER_ACTIVE_SERVER_ID', profile.id);
+        reloadConfiguration();
+        expect(configuration.activeServerId).toBe(profile.id);
+        expect(profile.id).not.toBe(publicHomeId);
+        expect(await resolveServerProfileHomeIdentityId(profile.id)).toBe(publicHomeId);
+
+        publishAgentSettings({});
+        const publicValue = scope === 'blank_public' ? ''
+          : scope === 'invalid_public' ? 'not a URL'
+            : configured.baseUrl;
+        scopedOpenCodeEndpoints = {
+          [publicHomeId]: publicValue,
+          ...(scope === 'public_only' ? {} : { [profile.id]: legacy.baseUrl }),
+        };
+        const settings = runtime.registry.createPluginSettingsService?.({
+          pluginId: 'happier.agent.opencode', scope: { kind: 'account' },
+        });
+        expect((await settings?.snapshot())?.values.opencodeServerBaseUrlByServerIdV1)
+          .toEqual(scopedOpenCodeEndpoints);
+        if (scope === 'blank_public' || scope === 'invalid_public') {
+          await expect(validateExternalMachineSource({
+            agentId: 'opencode', source: { kind: 'opencodeServer', baseUrl: legacy.baseUrl }, env: {},
+          })).rejects.toMatchObject({ code: 'source_invalid', operation: 'resolveSource' });
+          expect(legacy.received).toEqual([]);
+        } else {
+          await expect(validateExternalMachineSource({
+            agentId: 'opencode', source: { kind: 'opencodeServer', baseUrl: configured.baseUrl }, env: {},
+          })).resolves.toMatchObject({
+            ok: true, source: { kind: 'opencodeServer', baseUrl: configured.baseUrl },
+          });
+          expect(legacy.received).toEqual([]);
+          if (scope === 'public_only') {
+            const agent = runtime.registry.contributes.agentDefinitionsById.get('opencode');
+            if (!agent) throw new Error('Expected the admitted OpenCode definition');
+            const configuredSettings = await readConfiguredExternalSessionSettings({
+              agents: [agent], registry: runtime.registry,
+            });
+            // Follow and the composed inventory use this same captured source
+            // producer before the Agent's independent Follow capability check.
+            const candidates = materializeConfiguredExternalSessionSourceCandidates({
+              agents: [agent],
+              account: { connectedServicesV2: [] },
+              configuredSettings,
+              activeServerId: profile.id,
+            });
+            expect(candidates.map(({ source }) => source)).toEqual([
+              { kind: 'opencodeServer', baseUrl: `${configured.baseUrl}/` },
+            ]);
+          }
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        reloadConfiguration();
+        await configured.close();
+        await legacy.close();
+      }
+    },
+  );
 
   /**
    * Why the comparison against an authorized instance cannot move ahead of the

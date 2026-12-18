@@ -68,6 +68,7 @@ export type CurrentGlobalExternalSessionsAuthorServiceParams = Readonly<{
   resolveCatalogEntry: (agentId: string) => Promise<AgentCatalogEntry | null>;
   activeServerDir?: string;
   activeServerId?: string;
+  serverIdentityId?: string | null;
   readCredentials(): Promise<StoredCredentials | null>;
   readConfiguredSettings?(signal: AbortSignal): Promise<ConfiguredExternalSessionSettings>;
   resolveMachineId(): string | null;
@@ -655,6 +656,7 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
     },
     readConfiguredSettings,
     ...(params.activeServerId ? { activeServerId: params.activeServerId } : {}),
+    serverIdentityId: params.serverIdentityId,
     readAccountRevision,
     readAccountScopeKey: () => getActiveAccountSettingsSnapshot()?.scopeKey,
     subscribeAccountRevision(listener) {

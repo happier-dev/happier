@@ -154,12 +154,17 @@ function readPluginSettingBindingRecord(value: unknown): Readonly<Record<string,
 }
 
 /** The declared binding is the sole mapping from a display field to its storage field. */
-export function readPluginSettingBoundValueV1(params: PluginSettingBoundInputV1): unknown {
+export function readPluginSettingBoundValueV1(params: PluginSettingBoundInputV1 & Readonly<{
+  legacyServerId?: string | null;
+}>): unknown {
   const binding = params.field.binding;
   if (binding?.kind === 'direct') return params.values[binding.settingId ?? params.field.key];
   if (binding?.kind === 'perActiveServer') {
     const byServer = readPluginSettingBindingRecord(params.values[binding.byServerIdSettingId]);
-    if (params.serverIdentityId && byServer && Object.hasOwn(byServer, params.serverIdentityId)) return byServer[params.serverIdentityId];
+    if (byServer) {
+      if (params.serverIdentityId && Object.hasOwn(byServer, params.serverIdentityId)) return byServer[params.serverIdentityId];
+      if (params.legacyServerId && Object.hasOwn(byServer, params.legacyServerId)) return byServer[params.legacyServerId];
+    }
     return params.values[binding.fallbackSettingId];
   }
   return params.values[params.field.key];

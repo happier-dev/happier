@@ -23,6 +23,7 @@ import type {
 import { isAgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 
 import type { ResolvedAgentRichDefinition } from '@/plugins/projection/registry/types';
+import { readKnownServerProfileHomeIdentityIdSync } from '@/server/serverProfiles';
 import { logger } from '@/ui/logger';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { resolveConnectedServiceMaterializedHomeRoot } from '@/daemon/connectedServices/catalogHooks';
@@ -152,8 +153,13 @@ export function materializeConfiguredExternalSessionSourceCandidates(params: Rea
   configuredSettings?: ConfiguredExternalSessionSettings;
   accountSettingsScopeKey?: string;
   activeServerId?: string | null;
+  serverIdentityId?: string | null;
 }>): readonly ConfiguredExternalSessionSourceCandidate[] {
   const candidates: ConfiguredExternalSessionSourceCandidate[] = [];
+  const serverIdentityId = params.serverIdentityId === undefined
+    && params.activeServerId && params.configuredSettings?.size
+    ? readKnownServerProfileHomeIdentityIdSync(params.activeServerId)
+    : params.serverIdentityId ?? null;
   const appendCandidate = (candidate: ConfiguredExternalSessionSourceCandidate): void => {
     if (candidates.length >= MAX_PLUGIN_TRANSCRIPT_SOURCES_PER_CONTRIBUTION) {
       throw new ConfiguredExternalSessionSourceMaterializationError(
@@ -171,6 +177,7 @@ export function materializeConfiguredExternalSessionSourceCandidates(params: Rea
         connectedServices: params.account.connectedServicesV2,
         agentSettings: params.configuredSettings?.get(agent.id),
         activeServerId: params.activeServerId ?? null,
+        serverIdentityId,
       });
       const malformedProfileIssue = materialized.issues.find(
         (issue) => issue.code === 'malformed_connected_service_profile_id',
@@ -311,6 +318,7 @@ export async function resolveConfiguredExternalSessionFollowTarget(params: Reado
   account: ConfiguredExternalSessionSourceAccountProjection;
   configuredSettings?: ConfiguredExternalSessionSettings;
   activeServerId?: string | null;
+  serverIdentityId?: string | null;
   activeServerDir?: string;
   basis: ConfiguredExternalSessionSourceSnapshotBasis;
   readCurrentBasis: () => ConfiguredExternalSessionSourceSnapshotBasis;
@@ -383,6 +391,7 @@ export async function resolveConfiguredExternalSessionFollowTarget(params: Reado
             account: params.account,
             configuredSettings: params.configuredSettings,
             activeServerId: params.activeServerId ?? null,
+            serverIdentityId: params.serverIdentityId,
           }),
           resolveSource: async (agentId, source) => resolveConfiguredExternalSessionSourceAtAdmission({
             agents: params.agents,
@@ -821,6 +830,7 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
   configuredSettings?: ConfiguredExternalSessionSettings;
   accountSettingsScopeKey?: string;
   activeServerId?: string | null;
+  serverIdentityId?: string | null;
   basis: ConfiguredExternalSessionSourceSnapshotBasis;
   readCurrentBasis: () => ConfiguredExternalSessionSourceSnapshotBasis;
   isCurrent: () => boolean;
@@ -859,6 +869,7 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
     configuredSettings: params.configuredSettings,
     accountSettingsScopeKey: params.accountSettingsScopeKey,
     activeServerId: params.activeServerId ?? null,
+    serverIdentityId: params.serverIdentityId,
   });
   const snapshot = await buildConfiguredExternalSessionSourceSnapshot({
     basis: params.basis,
@@ -1532,6 +1543,7 @@ export async function createLiveConfiguredPluginExternalSessionsAdapter(params: 
   readAccount: () => Promise<ConfiguredExternalSessionSourceAccountProjection>;
   readConfiguredSettings?(signal: AbortSignal): Promise<ConfiguredExternalSessionSettings>;
   activeServerId?: string | null;
+  serverIdentityId?: string | null;
   readAccountRevision: () => string;
   readAccountScopeKey?: () => string | undefined;
   subscribeAccountRevision: (listener: (revision: string) => void) => () => void;
@@ -1603,6 +1615,7 @@ export async function createLiveConfiguredPluginExternalSessionsAdapter(params: 
       configuredSettings,
       accountSettingsScopeKey: params.readAccountScopeKey?.(),
       activeServerId: params.activeServerId ?? null,
+      serverIdentityId: params.serverIdentityId,
       basis,
       readCurrentBasis: () => basis,
       isCurrent: () => lifecycleIsCurrent(revision, accountRevision),

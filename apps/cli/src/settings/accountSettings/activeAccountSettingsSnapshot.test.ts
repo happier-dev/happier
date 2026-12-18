@@ -1006,6 +1006,20 @@ describe('active account settings snapshot publication', () => {
       .resolveActiveAccountConfiguredExternalSessionSourceRevision(getActiveAccountSettingsSnapshot())).not.toBe(sourceRevision);
   });
 
+  it('only invalidates the released source revision for the admitted public Home value', () => {
+    const sources = [{ sourceKind: 'configuredHome', instances: [{ kind: 'agentSetting',
+      settingId: 'piAgentDir', byServerIdSettingId: 'piAgentDirByServerId', field: 'homePath', normalization: 'configuredPath' }] }];
+    const state = snapshot({ scopeKey: 'public-home-source', version: 1, timing: 'after_runtime_idle' });
+    const readRevision = (publicPath: string, aliasPath: string) =>
+      activeAccountSettingsSnapshot.resolveActiveAccountConfiguredExternalSessionSourceRevision({
+        ...state,
+        settings: accountSettingsParse({ piAgentDirByServerId: { srv_public_home: publicPath, 'routing-alias': aliasPath } }),
+      }, sources, 'routing-alias', false, 'srv_public_home');
+    const before = readRevision('/native/public', '/native/legacy');
+    expect(readRevision('/native/public', '/native/legacy-edited')).toBe(before);
+    expect(readRevision('/native/public-edited', '/native/legacy')).not.toBe(before);
+  });
+
   it('retires configured sources on consumed source settings or Account key withdrawal', () => {
     const sources = [{ sourceKind: 'configuredHome', instances: [{ kind: 'agentSetting',
       settingId: 'piAgentDir', byServerIdSettingId: 'piAgentDirByServerId', field: 'homePath', normalization: 'configuredPath' }] }];
