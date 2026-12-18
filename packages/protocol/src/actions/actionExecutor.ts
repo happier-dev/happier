@@ -7679,7 +7679,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             context: ctx,
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
-          if (!result.ok && (result.errorCode === 'plugin_action_unavailable' || result.errorCode === 'contributed_action_unavailable')) {
+          if (!result.ok && (
+            result.errorCode === 'plugin_action_unavailable'
+            || result.errorCode === 'contributed_action_unavailable'
+            || (actionId === GITHUB_STAR_STATUS_ACTION_ID_V1 && result.errorCode === 'plugin_disabled')
+          )) {
             return { ok: true, result: { status: 'web' } };
           }
           return result;

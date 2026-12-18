@@ -1,4 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { GITHUB_STAR_PLUGIN_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/plans/githubStarV1';
+
+import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 import { resolveBundledPluginEnablement } from './enablement';
 import { getResolvedContributionRegistry } from './snapshot';
@@ -41,6 +47,32 @@ describe('bundled plugin admission enablement', () => {
         for (const pluginId of ids) expect(restored.pluginDeclarations?.some(plugin => plugin.pluginId === pluginId)).toBe(true);
         expect(restored.unavailableAgentPluginsByBackendId).toEqual({});
         expect(resolveBundledPluginEnablement({ pluginIds: ['default'] }).default).toEqual({ accountEnabled: true, machineEnabled: true, enabled: true });
+    });
+
+    it('offers the web Star path when the Machine has disabled its GitHub plugin', async () => {
+        const fixture = await createAdmittedPluginRuntimeFixture({
+            runtimeOptions: {
+                contributes: getResolvedContributionRegistry({
+                    pluginEnablementById: resolveBundledPluginEnablement({
+                        pluginIds: [GITHUB_STAR_PLUGIN_ID_V1],
+                        machineEnabledById: { [GITHUB_STAR_PLUGIN_ID_V1]: false },
+                    }),
+                }),
+            },
+        });
+        try {
+            const executor = createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                invokeContributedAction: createCommittedContributedActionInvoker({
+                    acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
+                }),
+            });
+            await expect(executor.execute(GITHUB_STAR_STATUS_ACTION_ID_V1, { machineId: 'machine' }, {
+                surface: 'ui',
+            })).resolves.toMatchObject({ ok: true, result: { status: 'web' } });
+        } finally {
+            await fixture.dispose();
+        }
     });
 
     it('keeps a role-gated plugin admitted but marks its roles inactive while its Machine role is off', () => {
