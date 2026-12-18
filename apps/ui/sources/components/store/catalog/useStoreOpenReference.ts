@@ -84,7 +84,7 @@ export function openStoreAgentPrimaryAction(reference: MarketplaceCatalogReferen
 }
 
 export function openStoreStarterPrimaryAction(reference: MarketplaceCatalogReferenceV1, context: StorePrimaryActionContext): void {
-  if (reference.type === 'registryItem') context.openNewApp({ sourceId: reference.sourceId, itemId: reference.itemId });
+  if (reference.type === 'registryItem') context.openNewApp(selectedRegistryPointer(reference));
 }
 
 export function openStoreContributionPrimaryAction(reference: MarketplaceCatalogReferenceV1, context: StorePrimaryActionContext): void {

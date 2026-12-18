@@ -21,9 +21,14 @@ function describeStarterChildren(input: unknown): HostReviewedChildrenPlanV1['ch
     } else {
       const itemId = source?.kind === 'starter' ? source.starterId : starterId!;
       const sourceId = source?.kind === 'starter' ? source.sourceId : starterSourceId;
+      const version = source?.kind === 'starter' ? source.version : undefined;
+      if (!sourceId || !version) {
+        children.push({ action: CHILD.listStarters, role: CHILD.listStarters,
+          scopeInput: { kind: 'starter', query: itemId, ...(sourceId ? { sourceIds: [sourceId] } : {}) } });
+      }
       children.push(
-        { action: CHILD.listStarters, role: CHILD.listStarters, scopeInput: { kind: 'starter', query: itemId, ...(sourceId ? { sourceIds: [sourceId] } : {}) } },
-        { action: CHILD.readStarter, role: CHILD.readStarter, scopeInput: { kind: 'starter', itemId, ...(sourceId ? { sourceId } : {}) } },
+        { action: CHILD.readStarter, role: CHILD.readStarter, scopeInput: { kind: 'starter', itemId,
+          ...(sourceId ? { sourceId } : {}), ...(version ? { version } : {}) } },
         { action: CHILD.resolveAddress, role: CHILD.resolveAddress },
         { action: CHILD.clone, role: CHILD.clone, scopeInput: { destinationParentPath, destinationDirectoryName } },
       );

@@ -18883,7 +18883,13 @@ The inspected 0.2 frontier (`d72d719d48a446d03f83f6cc4ac2464ffaa6c9ad`) has
 no Bot-template protocol corridor. Current strict 0.3 Session metadata readers
 must therefore accept V1 and V2 before any V2 writer is used.
 
-## Registry starter Session handoff (unreleased 0.3)
+## Registry starter selection and Session handoff (unreleased 0.3)
+
+The optional `source.version` selects the exact registry Starter reviewed in
+Store. The Action carries the registry owner's refusal if that version is
+unavailable. Requests without a version still select the current Starter.
+Use matching App, CLI, SDK and Action host revisions for pinned requests.
+Earlier strict development schemas reject the additional operand.
 
 The `projects.starters.create` Session handoff and existing retry continuation
 can carry an optional `starterBuildGoal` from the exact selected registry item.

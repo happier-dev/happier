@@ -7,6 +7,7 @@ import type { RegistryItemSummaryV1, RegistryItemV1 } from '../registryItemsV1.j
 import type { RegistryPackagedSourceDescriptorV1, RegistrySourceV1 } from '../registrySourcesV1.js';
 import type { RegistryListPageV1 } from '../registryListV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
+import { bindHappierCatalogItemV1 } from '../happierCatalogV1.js';
 
 export function parseStarterCatalogV1(value: unknown): RegistryStarterCatalogV1 {
   const parsed = RegistryStarterCatalogV1Schema.safeParse(value);
@@ -24,7 +25,7 @@ export function listHappierStarterCatalogV1(input: Readonly<{ sourceId: string; 
   return { sourceId: input.sourceId, status: { state: 'ok', fetchedAt: input.fetchedAt }, items, total: items.length, nextCursor: null };
 }
 
-export function readHappierStarterCatalogItemV1(input: Readonly<{ sourceId: string; catalog: RegistryStarterCatalogV1; fetchedAt: number; itemId: string; packageContent?: RegistryPackagedSourceDescriptorV1['packageContent'] }>): RegistryItemV1 {
+export function readHappierStarterCatalogItemV1(input: Readonly<{ sourceId: string; catalog: RegistryStarterCatalogV1; fetchedAt: number; itemId: string; version?: string; packageContent?: RegistryPackagedSourceDescriptorV1['packageContent'] }>): RegistryItemV1 {
   const entry = input.catalog.starters.find(candidate => candidate.itemId === input.itemId);
   if (!entry) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
   const normalized = normalizeStrictJsonValue(entry.starter);
@@ -34,5 +35,6 @@ export function readHappierStarterCatalogItemV1(input: Readonly<{ sourceId: stri
   const summary: RegistryItemSummaryV1 = { sourceId: input.sourceId, kind: 'starter', itemId: entry.itemId,
     title: entry.starter.title, description: entry.starter.description, version, appMetadata: { tags: entry.starter.tags },
     ...(entry.starter.deploy ? { starterDeploy: entry.starter.deploy } : {}) };
-  return { summary, payload: { kind: 'starter', starter: entry.starter, ref }, fetchedAt: input.fetchedAt };
+  return bindHappierCatalogItemV1({ summary, payload: { kind: 'starter', starter: entry.starter, ref }, fetchedAt: input.fetchedAt },
+    { sourceId: input.sourceId, kind: 'starter', itemId: input.itemId, version: input.version });
 }

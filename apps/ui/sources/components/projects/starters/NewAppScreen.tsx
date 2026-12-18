@@ -122,7 +122,7 @@ const leadSentence = (text: string) => {
 };
 const catalogDoor = (item: RegistryCatalogItemSummary): Door => `catalog:${JSON.stringify([item.sourceId, item.itemId])}`;
 /** A starter's tile among Something new or already built, whose other tiles are doors. */
-export type StarterReference = Readonly<{ itemId: string; sourceId?: string }>;
+export type StarterReference = Readonly<{ itemId: string; sourceId?: string; version?: string }>;
 const starterOption = (item: RegistryCatalogItemSummary) => `starter:${JSON.stringify([item.sourceId, item.itemId])}`;
 
 /** The Action each control uses (lab s1 NOTES "actions"). */
@@ -464,6 +464,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
 
   const starter = pickedStarter && ('title' in pickedStarter ? pickedStarter : starters.find((candidate) =>
     candidate.itemId === pickedStarter.itemId && (pickedStarter.sourceId === undefined || candidate.sourceId === pickedStarter.sourceId)));
+  const hasStarterSelection = Boolean(starter || (pickedStarter?.sourceId && pickedStarter.version));
   React.useEffect(() => {
     if (resolvingSuggestedStarter && starter) setPickedStarter(starter);
   }, [resolvingSuggestedStarter, starter]);
@@ -507,7 +508,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
 
   const repositoryName = deriveRepositoryName(name);
   const starterDraft = { starterId: pickedStarter?.itemId ?? null,
-    starterSourceId: starter?.sourceId ?? pickedStarter?.sourceId, scratch, description, name, machineId: effectiveMachineId };
+    starterSourceId: starter?.sourceId ?? pickedStarter?.sourceId, starterVersion: pickedStarter?.version,
+    scratch, description, name, machineId: effectiveMachineId };
   // What a disabled Create app waits for, said in the footer (DESIGN-ACCEPT-2 batch 5).
   const createNeed = starterCreateNeed(starterDraft, { homeDir, owner: owner.kind === 'ready' ? owner.owner : null });
   const input = scope
@@ -809,7 +811,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // Continue fills the next dot of the same stepper instead of dropping one. Describe your app suggests a starter and
   // continues to its Configure, so it counts the same three.
   const starterPath = step === 'describe' || step === 'create' || step === 'auto'
-    || (step === 'start' && starter !== null && codeSourceId === null && !projectCheckoutSelected && door === null && pastedRepository === null);
+    || (step === 'start' && hasStarterSelection && codeSourceId === null && !projectCheckoutSelected && door === null && pastedRepository === null);
   const stepCount = starterPath ? STEPS.length : 1 + DEPLOY_STEPS.length;
   // With nothing to pick, the state's own next step (Add a computer, Retry) is the only action. Your code continues
   // in that Project's own new-Environment draft (lab f1cfg); a starter continues here.
@@ -835,7 +837,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       : step === 'start'
       ? {
           title: t('common.continue'),
-          disabled: !starter && codeSourceId === null && !(projectCheckoutSelected && scopedCheckout) && door === null && pastedRepository === null,
+          disabled: !hasStarterSelection && codeSourceId === null && !(projectCheckoutSelected && scopedCheckout) && door === null && pastedRepository === null,
           onPress: () => {
             if (pastedRepository !== null && scope) {
               // Carry the pasted repository as a draft operand; final reviewed creation persists the Source once (P30-R21).
@@ -863,7 +865,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               startDeploy({ kind: 'repository', projectSourceId: codeSource.id, ...(codeSource.name ? { projectName: codeSource.name } : {}) });
               return;
             }
-            setPickedStarter(starter ?? null);
+            // Create owns the exact read even if the gallery has dropped the reviewed item.
+            if (starter) setPickedStarter({ ...starter, version: pickedStarter?.version });
             setStep('describe');
           },
           testID: 'newApp.continue',

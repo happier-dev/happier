@@ -36,6 +36,7 @@ export type StarterCreateOutcome =
 export type NewAppDraft = Readonly<{
   starterId: string | null;
   starterSourceId?: string;
+  starterVersion?: string;
   scratch?: boolean;
   description: string;
   name: string;
@@ -86,7 +87,9 @@ export function buildStarterCreateInput(
   const homeDir = facts.homeDir!;
   const owner = facts.owner!;
   const source = draft.scratch ? { source: { kind: 'scratch' as const } }
-    : draft.starterSourceId ? { source: { kind: 'starter' as const, starterId: draft.starterId!, sourceId: draft.starterSourceId } }
+    : draft.starterSourceId || draft.starterVersion ? { source: { kind: 'starter' as const, starterId: draft.starterId!,
+      ...(draft.starterSourceId ? { sourceId: draft.starterSourceId } : {}),
+      ...(draft.starterVersion ? { version: draft.starterVersion } : {}) } }
     : { starterId: draft.starterId! };
   return {
     serverId: facts.serverId,

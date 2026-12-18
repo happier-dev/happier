@@ -1,4 +1,5 @@
 import {describe,expect,it} from 'vitest';
+import type { RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
 import {createActionExecuteFailureError} from '../actions/actionExecutionResult.js';
 import {readFileSync} from 'node:fs';
 import {createRegistryHostV1, detectRegistrySourceV1} from './registryHostV1.js';
@@ -43,6 +44,37 @@ describe('registry link operation',()=>{
       items: [{ ...payload.items[0], itemType: 'emoji' }],
     } }] });
     await expect(host.fetchRequest(read)).resolves.toMatchObject({ op: 'error', status: { state: 'invalid_source' } });
+  });
+
+  it.each(['remote', 'package'] as const)('refuses a withdrawn legacy Starter version from %s content', async placement => {
+    const catalogUrl = 'https://starters.test/catalog.json';
+    const remote: RegistryRemoteSourceDescriptorV1 = { id: 'plugin/starters', title: 'Starters', format: 'happier-catalog', kinds: ['starter'],
+      url: catalogUrl, enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };
+    let packageVersion = '1.0.0';
+    let title = 'Reviewed starter';
+    const value = () => ({ schemaVersion: 1, starters: [{ itemId: 'site', starter: {
+      title, repository: 'https://github.com/happier/site', description: 'Small website', tags: ['website'], buildGoal: 'Build a website.',
+    } }] });
+    const forbidden = async (): Promise<never> => { throw new Error('Unexpected transport'); };
+    const host = createRegistryHostV1({ host: 'node',
+      readSources: async () => placement === 'remote' ? [remote] : [{
+        id: remote.id, title: remote.title, format: remote.format, kinds: ['starter'], enabled: true, addedAt: 0,
+        removable: false, origin: { kind: 'plugin', pluginId: 'plugin', localId: 'starters', suppliers: ['machine'] },
+        packageContent: { pluginId: 'plugin', pluginVersion: packageVersion, occurrenceId: 'installed', path: 'starters.json' },
+      }],
+      http: { getJson: async () => ({ ok: true, fetchedAt: 1, value: value() }), getText: forbidden, getBytes: forbidden },
+      packageContent: { read: async () => ({ text: JSON.stringify(value()), fetchedAt: 1 }) },
+    });
+    const selector = { op: 'read', sourceId: remote.id, kind: 'starter', itemId: 'site' } as const;
+    const reviewed = await host.fetchRequest(selector);
+    expect(reviewed).toMatchObject({ op: 'read', item: { summary: { title, version: expect.any(String) } } });
+    if (reviewed.op !== 'read') throw new Error('Expected to review a Starter');
+    const exact = { ...selector, version: reviewed.item.summary.version };
+    expect(await host.fetchRequest(exact)).toEqual(reviewed);
+    packageVersion = '2.0.0';
+    title = 'Current starter';
+    expect(await host.fetchRequest(selector)).toMatchObject({ op: 'read', item: { summary: { title } } });
+    expect(await host.fetchRequest(exact)).toEqual({ op: 'error', status: { state: 'invalid_source' } });
   });
 
   it('resolves Cloud Community on a clean Account and reads the selected version directly', async () => {

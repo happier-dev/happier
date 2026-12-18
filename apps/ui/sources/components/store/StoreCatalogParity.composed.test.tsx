@@ -1104,6 +1104,46 @@ it('DJ41 reads a starter listing through its registry owner rather than declarin
     expect(detail.getTextContent()).toContain('Static website');
 });
 
+it('carries the reviewed Starter version from both Store Use doors into New App', async () => {
+    const { answer, sourceId } = await setup('starter-use-version', 'starter');
+    const { useStoreOpenReference } = await import('./catalog/useStoreOpenReference');
+    const { Modal } = await import('@/modal');
+    const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'new-app');
+    onTestFinished(() => { show.mockRestore(); });
+    const catalogEntry = (title: string, version: string) => ({
+        summary: { sourceId, kind: 'starter', itemId: 'site', title, version },
+        payload: { kind: 'starter', starter: { title, description: 'A small website',
+            repository: 'https://github.com/happier/site', tags: ['website'], buildGoal: 'Build a website.' },
+            ref: { kind: 'version', version } },
+    });
+    const reviewed = catalogEntry('Reviewed starter', '1.0.0');
+    const { summary } = reviewed;
+    answer('/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [reviewed] } });
+    const reference = { type: 'registryItem', kind: 'starter', sourceId, itemId: summary.itemId, version: summary.version } as const;
+    let state: ListingState = { kind: 'unavailable' };
+    const open: { reference?: ReturnType<typeof useStoreOpenReference> } = {};
+    function Doors() {
+        open.reference = useStoreOpenReference();
+        return <StoreListingController reference={reference} onClose={() => {}}>
+            {value => { state = value; return null; }}
+        </StoreListingController>;
+    }
+    await renderScreen(<Doors />);
+    await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'starter', item: { summary } }));
+    const selected = state as ListingState;
+    const useReference = open.reference;
+    if (selected.kind !== 'starter' || !selected.item || !selected.config.detailFooter || !useReference) {
+        throw new Error('Expected both Starter Use doors');
+    }
+    const useListing = selected.config.detailFooter(selected.item).primary.onPress;
+    answer('/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [catalogEntry('Current starter', '2.0.0')] } });
+    await act(async () => { await useListing(); useReference(reference); });
+    expect(show.mock.calls.map(([modal]) => modal.props)).toEqual([
+        expect.objectContaining({ starter: { sourceId, itemId: summary.itemId, version: summary.version } }),
+        expect.objectContaining({ starter: { sourceId, itemId: summary.itemId, version: summary.version } }),
+    ]);
+});
+
 /** A cold Starters kind page on the route, whose search the test moves the way the route's `q` moves. */
 async function renderStarterPage(suffix: string) {
     const { answer } = await setup(suffix, 'starter');

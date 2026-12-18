@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ScmRepositoryCloneInputSchema } from '../../scm/repositoryClone.js';
 import { ScmHostingRepositoryDescribePublishTargetsRequestSchema, ScmHostingRepositoryPublishRequestSchema, ScmRepositoryProvisioningRemediationSchema } from '../../scm/repositoryProvisioning.js';
 import { ScmHostingProviderKindSchema } from '../../scm/pullRequests.js';
+import { RegistryItemPointerV1Schema } from '../../registries/registryContentRefV1.js';
 import { RegistryStarterV1Schema } from '../../registries/registryStarterV1.js';
 import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
 import { ProjectSourceRepositorySelectorV1Schema } from '../sources/projectSourceV1.js';
@@ -21,7 +22,8 @@ export type ProjectStarterCreateResumeV1 = z.infer<typeof ProjectStarterCreateRe
 export const ProjectStarterCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: text(), machineId: text(), requestKey: text(), starterId: z.optional(text()),
   source: z.optional(z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('starter'), starterId: text(), sourceId: z.optional(text()) }),
+    z.strictObject({ kind: z.literal('starter'), starterId: text(), sourceId: z.optional(text()),
+      version: z.optional(RegistryItemPointerV1Schema.shape.version) }),
     z.strictObject({ kind: z.literal('scratch') }),
   ])),
   /** Exact registry provenance when the starter was selected from a catalog snapshot. */

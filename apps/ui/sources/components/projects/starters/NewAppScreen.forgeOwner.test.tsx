@@ -71,6 +71,7 @@ const ORG_TARGET = {
 async function openDescribeWithTargets(
   serverUrl: string,
   targets: readonly (typeof PERSONAL_TARGET | typeof ORG_TARGET)[],
+  starter: Readonly<{ itemId: string; sourceId?: string; version?: string }> = { itemId: 'static-website' },
 ) {
   const catalog = JSON.parse(
     readFileSync(
@@ -127,7 +128,7 @@ async function openDescribeWithTargets(
     }) as ReturnType<typeof actionFrontDoor.createFrontDoorUiActionExecutor>,
   );
 
-  const screen = await renderScreen(<NewAppScreen onClose={() => {}} starter={{ itemId: 'static-website' }} />);
+  const screen = await renderScreen(<NewAppScreen onClose={() => {}} starter={starter} />);
   await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false));
   await screen.pressByTestIdAsync('newApp.continue');
   await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.description')).toBeTruthy());
@@ -195,6 +196,26 @@ it('omits the owner chooser when describePublishTargets returns a single target 
       owner: 'alice',
       name: 'rye-orders',
     });
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it.each([
+  ['static-website', 'when the gallery still lists the Starter'],
+  ['withdrawn-website', 'when the gallery no longer lists the Starter'],
+])('submits the reviewed Starter version for %s %s', async (itemId) => {
+  const starter = { itemId, sourceId: 'starter-catalog', version: 'reviewed-1' };
+  const { fixture, screen, createdInputs, repositoryRow } = await openDescribeWithTargets(
+    `https://new-app-reviewed-${itemId}.test`, [PERSONAL_TARGET], starter,
+  );
+  try {
+    await waitForHomeGovernance(() => expect(repositoryRow()?.props.subtitle).toContain('alice/rye-orders'));
+    await screen.pressByTestIdAsync('newApp.create');
+    await waitForHomeGovernance(() => expect(createdInputs).toHaveLength(1));
+    expect(createdInputs[0]?.source).toEqual({ kind: 'starter', starterId: starter.itemId,
+      sourceId: starter.sourceId, version: starter.version });
   } finally {
     await screen.unmount();
     await fixture.dispose();

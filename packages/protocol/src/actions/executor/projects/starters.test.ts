@@ -6,6 +6,8 @@ import { listHappierStarterCatalogV1, readHappierStarterCatalogItemV1, parseStar
 import { ScmWorkingSnapshotSchema } from '../../../scm/workingSnapshot.js';
 import { createScmCapabilities } from '../../../scm/capabilities.js';
 import { ProjectStarterCreateOutputV1Schema } from '../../../projects/starters/createV1.js';
+import { createRegistryHostV1 } from '../../../registries/registryHostV1.js';
+import type { RegistryRemoteSourceDescriptorV1 } from '../../../registries/registrySourcesV1.js';
 import { RegistryStarterV1Schema } from '../../../registries/registryStarterV1.js';
 import { renderDeployPlanBriefV1 } from '../../../deployments/suggestions/deploySuggestionsV1.js';
 import { ActionsSettingsV1Schema } from '../../actionSettings.js';
@@ -153,6 +155,62 @@ describe('starter creation public Action', () => {
     expect(listedSources).toEqual(['chosen']);
     expect(reads).toEqual(['chosen']);
   });
+  it('uses the reviewed Starter version after the registry makes a different version current', async () => {
+    const sourceId = 'starters';
+    const itemId = input.starterId;
+    const catalogUrl = 'https://catalog.test/v1/community-index/catalog.json';
+    const source: RegistryRemoteSourceDescriptorV1 = { id: sourceId, title: 'Starters', format: 'happier-catalog',
+      kinds: ['starter'], url: catalogUrl, enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };
+    const item = (version: string, repository: string) => {
+      const versionCatalog = parseStarterCatalogV1({ schemaVersion: 1, starters: [{ itemId, starter: { ...starter, repository } }] });
+      const value = readHappierStarterCatalogItemV1({ sourceId, catalog: versionCatalog, fetchedAt: 1, itemId });
+      if (value.payload.kind !== 'starter') throw new Error('Expected a Starter payload');
+      return { ...value, summary: { ...value.summary, version },
+        payload: { ...value.payload, ref: { kind: 'version' as const, version } } };
+    };
+    const a = item('1.0.0', starter.repository);
+    const b = item('2.0.0', 'https://github.com/happier/next-starter');
+    let current = a;
+    let aAvailable = true;
+    const forbidden = async (): Promise<never> => { throw new Error('Unexpected non-catalog fetch'); };
+    const registry = createRegistryHostV1({ host: 'node', readSources: async () => [source],
+      http: { getText: forbidden, getBytes: forbidden, getJson: async url => {
+        if (url === catalogUrl) return { ok: true, fetchedAt: 1,
+          value: { v: 1, kind: 'happier-catalog', items: [{ summary: current.summary }] } };
+        if (url.endsWith('/versions/1.0.0')) return aAvailable ? { ok: true, fetchedAt: 1, value: a } : { ok: false, status: { state: 'not_found' } };
+        if (url.endsWith('/versions/2.0.0')) return { ok: true, fetchedAt: 1, value: b };
+        throw new Error(`Unexpected catalog read ${url}`);
+      } },
+    });
+    const selection = { kind: 'starter', sourceId, itemId, version: a.summary.version } as const;
+    const reviewed = await registry.fetchRequest({ op: 'read', ...selection });
+    expect(reviewed).toMatchObject({ op: 'read', item: a });
+    if (reviewed.op !== 'read') throw new Error('Expected to review a Starter');
+    current = b;
+    const repositories: unknown[] = [];
+    const executor = createActionExecutor({
+      registryActionExecute: ({ actionId, input: value }) => registry.execute(actionId, value),
+      scmActionExecute: async ({ actionId, input: value }) => {
+        if (actionId === 'scm.hostingRepository.resolveAddress') {
+          repositories.push(value);
+          return resolvedStarterAddress;
+        }
+        // Stop at the next owner boundary. This test exercises which upstream address was resolved.
+        return { success: true, auth: { state: 'authentication_required', profileKind: 'no_auth' },
+          defaultRepositoryName: 'bakery', targets: [] };
+      },
+    });
+    const { starterId, ...base } = input;
+    const unpinned = { kind: 'starter', starterId, sourceId } as const;
+    const pinned = { ...unpinned, version: reviewed.item.summary.version };
+    const accountRequired = { ok: true, result: { kind: 'failed', phase: 'account', code: 'scm_account_required' } };
+    expect(await startFromUi(executor, { ...base, source: unpinned })).toMatchObject(accountRequired);
+    expect(await startFromUi(executor, { ...base, source: pinned })).toMatchObject(accountRequired);
+    aAvailable = false;
+    expect(await startFromUi(executor, { ...base, source: pinned })).toMatchObject({ ok: false, errorCode: 'not_found' });
+    expect(repositories).toEqual([{ address: 'https://github.com/happier/next-starter' }, { address: starter.repository }]);
+  });
+
   it('admits the reviewed operands and defaults to a private repository', () => {
     const spec = getActionSpec('projects.starters.create');
     expect(spec.inputSchema.parse(input)).toMatchObject({ repository: { visibility: 'private' } });

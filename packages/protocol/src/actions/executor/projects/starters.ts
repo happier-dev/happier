@@ -35,14 +35,21 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
       buildGoal: string;
     } | ActionExecuteResult | undefined> => {
       if (scratch) return undefined;
-      const listed = await executeReviewed(CHILD.listStarters, { kind: 'starter', query: starterId,
-        ...(starterSourceId ? { sourceIds: [starterSourceId] } : {}) });
-      if (!listed.ok) return listed;
-      const pageResult = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(listed.result);
-      const summary = pageResult.pages.flatMap(page => page.items).find(item => item.itemId === starterId
-        && (!starterSourceId || item.sourceId === starterSourceId));
-      if (!summary) return failed('starter_unavailable');
-      const loaded = await executeReviewed(CHILD.readStarter, { kind: 'starter', sourceId: summary.sourceId, itemId: summary.itemId, ...(summary.version ? { version: summary.version } : {}) });
+      let catalogSourceId = starterSourceId;
+      let version = input.source?.kind === 'starter' ? input.source.version : undefined;
+      if (!catalogSourceId || !version) {
+        const listed = await executeReviewed(CHILD.listStarters, { kind: 'starter', query: starterId,
+          ...(starterSourceId ? { sourceIds: [starterSourceId] } : {}) });
+        if (!listed.ok) return listed;
+        const pageResult = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(listed.result);
+        const summary = pageResult.pages.flatMap(page => page.items).find(item => item.itemId === starterId
+          && (!starterSourceId || item.sourceId === starterSourceId));
+        if (!summary) return failed('starter_unavailable');
+        catalogSourceId = summary.sourceId;
+        version ??= summary.version;
+      }
+      const loaded = await executeReviewed(CHILD.readStarter, { kind: 'starter', sourceId: catalogSourceId, itemId: starterId,
+        ...(version ? { version } : {}) });
       if (!loaded.ok) return loaded;
       const item = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(loaded.result).item;
       const starter = item.payload.kind === 'starter' ? item.payload.starter : null;

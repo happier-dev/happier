@@ -150,7 +150,7 @@ export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
     }
     if (req.kind === 'starter') {
       return readHappierStarterCatalogItemV1({ sourceId: req.source.id, catalog: parseStarterCatalogV1(acquired.value),
-        fetchedAt: acquired.fetchedAt, itemId: req.itemId });
+        fetchedAt: acquired.fetchedAt, itemId: req.itemId, version: req.version });
     }
     if (req.kind === 'app' && hasCatalogField(acquired.value, 'apps')) {
       const parsed = HappierAppCatalogV1Schema.safeParse(acquired.value);

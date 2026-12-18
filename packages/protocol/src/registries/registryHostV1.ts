@@ -185,7 +185,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       if (request.kind === 'starter') {
         const catalog = parseStarterCatalogV1(value);
         if (request.op === 'list') return { op: 'list', page: listHappierStarterCatalogV1({ sourceId: source.id, catalog, fetchedAt, query: request.query }) };
-        return { op: 'read', item: readHappierStarterCatalogItemV1({ sourceId: source.id, catalog, fetchedAt, itemId: request.itemId, packageContent: source.packageContent }) };
+        return { op: 'read', item: readHappierStarterCatalogItemV1({ sourceId: source.id, catalog, fetchedAt, itemId: request.itemId, version: request.version, packageContent: source.packageContent }) };
       }
       const parsed = request.kind === 'app' ? HappierAppCatalogV1Schema.safeParse(value) : undefined;
       if (!parsed?.success) throw new RegistryFetchErrorV1({state:'invalid_source'});
