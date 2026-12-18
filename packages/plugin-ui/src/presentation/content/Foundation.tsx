@@ -250,9 +250,8 @@ export function HappierBadge(
 }
 
 /**
- * Facts read label-then-value: the quiet label at the start of its row, the value at the end carrying
- * the weight, wrapping whole when it is long. Rows keep the control-height measure so a short list of
- * facts reads as one block, in a card, a receipt or a row opened in place.
+ * Presents facts in plain, leaders, compare, or prices form. Plain facts stack a quiet label above
+ * the value, which carries the weight and wraps when long.
  */
 export function HappierMetadata(
   props: Readonly<{
@@ -262,7 +261,7 @@ export function HappierMetadata(
     theme: HappierUiTheme;
     testID?: string;
     /**
-     * `plain` (default): label then value, the record's facts. `leaders`: glyph · key · dotted leader · mono value,
+     * `plain` (default): label above value, the record's facts. `leaders`: glyph · key · dotted leader · mono value,
      * reserved for purchase, receipt and plan facts, closed by `total` as the sum row. `compare`: the same leaders run
      * to two value columns (`columns`, Now | With), values that change marked. `prices`: plain price lines, label left
      * and price right with a quiet sub-line, a hairline only above `total`.
@@ -320,34 +319,28 @@ function HappierPlainMetadata(
   };
   const valueStyle = {
     ...resolveHappierTextStepStyle({ ...HAPPIER_PAGE_TEXT.rowDescription, weight: 'medium' }, typography),
-    textAlign: 'right' as const,
     flexShrink: 1,
     minWidth: 0,
-    // An unbroken value (an image URL, a path) wraps inside its column instead of running over the label.
+    // Keep an unbroken URL or path inside the facts column.
     ...(Platform.OS === 'web' ? { wordBreak: 'break-word' as const } : {}),
   };
   const valueCellStyle = {
     flexDirection: 'row' as const,
     alignItems: 'center' as const,
-    justifyContent: 'flex-end' as const,
     gap: props.theme.spacing.xsmall,
-    flexShrink: 1,
     minWidth: 0,
-    // A long label wraps before it squeezes the value into a sliver.
-    maxWidth: '65%' as const,
   };
   return (
     <View
       role="group"
       accessibilityLabel={props.title}
       testID={props.testID}
+      style={{ gap: props.theme.spacing.small }}
     >
       {props.title ? (
-        <View style={{ paddingBottom: props.theme.spacing.xsmall }}>
-          <HappierLabel theme={props.theme}>
-            {props.titleContent ?? props.title}
-          </HappierLabel>
-        </View>
+        <HappierLabel theme={props.theme}>
+          {props.titleContent ?? props.title}
+        </HappierLabel>
       ) : null}
       {props.entries.map((entry, index) => (
         <View
@@ -355,18 +348,11 @@ function HappierPlainMetadata(
           testID={entry.testID}
           accessibilityLabel={entry.accessibilityLabel}
           style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: props.theme.spacing.medium,
-            minHeight: HAPPIER_PAGE_METRICS.controlHeightPx,
-            // A fact that wraps keeps air from its hairlines; one line sits inside the minimum height.
-            paddingVertical: props.theme.spacing.xsmall,
-            // Ink hairlines between facts, never above the first.
-            ...(index === 0 ? {} : { borderTopWidth: 1, borderTopColor: props.theme.colors.divider }),
+            flexDirection: 'column',
+            gap: props.theme.spacing.xsmall,
           }}
         >
-          <HappierText style={{ ...labelStyle, flexShrink: 1 }}>
+          <HappierText style={labelStyle}>
             {entry.labelContent ?? entry.label}
           </HappierText>
           <View style={valueCellStyle}>

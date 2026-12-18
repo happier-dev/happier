@@ -311,25 +311,31 @@ describe('foundation presentation families', () => {
     mount.unmount();
   });
 
-  it('draws metadata as facts read label-then-value: the label at the start, the value at the end of one row', () => {
+  it('draws plain metadata with each label above its value and no dividers', () => {
     const mount = mountFoundation(
-      <Metadata testID="facts" entries={[{ label: 'Location', value: 'Falkenstein' }, { label: 'Image', value: 'Ubuntu 24.04' }]} />,
+      <Metadata
+        testID="facts"
+        entries={[
+          { label: 'Location', value: 'Falkenstein' },
+          { label: 'Image', value: 'Ubuntu 24.04', accessibilityLabel: 'Image: Ubuntu 24.04' },
+        ]}
+      />,
     );
+    onTestFinished(() => mount.unmount());
 
     const facts = mount.container.querySelector<HTMLElement>('[data-testid="facts"]')!;
     const rows = [...facts.children] as HTMLElement[];
     expect(rows.map((row) => row.textContent)).toEqual(['LocationFalkenstein', 'ImageUbuntu 24.04']);
+    expect(rows[1]!.getAttribute('aria-label')).toBe('Image: Ubuntu 24.04');
     for (const row of rows) {
-      expect(getComputedStyle(row).justifyContent).toBe('space-between');
-      const value = row.lastElementChild!.lastElementChild as HTMLElement;
-      expect(getComputedStyle(value).textAlign).toBe('right');
+      const style = getComputedStyle(row);
+      expect(style.flexDirection).toBe('column');
+      expect(Number.parseFloat(style.borderTopWidth) || 0).toBe(0);
     }
     // The value carries the weight; the label is the quiet half.
     const [label, value] = [rows[0]!.firstElementChild as HTMLElement, rows[0]!.lastElementChild!.lastElementChild as HTMLElement];
     const weight = (node: HTMLElement) => Number(node.style.fontWeight) || 400;
     expect(weight(value)).toBeGreaterThan(weight(label));
-
-    mount.unmount();
   });
 
   it('keeps a banner action under the text when the author asks for it, and beside the text otherwise', () => {

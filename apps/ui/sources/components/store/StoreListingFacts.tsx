@@ -16,7 +16,7 @@ export type StoreListingFactRow = Readonly<{
 
 /**
  * A Store listing's facts card (Themes lab C2 / C2P): one sheet of facts about the listing, each key quiet and its
- * value leading. It stands on the listing's edges like everything above it: a contained scope adds no second inset.
+ * value leading. The listing column owns both the width and the insets.
  */
 export function StoreListingFacts(
   props: Readonly<{ facts: readonly StoreListingFactRow[]; testID?: string }>,
@@ -24,7 +24,7 @@ export function StoreListingFacts(
   if (props.facts.length === 0) return null;
   return (
     <ListPresentationProvider value="page" pageInsets="contained">
-      <ItemGroup testID={props.testID} header="none" rows="facts">
+      <ItemGroup testID={props.testID} header="none" rows="facts" constrainToContentWidth={false}>
         {props.facts.map((fact) => (
           <FactRow key={fact.key} fact={fact} />
         ))}
