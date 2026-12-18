@@ -37,7 +37,11 @@ import { createAccountPluginDataStorageHost } from '@/plugins/runtime/context/ac
 import { PluginAccountStorageRowV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
 
 import { createHealthCheckSourceInstanceIdV1, type PluginServices } from '@happier-dev/plugin-sdk';
-import { databaseActionLocalIdV1, TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1, DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DatabaseCaptureEndpointsListResultV1Schema,
+    TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
+import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { DATABASE_CAPTURE_PLUGIN } from '../../../../../packages/plugins/telemetry/src/index';
 import { createCaptureSqliteFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite';
@@ -63,6 +67,7 @@ const result = (status: HealthCheckResultV1['status'], observedAt: number): Heal
 function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['health-status'], triggerRevision = definition.triggerRevision,
     enrolledDefinition?: PluginCheckpointedEventSourceDefinitionV1) {
     let configuredSource = healthSource;
+    let linkedTrigger: PluginCheckpointedEventSourceDefinitionV1 | undefined;
     let now = 1000;
     let status: HealthCheckResultV1['status'] = 'down';
     let safe = true;
@@ -90,9 +95,14 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
     const read = vi.fn(async (_input: { sourceInstanceId: string; checkIds: readonly string[] }): Promise<readonly { checkId: string; result: HealthCheckResultV1 }[]> => [{ checkId: 'http', result: result(status, now) }]);
     const execute = vi.fn(async (id: string, input: unknown) => {
         if (id === 'automation.event.sources.list') return { kind: 'page', revision: String(revision),
-            definitions: !active ? [] : enrolledDefinition ? [enrolledDefinition] : events.map((localId, index) => ({ ...definition, triggerId: `health-trigger-${index}`, triggerRevision,
-                eventRef: { ...definition.eventRef, localId }, sourceConfig: configuredSource,
-                observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher } })), nextCursor: null };
+            definitions: !active ? [] : [
+                ...(enrolledDefinition ? [enrolledDefinition] : events.map((localId, index) => ({
+                    ...definition, triggerId: `health-trigger-${index}`, triggerRevision,
+                    eventRef: { ...definition.eventRef, localId }, sourceConfig: configuredSource,
+                    observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef: watcher },
+                }))),
+                ...(linkedTrigger ? [linkedTrigger] : []),
+            ], nextCursor: null };
         if (id === 'automation.event.source.status.report') {
             if (input && typeof input === 'object' && 'kind' in input && input.kind === 'source') {
                 for (const listener of sourceReports) listener();
@@ -149,6 +159,7 @@ function fixture(healthSource: HealthCheckSourceConfigV1 = source, events = ['he
         },
         onSourceReport(listener: () => void) { sourceReports.add(listener); },
         configure(next: HealthCheckSourceConfigV1) { configuredSource = next; revision += 1; },
+        arm(trigger: PluginCheckpointedEventSourceDefinitionV1) { linkedTrigger = trigger; revision += 1; },
         safe(value: boolean) { safe = value; }, remove() { active = false; revision += 1; },
         assign(machineId: string) { watcher = { ...materialization, machineId }; revision += 1; },
         // A continuous runner retains its owner across adoption cycles. The
@@ -372,6 +383,108 @@ describe('saved health source registration and finite cycles', () => {
             await lease.release();
             sqlite.close();
             vi.useRealTimers();
+        }
+    });
+
+    it('offers one failed-transition occurrence for the saved endpoint check only while its Workflow trigger is armed', async () => {
+        const subject = { kind: 'environment', environmentId: 'production' } as const;
+        const source = { ...subject, serverId: 'home' };
+        const partition = 'environment:production';
+        const chosenMachine = { machineId: materialization.machineId, installationId: 'installed' };
+        const sqlite = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(sqlite.db);
+        const lifetime = new AbortController();
+        const storage = { daemon: { database: async () => sqlite.db } } as unknown as PluginServices['storage'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: lifetime.signal, services: { storage } });
+        const capabilities = resolveDeploymentTelemetryCapabilitiesV1({ metrics: true, traces: true });
+        let savedSource: HealthCheckSourceConfigV1;
+        const telemetryServices = {
+            storage,
+            deploymentDatabases: { admitTelemetryRead: async () => ({
+                environment: { ...source, revision: 1 }, collectorMachineId: chosenMachine.machineId, capabilities,
+            }) },
+            deploymentTelemetry: { readAssignments: async () => [{ environmentId: source.environmentId, tokenHash: null, capabilities }] },
+            healthChecks: { readSource: async () => savedSource },
+        } as unknown as Pick<PluginServices, 'deploymentDatabases' | 'deploymentTelemetry' | 'healthChecks' | 'storage'>;
+        const telemetry = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: telemetryServices });
+        const health = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+            healthChecks: { setup: async ({ sourceConfig }) => HealthCheckSourceConfigV1Schema.parse(sourceConfig) } as PluginServices['healthChecks'],
+        } });
+        const capture = async (now: number, durationMs: number) => {
+            vi.setSystemTime(now);
+            await lease.runtime.store.write([
+                { id: `selected-${now}`, kind: 'span', source: 'otlp', worktree: partition, at: now - 50,
+                    serviceName: 'shop', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/checkout', durationMs },
+                { id: `other-${now}`, kind: 'span', source: 'otlp', worktree: partition, at: now - 50,
+                    serviceName: 'admin', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/checkout', durationMs: 200 },
+            ]);
+        };
+        let subscription: ReturnType<NonNullable<ReturnType<typeof createHealthCheckSourceAdapter>['subscribeWake']>> | undefined;
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            await capture(1000, 10);
+            const endpointPage = DatabaseCaptureEndpointsListResultV1Schema.parse(await telemetry.invokeAction(
+                databaseActionLocalIdV1(DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1), { source, page: { limit: 10 } }));
+            if (!endpointPage.ok) throw new Error('Expected selected production endpoint evidence');
+            const selected = endpointPage.items.find(item => item.serviceName === 'shop' && item.method === 'POST' && item.route === '/checkout');
+            if (!selected) throw new Error('Expected POST /checkout for shop');
+            const checkId = 'checkout-latency';
+            const configured = PluginEventAutomationSetupResultV1Schema.parse(await health.invokeAction(HEALTH_CHECK_SETUP_ACTION_REF_V1.localId, {
+                v: 1, subject, checks: [{ checkId, kind: TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, binding: { kind: 'healthCheck' },
+                    config: { environmentId: subject.environmentId, serviceName: selected.serviceName, windowMs: 1000,
+                        measure: { kind: 'route', routes: [{ method: selected.method, route: selected.route }], statistic: 'p95' },
+                        threshold: { operator: 'above', value: 50 } },
+                    periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 }],
+            }));
+            savedSource = HealthCheckSourceConfigV1Schema.parse(configured.sourceConfig);
+            const status = { ...definition, sourceInstanceId: configured.sourceInstanceId, sourceConfig: configured.sourceConfig,
+                observationOnly: { kind: 'observationOnly' as const } };
+            const f = fixture(savedSource, undefined, undefined, status);
+            subscription = f.adapter.subscribeWake?.(async () => {});
+            f.read.mockImplementation(async ({ sourceInstanceId, checkIds }) => Promise.all(checkIds.map(async id => ({
+                checkId: id,
+                result: HealthCheckResultV1Schema.parse(await telemetry.invokeAction(
+                    databaseActionLocalIdV1(TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1), { sourceInstanceId, checkId: id }, { chosenMachine })),
+            }))));
+            const events = () => f.admissions.filter(item => item.eventRef.localId === HEALTH_CHECK_EVENT_REFS_V1.failed.localId);
+            const advance = async (now: number, durationMs: number) => {
+                await capture(now, durationMs);
+                f.clock(now);
+                await f.accountChange({ entityIds: [], dataKvChanges: [{ pluginDomain: 'dataKv', pluginId: materialization.pluginId, full: true }] });
+                await f.cycleWithExternalWake();
+                expect(f.errors).toEqual([]);
+            };
+            await f.cycleWithExternalWake();
+            await advance(3000, 90);
+            expect(f.admissions.map(item => item.payload)).toContainEqual(expect.objectContaining({ checkId, transition: 'failed' }));
+            expect(events()).toEqual([]);
+
+            await advance(5000, 10);
+            const eventRef = HEALTH_CHECK_EVENT_REFS_V1.failed;
+            const selectedSubject = { kind: 'healthCheck', serverId: source.serverId,
+                sourceInstanceId: configured.sourceInstanceId, checkId } as const;
+            const setup = PluginEventAutomationSetupResultV1Schema.parse(await health.invokeAction(`${eventRef.localId}/setup`, {
+                v: 1, serverId: selectedSubject.serverId, nativeSourceInstanceId: selectedSubject.sourceInstanceId,
+            }));
+            f.arm(AutomationEventSourceDefinitionV1Schema.parse({ ...definition, triggerId: 'checkout-failed', eventRef,
+                subject: selectedSubject, sourceInstanceId: setup.sourceInstanceId, sourceConfig: setup.sourceConfig }));
+            await advance(7000, 90);
+            await advance(9000, 90);
+            expect(events()).toMatchObject([{ payload: { checkId, transition: 'failed' }, occurredAt: 7000,
+                definitions: [{ triggerId: 'checkout-failed' }],
+                subjectContexts: [{ role: 'operand', subject: selectedSubject }, expect.anything()] }]);
+            await advance(11000, 10);
+            await advance(13000, 90);
+            expect(events()).toHaveLength(2);
+            expect(events()[1]?.occurrenceId).not.toBe(events()[0]?.occurrenceId);
+        } finally {
+            subscription?.dispose();
+            vi.useRealTimers();
+            await health.dispose();
+            await telemetry.dispose();
+            await lease.release();
+            sqlite.close();
         }
     });
 
