@@ -801,6 +801,16 @@ describe('provider account status consent', () => {
       providerReads: async () => (await readFile(fixture.marker, 'utf8').catch(() => '')).split('\n').filter(Boolean).length,
       reachedAccounts: async () => (await readFile(fixture.marker, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean),
       advance: (ms: number) => { now += ms; },
+      registerPoolSession: () => coordinator.registerSpawnTarget({
+        pid: 123, sessionId: 'active-pool',
+        connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+          [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'group', groupId: 'pool' },
+        } },
+        connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+          kind: 'group', serviceId: buildQualifiedPluginContributionKey(service), groupId: 'pool',
+          activeProfileId: profile.ref.accountId, fallbackProfileId: profile.ref.accountId, generation: 1,
+        }]) },
+      }),
       requestRefresh: () => {
         refreshRequestedAt = now;
         coordinator.invalidateInventory({ quotaRefreshRecordIds: [recordId], quotaRefreshOnly: true });
@@ -824,6 +834,19 @@ describe('provider account status consent', () => {
     await run.tick();
     expect(await run.providerReads()).toBe(1);
     expect(run.listGroups).not.toHaveBeenCalled();
+  });
+
+  it('refreshes only active pool members at the staleness deadline', async () => {
+    const run = await harness({ settingOn: false, defaultOn: true, poolMembers: [profile.ref.accountId],
+      sibling: true, accountUsageStore: true });
+    run.registerPoolSession();
+    await run.tick();
+    const first = await run.reachedAccounts();
+    expect(first.toSorted()).toEqual([profile.ref.accountId, 'sibling-quota-account'].toSorted());
+
+    run.advance(60_000);
+    await run.tick();
+    expect((await run.reachedAccounts()).slice(first.length)).toEqual([profile.ref.accountId]);
   });
 
   it('stops polls and pre-switch probes of a default-on reader when its switch is off, pool members included', async () => {

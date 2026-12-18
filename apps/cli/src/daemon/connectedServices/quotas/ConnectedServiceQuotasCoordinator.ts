@@ -4702,7 +4702,6 @@ export class ConnectedServiceQuotasCoordinator {
     const addressed = addressedByService.size > 0;
     if (!addressed) this.qualifiedHealth?.retainScheduledQualifiedHealthAccounts(profiles);
 
-    const poolSessionRunning = input.qualifiedGroupTargets.length > 0;
     const notifications = this.readUsageQuotaNotifications?.();
     const refreshAtResetForNotifications = notifications !== undefined && UsageQuotaNotificationKindV1Schema.options.some(
       kind => isUsageQuotaNotificationEnabled(notifications, kind),
@@ -4738,6 +4737,10 @@ export class ConnectedServiceQuotasCoordinator {
     }
     const groupTargetsBasis = (profile: QualifiedConnectedAccountProfileV4) =>
       groupTargetsBasisByService.get(buildQualifiedPluginContributionKey(profile.ref.service)) ?? '';
+    const unresolvedGroupServices = new Set<string>();
+    const refreshWhenPoolMember = (profile: QualifiedConnectedAccountProfileV4) =>
+      (groupContextsByAccountKey.get(qualifiedAccountQuotaKey(profile.ref))?.length ?? 0) > 0
+      || unresolvedGroupServices.has(buildQualifiedPluginContributionKey(profile.ref.service));
     for (const profile of profiles) {
       const previous = this.qualifiedQuotaScheduleByKey.get(`qualified:${qualifiedAccountQuotaKey(profile.ref)}`);
       if (!previous) continue;
@@ -4751,7 +4754,7 @@ export class ConnectedServiceQuotasCoordinator {
       profile.providerIdentity?.accountId, profile.providerIdentity?.organizationId,
       groupContextsByAccountKey.get(qualifiedAccountQuotaKey(profile.ref)) ?? [],
       this.shouldRunQualifiedQuotaOperation(profile, 'quota_read'),
-      this.shouldRunQualifiedQuotaOperation(profile, 'quota_poll'), poolSessionRunning, refreshAtResetForNotifications,
+      this.shouldRunQualifiedQuotaOperation(profile, 'quota_poll'), refreshWhenPoolMember(profile), refreshAtResetForNotifications,
     ]);
     const listGroupQuotaTargets = runtime.listGroupQuotaTargets;
     if (listGroupQuotaTargets) {
@@ -4783,7 +4786,8 @@ export class ConnectedServiceQuotasCoordinator {
           });
         } catch {
           input.signal?.throwIfAborted();
-          // Best-effort: those accounts keep polling without group source links.
+          // Keep the affected service polling without inventing group source links.
+          unresolvedGroupServices.add(buildQualifiedPluginContributionKey(view.service));
           return [];
         } finally {
           clearTimeout(timeoutHandle);
@@ -4852,11 +4856,10 @@ export class ConnectedServiceQuotasCoordinator {
       return pending;
     };
     const perProfileSwitchTargets = profiles.map((): ActiveGroupQuotaSwitchTarget[] => []);
-    const refreshWhenStale = poolSessionRunning;
     const prepareProfile = (profile: QualifiedConnectedAccountProfileV4) => {
       const key =
         `qualified:${qualifiedAccountQuotaKey(profile.ref)}`;
-      // Ruling 2026-11-04 (5): staleness re-reads only while a pool Session runs on this Machine.
+      // Staleness re-reads follow the pool Sessions that can switch to this account.
       // Opted-in notifications and exhausted windows still need reset evidence.
       const canRead = this.shouldRunQualifiedQuotaOperation(profile, 'quota_read');
       const basis = quotaBasis(profile);
@@ -4903,6 +4906,7 @@ export class ConnectedServiceQuotasCoordinator {
       readQuota?: typeof readQualifiedConnectedAccountQuotaV4,
     ) => {
       const { profile: listedProfile, key, schedule, canRead, due } = prepared;
+      const refreshWhenStale = refreshWhenPoolMember(listedProfile);
       const switchEvaluationTargets = perProfileSwitchTargets[profileIndex]!;
       input.signal?.throwIfAborted();
       let profile = listedProfile;
