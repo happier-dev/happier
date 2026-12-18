@@ -92,7 +92,7 @@ function redactOpenCodeUrlForError(rawUrl: string): string {
   }
 }
 
-function resolveOpenCodeServerHttpTimeoutMs(env: NodeJS.ProcessEnv): number {
+export function resolveOpenCodeServerHttpTimeoutMs(env: NodeJS.ProcessEnv): number {
   const raw = env.HAPPIER_OPENCODE_SERVER_HTTP_TIMEOUT_MS;
   const defaultTimeoutMs = 60_000;
   if (typeof raw !== 'string') return defaultTimeoutMs;
@@ -1528,6 +1528,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         url: buildUrl(baseUrl, `${api.kind === 'v2' ? '/api' : ''}/session/${encodeURIComponent(sessionId)}/command`, api.kind === 'v2' ? undefined : { directory: resolveDirectory() }),
         // V1 waits for inference and V2 waits for its callback; neither is a control read.
         method: 'POST', headers, body, signal: commandAbort.signal,
+        ...(delivery ? { timeoutMs: httpTimeoutMs } : {}),
       });
     },
     sessionSummarize: async ({ sessionId, model, auto }) => {

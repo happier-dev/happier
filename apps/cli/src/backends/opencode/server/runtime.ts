@@ -34,6 +34,7 @@ import {
   isOpenCodeRejectedBeforePostError,
   OpenCodeServerCommandUnsupportedError,
   OpenCodeSkillIdentityError,
+  resolveOpenCodeServerHttpTimeoutMs,
   type OpenCodeGlobalEventDelivery,
   type OpenCodeServerRuntimeClient,
 } from './client';
@@ -429,6 +430,8 @@ export function createOpenCodeServerRuntime(params: {
   let turnSteerAwaitingResponse = false;
   let turnSteerOutcomeUncertain = false;
   let steerSubmissionInFlightCount = 0;
+  let steerSubmissionPendingSinceMs: number | null = null;
+  let steerSubmissionIdlePauseTimer: ReturnType<typeof setTimeout> | null = null;
   let currentTurnInstanceToken: object | null = null;
   let latestSteeredUserMessageId: string | null = null;
   const turnAssistantMessageIds = new Set<string>();
@@ -443,6 +446,7 @@ export function createOpenCodeServerRuntime(params: {
   let idleSignalSeenViaControlPlane = false;
   let statusPollBusySeen = false;
   let resolveOnIdleInFlight = false;
+  let resolveOnIdleEpoch = 0;
   let rerunMaybeResolveOnIdleAfterCurrent = false;
   let turnControlAbort: AbortController | null = null;
   let activeTurnPendingPumpController: AbortController | null = null;
@@ -1461,7 +1465,14 @@ export function createOpenCodeServerRuntime(params: {
     setThinking(false);
   };
 
+  const clearSteerSubmissionIdlePauseTimer = (): void => {
+    if (!steerSubmissionIdlePauseTimer) return;
+    clearTimeout(steerSubmissionIdlePauseTimer);
+    steerSubmissionIdlePauseTimer = null;
+  };
+
   const clearIdleWithoutTerminalAssistantTimer = (): void => {
+    clearSteerSubmissionIdlePauseTimer();
     if (!idleWithoutTerminalAssistantTimer) return;
     clearTimeout(idleWithoutTerminalAssistantTimer);
     idleWithoutTerminalAssistantTimer = null;
@@ -1492,6 +1503,8 @@ export function createOpenCodeServerRuntime(params: {
     turnSteerAwaitingResponse = false;
     turnSteerOutcomeUncertain = false;
     steerSubmissionInFlightCount = 0;
+    steerSubmissionPendingSinceMs = null;
+    clearSteerSubmissionIdlePauseTimer();
     if (!providerObservedBusy) {
       currentTurnInstanceToken = null;
     }
@@ -1507,6 +1520,7 @@ export function createOpenCodeServerRuntime(params: {
     idleSignalSeenViaControlPlane = false;
     statusPollBusySeen = false;
     resolveOnIdleInFlight = false;
+    resolveOnIdleEpoch += 1;
     rerunMaybeResolveOnIdleAfterCurrent = false;
     turnAwaitingUserResponseCount = 0;
     compactionInProgress = false;
@@ -1779,7 +1793,6 @@ export function createOpenCodeServerRuntime(params: {
         || turnAwaitingUserResponseCount > 0
         || compactionInProgress
         || activeManualCompaction
-        || steerSubmissionInFlightCount > 0
       ) {
         turnLastActivityAtMs = nowMs;
         continue;
@@ -2005,6 +2018,11 @@ export function createOpenCodeServerRuntime(params: {
     return Math.max(25, Math.min(300_000, configured));
   })();
 
+  const steerSubmissionIdlePauseBudgetMs = Math.min(
+    resolveOpenCodeServerHttpTimeoutMs(env),
+    turnInactivityTimeoutMs,
+  );
+
   const shouldTreatMessageIdAsTurnActivity = (messageID: string): boolean => {
     if (!turnPromptActive) return false;
     if (!messageID) return false;
@@ -2121,23 +2139,33 @@ export function createOpenCodeServerRuntime(params: {
       rerunMaybeResolveOnIdleAfterCurrent = true;
       return;
     }
+    const expectedTurnDeferred = turnDeferred;
+    const expectedTurnToken = currentTurnInstanceToken;
+    const isSameTurn = (): boolean => Boolean(
+      turnDeferred
+      && turnDeferred === expectedTurnDeferred
+      && currentTurnInstanceToken === expectedTurnToken
+      && turnPromptActive,
+    );
+    const myResolveEpoch = ++resolveOnIdleEpoch;
     resolveOnIdleInFlight = true;
     syncInFlightSteerState();
     try {
       await refreshCurrentTurnForegroundToolStateFromHistoryBestEffort();
+      if (!isSameTurn()) return;
       if (foregroundToolTracker.hasActiveProviderWork()) {
         clearIdleWithoutTerminalAssistantTimer();
         return;
       }
       if (turnAwaitingUserResponseCount > 0) return;
       if ((inFlightPermissionIds?.size ?? 0) > 0 || (inFlightQuestionIds?.size ?? 0) > 0) return;
-      if (!turnDeferred) return;
 
       if (pendingTurnToolForwardingWork.size > 0) {
         const forwardingOutcome = await raceWithTimeout(
           Promise.allSettled(Array.from(pendingTurnToolForwardingWork)).then(() => undefined),
           idlePendingToolForwardingTimeoutMs,
         );
+        if (!isSameTurn()) return;
         if (forwardingOutcome.type === 'timeout') {
           logger.debug('[OpenCodeServer] Pending tool forwarding timed out before idle turn completion (non-fatal)', {
             timeoutMs: idlePendingToolForwardingTimeoutMs,
@@ -2148,8 +2176,9 @@ export function createOpenCodeServerRuntime(params: {
         }
       }
 
-      if (!turnDeferred) return;
+      if (!isSameTurn()) return;
       await refreshCurrentTurnForegroundToolStateFromHistoryBestEffort();
+      if (!isSameTurn()) return;
       if (foregroundToolTracker.hasActiveProviderWork()) return;
       if (completedProviderEventSequence < nextProviderEventSequence) return;
       if (pendingTaskChildSessionDiscoveryCallKeys.size > 0) return;
@@ -2160,6 +2189,7 @@ export function createOpenCodeServerRuntime(params: {
         || turnStreamedAssistantMessageIds.size === 0
       ) {
         await reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort();
+        if (!isSameTurn()) return;
       }
 
       // Ensure Task sidechain imports are committed before the turn completes, otherwise
@@ -2171,6 +2201,7 @@ export function createOpenCodeServerRuntime(params: {
           Promise.allSettled(pendingSidechainImports).then(() => undefined),
           idlePendingToolForwardingTimeoutMs,
         );
+        if (!isSameTurn()) return;
         if (sidechainOutcome.type === 'timeout') {
           logger.debug('[OpenCodeServer] Pending Task sidechain imports timed out before idle turn completion (non-fatal)', {
             timeoutMs: idlePendingToolForwardingTimeoutMs,
@@ -2188,8 +2219,18 @@ export function createOpenCodeServerRuntime(params: {
       }
 
       if (!turnTerminalAssistantEvidenceSeen || turnRequiresPostToolAssistantCompletion) {
-        if (steerSubmissionInFlightCount > 0) {
-          return;
+        if (steerSubmissionInFlightCount > 0 && steerSubmissionPendingSinceMs !== null) {
+          const remainingPauseMs = steerSubmissionIdlePauseBudgetMs - (Date.now() - steerSubmissionPendingSinceMs);
+          if (remainingPauseMs > 0) {
+            if (!steerSubmissionIdlePauseTimer) {
+              steerSubmissionIdlePauseTimer = setTimeout(() => {
+                steerSubmissionIdlePauseTimer = null;
+                void maybeResolveTurnOnIdleSignal();
+              }, remainingPauseMs);
+              steerSubmissionIdlePauseTimer.unref?.();
+            }
+            return;
+          }
         }
         scheduleIdleWithoutTerminalAssistantFallback();
         return;
@@ -2199,6 +2240,7 @@ export function createOpenCodeServerRuntime(params: {
         flushStreamWritersForSidechainBoundary(null),
         idlePendingToolForwardingTimeoutMs,
       );
+      if (!isSameTurn()) return;
       if (flushOutcome.type === 'timeout') {
         logger.debug('[OpenCodeServer] Stream flush timed out before idle turn completion (non-fatal)', {
           timeoutMs: idlePendingToolForwardingTimeoutMs,
@@ -2213,25 +2255,31 @@ export function createOpenCodeServerRuntime(params: {
         });
       }
       if (!turnUserMessageId && turnPromptLocalId) {
-        turnUserMessageId = await backfillVendorAssignedUserMessageIdBestEffort({
+        const backfilledId = await backfillVendorAssignedUserMessageIdBestEffort({
           localIdRaw: turnPromptLocalId,
           promptText: turnPromptTextForBackfill,
           promptTextAlternates: [turnPromptEffectiveTextForBackfill],
           prePromptMessageIds: turnPrePromptMessageIdsAll,
         });
+        if (!isSameTurn()) return;
+        turnUserMessageId = backfilledId;
       }
       await collectNativeTurnDiffBestEffort();
+      if (!isSameTurn()) return;
       await emitTurnDiffToolIfPresent();
+      if (!isSameTurn()) return;
       setThinking(false);
       params.session.sendAgentMessage(provider, { type: 'task_complete', id: ensureActiveLifecycleMarkerId() });
       resolveTurn();
     } finally {
-      resolveOnIdleInFlight = false;
-      const shouldRerun = rerunMaybeResolveOnIdleAfterCurrent;
-      rerunMaybeResolveOnIdleAfterCurrent = false;
-      syncInFlightSteerState();
-      if (shouldRerun && turnDeferred && turnPromptActive && idleSignalSeen) {
-        void maybeResolveTurnOnIdleSignal();
+      if (resolveOnIdleEpoch === myResolveEpoch) {
+        resolveOnIdleInFlight = false;
+        const shouldRerun = rerunMaybeResolveOnIdleAfterCurrent;
+        rerunMaybeResolveOnIdleAfterCurrent = false;
+        syncInFlightSteerState();
+        if (shouldRerun && isSameTurn() && idleSignalSeen) {
+          void maybeResolveTurnOnIdleSignal();
+        }
       }
     }
   };
@@ -2624,6 +2672,14 @@ export function createOpenCodeServerRuntime(params: {
 
   const reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort = async (): Promise<boolean> => {
     if (!turnDeferred || !turnPromptActive || !sessionId) return false;
+    const expectedTurnDeferred = turnDeferred;
+    const expectedTurnToken = currentTurnInstanceToken;
+    const isSameTurn = (): boolean => Boolean(
+      turnDeferred
+      && turnDeferred === expectedTurnDeferred
+      && currentTurnInstanceToken === expectedTurnToken
+      && turnPromptActive,
+    );
     const prePromptMessageIds = turnPrePromptMessageIdsAll;
     if (!prePromptMessageIds) return false;
 
@@ -2640,6 +2696,7 @@ export function createOpenCodeServerRuntime(params: {
       });
       return false;
     }
+    if (!isSameTurn()) return false;
     if (!Array.isArray(rawMessages)) return false;
 
     let currentUserMessageId = readNonBlankOpaqueIdentifier(turnUserMessageId);
@@ -2663,10 +2720,14 @@ export function createOpenCodeServerRuntime(params: {
       if (!currentUserMessageId) return false;
       turnUserMessageId = currentUserMessageId;
       turnUserMessageIds.add(currentUserMessageId);
+      if (turnSteerAwaitingResponse && currentUserMessageId !== latestSteeredUserMessageId) {
+        turnPreSteerUserMessageIds.add(currentUserMessageId);
+      }
       observedRemoteTextMessageIds.add(currentUserMessageId);
       const localId = readNonBlankOpaqueIdentifier(turnPromptLocalId);
       if (localId) {
         await rememberVendorAssignedUserMessageIdBestEffort(localId, currentUserMessageId);
+        if (!isSameTurn()) return false;
       }
     }
 
@@ -2789,7 +2850,13 @@ export function createOpenCodeServerRuntime(params: {
     const relevantCandidates = turnSteerAwaitingResponse && !usePreSteerFallbackForUncertainSteer
       ? orderedCandidates.filter(([candidateMessageId, candidate]) => {
           if (turnTerminalAssistantIdsBeforeLatestSteer.has(candidateMessageId)) return false;
-          if (candidate.parentId !== latestSteeredUserMessageId && turnPreSteerUserMessageIds.has(candidate.parentId)) {
+          if (
+            candidate.parentId !== latestSteeredUserMessageId
+            && (
+              turnPreSteerUserMessageIds.has(candidate.parentId)
+              || (latestSteeredUserMessageId === null && candidate.parentId === currentUserMessageId)
+            )
+          ) {
             return false;
           }
           if (
@@ -2839,6 +2906,7 @@ export function createOpenCodeServerRuntime(params: {
         reason: 'abort',
         interruptedReason: 'provider_session_error',
       });
+      if (!isSameTurn()) return false;
       if (isAbortLikeError(failureError)) {
         params.session.sendAgentMessage(provider, { type: 'turn_aborted', id: terminalMarkerId });
       } else {
@@ -4915,6 +4983,9 @@ export function createOpenCodeServerRuntime(params: {
           );
         }
       };
+      if (steerSubmissionInFlightCount === 0) {
+        steerSubmissionPendingSinceMs = Date.now();
+      }
       steerSubmissionInFlightCount += 1;
       try {
         if (nativeCommand) {
@@ -4971,6 +5042,10 @@ export function createOpenCodeServerRuntime(params: {
         throw new ProviderPromptSubmissionUnconfirmedError(error);
       } finally {
         steerSubmissionInFlightCount = Math.max(0, steerSubmissionInFlightCount - 1);
+        if (steerSubmissionInFlightCount === 0) {
+          steerSubmissionPendingSinceMs = null;
+          clearSteerSubmissionIdlePauseTimer();
+        }
         if (idleSignalSeen && turnPromptActive && turnDeferred === activeTurn) {
           void maybeResolveTurnOnIdleSignal();
         }
