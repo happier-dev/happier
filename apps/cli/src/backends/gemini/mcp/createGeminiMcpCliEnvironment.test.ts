@@ -14,6 +14,9 @@ describe('createGeminiMcpCliEnvironment', () => {
       mkdirSync(geminiDir, { recursive: true });
       writeFileSync(join(geminiDir, 'oauth_creds.json'), JSON.stringify({ access_token: 'oauth-token' }), 'utf8');
       writeFileSync(join(geminiDir, 'mcp-oauth-tokens.json'), JSON.stringify([{ serverName: 'knowledge', token: { accessToken: 'mcp-token' } }]), 'utf8');
+      const seedChatDir = join(geminiDir, 'tmp', 'workspace', 'chats');
+      mkdirSync(seedChatDir, { recursive: true });
+      writeFileSync(join(seedChatDir, 'session-seed.jsonl'), '{"sessionId":"seed"}\n', 'utf8');
       writeFileSync(join(geminiDir, 'settings.json'), JSON.stringify({
         theme: 'dark',
         mcpServers: {
@@ -32,6 +35,8 @@ describe('createGeminiMcpCliEnvironment', () => {
         expect(prepared.env.XDG_CONFIG_HOME).toBe(join(prepared.cliHomeDir, '.config'));
         expect(readFileSync(join(prepared.cliHomeDir, '.gemini', 'oauth_creds.json'), 'utf8')).toContain('oauth-token');
         expect(readFileSync(join(prepared.cliHomeDir, '.gemini', 'mcp-oauth-tokens.json'), 'utf8')).toContain('mcp-token');
+        // Project chats from the real home are seeded so session/load can find them.
+        expect(readFileSync(join(prepared.cliHomeDir, '.gemini', 'tmp', 'workspace', 'chats', 'session-seed.jsonl'), 'utf8')).toContain('"seed"');
         expect(prepared.env.HAPPIER_GEMINI_MCP_ENV_QA_STDIO_QA_TOKEN).toBeUndefined();
 
         const settings = JSON.parse(readFileSync(join(prepared.cliHomeDir, '.gemini', 'settings.json'), 'utf8')) as {
@@ -45,18 +50,48 @@ describe('createGeminiMcpCliEnvironment', () => {
 
         // Simulate a session: rotated MCP tokens and a chat transcript written into the temp home.
         writeFileSync(join(prepared.cliHomeDir, '.gemini', 'mcp-oauth-tokens.json'), JSON.stringify([{ serverName: 'knowledge', token: { accessToken: 'rotated-mcp-token' } }]), 'utf8');
-        const chatDir = join(prepared.cliHomeDir, '.gemini', 'tmp', 'my-project', 'chats');
-        mkdirSync(chatDir, { recursive: true });
+        const chatDir = join(prepared.cliHomeDir, '.gemini', 'tmp', 'workspace', 'chats');
         writeFileSync(join(chatDir, 'session-2026-01-01-abc.jsonl'), '{"sessionId":"abc"}\n', 'utf8');
 
         prepared.cleanup();
         expect(() => readFileSync(join(prepared.cliHomeDir, '.gemini', 'settings.json'), 'utf8')).toThrow();
         // Rotated tokens and chat transcripts must be synced back to the real home.
         expect(readFileSync(join(geminiDir, 'mcp-oauth-tokens.json'), 'utf8')).toContain('rotated-mcp-token');
-        expect(readFileSync(join(geminiDir, 'tmp', 'my-project', 'chats', 'session-2026-01-01-abc.jsonl'), 'utf8')).toContain('"abc"');
+        expect(readFileSync(join(geminiDir, 'tmp', 'workspace', 'chats', 'session-2026-01-01-abc.jsonl'), 'utf8')).toContain('"abc"');
+
+        // A fresh environment must see the synced-back chat so it can be reopened.
+        const reopened = createGeminiMcpCliEnvironment({
+          cwd: '/tmp/workspace',
+          processEnv: { HOME: sourceHome },
+        });
+        try {
+          expect(readFileSync(join(reopened.cliHomeDir, '.gemini', 'tmp', 'workspace', 'chats', 'session-2026-01-01-abc.jsonl'), 'utf8')).toContain('"abc"');
+        } finally {
+          reopened.cleanup();
+        }
       } finally {
         prepared.cleanup();
       }
+    });
+  });
+
+  it('does not overwrite newer MCP tokens when this home never changed them', () => {
+    withTempDirSync('happier-gemini-source-home-', (sourceHome) => {
+      const geminiDir = join(sourceHome, '.gemini');
+      mkdirSync(geminiDir, { recursive: true });
+      writeFileSync(join(geminiDir, 'mcp-oauth-tokens.json'), JSON.stringify([{ token: { accessToken: 'original' } }]), 'utf8');
+
+      const prepared = createGeminiMcpCliEnvironment({
+        cwd: '/tmp/workspace',
+        processEnv: { HOME: sourceHome },
+      });
+      try {
+        // Another backend refreshes the real grant while this home is alive.
+        writeFileSync(join(geminiDir, 'mcp-oauth-tokens.json'), JSON.stringify([{ token: { accessToken: 'newer-grant' } }]), 'utf8');
+      } finally {
+        prepared.cleanup();
+      }
+      expect(readFileSync(join(geminiDir, 'mcp-oauth-tokens.json'), 'utf8')).toContain('newer-grant');
     });
   });
 
