@@ -12,6 +12,7 @@ import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
@@ -209,8 +210,8 @@ describe('session.authoring.open: one owner reads and presents the result', () =
     // An earlier native operation may publish while the subscription is being installed.
     media.captureStateOnSubscribe = { status: 'acquiring', operationRef: 99 };
     onTestFinished(() => { media.captureStateOnSubscribe = undefined; });
-    const pickerOpened = Promise.withResolvers<void>();
-    const pickerResult = Promise.withResolvers<unknown>();
+    const pickerOpened = createDeferred<void>();
+    const pickerResult = createDeferred<unknown>();
     let incumbentActive = start === 'incumbent';
     let admission: { id: number } | undefined;
     const secureStorage = createDesktopSecureStorageBoundary();
