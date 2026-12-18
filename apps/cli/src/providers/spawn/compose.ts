@@ -40,6 +40,7 @@ export type ComposedProviderBindingMaterialization = Readonly<{
   providerEnvironmentOverlay: SessionEnvOverlayV1;
   launchMaterialization: AgentProviderBindingLaunchMaterializationV1;
   memberNativeConfig?: readonly AgentLaunchSelectedMaterial[];
+  isolatedNativeHome?: Readonly<{ environmentKey: string; root: string }>;
   additionalRedactionValues: readonly string[];
   cleanup: (() => void) | null;
   takeCleanupOwnership: () => (() => void) | null;
@@ -129,6 +130,7 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
   materializationBaseDir: string;
   sessionId?: string;
   nativeHome?: ProviderBindingNativeHomeContext;
+  isolatedNativeHomeSourceRoot?: string;
 }>): Promise<ComposedProviderBindingMaterialization> {
   const materialization = AgentProviderBindingMaterializationV1Schema.parse(input.materialization);
   const additionalRedactionValues = Object.freeze([...(materialization.additionalRedactionValues ?? [])]);
@@ -200,13 +202,18 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
     const overlays = Object.fromEntries(materialization.files.filter(file => file.merge === 'jsonObject')
       .map(file => [file.relativePath.replaceAll('\\', '/'), createJsonObjectOverlay(file.utf8)]));
     let copiedConfigEntries: readonly string[] = [];
+    let isolatedNativeHome: ComposedProviderBindingMaterialization['isolatedNativeHome'];
     if (materialization.nativeHome) {
       const context = input.nativeHome;
       const declaration = context?.descriptor.nativeHome;
       if (!context || !declaration) throw new Error('Provider binding native-home descriptor is unavailable');
-      const sourceEnvironment = context.sourceEnvironment ?? sessionProcessEnvironment();
-      const sourceRoot = resolveConnectedServiceNativeHomeRoot({ nativeHome: declaration,
-        sourceEnvironment, homeDir: context.homeDir ?? resolveHomeDirFromEnvironment(sourceEnvironment) });
+      const sourceEnvironment = input.isolatedNativeHomeSourceRoot
+        ? {}
+        : context.sourceEnvironment ?? sessionProcessEnvironment();
+      const sourceRoot = input.isolatedNativeHomeSourceRoot ?? resolveConnectedServiceNativeHomeRoot({
+        nativeHome: declaration, sourceEnvironment,
+        homeDir: context.homeDir ?? resolveHomeDirFromEnvironment(sourceEnvironment),
+      });
       if (input.sessionId && context.descriptor.state.entries.some(entry => entry.requiresRealDirectory)) {
         nativeHomeRoot = retainProviderNativeHome({
           generationRoot: rootPath, materializationBaseDir: input.materializationBaseDir,
@@ -236,6 +243,9 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
         copyTransformByEntry: overlays,
       });
       copiedConfigEntries = stateSharing.manifest.configEntries;
+      if (input.isolatedNativeHomeSourceRoot) {
+        isolatedNativeHome = { environmentKey: declaration.environmentKey, root: nativeHomeRoot };
+      }
       const projected = { ...stateSharing.envOverrides, [declaration.environmentKey]: nativeHomeRoot };
       const projectedNames = new Set(Object.keys(projected).map(name => name.toUpperCase()));
       providerEnvironmentOverlay = [
@@ -269,6 +279,7 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
       providerEnvironmentOverlay,
       launchMaterialization,
       ...(memberNativeConfig.length ? { memberNativeConfig } : {}),
+      ...(isolatedNativeHome ? { isolatedNativeHome } : {}),
       additionalRedactionValues,
       cleanup,
       takeCleanupOwnership,

@@ -140,12 +140,15 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
             ? {
                 providerBindingContext: { v: 1 as const, agentTargetKey: input.managedPurpose.agentTargetKey,
                     modelId: input.managedPurpose.model.id },
-                materializeProviderBindingAfterHooks: async () => {
+                materializeProviderBindingAfterHooks: async (isolatedNativeHomeSourceRoot) => {
                     const sessionId = input.options.existingSessionId;
                     if (!sessionId) throw new Error('Managed purpose launch requires a committed Session');
                     const target = input.managedTarget;
-                    const materialized = await input.managedPurpose!.materialize({ kind: 'session', sessionId }, target
-                        ? endpoint => exposeManagedTargetProviderConsumer({ target, ...endpoint }) : undefined);
+                    const materialized = await input.managedPurpose!.materialize(
+                        { kind: 'session', sessionId },
+                        target ? endpoint => exposeManagedTargetProviderConsumer({ target, ...endpoint }) : undefined,
+                        isolatedNativeHomeSourceRoot,
+                    );
                     if (!materialized.ok) return { ok: false as const,
                         errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
                         errorMessage: materialized.error.code, providerError: materialized.error };
@@ -156,6 +159,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
                         target && signal ? AbortSignal.any([target.lifetime, signal]) : target?.lifetime ?? signal,
                     );
                     return { ok: true as const, providerEnvironmentOverlay: materialized.environmentOverlay,
+                        isolatedNativeHome: materialized.isolatedNativeHome,
                         providerBindingLaunchHandoff: { v: 1 as const, materialization: materialized.providerBinding.materialization,
                             providerBinding: materialized.providerBinding, selection: input.managedPurpose!.selection } };
                 },
@@ -173,9 +177,11 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
                 ...(materializeProviderBindingAfterHooks
                     ? {
                         materializeProviderBindingAfterHooks:
-                            async () => {
-                                const materialized =
-                                    await materializeProviderBindingAfterHooks(input.options.existingSessionId);
+                            async (isolatedNativeHomeSourceRoot) => {
+                                const materialized = await materializeProviderBindingAfterHooks(
+                                    input.options.existingSessionId,
+                                    isolatedNativeHomeSourceRoot,
+                                );
                                 if (!materialized.ok) {
                                     return {
                                         ok: false as const,
@@ -197,6 +203,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
                                     providerEnvironmentOverlay:
                                         materialized.materialization
                                             .providerEnvironmentOverlay,
+                                    isolatedNativeHome: materialized.materialization.isolatedNativeHome,
                                     providerBindingLaunchHandoff: {
                                         v: 1 as const,
                                         materialization:

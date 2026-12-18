@@ -12,12 +12,12 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { Duplex } from 'node:stream';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
-import { createManagedRunLaunchFixture } from './managedRunLaunch.testkit';
+import { createManagedRunLaunchFixture, MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV } from './managedRunLaunch.testkit';
 import { prepareProviderLaunch } from './prepareLaunch';
 import { projectConnectedAccountCatalog } from '@/providers/modelManagement/connectedAccountCatalog';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
@@ -25,6 +25,7 @@ import { getProviderContribution } from '@/providers/registry/lookup';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { prepareDaemonProviderLaunch } from '@/daemon/spawn/prepareDaemonProviderLaunch';
 import { prepareDaemonSpawnChildEnvironment } from '@/daemon/spawn/prepareDaemonSpawnChildEnvironment';
+import { buildSpawnChildProcessEnv } from '@/daemon/spawn/buildSpawnChildProcessEnv';
 import { createProviderLaunchResourceScope } from './resourceScope';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol';
@@ -205,6 +206,74 @@ describe('Provider-managed Connected Account purpose launch', () => {
       } finally { await resources.retire(); targetLifetime.abort(); redaction.close(); await fixture.cleanup(); }
     });
   });
+  it('materializes a managed purpose in a Provider home backed by the requester’s prepared Session state', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'purpose-requester-home-' }, async ({ homeDir }) => {
+      const fixture = await createManagedRunLaunchFixture({
+        directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+        physicalGateway: true, sourceEnvelopeTransport: 'cpx-v1',
+        connectedAccountModels: [{ id: 'example', name: 'Example' }],
+        materializationFiles: [{ relativePath: 'models.json', utf8: '{}' }],
+        materializeInNativeHome: true,
+      });
+      const resources = createProviderLaunchResourceScope();
+      const redaction = createProviderRedactionLease({ values: [] });
+      try {
+        const backendTarget = { kind: 'backend' as const, backendId: fixture.agentId };
+        const selection = selectSource(fixture.agentTargetKey, 'example');
+        const requesterHome = join(homeDir, 'requester-session');
+        const custodianHome = join(homeDir, 'custodian-native');
+        await mkdir(join(requesterHome, 'sessions'), { recursive: true });
+        await mkdir(join(custodianHome, 'sessions'), { recursive: true });
+        await writeFile(join(requesterHome, 'sessions', 'requester.jsonl'), 'requester history');
+        await writeFile(join(custodianHome, 'sessions', 'custodian.jsonl'), 'custodian history');
+        await writeFile(join(custodianHome, 'auth.json'), 'custodian auth');
+        const homeKey = MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV;
+        const processEnv = { [homeKey]: custodianHome, CUSTODIAN_TOKEN: 'synthetic-custodian-token' };
+        const prepared = await prepareDaemonProviderLaunch({
+          options: { directory: homeDir, backendTarget, machineId: fixture.machineId, connectedServices: retainedServices },
+          effectiveBackendTarget: backendTarget, catalogAgentId: fixture.agentId, modelSelection: selection,
+          profileEnvironmentVariables: {}, daemonSpawnHooks: null, persistedProviderBinding: null,
+          normalizedExistingSessionId: '', processEnv, accountSettingsSnapshot: fixture.snapshot,
+          providerRuntimeHomeDir: homeDir, resolveProvidersFeatureEnabled: () => true,
+          resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
+          pluginRuntimeLease: { currentRegistry: fixture.lease.registry, acquire: async () => fixture.lease, release: async () => {} },
+          launchResourceScope: resources,
+        });
+        if (!prepared.ok || !prepared.managedPurpose) throw new Error('Expected managed source admission');
+        // The external Provider launch test covers the Connected Services producer.
+        // Start from its prepared home here to exercise the other materialization consumer.
+        const child = await prepareDaemonSpawnChildEnvironment({
+          options: { ...prepared.options, existingSessionId: 'requester-session' },
+          effectiveModelSelection: selection, terminal: undefined, resolvedAgentId: fixture.agentId,
+          allowNativeAccountCredentials: false,
+          profileEnvironmentVariables: {}, daemonSpawnHooks: null, pluginRuntimeRegistry: fixture.lease.registry,
+          processEnv, connectedServiceMaterializationIdentity: null,
+          connectedServiceAuth: { env: { [homeKey]: requesterHome }, targetMaterializedRoot: requesterHome,
+            cleanupOnFailure: null, cleanupOnExit: null, connectedServicesBindings: { v: 2, bindingsByServiceId: {} },
+            qualifiedPurposeBindingSnapshot: null },
+          providerBindingAttempt: null, managedPurpose: prepared.managedPurpose,
+          providerAgentTargetKey: prepared.agentTargetKey, providerDiagnosticRedactionLease: redaction,
+          launchResourceScope: resources,
+        });
+        expect(child, child.ok ? undefined : JSON.stringify(child.result)).toMatchObject({ ok: true });
+        if (!child.ok) return;
+        const env = buildSpawnChildProcessEnv({
+          processEnv, extraEnv: child.extraEnvForChild, unsetEnvKeys: child.spawnEnvironment.unsetEnvKeys,
+        });
+        const providerHome = env[homeKey];
+        if (!providerHome) throw new Error('Expected managed Provider native home');
+        expect(await realpath(providerHome)).not.toBe(await realpath(requesterHome));
+        expect(await realpath(join(providerHome, 'sessions'))).toBe(await realpath(join(requesterHome, 'sessions')));
+        expect(await readFile(join(providerHome, 'sessions', 'requester.jsonl'), 'utf8')).toBe('requester history');
+        expect(await readFile(join(providerHome, 'models.json'), 'utf8')).toBe('{}');
+        await expect(readFile(join(providerHome, 'sessions', 'custodian.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(readFile(join(providerHome, 'auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(env.CUSTODIAN_TOKEN).toBeUndefined();
+        await expect(child.revalidateManagedProviderBeforeCommit?.()).resolves.toEqual({ ok: true });
+      } finally { await resources.retire(); redaction.close(); await fixture.cleanup(); }
+    });
+  });
+
   it('refuses the exact requester Provider launch when V4 withdraws an otherwise listed grant before restart', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'purpose-restart-grant-' }, async ({ homeDir }) => {
       const directory = join(homeDir, 'fixture');

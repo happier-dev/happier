@@ -198,6 +198,7 @@ type LateProviderBindingMaterialization =
       ok: true;
       providerEnvironmentOverlay: SessionEnvOverlayV1;
       providerBindingLaunchHandoff: ProviderBindingLaunchHandoffV1;
+      isolatedNativeHome?: import('@/providers/spawn/compose').ComposedProviderBindingMaterialization['isolatedNativeHome'];
       cleanupOnFailure?: (() => void | Promise<void>) | null;
       cleanupOnExit?: (() => void | Promise<void>) | null;
     }>
@@ -302,7 +303,7 @@ export async function resolveSpawnChildEnvironment(params: {
     qualifiedPurposeBindingSnapshot?: AgentSpawnQualifiedPurposeBindingSnapshot | null;
   } | null;
   providerEnvironmentOverlay?: SessionEnvOverlayV1;
-  materializeProviderBindingAfterHooks?: () => Promise<LateProviderBindingMaterialization>;
+  materializeProviderBindingAfterHooks?: (isolatedNativeHomeSourceRoot?: string) => Promise<LateProviderBindingMaterialization>;
   providerBindingContext?: ProviderBindingPrerequisiteContext;
   providerBindingPrerequisitesOnly?: boolean;
   providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
@@ -352,7 +353,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     qualifiedPurposeBindingSnapshot?: AgentSpawnQualifiedPurposeBindingSnapshot | null;
   } | null;
   providerEnvironmentOverlay?: SessionEnvOverlayV1;
-  materializeProviderBindingAfterHooks?: () => Promise<LateProviderBindingMaterialization>;
+  materializeProviderBindingAfterHooks?: (isolatedNativeHomeSourceRoot?: string) => Promise<LateProviderBindingMaterialization>;
   providerBindingContext?: ProviderBindingPrerequisiteContext;
   providerBindingPrerequisitesOnly?: boolean;
   providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
@@ -769,8 +770,25 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   for (const name of Object.keys(pluginAugmentedEnvironment)) {
     literalReplacementEnvironmentKeys.add(name);
   }
+  function requesterNativeHomeUnavailable(agentId: string): ResolveSpawnChildEnvironmentResult {
+    return {
+      ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorMessage: 'Requester Agent credential isolation unavailable', agentId,
+      errorDetail: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable').errorDetail,
+      cleanupOnFailure, cleanupOnExit, ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
+    };
+  }
+  let requesterNativeHome: Readonly<{ agentId: string; homeKey: string; root: string }> | undefined;
+  if (params.allowNativeAccountCredentials === false && resolvedAgentId) {
+    const entry = await readCatalogEntry();
+    const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();
+    const homeKey = descriptor?.nativeHome?.environmentKey;
+    const root = params.connectedServiceAuth?.targetMaterializedRoot;
+    if (!homeKey || !root || sanitizedAuthEnv[homeKey] !== root) return requesterNativeHomeUnavailable(resolvedAgentId);
+    requesterNativeHome = { agentId: resolvedAgentId, homeKey, root };
+  }
   const lateProviderMaterialization = params.materializeProviderBindingAfterHooks
-    ? await params.materializeProviderBindingAfterHooks()
+    ? await params.materializeProviderBindingAfterHooks(requesterNativeHome?.root)
     : null;
   recordEnvironmentPhase('provider_materialization');
   if (lateProviderMaterialization && !lateProviderMaterialization.ok) {
@@ -813,19 +831,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     }
   }
   const providerUnsetIdentities = new Set(providerUnsetEnvKeys.map((name) => name.toLowerCase()));
-  let requesterNativeHome: Readonly<{
-    agentId: string;
-    homeKey: string | undefined;
-    root: string | null | undefined;
-  }> | undefined;
-  if (params.allowNativeAccountCredentials === false && resolvedAgentId) {
-    const entry = await readCatalogEntry();
-    const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();
-    requesterNativeHome = {
-      agentId: resolvedAgentId,
-      homeKey: descriptor?.nativeHome?.environmentKey,
-      root: params.connectedServiceAuth?.targetMaterializedRoot,
-    };
+  if (requesterNativeHome) {
     for (const name of readAgentCredentialEnvironmentNames(selectedAgent)) {
       if (Object.hasOwn(sanitizedAuthEnv, name) || Object.hasOwn(providerEnv, name) || Object.hasOwn(expandedProfileEnv, name)) continue;
       delete extraEnvForChild[name];
@@ -845,10 +851,14 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     ...providerUnsetEnvKeys,
   ]);
   extraEnvForChild = stripUnsetEnvironmentVariables(extraEnvForChild, unsetEnvKeys);
+  const providerNativeHome = lateProviderMaterialization?.isolatedNativeHome;
+  const requesterNativeHomeRoot = providerNativeHome && providerNativeHome.environmentKey === requesterNativeHome?.homeKey
+    ? providerNativeHome.root
+    : requesterNativeHome?.root;
   if (params.allowNativeAccountCredentials === false) {
     // Windows programs find their user folder through USERPROFILE, not HOME.
-    if (process.platform === 'win32' && requesterNativeHome?.homeKey === 'HOME' && requesterNativeHome.root) {
-      extraEnvForChild.USERPROFILE = requesterNativeHome.root;
+    if (process.platform === 'win32' && requesterNativeHome?.homeKey === 'HOME' && requesterNativeHomeRoot) {
+      extraEnvForChild.USERPROFILE = requesterNativeHomeRoot;
     }
     const withheld = readWithheldHostEnvironmentNames({
       processEnv: params.processEnv, launchEnvironment: extraEnvForChild,
@@ -858,15 +868,11 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     // Unsetting ignores case, so a launch value that differs only by case goes too.
     extraEnvForChild = stripUnsetEnvironmentVariables(extraEnvForChild, unsetEnvKeys);
   }
-  // Only the actual materializer's isolated requester home can replace the
-  // custodian's native login/configuration after all launch overlays and unsets.
-  if (requesterNativeHome && (!requesterNativeHome.homeKey || !requesterNativeHome.root
-    || extraEnvForChild[requesterNativeHome.homeKey] !== requesterNativeHome.root)) return {
-    ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-    errorMessage: 'Requester Agent credential isolation unavailable', agentId: requesterNativeHome.agentId,
-    errorDetail: projectSpawnValidationFailure('requester_agent_credential_isolation_unavailable').errorDetail,
-    cleanupOnFailure, cleanupOnExit, ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
-  };
+  // Compare after all overlays and unsets. Only a Provider home composed from
+  // the admitted requester home may replace it.
+  if (requesterNativeHome && extraEnvForChild[requesterNativeHome.homeKey] !== requesterNativeHomeRoot) {
+    return requesterNativeHomeUnavailable(requesterNativeHome.agentId);
+  }
   const survivingProfileCredentialEnvironmentVariables =
     selectedAgentCredentialEnvironmentVariables.filter((name) => (
       Object.prototype.hasOwnProperty.call(expandedProfileEnv, name)

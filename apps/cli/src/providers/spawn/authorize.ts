@@ -156,7 +156,7 @@ export type ProviderSpawnAuthorizationAttempt =
       ProviderSpawnAuthorizationAttemptCommon<ExternalProviderSpawnAuthorization>
       & {
         deployment: ExternalProviderSpawnAuthorization['deployment'];
-        materializeAfterHooks: (sessionId?: string) => Promise<ProviderSpawnMaterializationResult>;
+        materializeAfterHooks: (sessionId?: string, isolatedNativeHomeSourceRoot?: string) => Promise<ProviderSpawnMaterializationResult>;
         backgroundTaskRequest?: BackgroundTaskBrokerRequest;
       }
     >
@@ -245,6 +245,7 @@ export function createProviderSpawnAuthorizationAttempt<
     binding: AgentProviderBindingResolvedFacts;
     credential: AgentProviderBindingCredential;
     sessionId?: string;
+    isolatedNativeHomeSourceRoot?: string;
   }>): Promise<ProviderSpawnMaterializationResult> => {
     if (composed || redactionLease || cleaned || transferred) {
       throw new Error('Provider binding materialization attempt is single-use');
@@ -274,6 +275,7 @@ export function createProviderSpawnAuthorizationAttempt<
         // that identity at materialization, before the native child can write.
         sessionId: input.scope?.kind === 'session' ? input.scope.sessionId : input.sessionId ?? params.sessionId,
         nativeHome: input.nativeHome,
+        isolatedNativeHomeSourceRoot: params.isolatedNativeHomeSourceRoot,
       });
       redactionLease.add(composed.additionalRedactionValues);
       return {
@@ -340,7 +342,7 @@ export function createProviderSpawnAuthorizationAttempt<
       deployment: authorization.deployment,
       authorization,
       ...(input.createBackgroundTaskRequest ? { backgroundTaskRequest: input.createBackgroundTaskRequest(authorization) } : {}),
-      materializeAfterHooks: async (sessionId?: string) => {
+      materializeAfterHooks: async (sessionId?: string, isolatedNativeHomeSourceRoot?: string) => {
       const current = await revalidate();
       if (!current.ok) return current;
       let resolvedCredential: ProviderCredentialPlaintextResultForSpawn;
@@ -365,7 +367,7 @@ export function createProviderSpawnAuthorizationAttempt<
             value: resolvedCredential.credential.value,
             ...(resolvedCredential.credential.additionalCredentials ? { additionalCredentials: resolvedCredential.credential.additionalCredentials } : {}),
           };
-        return materialize({ binding: authorization.binding, credential, sessionId });
+        return materialize({ binding: authorization.binding, credential, sessionId, isolatedNativeHomeSourceRoot });
       },
     });
   }

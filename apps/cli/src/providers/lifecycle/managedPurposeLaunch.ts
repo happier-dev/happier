@@ -62,6 +62,7 @@ export type MaterializedManagedPurposeLaunch = Readonly<{
   agentTargetKey: string;
   providerBinding: AgentSessionProviderBinding;
   memberNativeConfig?: ComposedProviderBindingMaterialization['memberNativeConfig'];
+  isolatedNativeHome?: ComposedProviderBindingMaterialization['isolatedNativeHome'];
   environmentOverlay: SessionEnvOverlayV1;
   additionalRedactionValues: readonly string[];
   revalidateBeforeCommit(signal?: AbortSignal): Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>>;
@@ -86,7 +87,11 @@ export type PreparedManagedPurposeLaunch = Readonly<{
   connectedServices: ConnectedServiceBindingsV2;
   /** Agent-side selection after the Provider takes custody of its source binding. */
   agentConnectedServices: ConnectedServiceBindingsV2 | null;
-  materialize(scope: ManagedPurposeScope, exposeEndpoint?: ExposeManagedProviderConsumerEndpoint): Promise<MaterializedManagedPurposeLaunch | ManagedPurposeRefusal>;
+  materialize(
+    scope: ManagedPurposeScope,
+    exposeEndpoint?: ExposeManagedProviderConsumerEndpoint,
+    isolatedNativeHomeSourceRoot?: string,
+  ): Promise<MaterializedManagedPurposeLaunch | ManagedPurposeRefusal>;
   backgroundTaskRoute: ReturnType<typeof readProviderBrokerGenerationRouteV1>;
   prepareBackgroundTask(scope: ManagedPurposeScope, configOptions?: AcpConfigOptionOverridesV1): Promise<BackgroundManagedPurposeLaunch | ManagedPurposeRefusal>;
 }>;
@@ -291,7 +296,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         return { ok: true, generateBackgroundTaskText, cleanup: resources.transfer() };
       });
     },
-    materialize: (scope, exposeEndpoint) => withSource<MaterializedManagedPurposeLaunch>(scope, async (source, endpointUrl, resources) => {
+    materialize: (scope, exposeEndpoint, isolatedNativeHomeSourceRoot) => withSource<MaterializedManagedPurposeLaunch>(scope, async (source, endpointUrl, resources) => {
       const consumer = await startManagedProviderConsumerApplication({ signal, endpointUrl, credentialTransport: transport, exposeEndpoint,
         request: async request => ({ ok: true, response: await source.access.request(request) }) });
       resources.register(consumer.cleanup);
@@ -308,6 +313,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
       const composed = await composeProviderBindingMaterialization({ materialization,
         materializationBaseDir: join(input.happyHomeDir, 'providers', 'materialized'),
         nativeHome: readLeasedAgentProviderNativeHome(input),
+        isolatedNativeHomeSourceRoot,
         sessionId: scope.kind === 'session' ? scope.sessionId : scope.executionRunId });
       resources.register(composed.takeCleanupOwnership() ?? (() => {}));
       const cleanup = resources.transfer() ?? (async () => {});
@@ -316,6 +322,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
           model: row.descriptor, upstream: { protocol: group.application.protocol, normalizedUrl: consumer.endpointUrl, credential: 'apiKey' },
           materialization: composed.launchMaterialization }, environmentOverlay: composed.providerEnvironmentOverlay,
         memberNativeConfig: composed.memberNativeConfig,
+        isolatedNativeHome: composed.isolatedNativeHome,
         additionalRedactionValues: [consumer.credential, consumer.renderedCredential, ...composed.additionalRedactionValues],
         cleanup: async () => { await cleanup(); },
         revalidateBeforeCommit: async currentSignal => !currentSignal?.aborted && consumer.isCurrent()
