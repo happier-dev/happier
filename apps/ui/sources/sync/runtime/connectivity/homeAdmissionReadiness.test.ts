@@ -1,8 +1,11 @@
 import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import { acquireHomeCarrierByPolicy } from '@happier-dev/cli-common/homeEnrollment';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { describe, expect, it } from 'vitest';
 
 import { resolveHomeAdmissionConnectionSummary } from '@/components/navigation/connectionStatus/resolveHomeConnectionSummary';
+import { resolveHomeAdmissionFailureCopy } from '@/components/navigation/connectionStatus/homeAdmissionFailureCopy';
+import { t } from '@/text';
 
 import { homeAdmissionCarrierVerdict, readHomeOpenFailure } from './homeAdmissionReadiness';
 import { fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -47,6 +50,16 @@ describe('a failed switch to another Home', () => {
         { answer: 'is overloaded', status: 503, verdict: { kind: 'transient', retryable: true } },
     ])('keeps the cause when the Home $answer', async ({ status, verdict }) => {
         expect(await readFailure(async () => new Response('{}', { status }))).toMatchObject(verdict);
+    });
+
+    it('keeps the device fail-closed refusal of an unverified downgrade as a sign-in-again cause with its own words', () => {
+        const verdict = readHomeOpenFailure(new AccountModeDowngradeUnverifiedError());
+        expect(verdict).toEqual({ kind: 'auth_failed', code: 'account_mode_downgrade_unverified', retryable: false });
+        expect(resolveHomeAdmissionConnectionSummary(verdict)?.action).toBe('restore');
+        expect(resolveHomeAdmissionFailureCopy(verdict, { home: 'Home', place: 'Home' })).toMatchObject({
+            reason: t('server.homes.accountModeDowngradeUnverifiedDescription'),
+            diagnosticCode: 'account_mode_downgrade_unverified',
+        });
     });
 
     it('keeps a missing transport apart from an attempt no owner explains', () => {

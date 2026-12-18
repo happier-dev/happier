@@ -9209,6 +9209,7 @@ export const ru: TranslationStructure = {
       signIn: 'Войти',
       signInAgainTitle: ({ name }: { name: string }) => `Войдите снова, чтобы использовать ${name}`,
       signInAgainDescription: 'Это устройство вышло из этого Home, поэтому его сеансы и машины не могут загрузиться здесь.',
+      accountModeDowngradeUnverifiedDescription: 'Эта учётная запись была переключена на режим без шифрования на другом устройстве, и это устройство не смогло подтвердить изменение.',
       unavailableTitle: ({ name }: { name: string }) => `Не удаётся подключиться к ${name}`,
       unavailableDescription: 'Этот Home не ответил. Проверьте, что он запущен и доступен с этого устройства.',
       connectionDetails: 'Сведения о подключении',

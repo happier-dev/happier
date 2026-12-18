@@ -23,7 +23,9 @@ export function resolveHomeAdmissionFailureCopy(
     switch (verdict.kind) {
         case 'auth_failed':
             return { title: t('server.homes.signInAgainTitle', { name: names.home }),
-                reason: t('server.homes.signInAgainDescription'), diagnosticCode: verdict.code };
+                reason: verdict.code === 'account_mode_downgrade_unverified'
+                    ? t('server.homes.accountModeDowngradeUnverifiedDescription')
+                    : t('server.homes.signInAgainDescription'), diagnosticCode: verdict.code };
         case 'update_required': {
             const requirement = verdict.requirement;
             const component = 'component' in requirement ? requirement.component : 'client';
