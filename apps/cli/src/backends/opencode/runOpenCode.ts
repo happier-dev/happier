@@ -81,6 +81,7 @@ export function createOpenCodeProviderConfig(opts: OpenCodeRunOptions): Standard
       session: targetSession,
       runtime,
       logPrefix: '[opencode]',
+      extraCapabilities: { askUserQuestionAnswersInPermission: true },
       isCurrent: () => (
         generation === capabilityLifecycleGeneration
         && (!currentRuntime || currentRuntime === runtime)

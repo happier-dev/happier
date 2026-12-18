@@ -36,6 +36,7 @@ export function publishInFlightSteerCapability(opts: {
   logPrefix?: string;
   nowMs?: () => number;
   isCurrent?: () => boolean;
+  extraCapabilities?: Partial<NonNullable<AgentState['capabilities']>>;
 }): Promise<boolean> {
   try {
     let applied = true;
@@ -52,6 +53,7 @@ export function publishInFlightSteerCapability(opts: {
         ...currentState,
         capabilities: {
           ...(currentState.capabilities && typeof currentState.capabilities === 'object' ? currentState.capabilities : {}),
+          ...(opts.extraCapabilities ?? {}),
           ...capabilityFields,
         },
       };

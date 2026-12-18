@@ -307,6 +307,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           }
         }
         let didInvokeSteerText = false;
+        let dispatchTurnToken: unknown = claimedSteerTurnToken;
         try {
           if (!isCurrentBinding(session, messageBindingGeneration)) return;
           await steerReplaySeedRetirement.drain();
@@ -384,6 +385,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             ...(steer.supportsNativeCommandInFlightSteer?.() === false ? { allowNativeCommandSteer: false } : {}),
           };
           const steerOptions = Object.keys(baseSteerOptions).length > 0 ? baseSteerOptions : undefined;
+          if (dispatchTurnToken === undefined) {
+            dispatchTurnToken = steer.getActiveTurnToken?.();
+          }
           didInvokeSteerText = true;
           if (steerOptions === undefined) {
             if (onProviderPromptAccepted) {
@@ -419,8 +423,13 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             return;
           }
           const isPreEffectRejection = !didInvokeSteerText || error instanceof ProviderPromptSubmissionRejectedBeforeEffectError;
+          const bounceTurnTokenMatchesActive = () => {
+            if (dispatchTurnToken === undefined || !steer.getActiveTurnToken) return true;
+            const activeTurnToken = steer.getActiveTurnToken();
+            return dispatchTurnToken !== null && activeTurnToken !== null && activeTurnToken === dispatchTurnToken;
+          };
           const canPublishBounceForThisTurn = () => (
-            isCurrentBinding(session, messageBindingGeneration) && turnTokenMatchesActive()
+            isCurrentBinding(session, messageBindingGeneration) && bounceTurnTokenMatchesActive()
           );
           if (isClaimedSteer) {
             logger.infoFile('[permissionMode] In-flight provider input was rejected', { error, localId: deliveryIdentity.localId });

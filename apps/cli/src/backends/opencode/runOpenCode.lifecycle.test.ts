@@ -391,7 +391,8 @@ describe('OpenCode runner lifecycle affinity', () => {
     const registeredMcpNames = new Set<string>();
     const blockedDeliveries: Array<{ localIds?: readonly string[] | null; reason: string; providerEffect?: string }> = [];
     let currentAgentState: AgentState = {};
-    let failNextAgentStateWrite = false;
+    let remainingAgentStateWriteFailures = 0;
+    let blockAgentStateWrites = false;
     let agentStateWriteCalls = 0;
     let promptPostCount = 0;
     const metadataRecoveryResolver: { resolve: ((ok: boolean) => void) | null } = { resolve: null };
@@ -443,8 +444,11 @@ describe('OpenCode runner lifecycle affinity', () => {
           userMessageHandler = cb as typeof userMessageHandler;
         },
         updateAgentState: async (updater) => {
-          if (failNextAgentStateWrite) {
-            failNextAgentStateWrite = false;
+          if (blockAgentStateWrites) {
+            throw new Error('socket offline');
+          }
+          if (remainingAgentStateWriteFailures > 0) {
+            remainingAgentStateWriteFailures -= 1;
             throw new Error('socket offline');
           }
           agentStateWriteCalls += 1;
@@ -531,15 +535,35 @@ describe('OpenCode runner lifecycle affinity', () => {
       await fixture.createClient({ directory: fixture.homeDir, messageBuffer: new MessageBuffer() });
       await fixture.publish();
       await runtime.startOrLoad({});
+      // Fail the initial startup agentState write and its immediate recovery attempt on a fresh
+      // agentState; metadata-update recovery must restore BOTH askUserQuestionAnswersInPermission
+      // and the in-flight steer capability fields.
+      currentAgentState = {};
+      blockAgentStateWrites = true;
       await config.onAfterStart?.({
         session,
         runtime,
         initialControlsApplied: true,
         prepareLocalAttachment: async () => true,
       });
+      await vi.waitFor(() => {
+        expect(metadataRecoveryResolver.resolve).not.toBeNull();
+      });
+      expect(currentAgentState.capabilities?.askUserQuestionAnswersInPermission).toBeUndefined();
+      blockAgentStateWrites = false;
+      const startupRecover = metadataRecoveryResolver.resolve;
+      metadataRecoveryResolver.resolve = null as ((ok: boolean) => void) | null;
+      startupRecover?.(true);
+      await vi.waitFor(() => {
+        expect(currentAgentState.capabilities).toMatchObject({
+          askUserQuestionAnswersInPermission: true,
+          inFlightSteerSupported: true,
+          inFlightSteerAvailable: false,
+        });
+      });
 
       // Fail the agentState write that opens the steer window, then recover via waitForMetadataUpdate.
-      failNextAgentStateWrite = true;
+      blockAgentStateWrites = true;
       runtime.beginTurn();
       const promptPromise = (runtime as unknown as {
         sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
@@ -552,7 +576,10 @@ describe('OpenCode runner lifecycle affinity', () => {
       });
       expect(currentAgentState.capabilities?.inFlightSteerAvailable).toBe(false);
 
-      metadataRecoveryResolver.resolve?.(true);
+      blockAgentStateWrites = false;
+      const steerWindowRecover = metadataRecoveryResolver.resolve;
+      metadataRecoveryResolver.resolve = null as ((ok: boolean) => void) | null;
+      steerWindowRecover?.(true);
       await vi.waitFor(() => {
         expect(currentAgentState.capabilities).toMatchObject({
           inFlightSteerSupported: true,
@@ -583,7 +610,7 @@ describe('OpenCode runner lifecycle affinity', () => {
 
       // If socket is already online when updateAgentState fails, recovery retries immediately without another metadata wake.
       const beforeReadyRetryWrites = agentStateWriteCalls;
-      failNextAgentStateWrite = true;
+      remainingAgentStateWriteFailures = 1;
       (session as unknown as { isSessionSocketOnline?: () => boolean }).isSessionSocketOnline = () => true;
       streams[0]!.send({
         type: 'permission.asked',
@@ -619,7 +646,7 @@ describe('OpenCode runner lifecycle affinity', () => {
           if (connectionStateRef.listener === listener) connectionStateRef.listener = null;
         };
       };
-      failNextAgentStateWrite = true;
+      remainingAgentStateWriteFailures = 1;
       (session as unknown as { isSessionSocketOnline?: () => boolean }).isSessionSocketOnline = () => false;
       await runtime.reset();
       await config.onAfterReset?.({ session, runtime });

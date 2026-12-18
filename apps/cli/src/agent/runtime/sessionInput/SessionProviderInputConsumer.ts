@@ -264,26 +264,28 @@ export function createSessionProviderInputConsumer<Mode, Message>(
           throw error;
         }
         const isObsoleteSession = !providerInputAdmissionOpen || targetSession !== currentSession;
-        if (isObsoleteSession) {
-          if (
+        if (
+          isObsoleteSession
+          && (
             result.type === 'auth_failure'
             || (result.type === 'deferred' && result.reason === 'supervisor_auth_failed')
-          ) {
-            return { type: 'deferred', reason: 'request_auth_source_cutover' };
+          )
+        ) {
+          return { type: 'deferred', reason: 'request_auth_source_cutover' };
+        }
+        // Only admission close fails closed on a late materialized row. `rebindSession` only
+        // transitions from an offline stub to the online session and must not block a live
+        // materialized row (where `blockPendingMessageDelivery` can return `true` on transient
+        // errors without durable effect, or collide with a message already queued for dispatch).
+        if (!providerInputAdmissionOpen && result.type === 'materialized') {
+          const localId = readPendingLocalId(result.localId);
+          if (localId && targetSession.blockPendingMessageDelivery) {
+            await targetSession.blockPendingMessageDelivery({
+              localIds: [localId],
+              reason: 'unknown',
+            });
           }
-          if (result.type === 'materialized') {
-            const localId = readPendingLocalId(result.localId);
-            if (localId && targetSession.blockPendingMessageDelivery) {
-              const blocked = await targetSession.blockPendingMessageDelivery({
-                localIds: [localId],
-                reason: 'unknown',
-              }).catch(() => false);
-              return blocked === true
-                ? { type: 'no_pending' }
-                : { type: 'retryable_transport' };
-            }
-            return { type: 'retryable_transport' };
-          }
+          return { type: 'no_pending' };
         }
         return result;
       } finally {
