@@ -42,7 +42,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         metadata: Pick<PluginActionDefinition, 'title' | 'dangerLevel' | 'readOnly' | 'returnsContent'>, schema: AnalyticsActionSchemas<I, O>,
         fields: typeof inputFields,
         run: (input: I, context: PluginInvocationContext) => Promise<O>,
-    ): PluginActionDefinition {
+    ) {
         return {
             ...metadata,
             inputSchema: schema.input, resultSchema: schema.result,
@@ -53,7 +53,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                 // definePlugin ran input admission before invoking this producer.
                 return projectNativeJsonValueForTransport(await run(value as I, context));
             },
-        };
+        } satisfies PluginActionDefinition;
     }
 
     function read<I extends Address, O>(id: database.DatabaseActionIdV1,
