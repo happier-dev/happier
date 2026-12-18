@@ -587,7 +587,7 @@ export function isVoiceConversationFallbackName(name: string): boolean {
 export function getSessionName(
     session: SessionDisplayNameSource,
     serverId?: string | null,
-    options?: Readonly<{ snapshotOnly?: boolean }>,
+    options?: Readonly<{ snapshotOnly?: boolean; fallbackToWorkspace?: boolean }>,
 ): string {
     const summaryText = readSessionDisplayTitleField(session).value;
     const ownerMetadata = readDisplayOwnerMetadata(session);
@@ -613,7 +613,7 @@ export function getSessionName(
         // A no-folder session is not named after its private folder.
         return t('session.folderless.untitledChat');
     }
-    if (ownerMetadata) {
+    if (ownerMetadata && options?.fallbackToWorkspace !== false) {
         const displayMetadata = ownerMetadata;
         const displayPath = (options?.snapshotOnly ? null : readPrivateDisplayMachineTarget(session, ownerMetadata, serverId))?.basePath
             ?? readDisplayPathForSession({

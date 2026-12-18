@@ -11,6 +11,7 @@ import {
     preserveSessionListRenderableStaleFields,
     preserveSessionListRenderableTransientState,
     readSessionListRenderableSourceMetadata,
+    SESSION_LIST_DOCUMENT_ADMISSION,
 } from './sessionListRenderable';
 import { resolveSessionReadStateAction } from '../readState/sessionReadState';
 import { buildSessionListRenderableMetadataComparison } from './sessionListRenderableMetadataComparison';
@@ -333,6 +334,53 @@ describe('preserveSessionListRenderableStaleFields', () => {
         });
 
         expect(preserveSessionListRenderableStaleFields(previous, next).metadataLayoutVersion).toBe(1);
+    });
+
+    it.each(['replacement', 'patch'] as const)('keeps an observed title through a title-less %s', (mode) => {
+        const previous = buildRenderable({
+            id: 's_title', serverId: 'home', metadataVersion: 4, active: true,
+            metadata: { path: '/work/project', summaryText: 'Reply exactly: Stop QA ready.' },
+        });
+        const incoming = {
+            ...previous, metadataVersion: 5, active: false, activeAt: 2, updatedAt: 2,
+            metadata: { path: '/work/project' },
+        };
+        const reconciled = mode === 'patch'
+            ? applySessionListRenderablePatch(previous, incoming)
+            : preserveSessionListRenderableStaleFields(previous, incoming);
+
+        expect(reconciled).toMatchObject({
+            active: false,
+            metadataVersion: 5,
+            metadata: { summaryText: 'Reply exactly: Stop QA ready.' },
+        });
+
+        const rename = { ...incoming, metadataVersion: 6, metadata: { ...incoming.metadata, summaryText: 'Rename received' } };
+        const renamed = mode === 'patch'
+            ? applySessionListRenderablePatch(reconciled, rename)
+            : preserveSessionListRenderableStaleFields(reconciled, rename);
+        expect(renamed.metadata?.summaryText).toBe('Rename received');
+    });
+
+    it.each(['replacement', 'patch'] as const)('does not bring a title across changed document custody on %s', (mode) => {
+        const admission = { scope: 'home:account', metadataLayoutVersion: 1, metadataAudience: 'owner',
+            encryptionMode: 'e2ee', dataEncryptionKey: 'key-1' } as const;
+        const previous = buildRenderable({
+            id: 's_title', serverId: 'home', metadataLayoutVersion: 1, metadataVersion: 4,
+            metadata: { path: '/work/project', summaryText: 'Private title' },
+            [SESSION_LIST_DOCUMENT_ADMISSION]: admission,
+        });
+        const incoming = {
+            ...previous,
+            metadataVersion: 5,
+            metadata: { path: '/work/project' },
+            [SESSION_LIST_DOCUMENT_ADMISSION]: { ...admission, dataEncryptionKey: 'key-2' },
+        };
+        const reconciled = mode === 'patch'
+            ? applySessionListRenderablePatch(previous, incoming)
+            : preserveSessionListRenderableStaleFields(previous, incoming);
+
+        expect(reconciled.metadata?.summaryText).toBeUndefined();
     });
 
     it.each(['replacement', 'patch'] as const)('keeps unread based on admitted metadata through a %s', (mode) => {

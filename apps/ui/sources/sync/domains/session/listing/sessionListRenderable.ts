@@ -18,7 +18,7 @@ import {
 } from '@/sync/domains/session/readState/sessionViewer';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { AgentState, Metadata } from '@happier-dev/session-core/state';
-import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionSummaryV1, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionDisplayV1,
     type SessionSemanticDisplayV1} from '@happier-dev/protocol/sessions';
 import { SessionSharedMetadataV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -623,6 +623,37 @@ function sameNullableJsonValue(left: unknown, right: unknown): boolean {
     return a === b || sameStrictJsonValue(a, b);
 }
 
+function readPreviousSessionListTitle(
+    previous: SessionListRenderableSession | undefined,
+    next: Pick<SessionListRenderableSession, 'id' | 'serverId' | 'encryptionMode' | 'metadataLayoutVersion'
+        | 'access' | 'accessLevel' | typeof SESSION_LIST_DOCUMENT_ADMISSION>,
+): string | null {
+    if (!previous?.metadata || previous.metadataUnavailable === true || previous.id !== next.id
+        || (next.serverId !== undefined && previous.serverId !== next.serverId)
+        || (previous.encryptionMode ?? 'e2ee') !== (next.encryptionMode ?? 'e2ee')
+        || readSessionMetadataLayoutVersion(previous.metadataLayoutVersion) !== readSessionMetadataLayoutVersion(next.metadataLayoutVersion)
+        || !areSessionListDocumentAdmissionsEqual(previous[SESSION_LIST_DOCUMENT_ADMISSION], next[SESSION_LIST_DOCUMENT_ADMISSION])
+        || isSessionAccessRecipient(previous.access, previous.accessLevel) !== isSessionAccessRecipient(next.access, next.accessLevel)) {
+        return null;
+    }
+    return readSessionDisplayTitleField({ metadata: previous.metadata }).value
+        ?? projectSessionSummaryV1(undefined, previous.metadata.name)?.text ?? null;
+}
+
+function preserveSessionListRenderableTitle(
+    previous: SessionListRenderableSession | undefined,
+    next: SessionListRenderableSession,
+): SessionListRenderableSession {
+    if (!previous?.metadata || !next.metadata || next.metadata === previous.metadata || next.metadataUnavailable === true
+        || readSessionDisplayTitleField({ metadata: next.metadata }).value
+        || projectSessionSummaryV1(undefined, next.metadata.name)) {
+        return next;
+    }
+    // Display updates can open a newer document without carrying the transcript's title.
+    const title = readPreviousSessionListTitle(previous, next);
+    return title === null ? next : { ...next, metadata: { ...next.metadata, summaryText: title } };
+}
+
 export function buildSessionListRenderableFromSession(
     session: SessionListRenderableSource,
     previous?: SessionListRenderableSession,
@@ -744,11 +775,7 @@ export function buildSessionListRenderableFromSession(
         messages: titleFallbackMessages,
         // A metadata-only hydration can precede the transcript. Keep the
         // already projected readable title without reviving a retired locked title.
-        fallbackTitle: previous?.id === session.id
-            && readSessionMetadataLayoutVersion(previous.metadataLayoutVersion)
-                === readSessionMetadataLayoutVersion(session.metadataLayoutVersion)
-            ? readSessionDisplayTitleField({ metadata: previous.metadata }).value
-            : null,
+        fallbackTitle: readPreviousSessionListTitle(previous, session),
     }).value;
     const projectedMetadata = nextMetadata && displayTitle && displayTitle !== nextMetadata.summaryText
         ? { ...nextMetadata, summaryText: displayTitle }
@@ -1067,7 +1094,8 @@ export function preserveSessionListRenderableStaleFields(
         previous = undefined;
     }
     const incoming = next;
-    next = preserveSessionListRenderablePendingFlags(previous, reconcileSessionLifecycleProjection(previous, next));
+    next = preserveSessionListRenderableTitle(previous,
+        preserveSessionListRenderablePendingFlags(previous, reconcileSessionLifecycleProjection(previous, next)));
     // A projection pass re-derives every renderable, so an unchanged session still arrives as a
     // fresh object. Handing that object on defeats identity all the way up the session list: the row
     // is rebuilt around it, then the array, then the whole list re-renders. Returning the previous
@@ -1302,9 +1330,10 @@ export function applySessionListRenderablePatch(
             }
         }
     }
-    const next = preserveSessionListRenderablePendingFlags(renderable, reconcileSessionLifecycleProjection(
+    const reconciled = preserveSessionListRenderablePendingFlags(renderable, reconcileSessionLifecycleProjection(
         renderable, reconcileSessionTupleProjection(renderable, incoming),
     ));
+    const next = preserveSessionListRenderableTitle(renderable, reconciled);
     return reconcileSessionListRenderableUnread(renderable, incoming, {
         ...next,
         lockedDisplayTitle: readSessionMetadataLayoutVersion(next.metadataLayoutVersion) === 1

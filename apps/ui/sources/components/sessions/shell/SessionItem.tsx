@@ -60,9 +60,10 @@ import { useDestinationRouter } from '@/components/appShell/workspace/Destinatio
 import { getPreferredLanguage, t } from '@/text';
 import { hasSessionListUnreadAttention } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
 import { Session } from '@/sync/domains/state/storageTypes';
+import { isSessionContentUnsettled } from '@/sync/domains/session/encryptedContentAvailability';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { createSessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import { getSessionStatus, presentSessionAwarenessNowLineV1, type SessionStatus } from '@/utils/sessions/sessionUtils';
+import { getSessionStatus, isUntitledSessionName, presentSessionAwarenessNowLineV1, readLockedSessionName, type SessionStatus } from '@/utils/sessions/sessionUtils';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { HappierCollectionRowContentProps } from '@happier-dev/plugin-ui/presentation';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -669,6 +670,10 @@ const SessionItemContent = React.memo(
                 && isSessionAwarenessContentReadableV1(sessionStatus.awareness.encryption),
         });
         const sessionNameResolved = workflowOccurrence?.title ?? savedSessionName;
+        const metadataUnavailable = 'metadataUnavailable' in session && session.metadataUnavailable === true;
+        const titleLoading = workflowOccurrence?.title == null && (isSessionIdentityLoading
+            || (!metadataUnavailable && (isUntitledSessionName(savedSessionName)
+                || (isSessionContentUnsettled(session) && savedSessionName === readLockedSessionName()))));
         const mention = useEntityComposerMention();
         const mentionScope = useActiveServerAccountScope();
         const materialColor = useHappierMaterialColorResolver();
@@ -1963,7 +1968,7 @@ const SessionItemContent = React.memo(
                     </>
                 ) : null}
                 title={<>
-                        {isSessionIdentityLoading ? (
+                        {titleLoading ? (
                             <View
                                 testID={`session-list-title-loading-${occurrenceTestId}`}
                                 style={[
@@ -2314,7 +2319,7 @@ function SessionItemFromRowViewModel(props: SessionItemProps) {
     // the owner keeps a safe cached title and falls back only when none exists, so the
     // list row and the detail header call the same Session the same thing. Handing it
     // an empty string discarded that title and made every locked row anonymous.
-    const sessionNameResolved = sessionDisplayTitle(session, itemProps.serverId);
+    const sessionNameResolved = sessionDisplayTitle(session, itemProps.serverId, { fallbackToWorkspace: false });
 
     return (
         <SessionItemContent

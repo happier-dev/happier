@@ -20,11 +20,13 @@ function isSessionTitleReadable(source: SessionDisplayNameSource): boolean {
  * owner's, locked titles included. One derivation, so a workspace tab and a drag preview
  * cannot name the same session differently.
  */
-export function sessionDisplayTitle(source: SessionDisplayNameSource, serverId?: string | null): string;
-export function sessionDisplayTitle(source: SessionDisplayNameSource | null, serverId?: string | null): string | null;
-export function sessionDisplayTitle(source: SessionDisplayNameSource | null, serverId?: string | null): string | null {
+type SessionDisplayTitleOptions = Readonly<{ fallbackToWorkspace?: boolean }>;
+
+export function sessionDisplayTitle(source: SessionDisplayNameSource, serverId?: string | null, options?: SessionDisplayTitleOptions): string;
+export function sessionDisplayTitle(source: SessionDisplayNameSource | null, serverId?: string | null, options?: SessionDisplayTitleOptions): string | null;
+export function sessionDisplayTitle(source: SessionDisplayNameSource | null, serverId?: string | null, options?: SessionDisplayTitleOptions): string | null {
     if (!source) return null;
-    const title = getSessionName(source, serverId ?? source.serverId);
+    const title = getSessionName(source, serverId ?? source.serverId, options);
     return isSessionTitleReadable(source) ? title : resolveLockedSessionTitle(title);
 }
 
