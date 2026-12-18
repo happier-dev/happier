@@ -4,6 +4,7 @@ import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, happierVoicePe
 import {
   createCartesiaTts,
   createDeepgramStt,
+  createGeminiLlm,
   createOpenAiCompatibleLlm,
   createOpenAiTts,
   createVoiceRealtimeBridge,
@@ -12,7 +13,7 @@ import {
   type VoiceLeaseCallbacks,
 } from './index.js';
 import { record } from './adapters.js';
-import { defaultVoiceBridgeLimits, type VoiceBridgeLimits } from './limits.js';
+import { defaultVoiceBridgeLimits, geminiFlashLiteModel, type VoiceBridgeLimits } from './limits.js';
 import { parseProviderUsage, type VoiceProviderBudget } from './usage.js';
 
 function createLeaseVerifier(secret: string) {
@@ -74,14 +75,18 @@ export function createVoiceLeaseHttpCallbacks(internalUrl: string, internalSecre
         if (response.status === 409) return { ok: false, reason: 'already_claimed' };
         throw new Error('voice_lease_claim_failed');
       }
-      const { ok, reservedSeconds, attestedDurationSeconds = 0, providerUsage } = record(await response.json());
+      const { ok, reservedSeconds, attestedDurationSeconds = 0, providerUsage, supportsImageInput } = record(await response.json());
       if (ok !== true || typeof reservedSeconds !== 'number' || !Number.isSafeInteger(reservedSeconds) || reservedSeconds <= 0) {
         throw new Error('voice_lease_claim_invalid');
       }
       if (typeof attestedDurationSeconds !== 'number' || !Number.isSafeInteger(attestedDurationSeconds) ||
         attestedDurationSeconds < 0 || attestedDurationSeconds >= reservedSeconds) throw new Error('voice_lease_claim_invalid');
       const usage = parseProviderUsage(providerUsage);
-      return { ok: true, reservedSeconds, attestedDurationSeconds, ...(usage === undefined ? {} : { providerUsage: usage }) };
+      return {
+        ok: true, reservedSeconds, attestedDurationSeconds,
+        ...(usage === undefined ? {} : { providerUsage: usage }),
+        ...(supportsImageInput === true ? { supportsImageInput: true as const } : {}),
+      };
     },
     heartbeatLease: ({ leaseId, ...body }) => report(leaseId, 'heartbeat', body),
     closeLease: async ({ leaseId, ...body }) => { await report(leaseId, 'close', body); },
@@ -154,7 +159,8 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
     }
   }
   const providerBudget: VoiceProviderBudget = {
-    maxTokens, ...(maxDollars === undefined ? {} : { maxDollars, prices: {
+    ...(maxTokens === undefined ? {} : { maxTokens }),
+    ...(maxDollars === undefined ? {} : { maxDollars, prices: {
       inputPerMillionTokens: decimal('VOICE_BRIDGE_LLM_INPUT_DOLLARS_PER_MILLION_TOKENS', true)!,
       outputPerMillionTokens: decimal('VOICE_BRIDGE_LLM_OUTPUT_DOLLARS_PER_MILLION_TOKENS', true)!,
       cachedInputPerMillionTokens: decimal('VOICE_BRIDGE_LLM_CACHED_INPUT_DOLLARS_PER_MILLION_TOKENS', true)!,
@@ -168,12 +174,12 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
     throw new Error('VOICE_BRIDGE_LLM_PROVIDER must be gemini or openai');
   }
   const gemini = llmProvider === 'gemini';
-  const llm = createOpenAiCompatibleLlm({
-    apiKey: read(gemini ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY'),
-    url: endpoint('VOICE_BRIDGE_LLM_BASE_URL', ['http:', 'https:'], '/chat/completions') ??
-      (gemini ? 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' : 'https://api.openai.com/v1/chat/completions'),
-    model: read('VOICE_BRIDGE_LLM_MODEL', gemini ? 'gemini-3.5-flash-lite' : 'gpt-4.1-mini'),
-    includeUsage: true,
+  const compatibleUrl = endpoint('VOICE_BRIDGE_LLM_BASE_URL', ['http:', 'https:'], '/chat/completions');
+  const apiKey = read(gemini ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY');
+  const model = read('VOICE_BRIDGE_LLM_MODEL', gemini ? geminiFlashLiteModel : 'gpt-4.1-mini');
+  const nativeGemini = gemini && compatibleUrl === undefined;
+  const llm = nativeGemini ? createGeminiLlm({ apiKey, model }) : createOpenAiCompatibleLlm({
+    apiKey, model, url: compatibleUrl ?? 'https://api.openai.com/v1/chat/completions', includeUsage: true,
   });
 
   const ttsProvider = read('VOICE_BRIDGE_TTS_PROVIDER', 'cartesia');
@@ -193,7 +199,13 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
     ? createCartesiaTts({ apiKey: ttsKey, ...ttsEndpoint, voiceId: personaId === defaultHappierVoicePersonaId ? defaultVoice : cartesiaVoiceIds[personaId] })
     : { synthesize: createOpenAiTts({ apiKey: ttsKey, ...ttsEndpoint, voice: personaId === defaultHappierVoicePersonaId ? defaultVoice : openAiVoiceIds[personaId] }) };
 
-  return { ...createVoiceRealtimeBridge({ stt, llm, ttsForPersona, verifyLease, limits, providerBudget, ...leaseCallbacks }), host, port };
+  // Gemini 3.5 Flash-Lite prices text, image and audio at the same input rate.
+  const pricedMedia = model.replace(/^models\//, '') === geminiFlashLiteModel && providerBudget.prices !== undefined;
+  return {
+    ...createVoiceRealtimeBridge({ stt, llm, ttsForPersona, verifyLease, limits, providerBudget,
+      ...(nativeGemini ? { nativeGemini: { pricedMedia } } : {}), ...leaseCallbacks }),
+    host, port,
+  };
 }
 
 if (import.meta.main) {

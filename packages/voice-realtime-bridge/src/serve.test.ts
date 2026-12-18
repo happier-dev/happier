@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { crc32 } from 'node:zlib';
 import WebSocket, { WebSocketServer } from 'ws';
 import { expect, it, vi } from 'vitest';
 import { happierVoicePersonas, type HappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
@@ -141,7 +142,7 @@ it.each(['speech opt-out', 'cumulative prompt budget'] as const)('uses the signe
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.pathname.endsWith('/claim')) {
-      return Response.json({ ok: true, reservedSeconds: 30, attestedDurationSeconds: 0,
+      return Response.json({ ok: true, reservedSeconds: 30, attestedDurationSeconds: 0, supportsImageInput: true,
         ...(scenario === 'cumulative prompt budget' && { providerUsage: {
           inputTokens: 122_879, outputTokens: 0, cachedInputTokens: 0, sttAudioBytes: 0,
           ttsCharacters: 0, llmUsageIncomplete: false,
@@ -186,6 +187,15 @@ it.each(['speech opt-out', 'cumulative prompt budget'] as const)('uses the signe
     expect(recognitionUrl.searchParams.get('sample_rate')).toBe('24000');
     if (scenario === 'speech opt-out') expect(recognitionUrl.searchParams.get('mip_opt_out')).toBe('true');
     socket.send(JSON.stringify({ type: 'session.update', session: { voice: 'alloy', personaId: 'clara' } }));
+    socket.send(JSON.stringify({ type: 'conversation.item.create', item: {
+      type: 'message', role: 'user', content: [
+        { type: 'input_text', text: 'Do not dispatch this screenshot.' },
+        { type: 'input_image', image_url: `data:image/png;base64,${voiceImage}` },
+      ],
+    } }));
+    socket.send(JSON.stringify({ type: 'response.create' }));
+    await vi.waitFor(() => expect(events).toContain('voice_image_input_unavailable'));
+    expect(providerUrls).toEqual([]);
     socket.send(JSON.stringify({
       type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Hi' }] },
     }));
@@ -291,5 +301,550 @@ it('uses distinct Cartesia voices and streams Nora PCM following a client tool r
     for (const socket of cartesia.clients) socket.terminate();
     cartesia.close();
     upstream.close();
+  }
+});
+
+const voiceImage = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC';
+// Pad a valid PNG with a text chunk to exercise transport size independently of image tokens.
+const png = Buffer.from(voiceImage, 'base64');
+const pngText = Buffer.from('Description\0' + 'x'.repeat(48_000));
+const pngChunk = Buffer.alloc(pngText.length + 12);
+pngChunk.writeUInt32BE(pngText.length, 0);
+pngChunk.write('tEXt', 4);
+pngText.copy(pngChunk, 8);
+pngChunk.writeUInt32BE(crc32(pngChunk.subarray(4, -4)), pngChunk.length - 4);
+const budgetTestImage = Buffer.concat([png.subarray(0, -12), pngChunk, png.subarray(-12)]).toString('base64');
+const fundedGeminiEnv = {
+  ...env, VOICE_BRIDGE_TTS_PROVIDER: 'openai', OPENAI_API_KEY: 'test-openai',
+  VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE: '1',
+  VOICE_BRIDGE_LLM_INPUT_DOLLARS_PER_MILLION_TOKENS: '0.30',
+  VOICE_BRIDGE_LLM_CACHED_INPUT_DOLLARS_PER_MILLION_TOKENS: '0.03',
+  VOICE_BRIDGE_LLM_OUTPUT_DOLLARS_PER_MILLION_TOKENS: '2.50',
+  VOICE_BRIDGE_STT_DOLLARS_PER_MINUTE: '0.01',
+  VOICE_BRIDGE_TTS_DOLLARS_PER_MILLION_CHARACTERS: '10',
+};
+
+it.each(['user turn', 'matching tool result'] as const)('continues a native Gemini image from the %s and reports usage once per request', async (delivery) => {
+  const image = budgetTestImage;
+  const imagePart = { type: 'input_image', image_url: `data:image/png;base64,${image}` };
+  const imageOnOpeningTurn = delivery === 'user turn';
+  const pcm = Buffer.alloc(48_000, 1);
+  const nativePath = '/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent';
+  const requests: Array<{ url: URL; body: unknown; apiKey: string | null; redirect?: RequestRedirect }> = [];
+  const reports: unknown[] = [];
+  const leaseId = 'native-image-turn';
+  const leaseUrl = `${env.VOICE_BRIDGE_SERVER_INTERNAL_URL}/internal/voice/leases/${leaseId}`;
+  const nativeFetch = globalThis.fetch;
+  const thoughtSignature = 'b3BhcXVlLWNvbnRpbnVhdGlvbg==';
+  const context = 'The selected window shows the run summary.';
+  const instructions = 'Use the configured Run tool when asked.';
+  const functionCall = { id: 'check-run', name: 'getExecutionRun', args: { runId: 'run-1' } };
+  let homeSupportsImages = false;
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.href === `${leaseUrl}/claim`) return Response.json({
+      ok: true, reservedSeconds: 30, ...(homeSupportsImages ? { supportsImageInput: true } : {}),
+    });
+    if (url.href === `${leaseUrl}/close`) {
+      reports.push(JSON.parse(String(init?.body)));
+      return Response.json({ ok: true });
+    }
+    if (url.pathname.endsWith('/audio/speech')) return new Response(Buffer.from([1, 0]));
+    if (url.hostname !== 'generativelanguage.googleapis.com') return nativeFetch(input, init);
+
+    requests.push({ url, body: JSON.parse(String(init?.body)), apiKey: new Headers(init?.headers).get('x-goog-api-key'),
+      ...(init?.redirect ? { redirect: init.redirect } : {}) });
+    if (url.pathname !== nativePath) {
+      return new Response('data: {"choices":[{"delta":{"content":"Compatible response."}}]}\n\ndata: [DONE]\n\n');
+    }
+    const imageTokens = requests.length === 2 || (requests.length === 1 && imageOnOpeningTurn) ? 4 : 0;
+    const audioTokens = imageOnOpeningTurn && requests.length <= 2 ? 3 : 0;
+    const usageMetadata = {
+      promptTokenCount: 12, candidatesTokenCount: 5, thoughtsTokenCount: 2,
+      ...(imageTokens ? { cachedContentTokenCount: audioTokens ? 3 : 2, cacheTokensDetails: [
+        { modality: 'TEXT', tokenCount: 1 }, { modality: 'IMAGE', tokenCount: 1 },
+        ...(audioTokens ? [{ modality: 'AUDIO', tokenCount: 1 }] : []),
+      ] } : {}),
+      promptTokensDetails: [
+        { modality: 'TEXT', tokenCount: 12 - imageTokens - audioTokens },
+        ...(imageTokens ? [{ modality: 'IMAGE', tokenCount: imageTokens }] : []),
+        ...(audioTokens ? [{ modality: 'AUDIO', tokenCount: audioTokens }] : []),
+      ],
+    };
+    const parts = requests.length === 1 ? [{ functionCall, thoughtSignature }] : [{ text: 'Run one is ready.' }];
+    const frames = [
+      { candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata },
+      { usageMetadata },
+    ];
+    const sse = frames.map(frame => `data: ${JSON.stringify(frame)}\r\n\r\n`).join('');
+    return new Response(new ReadableStream({
+      start(controller) {
+        const bytes = new TextEncoder().encode(sse);
+        controller.enqueue(bytes.subarray(0, 11));
+        controller.enqueue(bytes.subarray(11));
+        controller.close();
+      },
+    }), { headers: { 'content-type': 'text/event-stream' } });
+  });
+
+  const bridge = createVoiceRealtimeBridgeFromEnv({ ...fundedGeminiEnv, VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE: '3500' });
+  let socket: WebSocket | undefined;
+  try {
+    bridge.server.listen(0, '127.0.0.1');
+    await once(bridge.server, 'listening');
+    const endpointUrl = `ws://127.0.0.1:${(bridge.server.address() as AddressInfo).port}/v1/realtime`;
+    const mint = createHostedRealtimeBridge({ ...env, VOICE_BRIDGE_WS_URL: endpointUrl })!;
+    const token = mint.mintLease(leaseId, new Date(Date.now() + 30_000));
+    const legacy = new WebSocket(endpointUrl, { headers: { authorization: `Bearer ${token}` } });
+    socket = legacy;
+    const legacySession = once(legacy, 'message');
+    await once(legacy, 'open');
+    expect(JSON.parse(String((await legacySession)[0]))).toMatchObject({ type: 'session.created' });
+    expect(JSON.parse(String((await legacySession)[0])).session).not.toHaveProperty('happier_image_tool_results');
+    const refusal = new Promise<unknown>(resolve => legacy.on('message', data => {
+      const event = JSON.parse(String(data));
+      if (event.type === 'error') resolve(event.error);
+    }));
+    legacy.send(JSON.stringify({ type: 'conversation.item.create', item: {
+      type: 'message', role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${image}` }],
+    } }));
+    expect(await refusal).toMatchObject({ code: 'voice_image_input_unavailable' });
+    expect(requests).toEqual([]);
+    const legacyClosed = once(legacy, 'close');
+    legacy.close();
+    await legacyClosed;
+    await vi.waitFor(() => expect(reports).toHaveLength(1));
+    reports.length = 0;
+    homeSupportsImages = true;
+
+    const connection = new WebSocket(endpointUrl, { headers: { authorization: `Bearer ${token}` } });
+    socket = connection;
+    const fundedSession = once(connection, 'message');
+    const completions: Array<{ status: string; output: Array<{ call_id?: string }> }> = [];
+    connection.on('message', data => {
+      const event = JSON.parse(String(data));
+      if (event.type === 'response.done') completions.push(event.response);
+    });
+    await once(connection, 'open');
+    expect(JSON.parse(String((await fundedSession)[0]))).toMatchObject({
+      type: 'session.created', session: { happier_image_tool_results: true },
+    });
+    connection.send(JSON.stringify({ type: 'session.update', session: {
+      instructions,
+      tools: [{ type: 'function', name: functionCall.name, parameters: { type: 'object' } }],
+    } }));
+    connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
+      type: 'message', role: 'system', content: [{ type: 'input_text', text: context }],
+    } }));
+    connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
+      type: 'message', role: 'user', content: [
+        { type: 'input_text', text: 'Check the run in this image.' },
+        ...(imageOnOpeningTurn ? [imagePart, { type: 'input_audio', audio: pcm.toString('base64') }] : []),
+      ],
+    } }));
+    connection.send(JSON.stringify({ type: 'response.create' }));
+    await vi.waitFor(() => expect(completions).toHaveLength(1));
+
+    expect(requests.map(({ url }) => url.pathname)).toEqual([nativePath]);
+    expect(requests[0]?.url.searchParams.get('alt')).toBe('sse');
+    expect(requests[0]).toMatchObject({ apiKey: 'test-gemini', redirect: 'error' });
+    expect(requests[0]?.body).toMatchObject({
+      systemInstruction: { parts: [{ text: instructions }] },
+      contents: expect.arrayContaining([expect.objectContaining({ role: 'user', parts: expect.arrayContaining([
+        { text: 'Check the run in this image.' },
+        ...(imageOnOpeningTurn ? [
+          { inlineData: { mimeType: 'image/png', data: image }, mediaResolution: { level: 'MEDIA_RESOLUTION_HIGH' } },
+          { inlineData: { mimeType: 'audio/wav', data: expect.stringMatching(/^UklGR/) } },
+        ] : []),
+      ]) })]),
+    });
+    expect(JSON.stringify(requests[0]?.body).includes(image)).toBe(imageOnOpeningTurn);
+    if (imageOnOpeningTurn) {
+      const { contents } = requests[0]!.body as { contents: Array<{ parts: Array<{ inlineData?: { data: string; mimeType: string } }> }> };
+      const audio = contents.flatMap(content => content.parts).find(part => part.inlineData?.mimeType === 'audio/wav')!.inlineData!;
+      const wav = Buffer.from(audio.data, 'base64');
+      expect(wav.readUInt32LE(24)).toBe(24_000);
+      expect(wav.subarray(44)).toEqual(pcm);
+    }
+    expect(JSON.stringify(requests[0]?.body)).toContain(context);
+    expect(completions[0]).toMatchObject({ status: 'completed', output: [
+      { type: 'function_call', name: functionCall.name, arguments: JSON.stringify(functionCall.args) },
+    ] });
+    const lateImage = new Promise<unknown>(resolve => connection.on('message', data => {
+      const event = JSON.parse(String(data));
+      if (event.type === 'error') resolve(event.error);
+    }));
+    connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
+      type: 'message', role: 'user', content: [
+        { type: 'input_text', text: 'Late screenshot' },
+        { type: 'input_image', image_url: `data:image/png;base64,${image}` },
+      ],
+    } }));
+    expect(await lateImage).toMatchObject({ code: 'voice_image_turn_started' });
+    const output = { state: 'ready' };
+    connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
+      type: 'function_call_output', call_id: completions[0]!.output[0]!.call_id, output: JSON.stringify(output),
+      ...(imageOnOpeningTurn ? {} : { image: imagePart }),
+    } }));
+    connection.send(JSON.stringify({ type: 'response.create' }));
+    await vi.waitFor(() => expect(completions).toHaveLength(2));
+    expect(completions[1]?.status).toBe('completed');
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.body).toMatchObject({
+      contents: expect.arrayContaining([
+        expect.objectContaining({ role: 'model', parts: expect.arrayContaining([expect.objectContaining({ functionCall, thoughtSignature })]) }),
+        expect.objectContaining({ role: 'user', parts: expect.arrayContaining([
+          expect.objectContaining({ functionResponse: expect.objectContaining({
+            id: functionCall.id, name: functionCall.name,
+            ...(imageOnOpeningTurn ? {} : {
+              response: { output, image: { $ref: 'observation' } },
+              parts: [{ inlineData: { mimeType: 'image/png', data: image, displayName: 'observation' } }],
+            }),
+          }) }),
+        ]) }),
+      ]),
+    });
+    expect(JSON.stringify(requests[1]?.body)).toContain(output.state);
+    expect(JSON.stringify(requests[1]?.body).split(image)).toHaveLength(2);
+    expect(JSON.stringify(requests[1]?.body)).not.toContain('Late screenshot');
+    connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
+      type: 'message', role: 'user', content: [{ type: 'input_text', text: 'What next?' }],
+    } }));
+    connection.send(JSON.stringify({ type: 'response.create' }));
+    await vi.waitFor(() => expect(completions).toHaveLength(3));
+    expect(completions[2]?.status).toBe('completed');
+    expect(requests).toHaveLength(3);
+    const laterRequest = JSON.stringify(requests[2]?.body);
+    expect(laterRequest).toContain('What next?');
+    expect(laterRequest).not.toContain(image);
+    expect(laterRequest).not.toContain('audio/wav');
+
+    const closed = once(connection, 'close');
+    connection.close();
+    await closed;
+    await vi.waitFor(() => expect(reports).toEqual([
+      expect.objectContaining({ providerUsage: expect.objectContaining({
+        inputTokens: 36, imageInputTokens: imageOnOpeningTurn ? 8 : 4,
+        audioInputTokens: imageOnOpeningTurn ? 6 : 0,
+        textInputTokens: imageOnOpeningTurn ? 22 : 32,
+        cachedInputTokens: imageOnOpeningTurn ? 6 : 2, cachedImageInputTokens: imageOnOpeningTurn ? 2 : 1,
+        cachedAudioInputTokens: imageOnOpeningTurn ? 2 : 0, cachedTextInputTokens: imageOnOpeningTurn ? 2 : 1,
+        outputTokens: 21, llmUsageIncomplete: false,
+      }) }),
+    ]));
+  } finally {
+    socket?.terminate();
+    bridge.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(['unsigned', 'signed', 'formatted'] as const)('preserves Gemini part boundaries after synthesis abort with %s speech first', async (first) => {
+  const firstSentence = 'I can check.';
+  const signedSentence = `The signed reply ${'includes the run details '.repeat(15)}and its outcome.`;
+  const spoken = first === 'formatted' ? [firstSentence, signedSentence] : [firstSentence];
+  const heard = spoken.join(' ');
+  const unspoken = `The unspoken warning ${'requires careful review '.repeat(15)}before proceeding.`;
+  const signedEmptyText = { text: '', thoughtSignature: 'ZW1wdHk=' };
+  const heardSignature = { thoughtSignature: 'aGVhcmQ=' };
+  const heardParts = first === 'formatted' ? [
+    { text: firstSentence },
+    { text: ` ${signedSentence}`, ...heardSignature },
+  ] : [
+    { text: 'I can', ...(first === 'signed' ? heardSignature : {}) },
+    { text: ' check.', ...(first === 'unsigned' ? heardSignature : {}) },
+  ];
+  const streamedParts = first === 'formatted' ? [
+    { text: 'I can **check**.' },
+    { text: ` ${signedSentence} `, ...heardSignature },
+  ] : heardParts;
+  const signedUnspokenText = { text: ` ${unspoken} `, thoughtSignature: 'dW5zcG9rZW4=' };
+  const functionCall = { id: 'check-run', name: 'getExecutionRun', args: { runId: 'run-1' } };
+  const thoughtSignature = 'b3BhcXVlLWNvbnRpbnVhdGlvbg==';
+  const usageMetadata = { promptTokenCount: 12, candidatesTokenCount: 5 };
+  const leaseId = `native-speech-abort-${first}`;
+  const leaseUrl = `${env.VOICE_BRIDGE_SERVER_INTERNAL_URL}/internal/voice/leases/${leaseId}`;
+  const requests: unknown[] = [];
+  const speechInputs: string[] = [];
+  let releaseTool: (() => void) | undefined;
+  let synthesisAborted = false;
+  let reportedClosed = false;
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.href === `${leaseUrl}/claim`) return Response.json({ ok: true, reservedSeconds: 30 });
+    if (url.href === `${leaseUrl}/close`) {
+      reportedClosed = true;
+      return Response.json({ ok: true });
+    }
+    if (url.hostname === 'api.openai.com' && url.pathname.endsWith('/audio/speech')) {
+      speechInputs.push(JSON.parse(String(init?.body)).input);
+      if (speechInputs.length <= spoken.length) return new Response(Buffer.from([1, 0]));
+      return new Response(new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => {
+            synthesisAborted = true;
+            controller.error(init.signal?.reason);
+          }, { once: true });
+        },
+      }));
+    }
+    if (url.hostname !== 'generativelanguage.googleapis.com' || !url.pathname.endsWith(':streamGenerateContent')) {
+      throw new Error(`Unexpected upstream request to ${url.origin}${url.pathname}`);
+    }
+    requests.push(JSON.parse(String(init?.body)));
+    const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+    if (requests.length > 1) {
+      return new Response(frame({
+        candidates: [{ content: { parts: [{ text: 'Ready.' }] }, finishReason: 'STOP' }], usageMetadata,
+      }));
+    }
+    return new Response(new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        controller.enqueue(encoder.encode(frame({
+          candidates: [{ content: { parts: [signedEmptyText, ...streamedParts, signedUnspokenText] } }],
+        })));
+        releaseTool = () => {
+          controller.enqueue(encoder.encode(frame({
+            candidates: [{ content: { parts: [{ functionCall, thoughtSignature }] }, finishReason: 'STOP' }], usageMetadata,
+          })));
+          controller.close();
+        };
+      },
+    }));
+  });
+
+  const bridge = createVoiceRealtimeBridgeFromEnv(fundedGeminiEnv);
+  let socket: WebSocket | undefined;
+  try {
+    bridge.server.listen(0, '127.0.0.1');
+    await once(bridge.server, 'listening');
+    const endpointUrl = `ws://127.0.0.1:${(bridge.server.address() as AddressInfo).port}/v1/realtime`;
+    const mint = createHostedRealtimeBridge({ ...env, VOICE_BRIDGE_WS_URL: endpointUrl })!;
+    const token = mint.mintLease(leaseId, new Date(Date.now() + 30_000));
+    const connection = new WebSocket(endpointUrl, { headers: { authorization: `Bearer ${token}` } });
+    socket = connection;
+    const completions: unknown[] = [];
+    connection.on('message', data => {
+      const event = JSON.parse(String(data));
+      if (event.type === 'response.done') completions.push(event.response);
+    });
+    await once(connection, 'open');
+    connection.send(JSON.stringify({ type: 'session.update', session: {
+      tools: [{ type: 'function', name: functionCall.name, parameters: { type: 'object' } }],
+    } }));
+    connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
+      type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Check the run.' }],
+    } }));
+    connection.send(JSON.stringify({ type: 'response.create' }));
+    await vi.waitFor(() => expect(speechInputs).toEqual([...spoken, expect.stringContaining('The unspoken warning')]));
+    releaseTool!();
+    await vi.waitFor(() => expect(completions).toHaveLength(1));
+    expect(synthesisAborted).toBe(true);
+    expect(completions[0]).toMatchObject({ status: 'completed', output: [
+      { type: 'message', content: [{ type: 'output_audio', transcript: heard }] },
+      { type: 'function_call', call_id: functionCall.id, name: functionCall.name },
+    ] });
+
+    connection.send(JSON.stringify({ type: 'conversation.item.create', item: {
+      type: 'function_call_output', call_id: functionCall.id, output: JSON.stringify({ state: 'ready' }),
+    } }));
+    connection.send(JSON.stringify({ type: 'response.create', response: { output_modalities: ['text'] } }));
+    await vi.waitFor(() => expect(completions).toHaveLength(2));
+    expect(completions[1]).toMatchObject({ status: 'completed' });
+    expect(requests[1]).toMatchObject({ contents: expect.arrayContaining([
+      { role: 'model', parts: [signedEmptyText, ...heardParts, { ...signedUnspokenText, text: '' }, { functionCall, thoughtSignature }] },
+      { role: 'user', parts: [{ functionResponse: { id: functionCall.id, name: functionCall.name, response: { output: { state: 'ready' } } } }] },
+    ]) });
+
+    const closed = once(connection, 'close');
+    connection.close();
+    await closed;
+    await vi.waitFor(() => expect(reportedClosed).toBe(true));
+  } finally {
+    socket?.terminate();
+    bridge.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  'before response creation', 'before a matching tool result', 'after a matching tool result', 'when speech starts',
+  'during the native stream', 'when provider usage is missing', 'when context bytes are exhausted',
+] as const)('scopes image retirement %s', async (when) => {
+  const duringToolTurn = when === 'before a matching tool result' || when === 'after a matching tool result';
+  const speechStarts = when === 'when speech starts';
+  const duringStream = when === 'during the native stream';
+  const missingUsage = when === 'when provider usage is missing';
+  const functionCall = { id: 'check-run', name: 'getExecutionRun', args: {} };
+  const requests: string[] = [];
+  const reports: unknown[] = [];
+  let upstreamAborted = false;
+  const leaseId = `native-image-${when.replaceAll(' ', '-')}`;
+  const leaseUrl = `${env.VOICE_BRIDGE_SERVER_INTERNAL_URL}/internal/voice/leases/${leaseId}`;
+  const nativeFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.href === `${leaseUrl}/claim`) return Response.json({ ok: true, reservedSeconds: 30, supportsImageInput: true });
+    if (url.href === `${leaseUrl}/close`) {
+      reports.push(JSON.parse(String(init?.body)));
+      return Response.json({ ok: true });
+    }
+    if (url.pathname.endsWith('/audio/speech')) return new Response(Buffer.from([1, 0]));
+    if (url.hostname !== 'generativelanguage.googleapis.com') return nativeFetch(input, init);
+
+    requests.push(String(init?.body));
+    if (requests.length === 1 && duringStream) {
+      return new Response(new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => {
+            upstreamAborted = true;
+            controller.error(init.signal?.reason);
+          }, { once: true });
+        },
+      }));
+    }
+    const firstToolRequest = duringToolTurn && requests.length === 1;
+    const imageTokens = requests.at(-1)?.includes(voiceImage) ? 4 : 0;
+    const frame = {
+      candidates: [{
+        content: { role: 'model', parts: firstToolRequest ? [{ functionCall }] : [{ text: 'Ready.' }] },
+        finishReason: 'STOP',
+      }],
+      usageMetadata: {
+        promptTokenCount: 12, candidatesTokenCount: 5,
+        ...(missingUsage ? {} : {
+          promptTokensDetails: [{ modality: 'TEXT', tokenCount: 12 - imageTokens }, { modality: 'IMAGE', tokenCount: imageTokens }],
+        }),
+      },
+    };
+    return new Response(`data: ${JSON.stringify(frame)}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+  });
+
+  const recognition = speechStarts ? createServer() : undefined;
+  const recognizers = recognition && new WebSocketServer({ server: recognition });
+  if (recognition && recognizers) {
+    recognizers.on('connection', socket => socket.once('message', () => {
+      socket.send(JSON.stringify({ type: 'SpeechStarted' }));
+      socket.send(JSON.stringify({
+        type: 'Results', is_final: true, speech_final: true,
+        channel: { alternatives: [{ transcript: 'Question from the same turn' }] },
+      }));
+    }));
+    recognition.listen(0, '127.0.0.1');
+    await once(recognition, 'listening');
+  }
+  const bridge = createVoiceRealtimeBridgeFromEnv({
+    ...fundedGeminiEnv,
+    ...(recognition ? { VOICE_BRIDGE_STT_URL: `ws://127.0.0.1:${(recognition.address() as AddressInfo).port}/listen` } : {}),
+  });
+  let socket: WebSocket | undefined;
+  try {
+    bridge.server.listen(0, '127.0.0.1');
+    await once(bridge.server, 'listening');
+    const endpointUrl = `ws://127.0.0.1:${(bridge.server.address() as AddressInfo).port}/v1/realtime`;
+    const mint = createHostedRealtimeBridge({ ...env, VOICE_BRIDGE_WS_URL: endpointUrl })!;
+    const token = mint.mintLease(leaseId, new Date(Date.now() + 30_000));
+    const connection = new WebSocket(endpointUrl, { headers: { authorization: `Bearer ${token}` } });
+    socket = connection;
+    const completions: Array<{ id: string; status: string; output: Array<{ call_id?: string }> }> = [];
+    connection.on('message', data => {
+      const event = JSON.parse(String(data));
+      if (event.type === 'response.done') completions.push(event.response);
+    });
+    await once(connection, 'open');
+
+    const send = (type: string, fields: object = {}) => connection.send(JSON.stringify({ type, ...fields }));
+    const waitForReport = () => vi.waitFor(() => expect(reports).toHaveLength(1));
+    const closeAndReport = async () => {
+      const closed = once(connection, 'close');
+      connection.close();
+      await closed;
+      await waitForReport();
+    };
+    send('session.update', { session: {
+      tools: [{ type: 'function', name: functionCall.name, parameters: { type: 'object' } }],
+    } });
+    if (when === 'when context bytes are exhausted') {
+      const closed = once(connection, 'close');
+      for (let i = 0; i < 5; i++) send('conversation.item.create', { item: {
+        type: 'message', role: 'user',
+        content: [{ type: 'input_image', image_url: `data:image/png;base64,${budgetTestImage}` }],
+      } });
+      send('response.create');
+      expect((await closed).map(String)).toEqual(['1008', 'voice_context_limit']);
+      expect(requests).toEqual([]);
+      await waitForReport();
+      return;
+    }
+    send('conversation.item.create', { item: {
+      type: 'message', role: 'user', content: [
+        { type: 'input_text', text: 'Check the image.' },
+        { type: 'input_image', image_url: `data:image/png;base64,${voiceImage}` },
+      ],
+    } });
+    if (missingUsage) {
+      const closed = once(connection, 'close');
+      send('response.create');
+      expect((await closed).map(String)).toEqual(['1008', 'voice_provider_usage_unavailable']);
+      expect(requests).toHaveLength(1);
+      await vi.waitFor(() => expect(reports).toEqual([expect.objectContaining({
+        providerUsage: expect.objectContaining({ inputTokens: 12, llmUsageIncomplete: true }),
+      })]));
+      return;
+    }
+    if (speechStarts) {
+      send('input_audio_buffer.append', { audio: Buffer.alloc(4_800).toString('base64') });
+      await vi.waitFor(() => expect(completions).toHaveLength(1));
+      expect(completions[0]?.status).toBe('completed');
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toContain('Question from the same turn');
+      expect(requests[0]).toContain(voiceImage);
+      await closeAndReport();
+      return;
+    }
+    if (duringToolTurn) {
+      send('response.create');
+      await vi.waitFor(() => expect(completions).toHaveLength(1));
+      expect(completions[0]?.output).toMatchObject([{ type: 'function_call', call_id: functionCall.id }]);
+      expect(requests[0]).toContain(voiceImage);
+      if (when === 'before a matching tool result') send('response.cancel', { response_id: completions[0]!.id });
+      send('conversation.item.create', { item: {
+        type: 'function_call_output', call_id: functionCall.id, output: '{"state":"ready"}',
+        image: { type: 'input_image', image_url: `data:image/png;base64,${voiceImage}` },
+      } });
+      if (when === 'after a matching tool result') send('response.cancel', { response_id: completions[0]!.id });
+    } else if (duringStream) {
+      send('response.create');
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      expect(requests[0]).toContain(voiceImage);
+      send('response.cancel');
+      await vi.waitFor(() => expect(completions).toMatchObject([{ status: 'cancelled' }]));
+      expect(upstreamAborted).toBe(true);
+    } else {
+      send('response.cancel');
+    }
+
+    send('conversation.item.create', { item: {
+      type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Continue without the screenshot.' }],
+    } });
+    send('response.create');
+    const calls = duringToolTurn || duringStream ? 2 : 1;
+    await vi.waitFor(() => expect(completions).toHaveLength(calls));
+    expect(completions.at(-1)?.status).toBe('completed');
+    expect(requests).toHaveLength(calls);
+    expect(requests.at(-1)).toContain('Continue without the screenshot.');
+    if (duringToolTurn) expect(requests.at(-1)).toContain('"state":"ready"');
+    expect(requests.at(-1)).not.toContain(voiceImage);
+    await closeAndReport();
+  } finally {
+    socket?.terminate();
+    bridge.close();
+    if (recognizers) {
+      for (const socket of recognizers.clients) socket.terminate();
+      recognizers.close();
+    }
+    recognition?.close();
+    vi.unstubAllGlobals();
   }
 });

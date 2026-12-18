@@ -7,8 +7,8 @@ import { openVoiceSession, type Providers } from './session.js';
 import { defaultVoiceBridgeLimits, type VoiceBridgeLimits } from './limits.js';
 import { createProviderUsage, validateProviderBudget, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
 
-export { createAssemblyAiStt, createCartesiaTts, createDeepgramStt, createKokoroTts, createOpenAiCompatibleLlm, createOpenAiTts } from './adapters.js';
-export type { Llm, LlmEvent, Message, Stt, SttEvent, Tool, ToolCall, Tts } from './adapters.js';
+export { createAssemblyAiStt, createCartesiaTts, createDeepgramStt, createGeminiLlm, createKokoroTts, createOpenAiCompatibleLlm, createOpenAiTts } from './adapters.js';
+export type { Llm, LlmEvent, Message, Stt, SttEvent, Tool, ToolCall, Tts, VoiceInputPart } from './adapters.js';
 export type { VoiceBridgeLimits } from './limits.js';
 export type { VoiceProviderBudget, VoiceProviderUsage } from './usage.js';
 
@@ -22,7 +22,8 @@ type LeaseSession = Pick<VoiceSessionAttestation, 'sessionId' | 'leaseId'>;
 type LeaseUsage = LeaseSession & Pick<VoiceSessionAttestation, 'durationSeconds' | 'providerUsage'>;
 export type VoiceLeaseCallbacks = {
   claimLease: (session: LeaseSession) => Promise<
-    { ok: true; reservedSeconds: number; attestedDurationSeconds?: number; providerUsage?: VoiceProviderUsage } | { ok: false; reason: 'not_found' | 'already_claimed' }
+    { ok: true; reservedSeconds: number; attestedDurationSeconds?: number; providerUsage?: VoiceProviderUsage; supportsImageInput?: true } |
+    { ok: false; reason: 'not_found' | 'already_claimed' }
   >;
   heartbeatLease: (usage: LeaseUsage) => Promise<void | 'not_found'>;
   closeLease: (attestation: VoiceSessionAttestation) => Promise<void>;
@@ -37,6 +38,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
   verifyLease: (bearerToken: string) => VerifiedVoiceLease | null | Promise<VerifiedVoiceLease | null>;
   limits?: Partial<VoiceBridgeLimits>;
   providerBudget?: VoiceProviderBudget;
+  nativeGemini?: { pricedMedia: boolean };
 } & ({ ttsForPersona: (personaId: HappierVoicePersonaId) => TtsSession; tts?: never }
   | { tts: Tts; ttsForPersona?: never })) {
   const limits = { ...defaultVoiceBridgeLimits, ...options.limits };
@@ -196,7 +198,10 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         if (stillAdmitted()) sendFrame(type, fields);
       }, code => {
         if (stillAdmitted()) stop(code, Date.now(), 1008);
-      }, providerUsage, options.providerBudget);
+      }, providerUsage, options.providerBudget, options.nativeGemini && {
+        imageInput: options.nativeGemini.pricedMedia && claim.supportsImageInput === true,
+        audioInput: options.nativeGemini.pricedMedia,
+      });
       if (finished) dispose();
       else scheduleExpiry();
     });

@@ -8,6 +8,44 @@ import { calculateHostedVoiceProviderCost, type HostedVoiceProviderCostRates } f
 
 export type VoiceProviderUsage = HostedVoiceProviderUsage;
 
+export const promptTokenFieldsByModality = {
+  TEXT: ['textInputTokens', 'cachedTextInputTokens'],
+  IMAGE: ['imageInputTokens', 'cachedImageInputTokens'],
+  AUDIO: ['audioInputTokens', 'cachedAudioInputTokens'],
+} as const satisfies Record<string, readonly (keyof VoiceProviderUsage)[]>;
+type PromptTokenField = typeof promptTokenFieldsByModality[keyof typeof promptTokenFieldsByModality][number];
+export type LlmUsage = { input: number; output: number; cached: number } & Partial<Record<PromptTokenField, number>>;
+
+// Each provider frame is a snapshot of one model request. The lease report is cumulative.
+export function accumulateLlmUsage(usage: VoiceProviderUsage, previous: LlmUsage, snapshot: LlmUsage): LlmUsage | undefined {
+  const next = { ...previous, ...snapshot };
+  if (Object.values(next).some(count => !Number.isSafeInteger(count) || count < 0) ||
+      next.cached > next.input || next.input < previous.input || next.output < previous.output || next.cached < previous.cached) {
+    return;
+  }
+  let promptSubtotal = 0;
+  let cacheSubtotal = 0;
+  for (const [inputField, cachedField] of Object.values(promptTokenFieldsByModality)) {
+    const input = next[inputField];
+    const cached = next[cachedField] ?? 0;
+    if ((input ?? 0) < (previous[inputField] ?? 0) || cached < (previous[cachedField] ?? 0) ||
+        (input !== undefined && cached > input)) return;
+    promptSubtotal += input ?? 0;
+    cacheSubtotal += cached;
+  }
+  if (promptSubtotal > next.input || cacheSubtotal > next.cached) return;
+  usage.inputTokens += next.input - previous.input;
+  usage.outputTokens += next.output - previous.output;
+  usage.cachedInputTokens += next.cached - previous.cached;
+  for (const fields of Object.values(promptTokenFieldsByModality)) {
+    for (const field of fields) {
+      const count = next[field];
+      if (count !== undefined) usage[field] = (usage[field] ?? 0) + count - (previous[field] ?? 0);
+    }
+  }
+  return next;
+}
+
 export type VoiceProviderBudget = {
   maxTokens?: number;
   maxDollars?: number;

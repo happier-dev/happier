@@ -4,16 +4,22 @@ import type { ClientRequest, IncomingMessage } from 'node:http';
 import { TextDecoder } from 'node:util';
 import type { HostedVoiceTtsStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import WebSocket from 'ws';
-import { defaultVoiceBridgeLimits } from './limits.js';
+import { conversationPcmBytesPerSecond, conversationPcmSampleRate, defaultVoiceBridgeLimits, geminiFlashLiteModel, geminiHighImageResolution } from './limits.js';
+import { promptTokenFieldsByModality, type LlmUsage } from './usage.js';
 
-export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string }; extra_content?: unknown };
+export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string }; extra_content?: unknown; providerId?: string };
 export type Tool = { type: 'function'; function: { name: string; description?: string; parameters?: Record<string, unknown> } };
+export type VoiceInputImage = { type: 'image'; mimeType: string; data: string };
+export type VoiceInputAudio = { type: 'audio'; pcm: string };
+export type VoiceInputPart = { type: 'text'; text: string } | VoiceInputImage | VoiceInputAudio;
 export type Message =
-  | { role: 'system' | 'user' | 'assistant'; content: string; tool_calls?: ToolCall[] }
-  | { role: 'tool'; content: string; tool_call_id: string };
+  | { role: 'system' | 'context'; content: string }
+  | { role: 'user'; content: string; parts?: VoiceInputPart[] }
+  | { role: 'assistant'; content: string; tool_calls?: ToolCall[]; providerParts?: Record<string, unknown>[] }
+  | { role: 'tool'; content: string; tool_call_id: string; name?: string; providerId?: string; image?: VoiceInputImage };
 export type LlmIncompleteReason = 'max_output_tokens' | 'content_filter';
-export type LlmEvent = { text: string } | { firstToolDelta: true } | { calls: ToolCall[] } | { incomplete: LlmIncompleteReason } |
-  { usage: { input: number; output: number; cached: number } };
+export type LlmEvent = { text: string } | { firstToolDelta: true } | { calls: ToolCall[]; providerParts?: Record<string, unknown>[] } |
+  { incomplete: LlmIncompleteReason } | { usage: LlmUsage };
 export type Llm = (messages: Message[], tools: Tool[], signal: AbortSignal, maxOutputTokens?: number) => AsyncIterable<LlmEvent>;
 export type Tts = (text: string, signal: AbortSignal) => AsyncIterable<Uint8Array>;
 export type TtsSession = { synthesize: Tts; close?(): void };
@@ -27,13 +33,15 @@ export const string = (value: unknown) => typeof value === 'string' ? value : ''
 const array = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const number = (value: unknown) => typeof value === 'number' ? value : 0;
 
-type HttpOptions = { url: string; apiKey?: string };
+type HttpOptions = { url: string; apiKey?: string; apiKeyHeader?: 'x-goog-api-key' };
 async function post(options: HttpOptions, body: object, signal: AbortSignal, readFailure?: (response: Response) => Promise<Error | undefined>) {
   const response = await fetch(options.url, {
     method: 'POST', signal, redirect: 'error', body: JSON.stringify(body),
     headers: {
       'content-type': 'application/json',
-      ...(options.apiKey ? { authorization: 'Bearer ' + options.apiKey } : {}),
+      ...(options.apiKey ? options.apiKeyHeader
+        ? { [options.apiKeyHeader]: options.apiKey }
+        : { authorization: 'Bearer ' + options.apiKey } : {}),
     },
   });
   if (!response.ok || !response.body) {
@@ -156,6 +164,171 @@ export function createOpenAiCompatibleLlm(options: HttpOptions & { model: string
       if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('voice_upstream_invalid_tool_call');
     }
     if (completed.length) yield { calls: completed };
+  };
+}
+
+function pcmAsWav(pcmBase64: string): string {
+  const pcm = Buffer.from(pcmBase64, 'base64');
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // Linear PCM
+  header.writeUInt16LE(1, 22); // Mono
+  header.writeUInt32LE(conversationPcmSampleRate, 24);
+  header.writeUInt32LE(conversationPcmBytesPerSecond, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]).toString('base64');
+}
+
+function emittedTextForPart(emittedText: string, offset: number, partText: string): string {
+  if (emittedText.startsWith(partText, offset)) return partText;
+  // Synthesis trims each batch and rejoins the transcript with spaces.
+  let end = offset;
+  for (const char of partText) {
+    if (end === emittedText.length) break;
+    if (/\s/u.test(char)) {
+      if (/\s/u.test(emittedText.charAt(end))) end++;
+      continue;
+    }
+    while (/\s/u.test(emittedText.charAt(end))) end++;
+    if (!emittedText.startsWith(char, end)) break;
+    end += char.length;
+  }
+  return emittedText.slice(offset, end);
+}
+
+function geminiContents(messages: Message[], useImageResolution: boolean) {
+  const contents: { role: 'user' | 'model'; parts: Record<string, unknown>[] }[] = [];
+  for (const message of messages) {
+    if (message.role === 'system') continue;
+    if (message.role === 'assistant') {
+      // The session records emitted text. Provider parts carry Gemini's continuation metadata.
+      const parts: Record<string, unknown>[] = [];
+      const emittedText = message.content;
+      let offset = 0;
+      for (const part of message.providerParts ?? []) {
+        if (part.thought || typeof part.text !== 'string') {
+          parts.push(part);
+          continue;
+        }
+        const text = emittedTextForPart(emittedText, offset, part.text);
+        offset += text.length;
+        if (text || Object.keys(part).length > 1) parts.push({ ...part, text });
+      }
+      if (offset < emittedText.length) parts.push({ text: emittedText.slice(offset) });
+      contents.push({ role: 'model', parts });
+      continue;
+    }
+    let user = contents.at(-1);
+    if (user?.role !== 'user') {
+      user = { role: 'user', parts: [] };
+      contents.push(user);
+    }
+    if (message.role === 'tool') {
+      let output: unknown = message.content;
+      try { output = JSON.parse(message.content); } catch { /* Tool output may be plain text. */ }
+      const image = message.image;
+      user.parts.push({ functionResponse: {
+        name: message.name,
+        ...(message.providerId === undefined ? {} : { id: message.providerId }),
+        response: { output, ...(image ? { image: { $ref: 'observation' } } : {}) },
+        ...(image ? { parts: [{ inlineData: { mimeType: image.mimeType, data: image.data, displayName: 'observation' } }] } : {}),
+      } });
+    } else if (message.role === 'user' && message.parts) {
+      for (const part of message.parts) {
+        if (part.type === 'text') user.parts.push({ text: part.text });
+        else if (part.type === 'audio') user.parts.push({ inlineData: { mimeType: 'audio/wav', data: pcmAsWav(part.pcm) } });
+        else user.parts.push({
+          inlineData: { mimeType: part.mimeType, data: part.data },
+          ...(useImageResolution ? { mediaResolution: { level: geminiHighImageResolution.level } } : {}),
+        });
+      }
+    } else if (message.content) user.parts.push({ text: message.content });
+  }
+  return contents;
+}
+
+function addGeminiModalityUsage(usage: LlmUsage, details: unknown, cached: boolean) {
+  if (!Array.isArray(details) && !(cached && usage.cached === 0)) return;
+  for (const fields of Object.values(promptTokenFieldsByModality)) usage[fields[Number(cached) as 0 | 1]] = 0;
+  for (const raw of array(details)) {
+    const detail = record(raw);
+    const modality = detail.modality;
+    if (modality !== 'TEXT' && modality !== 'IMAGE' && modality !== 'AUDIO') continue;
+    const field = promptTokenFieldsByModality[modality][cached ? 1 : 0];
+    const count = detail.tokenCount;
+    usage[field] = (usage[field] ?? 0) + (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : NaN);
+  }
+}
+
+export function createGeminiLlm(options: { model: string; apiKey: string }): Llm {
+  const model = options.model.replace(/^models\//, '');
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+  return async function* (messages, tools, signal, maxOutputTokens = defaultVoiceBridgeLimits.maxLlmOutputTokens) {
+    const instructions = messages.filter(message => message.role === 'system').map(message => ({ text: message.content }));
+    const body = await post({ url, apiKey: options.apiKey, apiKeyHeader: 'x-goog-api-key' }, {
+      contents: geminiContents(messages, model === geminiFlashLiteModel),
+      ...(instructions.length ? { systemInstruction: { parts: instructions } } : {}),
+      ...(tools.length ? { tools: [{ functionDeclarations: tools.map(({ function: tool }) => ({
+        name: tool.name,
+        ...(tool.description ? { description: tool.description } : {}),
+        ...(tool.parameters ? { parametersJsonSchema: tool.parameters } : {}),
+      })) }] } : {}),
+      generationConfig: { maxOutputTokens },
+    }, signal);
+    const calls: ToolCall[] = [];
+    const providerParts: Record<string, unknown>[] = [];
+    let finishReason = '';
+    for await (const frame of sse(body)) {
+      if (frame === null) break;
+      if (frame.error) throw new Error('voice_upstream_failed');
+      const metadata = record(frame.usageMetadata);
+      if (typeof metadata.promptTokenCount === 'number') {
+        const usage: LlmUsage = {
+          input: metadata.promptTokenCount,
+          output: number(metadata.candidatesTokenCount) + number(metadata.thoughtsTokenCount),
+          cached: number(metadata.cachedContentTokenCount),
+        };
+        addGeminiModalityUsage(usage, metadata.promptTokensDetails, false);
+        addGeminiModalityUsage(usage, metadata.cacheTokensDetails, true);
+        yield { usage };
+      }
+      const candidate = record(array(frame.candidates)[0]);
+      finishReason = string(candidate.finishReason) || finishReason;
+      if (record(frame.promptFeedback).blockReason) finishReason = 'SAFETY';
+      for (const rawPart of array(record(candidate.content).parts)) {
+        const part = record(rawPart);
+        providerParts.push(part);
+        if (!part.thought && typeof part.text === 'string' && part.text) yield { text: part.text };
+        if (!part.functionCall) continue;
+        const call = record(part.functionCall);
+        const name = string(call.name);
+        const providerId = string(call.id) || undefined;
+        if (!name || (call.args !== undefined && (!call.args || typeof call.args !== 'object' || Array.isArray(call.args)))) {
+          throw new Error('voice_upstream_invalid_tool_call');
+        }
+        if (!calls.length) yield { firstToolDelta: true };
+        calls.push({
+          id: providerId ?? randomUUID(),
+          ...(providerId === undefined ? {} : { providerId }),
+          type: 'function',
+          function: { name, arguments: JSON.stringify(call.args ?? {}) },
+        });
+      }
+    }
+    if (finishReason === 'MAX_TOKENS') yield { incomplete: 'max_output_tokens' };
+    else if (['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'MODEL_ARMOR', 'IMAGE_SAFETY'].includes(finishReason)) {
+      yield { incomplete: 'content_filter' };
+    } else if (finishReason !== 'STOP') {
+      throw new Error('voice_upstream_failed');
+    } else if (calls.length) {
+      yield { calls, providerParts };
+    }
   };
 }
 

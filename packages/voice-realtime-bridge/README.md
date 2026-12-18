@@ -15,20 +15,21 @@ for the required secrets, provider settings and defaults.
 - A verified token carries `leaseId`, a Unix-seconds `exp`, `personaId`, and
   `purpose`. Older tokens default to Clara and conversation. Home admits one
   active socket per lease across replicas and returns 409 to a concurrent claim.
-  Once Home records a disconnect, reconnect with the same token before its
-  deadline. Reconnect uses the remaining grant and gets a new socket ID.
-- Set `VOICE_BRIDGE_INTERNAL_PORT` on Home to enable a dedicated callback
-  listener. `VOICE_BRIDGE_INTERNAL_HOST` defaults to `127.0.0.1`; use a private
-  network bind when the bridge runs elsewhere. Set `VOICE_BRIDGE_SERVER_INTERNAL_URL`
-  on the bridge to this listener's HTTP(S) base URL. Keep the listener off public
-  ingress: the public Home HTTP and Iroh routes do not serve `/internal/voice/leases/*`.
-  Configure both services before enabling hosted Voice. Set the same
+  Once Home records a disconnect, reconnect with the same token within 30 seconds
+  and before its original deadline. Reconnect uses the remaining grant and
+  cumulative provider budgets and gets a new fenced socket ID.
+- Enable Home's dedicated callback listener with `VOICE_BRIDGE_INTERNAL_PORT`
+  and optionally `VOICE_BRIDGE_INTERNAL_HOST` (default `127.0.0.1`). Set
+  `VOICE_BRIDGE_SERVER_INTERNAL_URL` to that listener's HTTP(S) base URL, reachable
+  through the private network when the services run in separate containers. Keep
+  this port off public ingress; callback routes are absent from Home's public API. Set the same
   `VOICE_BRIDGE_INTERNAL_SECRET` on both processes. The bridge claims before
   opening the socket, reports connected seconds every 15 seconds, and reports
   final duration on disconnect or expiry. Home persists reports and handles
-  settlement after a normal close or the original deadline. A bridge crash can
-  leave the claim active until the deadline. The last durable heartbeat counts
-  toward usage and expiry frees the unused reservation. The bridge emits
+  settlement after a normal close or the original deadline. After 30 seconds
+  without a heartbeat, Home fences the abandoned claim and opens its 30-second
+  reconnect window. Home sweeps every heartbeat interval and settles the last
+  durable usage after the reconnect window or original expiry. The bridge emits
   `error.error.code = voice_lease_expired` and closes with code 4001 at the
   earlier of token expiry and exhausted connected time.
 - The socket carries 24 kHz mono PCM16. Tools execute on the client. The bridge
@@ -37,19 +38,19 @@ for the required secrets, provider settings and defaults.
 - A dictation lease accepts audio, commit, and clear. Its commit flushes the
   recognition stream and emits a final transcript, including an empty transcript
   for silence. Ship matching Home and bridge builds for dictation support.
-- Home's authenticated `GET /v1/voice/balance` reports spendable monthly and
-  prepaid Pack seconds after reservations. Conversation charges one second per
-  second. Dictation charges half the attested seconds, rounded up, from the same
-  balance. Home checks daily caps and concurrency when starting a session.
+- Home's authenticated `GET /v1/voice/balance` projects spendable monthly and
+  pack seconds after reservations. Conversation charges one second per second.
+  Dictation charges half the attested seconds, rounded up, from the same bucket.
+  Home checks day caps and concurrency when starting a session.
 
-Configure `HAPPIER_VOICE_PACKS__CONFIG` on Home to offer one-time Polar Packs
+Configure `HAPPIER_VOICE_PACKS__CONFIG` on Home to offer one-time Polar packs
 through the hosted web app. Home uses `POLAR_ACCESS_TOKEN`,
 `POLAR_WEBHOOK_SECRET`, and `POLAR_SERVER` to reconcile paid orders, refunds,
-and chargebacks by order ID. Voice uses the monthly allowance before spending
-Pack credits. Existing Pack credits remain spendable during scheduled
-cancellation and after a clean plan lapse (including retention grace), and pause
-while payment is overdue (`past_due`) without forfeiting unused credit. Without
-configured offers, the balance reports `canPurchaseTopUp: false`.
+and chargebacks by order ID. Voice uses the monthly allowance before spending Pack credits. Existing Pack
+credits remain spendable during scheduled cancellation and after a clean plan
+lapse (including retention grace), and pause while payment is overdue
+(`past_due`) without forfeiting unused credit. Without configured offers, the
+balance reports `canPurchaseTopUp: false`.
 
 ## Wiring and troubleshooting
 

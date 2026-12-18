@@ -47,7 +47,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   options: { measurePrompt?: boolean; allowReconnect?: boolean; ttsFailure?: {
     transport: 'http' | 'cartesia_message' | 'cartesia_upgrade'; status: number; code?: string;
   }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause;
-    textTail?: string; textFinishReason?: 'length'; partialTool?: boolean } = {}) {
+    textTail?: string; textFinishReason?: 'length'; partialTool?: boolean; holdToolSpeech?: boolean } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -67,7 +67,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       }
       res.writeHead(200, { 'content-type': 'audio/pcm' });
       res.write(Buffer.alloc(4800));
-      if (mode === 'interrupt' && body.input.startsWith('Second')) {
+      if ((mode === 'interrupt' && body.input.startsWith('Second')) ||
+          (options.holdToolSpeech && body.input !== 'control' && synthesis.length === 1)) {
         res.on('close', () => { closed.tts = true; });
       } else res.end();
       return;
@@ -82,12 +83,18 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       res.end('data: [DONE]\n\n');
     };
     if (mode === 'tools' && requests.length === 1) {
-      delta({ tool_calls: [
-        { index: 0, id: 'a', function: { name: 'lookup', arguments: '{"id":' } },
-        { index: 1, id: 'b', function: { name: 'summarize', arguments: '{}' } },
-      ] });
-      delta({ tool_calls: [{ index: 0, function: { arguments: '1}' } }] });
-      end();
+      const finishTools = () => {
+        delta({ tool_calls: [
+          { index: 0, id: 'a', function: { name: 'lookup', arguments: '{"id":' } },
+          { index: 1, id: 'b', function: { name: 'summarize', arguments: '{}' } },
+        ] });
+        delta({ tool_calls: [{ index: 0, function: { arguments: '1}' } }] });
+        end();
+      };
+      if (options.holdToolSpeech) {
+        delta({ content: 'I can check. Starting now' });
+        releaseText = finishTools;
+      } else finishTools();
     } else if (mode === 'interrupt' && requests.length === 1) {
       delta({ content: 'First sentence. Second sentence includes ' + 'several words '.repeat(24) + 'and an ending. Unheard tail' });
       res.on('close', () => { closed.llm = true; });
@@ -462,6 +469,108 @@ it('reserves an interrupted reply on WebSocket loss and counts it on same-token 
       interruptedOutputTokens: maxLlmOutputTokens,
     },
   }));
+});
+
+it('finalizes a requested text-only response without synthesis and keeps its text in model history', async () => {
+  const f = await fixture();
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send({ type: 'response.create', response: { output_modalities: ['text'] } });
+  await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+  f.release();
+  const first = await client.event('response.done');
+  expect(first.response).toMatchObject({ status: 'completed', output: [
+    { type: 'message', content: [{ type: 'output_text', text: 'First sentence. Next sentence.' }] },
+  ] });
+  expect(client.events).toContainEqual(expect.objectContaining({
+    type: 'response.output_text.done', text: 'First sentence. Next sentence.',
+  }));
+  expect(f.synthesis).toEqual([]);
+  client.send(user);
+  client.send(create);
+  await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+  expect(f.requests[1]?.messages).toContainEqual({ role: 'assistant', content: 'First sentence. Next sentence.' });
+  f.release();
+  await client.event('response.done', event => event.response.id !== first.response.id);
+});
+
+it('delivers the complete tool group while optional speech is still pending', async () => {
+  const f = await fixture(10_000, false, {}, false, { maxTokens: 10_000 }, undefined, false, {
+    holdToolSpeech: true,
+  });
+  f.mode('tools');
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { tools: ['lookup', 'summarize'].map(name => ({
+    type: 'function', name, parameters: { type: 'object' },
+  })) } });
+  client.send(user);
+  client.send(create);
+  const audio = await client.event('response.output_audio.delta');
+  expect(f.closed.tts).toBe(false);
+
+  f.release();
+  const first = await client.event('response.done', event => event.response.id === audio.response_id);
+  expect(first.response.output[0]?.content?.[0]?.transcript).toBe('I can check.');
+  expect(first.response).toMatchObject({
+    status: 'completed',
+    output: [
+      expect.objectContaining({ type: 'message' }),
+      expect.objectContaining({ type: 'function_call', call_id: 'a', name: 'lookup', arguments: '{"id":1}' }),
+      expect.objectContaining({ type: 'function_call', call_id: 'b', name: 'summarize', arguments: '{}' }),
+    ],
+  });
+  const transcript = await client.event('response.output_audio_transcript.done', event => event.response_id === audio.response_id);
+  expect(transcript.transcript).toBe('I can check.');
+  expect(f.synthesis).toEqual(['I can check.']);
+  await vi.waitFor(() => expect(f.closed.tts).toBe(true));
+  for (const call_id of ['a', 'b']) client.send({
+    type: 'conversation.item.create', item: { type: 'function_call_output', call_id, output: 'ok-' + call_id },
+  });
+  client.send(create);
+  await client.event('response.output_audio.delta', event => event.response_id !== audio.response_id);
+  f.release();
+  await client.event('response.done', event => event.response.id !== audio.response_id);
+  expect(f.requests).toHaveLength(2);
+  expect(f.requests[1]?.messages).toEqual(expect.arrayContaining([
+    expect.objectContaining({ role: 'assistant', content: 'I can check.' }),
+    { role: 'tool', tool_call_id: 'a', content: 'ok-a' },
+    { role: 'tool', tool_call_id: 'b', content: 'ok-b' },
+  ]));
+  expect(client.events.slice(client.events.indexOf(first) + 1)).not.toContainEqual(
+    expect.objectContaining({ type: 'response.output_audio.delta', response_id: audio.response_id }),
+  );
+  client.ws.close();
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage?.ttsCharacters)
+    .toBe(f.synthesis.reduce((characters, speech) => characters + speech.length, 0)));
+});
+
+it('publishes the whole tool group after a transient optional speech failure', async () => {
+  const f = await fixture(10_000, false, {}, false, { maxTokens: 10_000 }, undefined, false, {
+    holdToolSpeech: true, ttsFailure: { transport: 'http', status: 500 },
+  });
+  f.mode('tools');
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { tools: ['lookup', 'summarize'].map(name => ({ type: 'function', name })) } });
+  client.send(user);
+  client.send(create);
+  await vi.waitFor(() => expect(f.synthesis).toHaveLength(1));
+  f.release();
+
+  const first = await client.event('response.done');
+  expect(first.response).toMatchObject({ status: 'completed', output: [
+    { type: 'function_call', call_id: 'a' }, { type: 'function_call', call_id: 'b' },
+  ] });
+  client.send(create);
+  for (const call_id of ['b', 'a']) client.send({
+    type: 'conversation.item.create', item: { type: 'function_call_output', call_id, output: 'ok-' + call_id },
+  });
+  await client.event('response.output_audio.delta');
+  f.release();
+  await client.event('response.done', event => event.response.id !== first.response.id);
+  expect(f.requests).toHaveLength(2);
 });
 
 it('keeps both tool results together when the user speaks before the tools finish', async () => {
