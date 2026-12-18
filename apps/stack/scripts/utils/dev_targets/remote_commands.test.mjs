@@ -859,6 +859,8 @@ test('tracked-source writers stay on the primary while checks remain worker elig
     { args: ['node', 'apps/docs/scripts/generateReference.mjs', '--check'], placement: 'worker-eligible' },
     { args: ['node', 'packages/embed/scripts/generateThemeTokenIds.mjs', '--write'], placement: 'primary-only' },
     { args: ['node', 'packages/embed/scripts/generateThemeTokenIds.mjs', '--check'], placement: 'worker-eligible' },
+    { args: ['node', 'apps/ui/scripts/generateEmbedPlaceholderTheme.mjs', '--write'], placement: 'primary-only' },
+    { args: ['node', 'apps/ui/scripts/generateEmbedPlaceholderTheme.mjs', '--check'], placement: 'worker-eligible' },
     { args: ['node', 'apps/website/scripts/optimize-images.mjs'], placement: 'primary-only' },
     { args: ['node', 'apps/website/scripts/optimize-images.mjs', '--check'], placement: 'worker-eligible' },
     { args: ['node', 'apps/website/scripts/optimize-feature-images.mjs'], placement: 'primary-only' },

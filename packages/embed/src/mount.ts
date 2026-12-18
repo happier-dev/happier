@@ -6,7 +6,7 @@ import {
   type EmbedErrorCodeV1,
 } from '@happier-dev/protocol/embed';
 import type { EmbedError, EmbedHandle, EmbedOptions, EmbedUpdate } from './types.js';
-import { EMBED_PLACEHOLDER_THEME } from './themeTokenIds.js';
+import { EMBED_PLACEHOLDER_THEME } from './placeholderTheme.js';
 
 /** The same ready deadline as the hosted-web bootstrap, not a credential lifetime. */
 const READY_TIMEOUT_MS = 30_000;
@@ -63,8 +63,7 @@ export function mountHappierSession(container: HTMLElement, options: EmbedOption
   let lastFrameSequence = -1;
   let pendingCreatedSessionId: string | null = null;
   const root = document.createElement('div');
-  root.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden;background:Canvas;color:CanvasText;container-type:inline-size';
-  root.style.containerName = `happier-embed-${identity.instanceId}`;
+  root.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden;background:Canvas;color:CanvasText';
   const frame = document.createElement('iframe');
   frame.title = options.title || 'Chat';
   frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox');
@@ -85,15 +84,12 @@ export function mountHappierSession(container: HTMLElement, options: EmbedOption
   placeholder.style.cssText = 'position:absolute;inset:0;pointer-events:none';
   const skeleton = document.createElement('div');
   skeleton.setAttribute('aria-hidden', 'true');
-  skeleton.className = 'happier-embed-placeholder-composer';
-  skeleton.style.cssText = `position:absolute;left:50%;transform:translateX(-50%);bottom:${EMBED_PLACEHOLDER_THEME.bottom}px;height:${EMBED_PLACEHOLDER_THEME.height}px;max-width:${EMBED_PLACEHOLDER_THEME.maxWidth}px;width:calc(100% - ${EMBED_PLACEHOLDER_THEME.horizontalPadding.narrow * 2}px)`;
-  const responsiveStyle = document.createElement('style');
-  responsiveStyle.textContent = `@container ${root.style.containerName} (width > ${EMBED_PLACEHOLDER_THEME.horizontalPadding.breakpoint}px){.happier-embed-placeholder-composer{width:calc(100% - ${EMBED_PLACEHOLDER_THEME.horizontalPadding.wide * 2}px)!important}}`;
+  skeleton.style.cssText = `position:absolute;left:50%;transform:translateX(-50%);bottom:${EMBED_PLACEHOLDER_THEME.bottom}px;height:${EMBED_PLACEHOLDER_THEME.height}px;max-width:${EMBED_PLACEHOLDER_THEME.maxWidth}px;width:calc(100% - ${EMBED_PLACEHOLDER_THEME.horizontalInset * 2}px)`;
   const failure = document.createElement('p');
   failure.hidden = true;
   failure.textContent = BOOTSTRAP_ERROR_MESSAGE;
   failure.style.cssText = 'position:absolute;inset:0;display:none;align-items:center;justify-content:center;margin:0;padding:24px;text-align:center';
-  placeholder.append(responsiveStyle, skeleton, failure);
+  placeholder.append(skeleton, failure);
   root.append(frame, placeholder);
   container.append(root);
   function showLoading() {
@@ -126,7 +122,9 @@ export function mountHappierSession(container: HTMLElement, options: EmbedOption
     const canvas = style?.colors?.[dark ? 'dark' : 'light']?.['background.canvas'];
     root.style.backgroundColor = canvas ?? EMBED_PLACEHOLDER_THEME[dark ? 'dark' : 'light'].canvas;
     skeleton.style.backgroundColor = style?.colors?.[dark ? 'dark' : 'light']?.['surface.inset'] ?? EMBED_PLACEHOLDER_THEME[dark ? 'dark' : 'light'].skeleton;
-    skeleton.style.borderRadius = `${EMBED_PLACEHOLDER_THEME.radiusScales[style?.radius ?? 'soft'][style?.parts?.composer?.radius ?? EMBED_PLACEHOLDER_THEME.composerRadiusStep]}px`;
+    const radius = style?.radius ?? 'soft';
+    const step = style?.parts?.composer?.radius;
+    skeleton.style.borderRadius = `${step ? EMBED_PLACEHOLDER_THEME.radiusScales[radius][step] : EMBED_PLACEHOLDER_THEME.composerRadius[radius]}px`;
   }
   applyPlaceholderStyle();
   const timeout = realm.setTimeout(() => { if (!disposed) surfaceBootstrapError('frame_unreachable'); }, READY_TIMEOUT_MS);

@@ -1265,6 +1265,11 @@ const settingsEnglishEntry = 'apps/ui/scripts/generateSettingsDiscoveryEnglish.t
 const settingsEnglishOutput = 'packages/protocol/src/actions/settings/settingsDiscoveryEnglish.generated.ts';
 const publicProfileFontsEntry = 'apps/server/scripts/generatePublicProfileFontCoverage.mjs';
 const publicProfileFontsOutput = 'apps/server/sources/app/account/profile/render/publicProfileFontCoverage.generated.ts';
+const embedTokenIdsEntry = 'packages/embed/scripts/generateThemeTokenIds.mjs';
+const embedTokenIdsOutput = 'packages/embed/src/themeTokenIds.ts';
+const embedPlaceholderEntry = 'apps/ui/scripts/generateEmbedPlaceholderTheme.mjs';
+const embedPlaceholderOutput = 'packages/embed/src/placeholderTheme.ts';
+const embedPlaceholderInputs = 'apps/ui/scripts/embedPlaceholderThemeInputs.json';
 const websiteCatalogueEntry = 'apps/website/scripts/i18n-extract.mjs';
 const websiteSliceEntry = 'apps/website/scripts/i18n-slice-overlays.mjs';
 const websiteWriteChangedFile = 'apps/website/scripts/writeChangedFile.mjs';
@@ -1281,13 +1286,17 @@ const standaloneProductProjections = [
     inputs: ['apps/cli/assets/bundled-plugin-manifests', 'packages/protocol/src/plugins/openableContentViewerV1.ts',
       'packages/protocol/src/plugins/contributionKey.ts', 'scripts/workspaces/collectBundledArtifactViewers.mjs'],
     capture: ['apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs'] },
-  { entry: settingsEnglishEntry, args: ['--write'], outputs: [settingsEnglishOutput], requiresFeaturePolicies: true,
+  { entry: settingsEnglishEntry, args: ['--write'], outputs: [settingsEnglishOutput], scoped: true, requiresFeaturePolicies: true,
     inputs: ['packages/protocol/src/actions/settings', 'apps/ui/sources/text/translations'],
     workspaceInputs: ['@happier-dev/brand', '@happier-dev/deployment-protocol', '@happier-dev/plugins-telemetry'],
     capture: ['apps/ui/package.json'] },
   { entry: publicProfileFontsEntry, args: [], outputs: [publicProfileFontsOutput],
     inputs: ['apps/server/assets/public-profile', 'apps/ui/sources/assets/fonts/Inter-Regular.ttf',
       'apps/ui/sources/assets/fonts/Inter-Medium.ttf', 'apps/ui/sources/assets/fonts/Inter-SemiBold.ttf'] },
+  { entry: embedTokenIdsEntry, args: ['--write'], outputs: [embedTokenIdsOutput],
+    inputs: ['packages/protocol/src/account/settings/themeProfileTokens.ts'] },
+  { entry: embedPlaceholderEntry, args: ['--write'], outputs: [embedPlaceholderOutput], scoped: true,
+    inputs: [embedPlaceholderInputs], inputDeclaration: embedPlaceholderInputs, capture: ['apps/ui/package.json'] },
   { entry: websiteCatalogueEntry, args: [], outputs: [`${websiteI18n}/generated/en.json`, `${websiteI18n}/generated/dnt.json`],
     inputs: ['apps/website/src/data', `${websiteI18n}/overlay.ts`, websiteWriteChangedFile],
     capture: ['apps/website/package.json', 'apps/website/src', 'apps/website/tsconfig.json'],
@@ -1316,13 +1325,21 @@ function selectWebsiteSliceContent(git, base, tree, paths) {
 
 function selectStandaloneProductProjections(git, base, tree, paths, inlinePaths) {
   const sources = paths.filter(path => !TEST_OR_DOC.test(path));
-  const selected = standaloneProductProjections.filter(({ entry, inputs, outputs }) => {
-    const triggers = [entry, ...inputs, ...outputs];
+  if (!sources.length) return [];
+  const selected = standaloneProductProjections.flatMap(projection => {
+    const { entry, inputs, outputs, inputDeclaration } = projection;
+    if (!git(['ls-tree', '--name-only', tree, '--', entry]).length) return [];
+    const declaredInputs = inputDeclaration && git(['ls-tree', '--name-only', tree, '--', inputDeclaration]).length
+      ? JSON.parse(git(['show', `${tree}:${inputDeclaration}`]).toString()) : [];
+    const projectionInputs = [...inputs, ...declaredInputs];
+    const triggers = [entry, ...projectionInputs, ...outputs];
     const matches = path => triggers.some(input => path === input || path.startsWith(input + '/'));
     // On retry the previous render's recorded inputs were already checked.
     // A parent can select a new writer only if this packet also selects it.
-    return sources.some(matches) && (!inlinePaths || inlinePaths.some(path => !TEST_OR_DOC.test(path) && matches(path)))
-      && git(['ls-tree', '--name-only', tree, '--', entry]).length > 0;
+    if (!sources.some(matches) || (inlinePaths && !inlinePaths.some(path => !TEST_OR_DOC.test(path) && matches(path)))) {
+      return [];
+    }
+    return [{ ...projection, inputs: projectionInputs }];
   });
   const sliceContent = selectWebsiteSliceContent(git, base, tree, paths);
   if (sliceContent) selected.push(sliceContent);
@@ -1348,11 +1365,11 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
 function runtimeGenerationScope(selected, standalone, paths) {
   if (Object.values(selected).some(Boolean)) return 'full';
   if (!standalone.length) return 'none';
-  // UI and server source can travel with their docs. A second producer
+  // UI and server source can travel with their docs and the regenerated copy. A second producer
   // (including schema sync or font coverage) still needs full preparation.
-  return standalone.length === 1 && standalone[0].entry === settingsEnglishEntry
-    && paths.every(path => path.startsWith('apps/ui/sources/') || path.startsWith('apps/server/sources/')
-      || path.startsWith('apps/docs/content/docs/')) ? 'scoped' : 'full';
+  return standalone.length === 1 && standalone[0].scoped
+    && paths.every(path => standalone[0].outputs.includes(path)
+      || path.startsWith('apps/ui/sources/') || path.startsWith('apps/server/sources/') || path.startsWith('apps/docs/content/docs/')) ? 'scoped' : 'full';
 }
 
 const isPluginSource = path => /^packages\/plugins\/[a-z0-9-]+\/src\//u.test(path);

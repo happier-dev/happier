@@ -74,6 +74,7 @@ export const REMOTE_COMMAND_CLASSIFICATION = Object.freeze({
     'packages/plugin-sdk/scripts/generatePublicToolchainCompatibility.mjs',
     'packages/sdk/scripts/generateActions.ts',
     'packages/embed/scripts/generateThemeTokenIds.mjs',
+    'apps/ui/scripts/generateEmbedPlaceholderTheme.mjs',
   ]),
   trackedSourceDefaultWriteEntries: Object.freeze([
     'apps/docs/scripts/generateReference.mjs',

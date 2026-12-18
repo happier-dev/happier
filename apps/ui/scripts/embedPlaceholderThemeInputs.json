@@ -1,0 +1,13 @@
+[
+  "apps/ui/sources/theme/index.ts",
+  "apps/ui/sources/theme/navigationCanvas.json",
+  "apps/ui/sources/theme/raisedEdge.ts",
+  "apps/ui/sources/theme/themeStyleScales.ts",
+  "apps/ui/sources/components/sessions/agentInput/components/agentInputChromeStyles.ts",
+  "apps/ui/sources/components/sessions/agentInput/composerContentInset.ts",
+  "apps/ui/sources/components/ui/forms/multiTextInputTypography.ts",
+  "apps/ui/sources/components/ui/layout/contentWidthMode.ts",
+  "packages/plugin-ui/src/environment/radius.ts",
+  "packages/plugin-ui/src/environment/spacing.ts",
+  "packages/plugin-ui/src/presentation/interaction/motion.ts"
+]

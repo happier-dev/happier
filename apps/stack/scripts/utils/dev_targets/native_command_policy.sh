@@ -423,7 +423,7 @@ native_command_policy_finish() {
     policy_commandClass='tracked-source-writer'
     policy_generator='1'
   fi
-  if { [ "$policy_command" = 'node' ] || [ "$policy_command" = 'nodejs' ] || [ "$policy_command" = 'tsx' ]; } && { [ "$policy_entryRepositoryPath" = 'scripts/api-governance/cli.mjs' ] || [ "$policy_entryRepositoryPath" = 'packages/plugin-sdk/scripts/apiSurfaceCli.mjs' ] || [ "$policy_entryRepositoryPath" = 'packages/plugin-sdk/scripts/generatePublicToolchainCompatibility.mjs' ] || [ "$policy_entryRepositoryPath" = 'packages/sdk/scripts/generateActions.ts' ] || [ "$policy_entryRepositoryPath" = 'packages/embed/scripts/generateThemeTokenIds.mjs' ]; } && { [ "$policy_write" = '1' ]; } && { [ "$policy_readOnly" = '0' ]; }; then
+  if { [ "$policy_command" = 'node' ] || [ "$policy_command" = 'nodejs' ] || [ "$policy_command" = 'tsx' ]; } && { [ "$policy_entryRepositoryPath" = 'scripts/api-governance/cli.mjs' ] || [ "$policy_entryRepositoryPath" = 'packages/plugin-sdk/scripts/apiSurfaceCli.mjs' ] || [ "$policy_entryRepositoryPath" = 'packages/plugin-sdk/scripts/generatePublicToolchainCompatibility.mjs' ] || [ "$policy_entryRepositoryPath" = 'packages/sdk/scripts/generateActions.ts' ] || [ "$policy_entryRepositoryPath" = 'packages/embed/scripts/generateThemeTokenIds.mjs' ] || [ "$policy_entryRepositoryPath" = 'apps/ui/scripts/generateEmbedPlaceholderTheme.mjs' ]; } && { [ "$policy_write" = '1' ]; } && { [ "$policy_readOnly" = '0' ]; }; then
     policy_placement='primary-only'
     policy_commandClass='tracked-source-writer'
     policy_generator='1'

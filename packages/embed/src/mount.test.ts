@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountHappierSession } from './index.js';
 import type { EmbedOptions } from './index.js';
+import { EMBED_PLACEHOLDER_THEME } from './placeholderTheme.js';
 import { MessageChannel as NativeMessageChannel } from 'node:worker_threads';
 import {
   EmbedCredentialResultEnvelopeV1Schema, EmbedFrameToHostEnvelopeV1Schema,
@@ -178,6 +179,15 @@ describe('embed host', () => {
     expect(frame?.getAttribute('sandbox')).toContain('allow-popups-to-escape-sandbox');
     expect(frame?.getAttribute('sandbox')).not.toContain('allow-top-navigation');
     expect(container.querySelector('[role="status"]')).not.toBeNull();
+    handle.destroy();
+  });
+  it("shapes the loading composer like the app's, until the host chooses a corner of its own", () => {
+    const { container, handle } = mount();
+    const corner = () => container.querySelector<HTMLElement>('[role="status"] [aria-hidden="true"]')!.style.borderRadius;
+    const initial = corner();
+    expect(initial).toBe(`${EMBED_PLACEHOLDER_THEME.composerRadius.soft}px`);
+    handle.update({ style: { radius: 'sharp', parts: { composer: { radius: 'md' } } } });
+    expect(corner()).toBe(`${EMBED_PLACEHOLDER_THEME.radiusScales.sharp.md}px`);
     handle.destroy();
   });
   it('preserves the supplied Home selection while building the frame route', () => {

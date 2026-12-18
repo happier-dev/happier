@@ -1,4 +1,4 @@
-// Generated from apps/ui/sources/theme/tokens/themeColorTokenDefinitions.ts.
+// Generated from packages/protocol/src/account/settings/themeProfileTokens.ts.
 // Run node packages/embed/scripts/generateThemeTokenIds.mjs --write after owner changes.
 export const EMBED_COLOR_TOKEN_IDS = [
   "background.canvas",
@@ -40,6 +40,7 @@ export const EMBED_COLOR_TOKEN_IDS = [
   "control.segmentedControl.trackBackground",
   "control.switch.thumb.active",
   "control.switch.thumb.inactive",
+  "control.switch.thumb.off",
   "control.switch.track.active",
   "control.switch.track.inactive",
   "diff.added.background",
@@ -53,17 +54,25 @@ export const EMBED_COLOR_TOKEN_IDS = [
   "diff.inlineRemoved.foreground",
   "diff.removed.background",
   "diff.removed.foreground",
+  "effect.surfaceFinish",
   "effect.surfaceHighlight",
+  "find.matchAll",
+  "find.matchCurrent",
+  "find.matchCurrentForeground",
+  "find.overviewMark",
   "message.agent.foreground",
   "message.event.foreground",
   "message.user.background",
   "message.user.foreground",
   "overlay.foreground",
+  "overlay.mediaPaper",
+  "overlay.notch",
   "overlay.scrim",
   "overlay.scrimSoft",
   "overlay.scrimStrong",
   "overlay.scrimWizard",
   "overlay.secondaryForeground",
+  "overlay.stageImmersive",
   "permission.acceptEdits",
   "permission.bypass",
   "permission.default",
@@ -74,21 +83,30 @@ export const EMBED_COLOR_TOKEN_IDS = [
   "state.active.background",
   "state.active.border",
   "state.active.foreground",
+  "state.active.textForeground",
+  "state.attention.background",
+  "state.attention.foreground",
+  "state.attention.textForeground",
   "state.danger.background",
   "state.danger.border",
   "state.danger.foreground",
+  "state.danger.textForeground",
   "state.info.background",
   "state.info.border",
   "state.info.foreground",
+  "state.info.textForeground",
   "state.neutral.background",
   "state.neutral.border",
   "state.neutral.foreground",
+  "state.neutral.textForeground",
   "state.success.background",
   "state.success.border",
   "state.success.foreground",
+  "state.success.textForeground",
   "state.warning.background",
   "state.warning.border",
   "state.warning.foreground",
+  "state.warning.textForeground",
   "surface.base",
   "surface.elevated",
   "surface.inset",
@@ -97,6 +115,7 @@ export const EMBED_COLOR_TOKEN_IDS = [
   "surface.ripple",
   "surface.sectionTint",
   "surface.selected",
+  "surface.skeleton",
   "syntax.comment",
   "syntax.default",
   "syntax.function",
@@ -116,50 +135,3 @@ export const EMBED_COLOR_TOKEN_IDS = [
   "versionControl.removed.foreground"
 ] as const;
 export type EmbedColorTokenId = typeof EMBED_COLOR_TOKEN_IDS[number];
-export const EMBED_PLACEHOLDER_THEME = {
-  "light": {
-    "canvas": "#F5F5F5",
-    "skeleton": "#F8F8F8"
-  },
-  "dark": {
-    "canvas": "#131111",
-    "skeleton": "#171515"
-  },
-  "radiusScales": {
-    "sharp": {
-      "sm": 2,
-      "md": 4,
-      "lg": 5,
-      "xl": 6,
-      "xxl": 8,
-      "modalCard": 8
-    },
-    "soft": {
-      "sm": 4,
-      "md": 8,
-      "lg": 10,
-      "xl": 12,
-      "xxl": 16,
-      "modalCard": 14
-    },
-    "round": {
-      "sm": 6,
-      "md": 12,
-      "lg": 14,
-      "xl": 18,
-      "xxl": 24,
-      "modalCard": 20
-    }
-  },
-  "composerRadiusStep": "xxl",
-  "horizontalPadding": {
-    "breakpoint": 700,
-    "wide": 16,
-    "narrow": 8
-  },
-  "bottom": 8,
-  "maxWidth": 850,
-  "height": 82,
-  "fadeMs": 140,
-  "easingCss": "cubic-bezier(0.2, 0, 0, 1)"
-} as const;

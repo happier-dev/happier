@@ -789,7 +789,27 @@ for (const [indirect, staleCopy] of [[false, false], [true, false], [false, true
   });
 }
 
-test('a UI translation change shares quick preparation only for the standalone Settings projection', async t => {
+test('a newly declared Embed placeholder input participates in scoped preparation', async t => {
+  const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
+  const entry = 'apps/ui/scripts/generateEmbedPlaceholderTheme.mjs';
+  const declaration = 'apps/ui/scripts/embedPlaceholderThemeInputs.json';
+  const newInput = 'apps/ui/sources/theme/embedFixtureSurface.ts';
+  const { repo, git, base, commit } = fixture(t, {
+    [entry]: 'export {};',
+    [declaration]: JSON.stringify(['apps/ui/sources/theme/index.ts']),
+    [newInput]: 'export const shade = 0;',
+  });
+  const scope = (before, after) => publicationRenderScope({
+    repo, base: before, tree: git('rev-parse', after + '^{tree}'),
+    paths: git('diff', '--name-only', before, after).split('\n'),
+  });
+  assert.equal(await scope(base, commit(newInput, 'export const shade = 1;')), 'none');
+  commit(newInput, 'export const shade = 0;');
+  const declared = commit(declaration, JSON.stringify(['apps/ui/sources/theme/index.ts', newInput]));
+  assert.equal(await scope(declared, commit(newInput, 'export const shade = 1;')), 'scoped');
+});
+
+test('a UI source change shares quick preparation only for one standalone projection', async t => {
   const { publicationRenderScope } = await import('./commitTreeEntryLoads.mjs');
   const locale = 'apps/ui/sources/text/translations/en.ts';
   const page = 'apps/ui/sources/components/reviews/Review.tsx';
@@ -798,6 +818,8 @@ test('a UI translation change shares quick preparation only for the standalone S
   const { repo, git, base } = fixture(t, {
     'apps/server/scripts/schemaSync.ts': 'export {};',
     'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts': 'export {};',
+    'apps/ui/scripts/generateEmbedPlaceholderTheme.mjs': 'export {};',
+    'apps/ui/scripts/embedPlaceholderThemeInputs.json': '["apps/ui/sources/theme/index.ts"]',
     'apps/server/scripts/generatePublicProfileFontCoverage.mjs': 'export {};',
   });
   const tree = git('rev-parse', base + '^{tree}');
@@ -806,6 +828,10 @@ test('a UI translation change shares quick preparation only for the standalone S
   assert.equal(await scope([page, locale, 'apps/docs/content/docs/organize/session-organization.mdx']), 'scoped');
   assert.equal(await scope([page, locale, 'apps/server/sources/app/billing/registerSupporterRoutes.ts']), 'scoped');
   assert.equal(await scope([locale, 'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts']), 'full');
+  const theme = 'apps/ui/sources/theme/index.ts';
+  assert.equal(await scope([page, theme]), 'scoped');
+  assert.equal(await scope([theme, 'packages/embed/src/placeholderTheme.ts']), 'scoped');
+  assert.equal(await scope([theme, locale]), 'full');
   assert.equal(await scope([page]), 'none');
   assert.equal(await scope([locale, font]), 'full');
   assert.equal(await scope([locale, kv]), 'full');
@@ -1445,9 +1471,15 @@ const standaloneProductFixtures = [
     'apps/ui/sources/assets/fonts/Inter-Regular.ttf', [
       'apps/server/sources/app/account/profile/render/publicProfileFontCoverage.generated.ts',
     ]],
+  ['embed token ids', 'packages/embed/scripts/generateThemeTokenIds.mjs', 'packages/protocol/src/account/settings/themeProfileTokens.ts', [
+    'packages/embed/src/themeTokenIds.ts',
+  ]],
+  ['embed placeholder', 'apps/ui/scripts/generateEmbedPlaceholderTheme.mjs', 'apps/ui/sources/theme/navigationCanvas.json', [
+    'packages/embed/src/placeholderTheme.ts',
+  ], { 'apps/ui/scripts/embedPlaceholderThemeInputs.json': '["apps/ui/sources/theme/navigationCanvas.json"]' }],
 ];
 
-for (const [family, entry, input, outputs] of standaloneProductFixtures) {
+for (const [family, entry, input, outputs, dependencies] of standaloneProductFixtures) {
   test('registered product copy follows its source and refuses stale submitted bytes: ' + family, async t => {
     allowFixtureCapture(t);
     const authored = value => JSON.stringify(value) + ';';
@@ -1462,6 +1494,7 @@ for (const [family, entry, input, outputs] of standaloneProductFixtures) {
       `,
       [input]: authored('before'),
       ...Object.fromEntries(outputs.map(path => [path, projection('before')])),
+      ...dependencies,
       'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
       'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
       'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
