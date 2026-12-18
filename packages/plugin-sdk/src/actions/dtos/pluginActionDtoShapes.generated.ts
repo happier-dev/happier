@@ -21325,6 +21325,27 @@ export type ActionDtoShape_5966a0c6ae577203 = [
         settings?: PluginJsonValueV2 | undefined;
     }
 ][0];
+export type ActionDtoShape_597d819f0f8d440e = [
+    {
+        id: string;
+        name: string;
+        description: null | string;
+        logo: ActionDtoShape_3e46b4864b814d17;
+        archivedAt: null | number;
+        recovery: ActionDtoShape_730289def688f8fc;
+        policy: ActionDtoShape_cc021b7fa837e89e;
+        viewerRole: 'admin' | 'guest' | 'member' | 'owner' | null;
+        capabilities: ActionDtoShape_39f429ec52ee6741;
+        admission: ActionDtoShape_f1fcbc087e66f16d;
+        counts: ActionDtoShape_9eca0016f7a5a26e;
+        managedDefaultsGroupIds?: string[] | undefined;
+        viewerJoinedAt?: null | number | undefined;
+        authenticationQualification?: ActionDtoShape_a764e46869530fd9;
+        hasSetup?: boolean | null | undefined;
+        hasPaidSeats?: true | undefined;
+        directoryMembership?: ActionDtoShape_249635b6321d10a3;
+    }
+][0];
 export type ActionDtoShape_5981fdbc207c1d87 = [
     {
         dev: string;
@@ -58774,26 +58795,6 @@ export type ActionDtoShape_fbeeee5e329ed409 = [
 ][0];
 export type ActionDtoShape_fbf20b7c28d72479 = [
     undefined | ActionDtoShape_213e017deed53a51
-][0];
-export type ActionDtoShape_fc00aff9b2502e78 = [
-    {
-        id: string;
-        name: string;
-        description: null | string;
-        logo: ActionDtoShape_3e46b4864b814d17;
-        archivedAt: null | number;
-        recovery: ActionDtoShape_730289def688f8fc;
-        policy: ActionDtoShape_cc021b7fa837e89e;
-        viewerRole: 'admin' | 'guest' | 'member' | 'owner' | null;
-        capabilities: ActionDtoShape_39f429ec52ee6741;
-        admission: ActionDtoShape_f1fcbc087e66f16d;
-        counts: ActionDtoShape_9eca0016f7a5a26e;
-        managedDefaultsGroupIds?: string[] | undefined;
-        viewerJoinedAt?: null | number | undefined;
-        authenticationQualification?: ActionDtoShape_a764e46869530fd9;
-        hasSetup?: boolean | null | undefined;
-        directoryMembership?: ActionDtoShape_249635b6321d10a3;
-    }
 ][0];
 export type ActionDtoShape_fc03926e33246335 = [
     {
