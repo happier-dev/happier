@@ -60,6 +60,12 @@ export function assertNativeComposeStartFirstConfiguration(model: Record<string,
             || record(definition.networks) && Object.values(definition.networks).some(network => record(network)
                 && (network.ipv4_address !== undefined || network.ipv6_address !== undefined))) return unavailable();
     }
+    for (const network of Object.values(record(model.networks) ? model.networks : {})) {
+        if (!record(network) || network.external) continue;
+        const ipam = record(network.ipam) ? network.ipam : undefined;
+        if (Array.isArray(ipam?.config) && ipam.config.some(pool => record(pool)
+            && (pool.subnet !== undefined || pool.ip_range !== undefined || pool.gateway !== undefined))) return unavailable();
+    }
 }
 
 /** Consumes the existing activation/readiness and exact-generation retirement

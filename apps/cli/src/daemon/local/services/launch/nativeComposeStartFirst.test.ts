@@ -9,6 +9,7 @@ import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/preparePro
 import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { createOwnServerDockerBoundary } from '@/deployments/targets/ownServer/ownServerDeployment.testkit';
 import { createNativeComposeLifecycle, type NativeComposeEnvironmentProject, type NativeComposeActivatedProject } from './nativeComposeLifecycle';
+import { assertNativeComposeStartFirstConfiguration } from './nativeComposeStartFirst';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 import { createNativeCaddyRoutes } from '@/machines/reachability/nativeCaddyRoutes';
 import { materializeCaddyDomainRouteV1, type CaddyDomainRouteInput, type CaddyRoute } from '@/deployments/targets/ownServer/caddyRouteMaterialization';
@@ -16,7 +17,7 @@ import { materializeCaddyDomainRouteV1, type CaddyDomainRouteInput, type CaddyRo
 describe('Environment start-first native generation', () => {
     // Docker executable and Caddy HTTP are external boundaries. Native rendering,
     // image/generation proof, admission and route ownership remain production logic.
-    it.skipIf(process.platform === 'win32').each(['switched', 'unknown', 'cancelled', 'unhealthy', 'healthless', 'stateful', 'imageVolume', 'fixedPort',
+    it.skipIf(process.platform === 'win32').each(['switched', 'unknown', 'cancelled', 'unhealthy', 'healthless', 'stateful', 'imageVolume', 'fixedPort', 'fixedSubnet',
         'rollbackStable', 'rollbackStableUnknown', 'rollbackCandidate', 'rollbackCandidateUnknown'] as const)(
         'preserves the native start-first contract with %s', async outcome => {
         const root = await mkdtemp(join(tmpdir(), 'happier-start-first-'));
@@ -46,13 +47,18 @@ describe('Environment start-first native generation', () => {
             const makeProject = async (deploymentId: string, images: readonly DeploymentImageV1[]) => {
                 const rootPath = join(root, deploymentId);
                 await mkdir(rootPath, { recursive: true });
-                await writeFile(join(rootPath, 'compose.yaml'), JSON.stringify({ services: Object.fromEntries(images.map(image => [image.service, {
-                    image: image.registryReference, deploy: { replicas: 2 }, healthcheck: { test: ['CMD', 'true'] },
-                    restart: 'unless-stopped', stop_grace_period: '17s',
-                    ...(deploymentId === 'B' && outcome === 'healthless' ? { healthcheck: { disable: true } } : {}),
-                    ...(deploymentId === 'B' && outcome === 'stateful' ? { volumes: [{ type: 'bind', source: root, target: '/data' }] } : {}),
-                    ...(deploymentId === 'B' && outcome === 'fixedPort' ? { ports: [{ target: 3000, published: '3000' }] } : {}),
-                }])) }));
+                await writeFile(join(rootPath, 'compose.yaml'), JSON.stringify({
+                    services: Object.fromEntries(images.map(image => [image.service, {
+                        image: image.registryReference, deploy: { replicas: 2 }, healthcheck: { test: ['CMD', 'true'] },
+                        restart: 'unless-stopped', stop_grace_period: '17s',
+                        ...(deploymentId === 'B' && outcome === 'healthless' ? { healthcheck: { disable: true } } : {}),
+                        ...(deploymentId === 'B' && outcome === 'stateful' ? { volumes: [{ type: 'bind', source: root, target: '/data' }] } : {}),
+                        ...(deploymentId === 'B' && outcome === 'fixedPort' ? { ports: [{ target: 3000, published: '3000' }] } : {}),
+                    }])),
+                    ...(deploymentId === 'B' && outcome === 'fixedSubnet' ? {
+                        networks: { default: { ipam: { config: [{ subnet: '10.223.0.0/28' }] } } },
+                    } : {}),
+                }));
                 const source = { environmentId: 'env', environmentInstanceId: 'instance', deploymentId,
                     machineId: 'machine', installationId: 'installation', rootPath, manifestFingerprint: deploymentId,
                     async assertCurrent() {}, async commit() {}, async abort() {} };
@@ -154,8 +160,10 @@ describe('Environment start-first native generation', () => {
                             if (outcome === 'cancelled') controller.abort();
                             return { kind: 'switched' };
                         } } });
-                    if (outcome === 'cancelled' || outcome === 'unhealthy' || outcome === 'healthless' || outcome === 'stateful' || outcome === 'imageVolume' || outcome === 'fixedPort') {
-                        await expect(operation).rejects.toBeDefined();
+                    if (outcome === 'cancelled' || outcome === 'unhealthy' || outcome === 'healthless' || outcome === 'stateful' || outcome === 'imageVolume' || outcome === 'fixedPort' || outcome === 'fixedSubnet') {
+                        await expect(operation).rejects.toMatchObject(outcome === 'fixedSubnet'
+                            ? { data: { code: 'native_failed', details: { reason: 'deployment_start_first_unavailable' } } }
+                            : {});
                         return null;
                     }
                     const result = await operation;
@@ -259,5 +267,29 @@ describe('Environment start-first native generation', () => {
             await Promise.all(projects.map(project => project.dispose()));
             await rm(root, { recursive: true, force: true });
         }
+    });
+
+    it('rejects non-external fixed IPAM network pools for start-first while allowing external networks', () => {
+        const services = { web: { healthcheck: { test: ['CMD', 'true'] } } };
+        const imageConfigs = new Map<string, Record<string, unknown>>();
+        for (const pool of [
+            { subnet: '10.223.0.0/28' },
+            { ip_range: '10.223.0.0/29' },
+            { gateway: '10.223.0.1' },
+        ]) {
+            expect(() => assertNativeComposeStartFirstConfiguration({
+                services,
+                networks: { default: { ipam: { config: [pool] } } },
+            }, imageConfigs)).toThrowError(expect.objectContaining({
+                data: expect.objectContaining({ code: 'native_failed', details: { reason: 'deployment_start_first_unavailable' } }),
+            }));
+        }
+        expect(() => assertNativeComposeStartFirstConfiguration({
+            services,
+            networks: {
+                default: { name: 'proj_default' },
+                shared: { external: true, ipam: { config: [{ subnet: '10.223.0.0/28' }] } },
+            },
+        }, imageConfigs)).not.toThrow();
     });
 });
