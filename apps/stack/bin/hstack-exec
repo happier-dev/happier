@@ -191,10 +191,20 @@ resolve_command_policy() {
 # A --repo sibling basis is its own checkout with its own lockfile, and its
 # replica may never have been installed: an unclassified payload (`pnpm exec
 # node <runner>`) would otherwise reach a tree without node_modules. Its own
-# bootstrap runs before every worker-eligible sibling payload except locally
-# admitted tooling tests whose native import graph needs no installation.
+# Only run_local can prove a direct reader's input already exists. The worker
+# call omits argv because its replica has a separate installed dependency view.
 sibling_basis_needs_bootstrap() {
-  [ "${policy_bootstrap-0}" = 1 ] || { [ -n "${command_repo_root-}" ] && [ "${policy_placement-}" = worker-eligible ]; }
+  [ "${policy_bootstrap-0}" = 1 ] && return 0
+  [ -n "${command_repo_root-}" ] && [ "${policy_placement-}" = worker-eligible ] || return 1
+  [ "${1-}" != -- ] || shift
+  case "${1-}" in
+    cat|head|tail|wc|ls)
+      if [ "$#" = 2 ] && [ -f "$2" ] && [ ! -L "$2" ]; then
+        case "$invoked_cwd/$2/" in */node_modules/*) return 0 ;; esac
+        return 1
+      fi ;;
+  esac
+  return 0
 }
 
 sibling_runs_dependency_reader() {
@@ -583,7 +593,7 @@ run_local() {
   fi
   resolve_command_policy "$@"
   # Explicit local runs and controllers without configuration have no projection.
-  if [ -n "$command_repo_root" ] && [ -z "$yarn_predecessor" ] && sibling_basis_needs_bootstrap; then
+  if [ -n "$command_repo_root" ] && [ -z "$yarn_predecessor" ] && sibling_basis_needs_bootstrap "$@"; then
     yarn_predecessor=$(run_dependency_free_node --input-type=module -e '
       import { readFile } from "node:fs/promises";
       import { pathToFileURL } from "node:url";
@@ -591,7 +601,7 @@ run_local() {
       console.log(Number(isYarnWorkspace(JSON.parse(await readFile(process.argv[2], "utf8")))));
     ' "$script_dir/../scripts/utils/proc/workspace_package_manifests.mjs" "$command_repo_root/package.json") || exit $?
   fi
-  if [ "$yarn_predecessor" = 1 ] && sibling_basis_needs_bootstrap; then
+  if [ "$yarn_predecessor" = 1 ] && sibling_basis_needs_bootstrap "$@"; then
     printf '%s\n' '[preferred-execution] HSTACK_WORKER_REQUIRED: Yarn sibling preparation requires a worker. Omit --local and check hstack dev-targets status. No controller install was attempted.' >&2
     exit 75
   fi
@@ -695,12 +705,12 @@ run_local() {
       # The allowlisted tooling paths have no source assets to prepare.
       # Loading the validation CLI alone would require installed TypeScript.
       local_preparation_tools=
-    elif sibling_basis_needs_bootstrap && [ "${local_test_override_recorded-0}" = 1 ] \
+    elif sibling_basis_needs_bootstrap "$@" && [ "${local_test_override_recorded-0}" = 1 ] \
       && [ -f "$local_preparation_repo/.git" ] \
       && [ "$(git -C "$local_preparation_repo" config --bool core.sparseCheckout)" = true ]; then
       local_test_common=$(git -C "$local_preparation_repo" rev-parse --path-format=absolute --git-common-dir) || exit $?
       local_test_lender=${local_test_common%/*}
-    elif sibling_basis_needs_bootstrap; then
+    elif sibling_basis_needs_bootstrap "$@"; then
       local_bootstrap_script="$local_preparation_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"
       [ -f "$local_bootstrap_script" ] || local_bootstrap_script="$script_dir/../scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"
     fi

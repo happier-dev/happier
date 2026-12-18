@@ -30,6 +30,7 @@ test('local sibling bootstrap receives the cwd relative to the selected checkout
   await symlink(join(repoRoot, 'apps/stack/scripts'), join(primary, 'apps/stack/scripts'), 'dir');
   const bootstrap = join(sibling, 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs');
   await mkdir(dirname(bootstrap), { recursive: true });
+  await writeFile(join(sibling, 'package.json'), '{}');
   await writeFile(bootstrap, `
     console.log(JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) }));
     process.exitCode = 42;
@@ -46,6 +47,19 @@ test('local sibling bootstrap receives the cwd relative to the selected checkout
     assert.equal(invocation.cwd, cwd);
     assert.ok(invocation.args.includes(`--repo-dir=${sibling}`));
     assert.ok(invocation.args.includes(`--component-relative-dir=${component}`), JSON.stringify(invocation));
+    await writeFile(join(cwd, 'source.txt'), 'lane source\n');
+    const read = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--local',
+      '--local-reason=read lane source', '--', 'cat', 'source.txt'], { cwd, env, encoding: 'utf8' });
+    assert.equal(read.status, 0, read.stderr);
+    assert.equal(read.stdout, 'lane source\n');
+    const installed = join(cwd, 'node_modules/typescript');
+    await mkdir(installed, { recursive: true });
+    await writeFile(join(installed, 'package.json'), '{}');
+    for (const [dir, file] of [[cwd, 'node_modules/typescript/package.json'], [installed, 'package.json']]) {
+      const dependency = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--local',
+        '--local-reason=read installed package', '--', 'cat', file], { cwd: dir, env, encoding: 'utf8' });
+      assert.equal(dependency.status, 42, dependency.stderr);
+    }
   }
 });
 
