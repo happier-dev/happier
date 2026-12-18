@@ -192,6 +192,12 @@ and Action client builds. The Home checks the Environment owner's event allowanc
 and its ingest configuration before it activates Product events. Private Environment
 Artifacts stay encrypted with their existing key.
 
+Hosted Analytics prepayments now retain their original Account or Team through
+ingest replay. Existing pending claims without an owner still prove prepayment.
+If a replay finds no event, it retains that earlier claim and does not debit
+another owner or guess which bucket to refund. Use one matching 0.3 Home
+runtime for the development cut. No database migration is required.
+
 ## First-prompt Fork (unreleased 0.3)
 
 The mounted transcript sends the `first_prompt` strategy through the existing Fork Action. The

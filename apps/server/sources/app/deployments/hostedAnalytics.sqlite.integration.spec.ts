@@ -707,8 +707,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             .toMatchObject({ reserved: 0, settled: 1 });
     });
 
-    it('keeps hosted events on the Source partition through a move to Team and creator erasure', async () => {
-        vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '4');
+    it('keeps prepaid usage and events with their admitted owner across Source Move and creator erasure', async () => {
+        vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
         await start();
         registerDeploymentRoutes(app);
         const f = await fixture(false);
@@ -720,6 +720,16 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const retainerToken = await createAccountTokenForTests(retainer.id, { kind: 'account', authority: 'present_user' });
 
         expect((await ingest(f, { 'idempotency-key': 'before-move' })).statusCode).toBe(200);
+        const absent = [{ id: 'prepaid-absent', name: 'purchase_absent', actorId }];
+        const eventual = [{ id: 'prepaid-eventual', name: 'purchase_eventual', actorId }];
+        failInsert = true;
+        expect((await ingest(f, {}, absent)).statusCode).toBe(503);
+        terminalInsertIds.add(lastInsertId);
+        expect((await ingest(f, {}, eventual)).statusCode).toBe(503);
+        terminalInsertIds.add(lastInsertId);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+        failInsert = false;
+
         // Prepare the successor's Environment custody before invoking the ordinary Source Move.
         const content = await inTx(tx => createHostedDeploymentStoredContentInTx(tx, retainer.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, {
             name: 'Retained analytics', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [],
@@ -747,8 +757,27 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(moved.source.owner).toEqual(owner);
 
         expect((await ingest(f, { 'idempotency-key': 'after-move' }, [{ name: 'signup', actorId }])).statusCode).toBe(200);
+        const teamUsage = () => db.hostedUsageBucket.findFirst({ where: {
+            ownerKind: 'team', ownerId: team.id, metric: 'analytics_events',
+        } });
+        expect(await teamUsage()).toMatchObject({ reserved: 0, settled: 1 });
+        failInsert = true;
+        onInsert = async () => { terminalInsertIds.add(lastInsertId); };
+        const refused = await ingest(f, {}, absent);
+        expect(refused.statusCode, refused.body).toBe(503);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+        expect(await teamUsage()).toMatchObject({ reserved: 0, settled: 1 });
+
+        failInsert = false;
+        onInsert = undefined;
+        const replay = await ingest(f, {}, eventual);
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toMatchObject({ ok: true, accepted: 1 });
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+        expect(await teamUsage()).toMatchObject({ reserved: 0, settled: 1 });
+
         const retained = { ...f, token: retainerToken };
-        expect((await query(retained)).json()).toMatchObject({ ok: true, result: { totalEvents: 2 } });
+        expect((await query(retained)).json()).toMatchObject({ ok: true, result: { totalEvents: 3 } });
         const exportEvents = () => app.inject({ method: 'POST', url: '/v1/hosted/analytics/query', headers: {
             authorization: `Bearer ${retainerToken}`,
         }, payload: { operation: 'export', input: {
@@ -760,6 +789,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(HostedAnalyticsExportResultV1Schema.parse(exported.json())).toMatchObject({
                 ok: true, result: { format: 'json', events: expect.arrayContaining([
                     expect.objectContaining({ name: 'purchase' }), expect.objectContaining({ name: 'signup' }),
+                    expect.objectContaining({ name: 'purchase_eventual' }),
                 ]) },
             });
         };
@@ -769,11 +799,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await db.projectSource.findUnique({ where: { id: f.sourceId }, select: {
             owner: true, createdByAccountId: true,
         } })).toEqual({ owner: { kind: 'team', teamId: team.id }, createdByAccountId: null });
-        expect((await query(retained)).json()).toMatchObject({ ok: true, result: { totalEvents: 2 } });
+        expect((await query(retained)).json()).toMatchObject({ ok: true, result: { totalEvents: 3 } });
         await expectRetainedExport();
         const afterErasure = await ingest(f, { 'idempotency-key': 'after-erasure' }, [{ name: 'checkout', actorId }]);
         expect(afterErasure.statusCode, afterErasure.body).toBe(200);
-        expect((await query(retained)).json()).toMatchObject({ ok: true, result: { totalEvents: 3 } });
+        expect((await query(retained)).json()).toMatchObject({ ok: true, result: { totalEvents: 4 } });
 
         const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } });
         const removed = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${f.environmentId}/delete`,
