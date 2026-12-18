@@ -1,3 +1,5 @@
+import { SessionStateFieldApprovalConflict } from '@happier-dev/agents/session/state/metadataWriters';
+import type { SessionStateFieldApprovalBasisV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import type { StoredCredentials } from '@/persistence';
 import { SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
 import { createSessionStateSyncEngine } from '@happier-dev/agents/session/state/syncEngine';
@@ -87,6 +89,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
   value: SessionStateFieldWriteValue<F>;
   metadataReason: string;
   expectedMetadataRevision?: number;
+  expectedFieldBasis?: SessionStateFieldApprovalBasisV1;
   botPausedAt?: number | null;
   expectedValue?: SessionStateFieldValue<F> | null;
   currentness?: SessionMetadataMutationCurrentness;
@@ -137,6 +140,10 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
           // The shared Session transport adapter already classified these as the
           // established control codes; Action normalization reports them as thrown.
           if (error instanceof SessionAgentTitleUpdateDenied) throw error;
+          if (error instanceof SessionStateFieldApprovalConflict) {
+            targetResult = { ok: false, code: error.code, effectAttempted: false };
+            return { ok: false, reason: error.code, effectAttempted: false };
+          }
           const controlCode = (error as { code?: unknown } | null)?.code;
           if (controlCode === 'server_unreachable' || controlCode === 'not_authenticated') throw error;
           portFailureCode = resolveMetadataPortFailureCode(error);
@@ -161,6 +168,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
     metadataReason: params.metadataReason,
     expectedMetadataRevision: params.expectedMetadataRevision,
     expectedValue: params.expectedValue,
+    expectedFieldBasis: params.expectedFieldBasis,
     mirrorToProvider: false,
   });
 

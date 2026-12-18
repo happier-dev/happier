@@ -50,6 +50,7 @@ import {
   publishSessionStateFieldToMetadata,
   writeSessionStateFieldToMetadata,
 } from './bindings/publishField.js';
+export { readSessionStateFieldApprovalBasis, SessionStateFieldApprovalConflict } from './bindings/publishField.js';
 
 export {
   clearSessionStateFieldFromMetadata,

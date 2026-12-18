@@ -1,3 +1,4 @@
+import { SessionStateFieldApprovalConflict } from '@happier-dev/agents/session/state/metadataWriters';
 import type { MetadataUpdatePort } from '@happier-dev/agents';
 import type { SessionMetadata } from '@happier-dev/protocol/sessions/control/contract';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -38,6 +39,9 @@ export function createUiSessionStateMetadataUpdatePort(params: Readonly<{
                     : 0;
                 return { ok: true, version };
             } catch (error) {
+                if (error instanceof SessionStateFieldApprovalConflict) {
+                    return { ok: false, reason: error.code, effectAttempted: false };
+                }
                 if (isForbiddenMetadataUpdateError(error)) {
                     return { ok: false, reason: 'forbidden' };
                 }

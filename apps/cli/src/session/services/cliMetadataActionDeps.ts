@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readSessionStateFieldApprovalBasis } from '@happier-dev/agents/session/state/metadataWriters';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
 import * as z from 'zod/mini';
 import { createSessionAgentTitleWriteGuard, SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
@@ -19,7 +20,7 @@ import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorDeps, Act
 import type { updateSessionStateFieldForTarget } from '@/session/services/updateSessionStateFieldForTarget';
 import type { resolveCurrentSessionUiBinding } from '@/session/presentation/currentSessionUiBindings';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { tryDecryptSessionMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import type { fetchSessionById, setSessionManager } from '@/session/transport/http/sessionsHttp';
@@ -44,7 +45,7 @@ export function mapSessionUpdatePostRpcRequest(input: unknown) {
   return { accepted: true as const, ...request.data };
 }
 
-type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionUpdatePost' | 'sessionManagerSet' | 'sessionOrganizationPinSet' | 'sessionAttentionSet' | 'sessionApprovalReviewerSet' | 'sessionStateFieldSet' | 'currentSessionPresentationApply'>;
+type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionUpdatePost' | 'sessionManagerSet' | 'sessionOrganizationPinSet' | 'sessionAttentionSet' | 'sessionApprovalReviewerSet' | 'prepareSessionStateFieldApproval' | 'sessionStateFieldSet' | 'currentSessionPresentationApply'>;
 
 export function createCliMetadataActionDeps(
   params: CliActionDepsParams,
@@ -205,6 +206,21 @@ export function createCliMetadataActionDeps(
       return result.ok ? { updated: true } : { ok: false, errorCode: result.code, error: result.code };
     },
 
+    prepareSessionStateFieldApproval: async ({ context, actionId, sessionId, serverId, fieldId, expectedMetadataRevision }) => {
+      const credentials = params.credentials;
+      if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated', effectAttempted: false };
+      if (!isSameActionHomeId(serverId)) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch', effectAttempted: false };
+      const transport = await resolveTransportForSession(sessionId, context.signal, { context, actionId }, { sessionId, serverId });
+      if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code, effectAttempted: false };
+      if (transport.rawSession.metadataVersion !== expectedMetadataRevision) {
+        return { ok: false, errorCode: 'conflict', error: 'conflict', effectAttempted: false };
+      }
+      const metadata = tryDecryptSessionOwnerMetadataView({ credentials,
+        accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession });
+      const basis = metadata && readSessionStateFieldApprovalBasis(metadata, fieldId);
+      return basis ?? { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable', effectAttempted: false };
+    },
+
     sessionStateFieldSet: async (write) => {
       const { context, actionId, sessionId, fieldId, value, serverId } = write;
       const credentials = params.credentials;
@@ -263,6 +279,7 @@ export function createCliMetadataActionDeps(
         // its field across retries while preserving unrelated tuple changes.
         expectedMetadataRevision: 'expectedMetadataRevision' in write ? write.expectedMetadataRevision : undefined,
         expectedValue: 'expectedValue' in write ? write.expectedValue : undefined,
+        expectedFieldBasis: write.expectedFieldBasis,
         botPausedAt: fieldId === 'display.bot' ? write.botPausedAt : undefined,
         currentness: { signal: context.signal },
         checkMetadata: createSessionAgentTitleWriteGuard(write, () => readAccountSettings?.()),
@@ -276,7 +293,8 @@ export function createCliMetadataActionDeps(
           throw error;
         });
       if (!res.ok) {
-        return { ok: false, errorCode: res.code, error: res.code, ...(res.candidates ? { candidates: res.candidates } : {}) };
+        return { ok: false, errorCode: res.code, error: res.code, ...(res.candidates ? { candidates: res.candidates } : {}),
+          ...('effectAttempted' in res && res.effectAttempted === false ? { effectAttempted: false } : {}) };
       }
       return { ok: true, sessionId: res.sessionId, ...(fieldId === 'display.title' ? { title: value }
         : fieldId === 'display.statusReason' ? { reason: value }

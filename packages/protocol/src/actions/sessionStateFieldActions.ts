@@ -82,6 +82,14 @@ export const SESSION_STATE_FIELD_ACTIONS = {
 } as const;
 
 export type SessionStateFieldActionId = keyof typeof SESSION_STATE_FIELD_ACTIONS;
+
+/** Private approval preview fact at the same scope as the registered metadata write. */
+export const SessionStateFieldApprovalBasisV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  digest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)),
+}));
+export type SessionStateFieldApprovalBasisV1 = z.infer<typeof SessionStateFieldApprovalBasisV1Schema>;
+
 export type SessionStateFieldActionValue =
   | Readonly<{ fieldId: 'display.title'; value: string }>
   | Readonly<{ fieldId: 'display.statusReason'; value: string | null }>
@@ -98,10 +106,23 @@ export type SessionStateFieldActionWrite = Readonly<{
   actionId: SessionStateFieldActionId;
   sessionId: string;
   serverId?: string | null;
+  expectedFieldBasis?: SessionStateFieldApprovalBasisV1;
 }> & SessionStateFieldActionValue;
 
 export function isSessionStateFieldActionId(value: string): value is SessionStateFieldActionId {
   return Object.prototype.hasOwnProperty.call(SESSION_STATE_FIELD_ACTIONS, value);
+}
+
+export function readSessionStateFieldApprovalBasis(actionId: string | null, preview: unknown): unknown {
+  return actionId !== null && isSessionStateFieldActionId(actionId)
+    ? readRecord(preview).sessionStateFieldBasis
+    : undefined;
+}
+
+/** A present basis extends the installed signature. A predecessor keeps its original signing input. */
+export function bindSessionStateFieldBasisToApprovalInputV1(actionId: string, input: unknown, preview: unknown): unknown {
+  const basis = readSessionStateFieldApprovalBasis(actionId, preview);
+  return basis === undefined ? input : ['session-state-field-basis-v1', input, basis];
 }
 
 export const SESSION_INSTRUCTIONS_CONTEXT_ENTRY_ID_V1 = 'session.instructions';

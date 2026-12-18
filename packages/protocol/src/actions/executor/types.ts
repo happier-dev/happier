@@ -77,7 +77,7 @@ import type { RemoteHostActionRequestV1 } from '../../remoteHosts/remoteHostActi
 import type { HomeRuntimeActionRequestV1 } from '../../home/runtime/actionsV1.js';
 import type { AccountLifecycleActionId, AccountLifecycleActionInput } from '../accountLifecycleActionFamily.js';
 import type { FilesystemActionId } from '../filesystemActionFamily.js';
-import type { SessionStateFieldActionWrite } from '../sessionStateFieldActions.js';
+import type { SessionStateFieldActionWrite, SessionStateFieldApprovalBasisV1 } from '../sessionStateFieldActions.js';
 import type { ProjectContextUpdateInputV1, ProjectContextUpdateOutputV1 } from '../../projects/projectContextV1.js';
 import type { ProjectPagesListInputV1, ProjectPagesListOutputV1 } from '../projectActionFamily.js';
 import type { SessionUpdatePostInputV1 } from '../../sessions/relations/workerUpdateV1.js';
@@ -1290,6 +1290,8 @@ export type ActionExecutorContext = Readonly<{
     /** Admitted Environment selection from the immutable approval subject. */
     environmentApproval?: Readonly<{ actionId: ActionId;
       scope: import('../actionApprovalPolicy.js').ActionEnvironmentApprovalScopeAdmissionV1['scope'] }>;
+    /** Registered metadata field basis captured by the original proposal. */
+    sessionStateFieldBasis?: Readonly<{ actionId: ActionId; basis: SessionStateFieldApprovalBasisV1 }>;
     /** Exact Machine selection retained from the immutable approval subject. */
     machineApproval?: Readonly<{ actionId: ActionId;
       scope: Extract<import('../actionSettings.js').ActionApprovalScopeV1, { kind: 'machine' }> }>;
@@ -2941,6 +2943,10 @@ export type ActionExecutorDeps = Readonly<{
     serverId?: string | null;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
+  prepareSessionStateFieldApproval?: (args: Pick<SessionStateFieldActionWrite, 'actionId' | 'context' | 'fieldId' | 'sessionId'> & Readonly<{
+    serverId: string;
+    expectedMetadataRevision: number;
+  }>) => Promise<SessionStateFieldApprovalBasisV1 | ActionExecuteFailure>;
   sessionStateFieldSet?: (args: SessionStateFieldActionWrite) => Promise<unknown>;
   sessionStop?: (args: Readonly<{ sessionId: string; stopIntent: SessionStopIntent; serverId?: string | null; context?: ActionExecutorContext; signal?: AbortSignal }>) => Promise<unknown>;
   sessionRuntimeRefresh?: (args: SessionRunnerRuntimeRefreshActionInputV1 & Readonly<{ context: ActionExecutorContext; signal?: AbortSignal }>) => Promise<unknown>;

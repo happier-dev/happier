@@ -12,6 +12,8 @@ import { getActionSpec, type ActionSpec } from '../actionSpecs.js';
 import { PluginSessionHookInstallProposalInputV1Schema, PluginSessionHookStatusResponseV1Schema,
   type PluginSessionHookInstallProposalInputV1 } from '../../sessions/external/hookManagementV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from '../sessionStateFieldActions.js';
+import type { AdmittedActionInputById } from '../actionSpecs.js';
 import { isAccountEncryptionDowngradeSettingsInvocationV1 } from '../settings/settingsDeclarations.js';
 import { WidgetLayoutFragmentActionIdV1Schema } from '../../widgets/fragmentActionIdsV1.js';
 import { readWidgetLayoutFragmentActionAccountV1, readWidgetLayoutFragmentApprovalNameV1 } from '../../widgets/fragmentActionsV1.js';
@@ -688,7 +690,23 @@ export async function prepareApprovalRequest(params: Readonly<{
   }) ?? defaultPreview;
   const preparationFailure = readActionFailureEnvelope(customized);
   if (preparationFailure) return preparationFailure;
-  const { accountErasure: _untrustedErasure, ...customizedRecord } = readRecord(customized);
+  const { accountErasure: _untrustedErasure, sessionStateFieldBasis: _untrustedFieldBasis, ...customizedRecord } = readRecord(customized);
+  let sessionStateFieldBasis;
+  if (params.context.surface === 'agent' && params.context.actionCaller?.kind === 'session'
+    && isSessionStateFieldActionId(params.actionId)) {
+    const write = resolveSessionStateFieldActionWrite(params.actionId,
+      params.input as AdmittedActionInputById[typeof params.actionId]);
+    if ('expectedMetadataRevision' in write && write.expectedMetadataRevision !== undefined) {
+      const { sessionId, serverId } = readRecord(params.input);
+      if (typeof sessionId !== 'string' || typeof serverId !== 'string' || !params.deps.prepareSessionStateFieldApproval) {
+        return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable', effectAttempted: false };
+      }
+      const prepared = await params.deps.prepareSessionStateFieldApproval({ context: params.context, actionId: params.actionId,
+        sessionId, serverId, fieldId: write.fieldId, expectedMetadataRevision: write.expectedMetadataRevision });
+      if ('ok' in prepared) return prepared;
+      sessionStateFieldBasis = prepared;
+    }
+  }
   const erasureAccountId = readRecord(params.input).accountId;
   const accountErasure = (params.actionId === ACCOUNT_DELETE_ACTION_ID_V1 || params.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1)
     && typeof erasureAccountId === 'string'
@@ -734,6 +752,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   const preview = {
     ...customizedRecord,
     actionId: params.actionId,
+    ...(sessionStateFieldBasis ? { sessionStateFieldBasis } : {}),
     ...(params.handoffTargetReplacementApproval ? { handoffTargetReplacementApproval: params.handoffTargetReplacementApproval } : {}),
     ...(params.hostReviewedChildren ? { hostReviewedChildren: params.hostReviewedChildren } : {}),
     ...(params.context.sessionTargetsV1 ? { sessionTargets: params.context.sessionTargetsV1.targets } : {}),

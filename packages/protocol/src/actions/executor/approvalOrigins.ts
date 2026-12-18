@@ -2,6 +2,7 @@ import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, ApprovalExecutionOriginV1Sch
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { ACTION_ID_FAMILIES_V1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, type ActionId } from '../actionIds.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
+import { bindSessionStateFieldBasisToApprovalInputV1 } from '../sessionStateFieldActions.js';
 import type { ActionCaller, ActionExecutorContext } from './types.js';
 import { normalizeId } from './inputReading.js';
 import { readAdmittedAgentStartV1 } from './agentStartAdmission.js';
@@ -184,6 +185,7 @@ type ApprovalExecutionOriginInput = Readonly<{
   actionId: ActionId;
   input: unknown;
   admittedInput?: unknown;
+  preview?: unknown;
   context: ActionExecutorContext;
   targetSessionId: string | null;
   /** Caller context before preparation of a distinct effect target. */
@@ -271,11 +273,13 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   if (externalAuthorization) {
     if (!params.context.signExternalActionApprovalInput) return refuse('approval_input_signer');
     try {
+      const subjectInput = bindApprovalWorkflowCallerToInputV1(
+        bindPluginPermissionGrantCallerToApprovalInputV1(params.input, grantCallerMaterialization),
+        externalAuthorization, caller, callerPermissionMode ?? undefined);
       externalActionInputSignature = params.context.signExternalActionApprovalInput({
         actionId: params.actionId, authorization: externalAuthorization,
-        input: projectNativeJsonValueForTransport(bindApprovalWorkflowCallerToInputV1(
-          bindPluginPermissionGrantCallerToApprovalInputV1(params.input, grantCallerMaterialization),
-          externalAuthorization, caller, callerPermissionMode ?? undefined)),
+        input: projectNativeJsonValueForTransport(bindSessionStateFieldBasisToApprovalInputV1(
+          params.actionId, subjectInput, params.preview)),
         target: params.context.externalActionTarget ?? externalAuthorization.binding.target,
         ...(params.requesterConfirmation ? { requesterConfirmation: params.requesterConfirmation } : {}),
         ...(params.context.sessionTargetsV1 ? { sessionTargetsV1: params.context.sessionTargetsV1 } : {}),

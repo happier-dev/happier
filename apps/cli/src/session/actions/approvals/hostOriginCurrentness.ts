@@ -1,6 +1,7 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readExternalActionInstalledMachine } from '@/api/externalActionExecutionAuthorization';
@@ -44,7 +45,8 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
     if (encodeBase64(publicKey, 'base64') !== source.installationPublicKey
       || !MachineInstallationPublicKeySchema.safeParse(encodeBase64(publicKey, 'base64url')).success) return false;
     const current = verifyExternalActionApprovalInputV1({ authorizationToken: authorization.token,
-      actionId: request.actionId, input: request.actionArgs, target: origin.target,
+      actionId: request.actionId, target: origin.target,
+      input: bindSessionStateFieldBasisToApprovalInputV1(request.actionId, request.actionArgs, request.preview),
       ...(request.v === 2 && request.requesterConfirmation ? { requesterConfirmation: request.requesterConfirmation } : {}),
       signature: origin.externalActionInputSignature, publicKey });
     if (!current) args.reportStale?.('credential_changed');

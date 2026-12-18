@@ -55,7 +55,10 @@ export const sessionTemplateInstanceBinding: SessionStateBinding<'intent.templat
 };
 
 export const sessionApprovalProfileBinding: SessionStateBinding<'intent.approvalProfileId'> = {
-  readMutationBasis: (metadata) => metadata.approvalProfileId ?? null,
+  readMutationBasis: (metadata) => ({
+    profileId: metadata.approvalProfileId ?? null,
+    teamOrGroupDerived: metadata.approvalProfileTeamOrGroupDerived === true,
+  }),
   read: (metadata) => ({ value: z.nullable(ApprovalProfileIdV1Schema).parse(metadata.approvalProfileId ?? null), updatedAt: null }),
   write: (metadata, update) => {
     const approvalProfileId = z.nullable(ApprovalProfileIdV1Schema).parse(update.value);

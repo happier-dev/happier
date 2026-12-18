@@ -5188,6 +5188,16 @@ cannot select another Session's custody or borrow custodian Account material.
 At the signed source installation, approval replay recovers the original
 Session's protected custody and retains its private facet when enriching that root.
 
+An Agent proposal for a revision-checked Session metadata Action captures the
+registered field's write basis when the proposal opens. For a signed proposal,
+the source installation signs the input together with that basis. The replay
+executor verifies the signed subject before the Session metadata owner compares
+the retained basis with the field in its current write candidate. A title change
+can coexist with a reviewed Approval Profile change.
+A changed Profile produces a `conflict` with `effectAttempted: false` before
+applying the write. Previously opened proposals that carry only a tuple revision
+keep that precondition. Delivery to the requesting Session has its own receipt.
+
 Same-account Machine starts stamp nonsecret Home, requester Account, Machine and
 installation attribution from the verified Machine admission context. The
 existing accepted-spawn marker writer and exact-process adoption carry these

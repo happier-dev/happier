@@ -24,6 +24,7 @@ import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } fro
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApprovalWorkflowCallerToInputV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { bindPluginPermissionGrantCallerToApprovalInputV1 } from '@happier-dev/protocol/plugins/permissions/actions';
 import { ApprovalExecutionOriginV1Schema, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -240,10 +241,12 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
             authorizationToken: externalAuthorization.token,
             actionId: origin.actionId,
             target: origin.target,
-            input: bindApprovalWorkflowCallerToInputV1(
-              bindPluginPermissionGrantCallerToApprovalInputV1(request ? request.actionArgs : actionInput,
-                origin.pluginPermissionGrantCallerMaterializationV1),
-              externalAuthorization, origin.caller, origin.callerPermissionMode),
+            input: bindSessionStateFieldBasisToApprovalInputV1(origin.actionId,
+              bindApprovalWorkflowCallerToInputV1(
+                bindPluginPermissionGrantCallerToApprovalInputV1(request ? request.actionArgs : actionInput,
+                  origin.pluginPermissionGrantCallerMaterializationV1),
+                externalAuthorization, origin.caller, origin.callerPermissionMode),
+              request?.preview),
             ...(request?.v === 2 && request.requesterConfirmation ? { requesterConfirmation: request.requesterConfirmation } : {}),
             ...(origin.sessionTargetsV1 ? { sessionTargetsV1: origin.sessionTargetsV1 } : {}),
             publicKey: input.externalActionMachinePublicKey,

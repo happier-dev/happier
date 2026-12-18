@@ -2,6 +2,7 @@ import {
     createSessionStateSyncEngine,
     type SessionStateMetadataWriteResult,
 } from '@happier-dev/agents/session/state/syncEngine';
+import type { SessionStateFieldApprovalBasisV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import type { SessionStateFieldWriteValue } from '@happier-dev/agents/session/state/types';
 import type { SessionMetadata, SessionStateCapabilitiesV1, SessionStateFieldId, SessionStateFieldValue } from '@happier-dev/protocol';
 
@@ -89,6 +90,7 @@ export async function writeUiSessionStateField<F extends SessionStateFieldId>(pa
     metadataReason: string;
     expectedMetadataRevision?: number;
     expectedValue?: SessionStateFieldValue<F> | null;
+    expectedFieldBasis?: SessionStateFieldApprovalBasisV1;
 	    updateSessionMetadataWithRetry: (
 	        sessionId: string,
 	        updater: UiSessionStateMetadataUpdater,
@@ -110,6 +112,7 @@ export async function writeUiSessionStateField<F extends SessionStateFieldId>(pa
         metadataReason: params.metadataReason,
         expectedMetadataRevision: params.expectedMetadataRevision,
         expectedValue: params.expectedValue,
+        expectedFieldBasis: params.expectedFieldBasis,
         mirrorToProvider: false,
     });
 }

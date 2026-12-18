@@ -253,7 +253,7 @@ import {
   ProjectSourcesListInputV1Schema, ProjectSourcesReadInputV1Schema, ProjectSourcesCreateInputV1Schema,
   ProjectSourcesUpdateInputV1Schema, ProjectSourcesDeleteInputV1Schema,
 } from '../projects/sources/projectSourceV1.js';
-import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from './sessionStateFieldActions.js';
+import { readSessionStateFieldApprovalBasis, resolveSessionStateFieldActionWrite, SessionStateFieldApprovalBasisV1Schema } from './sessionStateFieldActions.js';
 import { SessionCoordinatorEnableInputV1Schema } from '../sessions/follow/sessionCoordinatorActionsV1.js';
 import { executeSessionCoordinatorEnableV1 } from './executor/sessionCoordinator.js';
 import { withActionFailureCauseDiagnostic } from './executor/actionFailureDiagnostic.js';
@@ -1089,7 +1089,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (!requesterAdmission.ok) return requesterAdmission;
     const { requesterConfirmation } = requesterAdmission;
     const originAdmission = await prepareApprovalExecutionOrigin({ actionId, input: args.actionArgs,
-      admittedInput: input, context: ctx, targetSessionId, hostChild: args.hostChild === true,
+      admittedInput: input, preview: args.preview, context: ctx, targetSessionId, hostChild: args.hostChild === true,
       ...(args.approvalProfileSource ? { approvalProfileSource: args.approvalProfileSource } : {}),
       ...(requesterConfirmation ? { requesterConfirmation } : {}) });
     if (!originAdmission.ok) return originAdmission;
@@ -2455,6 +2455,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? args.ctx : undefined;
     const approvedPluginInstallReview = request.actionId === 'plugins.install'
       ? readPluginInstallApprovalPendingReview(request.preview) : null;
+    const rawSessionFieldBasis = readSessionStateFieldApprovalBasis(actionId, request.preview);
+    const sessionFieldBasis = rawSessionFieldBasis === undefined ? undefined
+      : SessionStateFieldApprovalBasisV1Schema.safeParse(rawSessionFieldBasis);
+    if (sessionFieldBasis && !sessionFieldBasis.success) {
+      return await persistExecutionFailure(request, { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false });
+    }
     const repositoryWorkflowReview = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
       ? readRecord(readRecord(request.preview).hostReviewedContent).repositoryWorkflowReview : undefined;
     // The effect retains the original Agent or MCP caller. Only the exact
@@ -2622,6 +2628,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(origin?.success && originIsCurrent && request.v === 2
         && request.status === 'approved' && isApprovalRequestExecutionApproved(request)
         ? { approvedActionReplay: { artifactId: args.artifactId,
+          ...(actionId && sessionFieldBasis?.success ? { sessionStateFieldBasis: { actionId, basis: sessionFieldBasis.data } } : {}),
           ...(actionId && request.environmentApprovalScope !== undefined ? {
             environmentApproval: { actionId, scope: request.environmentApprovalScope },
           } : {}),
@@ -8777,6 +8784,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const originAdmission = await prepareApprovalExecutionOrigin({
           actionId: targetActionId,
           input: approvalActionArgs,
+          preview: preparedApproval.preview,
           context: ctx,
           targetSessionId,
           ...(requesterConfirmation ? { requesterConfirmation } : {}),

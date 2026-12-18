@@ -1,4 +1,5 @@
 import type { SessionStateFieldId, SessionStateFieldValue } from '@happier-dev/protocol';
+import type { SessionStateFieldApprovalBasisV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 
 import {
   dispatchHappierToProvider,
@@ -52,7 +53,7 @@ export type SessionStateMetadataWriteResult =
     version: number;
     provider?: SessionStateApplyResult;
   }>
-  | Readonly<{ ok: false; reason: MetadataUpdateFailureReason }>
+  | Readonly<{ ok: false; reason: MetadataUpdateFailureReason; effectAttempted?: false }>
   | Readonly<{
     ok: false;
     reason: 'durable_delivery_unavailable';
@@ -92,6 +93,7 @@ export type SessionStateSyncEngine = Readonly<{
     metadataReason: string;
     expectedMetadataRevision?: number;
     expectedValue?: SessionStateFieldValue<F> | null;
+    expectedFieldBasis?: SessionStateFieldApprovalBasisV1;
     ctx?: RuntimeFacetCtx;
     mirrorToProvider?: boolean;
   }>): Promise<SessionStateMetadataWriteResult>;
@@ -224,6 +226,7 @@ export function createSessionStateSyncEngine(
           params.value as SessionStateFieldWriteValue<typeof params.fieldId>,
           params.expectedMetadataRevision,
           params.expectedValue,
+          params.expectedFieldBasis,
         ),
         {
           reason: params.metadataReason,

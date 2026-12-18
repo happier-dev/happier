@@ -61,7 +61,7 @@ export interface MetadataUpdatePort {
     }>,
   ): Promise<
     | Readonly<{ ok: true; version: number }>
-    | Readonly<{ ok: false; reason: MetadataUpdateFailureReason }>
+    | Readonly<{ ok: false; reason: MetadataUpdateFailureReason; effectAttempted?: false }>
   >;
 }
 

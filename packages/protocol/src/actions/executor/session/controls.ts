@@ -73,7 +73,10 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
             ? data.serverId : resolveServerIdForSession(deps, ctx, sessionId);
           const write = resolveSessionStateFieldActionWrite(actionId, parsed.data as AdmittedActionInputById[typeof actionId],
             ctx.invocationServices?.templateInstructionsSessionId === sessionId);
-          const res = await deps.sessionStateFieldSet({ context: ctx, actionId, sessionId, ...write, ...(serverId ? { serverId } : {}) });
+          const reviewedBasis = ctx.approvedActionReplay?.sessionStateFieldBasis;
+          const res = await deps.sessionStateFieldSet({ context: ctx, actionId, sessionId, ...write,
+            ...(serverId ? { serverId } : {}),
+            ...(reviewedBasis?.actionId === actionId ? { expectedFieldBasis: reviewedBasis.basis } : {}) });
           return completeActionResult(res);
         }
 

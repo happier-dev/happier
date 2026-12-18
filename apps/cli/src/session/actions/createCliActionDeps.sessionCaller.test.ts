@@ -44,6 +44,13 @@ import type { StoredCredentials } from '@/persistence';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
 
 import { createCliActionDeps, type SessionActionRpcTransport } from './createCliActionDeps';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from '@happier-dev/protocol/actions/actionPolicyActionIds';
+import { createHostApprovalOriginCurrentness } from './approvals/hostOriginCurrentness';
+import { resolveApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
 import { admitActionAgentStartV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -264,6 +271,184 @@ describe('daemon Account Action Session caller context', () => {
         .toEqual({ ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' });
     } finally { patch.mockRestore(); fixture.cleanup(); }
   });
+  it('authenticates the retained field basis of a signed Agent Profile proposal', async () => {
+    const actionId = SESSION_APPROVAL_PROFILE_SET_ACTION_ID;
+    const sessionId = 'c111111111111111111111111';
+    const accountId = 'approval-owner';
+    const serverId = 'home';
+    const serverIdentityId = 'srv_profile_approval';
+    const serverApiUrl = 'http://approval-home.test';
+    const requestId = 'profile-proposal';
+    const target = { kind: 'machine', machineId: 'caller-machine' } as const;
+    const installationId = 'profile-installation';
+    const keys = tweetnacl.sign.keyPair();
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0 })).toString('base64url')}.signature`,
+      encryption: null };
+    const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+    const input = { sessionId, serverId, expectedMetadataRevision: 17, approvalProfileId: null };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'profile-proposal-proof', binding: {
+      serverIdentityId, accountId, custodianAccountId: accountId, machineId: target.machineId, installationId,
+      authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', actionId, requestId, target,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+      sessionActionOrigin: { v: 1, caller, sourceTurnId: 'proposal-turn', callerPermissionMode: null, requestId },
+      sessionActionSource: { machineId: target.machineId, installationId },
+    } });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      expect(url).toBe(`${serverApiUrl}/v1/machines/${target.machineId}`);
+      return { status: 200, data: { machine: { id: target.machineId, active: true, managedMachineRef: null,
+        revokedAt: null, replacedByMachineId: null, kind: 'persistent', installationId,
+        installationPublicKey: Buffer.from(keys.publicKey).toString('base64') } } };
+    });
+    onTestFinished(() => { get.mockRestore(); });
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+    const check = createHostApprovalOriginCurrentness({ credentials, serverId, serverApiUrl,
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }) });
+    const createProposal = (preview?: unknown) => {
+      const context: ActionExecutorContext = {
+        serverId, serverIdentityId, runtimeAccountId: accountId, surface: 'agent', authority: 'account_automation',
+        actionCaller: caller, actionRequestId: requestId, callerPermissionMode: null,
+        sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'proposal-turn', via: 'action' },
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target,
+        signExternalActionApprovalInput: ({ input, target }) =>
+          signExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId, input, target, privateKey: keys.secretKey }),
+      };
+      const subject = { actionId, input, preview, targetSessionId: sessionId, context };
+      const resolved = resolveApprovalExecutionOriginV1(subject);
+      if (!resolved.ok) throw new Error(`Fixture proposal refused: ${resolved.failureCause?.phase ?? resolved.errorCode}`);
+      return ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent', sessionId }, requestedSurface: 'agent',
+        actionId, actionArgs: input, approval: { flow: 'deferred', result: 'required' },
+        summary: 'Change the Session Profile', preview, executionOriginV1: resolved.origin });
+    };
+    const predecessor = createProposal();
+    const predecessorSignature = signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
+      actionId, input, target, privateKey: keys.secretKey });
+    expect(predecessor.executionOriginV1.externalActionInputSignature).toBe(predecessorSignature);
+    const current = createProposal({ sessionStateFieldBasis: { v: 1, digest: 'a'.repeat(43) } });
+    const verify = (request: ApprovalRequestV2) => check({ origin: request.executionOriginV1, request });
+    await expect(verify(predecessor)).resolves.toBe(true);
+    await expect(verify(current)).resolves.toBe(true);
+    await expect(Promise.all([
+      verify({ ...current, preview: { sessionStateFieldBasis: { v: 1, digest: 'b'.repeat(43) } } }),
+      verify({ ...current, preview: undefined }),
+      verify({ ...predecessor, preview: current.preview }),
+    ])).resolves.toEqual([false, false, false]);
+  });
+
+  it.each(['title', 'profile'] as const)('reviews the exact Agent profile change after a concurrent %s write', async (interveningWrite) => {
+    const fixture = callerSessionFixture();
+    const accountId = 'approval-owner';
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0 })).toString('base64url')}.signature`, encryption: null };
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
+    const rawSettings = { actionsSettingsV1: { v: 1, actions: {
+      [SESSION_APPROVAL_PROFILE_SET_ACTION_ID]: { approvalRequiredSurfaces: ['agent'] },
+    } } };
+    setActiveAccountSettingsSnapshot({ scopeKey, source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
+      settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1,
+      promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
+    expect(commitActiveApprovalProfileCatalog({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog: [] })).toBe(true);
+    const initialMetadata = createTestMetadata({ path: fixture.metadata.path, machineId: fixture.metadata.machineId,
+      approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID });
+    const envelope = (metadata: typeof initialMetadata) => buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials, accountEncryptionMode: 'plain', metadata, agentState: null, storedContentMode: 'plain',
+    });
+    let row = createSessionRecordFixture({ ...createSessionNotificationContextFixture(fixture.sessionId),
+      encryptionMode: 'plain', machineId: initialMetadata.machineId, dataEncryptionKey: null, metadataLayoutVersion: 1,
+      metadataVersion: 17, metadata: envelope(initialMetadata).sharedMetadata.ciphertext,
+      ownerMetadata: envelope(initialMetadata).ownerMetadata });
+    fixture.get.mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path === `/v2/sessions/${fixture.sessionId}`) return { status: 200, data: { session: row } };
+      if (path === `/v2/sessions/${fixture.sessionId}/messages/by-local-id/${encodeURIComponent('approval-result:profile-change')}`) {
+        // Home definitively refuses the reply route. Its receipt remains separate from the metadata effect.
+        throw Object.assign(new axios.AxiosError('Session not found'), {
+          response: { status: 404, data: { error: 'Session not found' } },
+        });
+      }
+      if (path === `/v1/machines/${initialMetadata.machineId}`) return { status: 200, data: {
+        machine: { id: initialMetadata.machineId, active: true, activeAt: Date.now(), revokedAt: null,
+          replacedByMachineId: null, managedMachineRef: null },
+      } };
+      throw new Error(`Unexpected replay read: ${path}`);
+    });
+    const patch = vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
+      expect(new URL(String(url)).pathname).toBe(`/v2/sessions/${fixture.sessionId}`);
+      const input = SessionMetadataTuplePatchV1Schema.parse(body);
+      if (input.mode !== 'owner') throw new Error('Expected private owner mutation');
+      expect(input.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
+      expect(input.expectedOwnerMetadata).toEqual(row.ownerMetadata);
+      row = { ...row, metadataVersion: row.metadataVersion + 1,
+        metadata: input.sharedMetadata.ciphertext, ownerMetadata: input.ownerMetadata };
+      return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } } };
+    });
+    try {
+      const serverId = 'home';
+      const serverIdentityId = 'srv_r13_profile_review';
+      const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+      const specs = createCliActionDeps({ ...fixture.params, token: credentials.token, credentials,
+        actionsSettingsProvider: createActionSettingsProvider({ scopeKey }), runtimeActionMachineId: initialMetadata.machineId,
+        serverId, serverHttpBaseUrl });
+      const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+      let request: ApprovalRequestV2 | null = null;
+      const executor = createActionExecutor({ ...specs,
+        approvalsCreate: async ({ request: next }) => {
+          request = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(next)));
+          return { artifactId: 'profile-change' };
+        },
+        approvalsGet: async () => request,
+        approvalsUpdate: async ({ request: next, expectedStatus }) => {
+          if (!request) throw new Error('Expected an open Agent proposal');
+          const transition = decideApprovalRequestTransition(request, next, { expectedStatus });
+          if (transition.ok) request = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(next)));
+          return transition;
+        },
+        isApprovalExecutionOriginCurrent: createHostApprovalOriginCurrentness({ credentials, serverId, serverApiUrl: serverHttpBaseUrl,
+          resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }) }),
+      });
+      const bridge = createActionToolExecutorBridge({ surface: 'agent', executor: { execute: (actionId, input, context) =>
+        executor.execute(actionId, input, { ...context, serverId, runtimeAccountId: accountId,
+          actionCaller: { kind: 'session', sessionId: fixture.sessionId, starterDepth: 0, turnDepth: 0 } }) },
+        resolveCallerPermissionMode: () => 'default',
+        resolveActiveTurnPermissionWitness: () => ({ turnId: 'turn-with-profile-proposal', causalPermissionAuthority: {
+          kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+          actionRequestAttributionV1: { requestRef: 'request-profile-change', requester: { serverId, accountId },
+            persona: { serverId, sessionId: fixture.sessionId }, origin: null } }),
+      });
+      const proposed = await bridge.executeActionByToolName('action_execute', { actionId: SESSION_APPROVAL_PROFILE_SET_ACTION_ID,
+        input: { sessionId: fixture.sessionId, serverId, expectedMetadataRevision: 17, approvalProfileId: null } },
+        fixture.sessionId, { actionRequestId: 'request-profile-change' });
+      expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'profile-change' } });
+      expect(patch).not.toHaveBeenCalled();
+
+      const competing = interveningWrite === 'title'
+        ? { ...initialMetadata, summary: { text: 'Runner updated the title', updatedAt: 5 } }
+        : { ...initialMetadata, approvalProfileId: 'builtin:apply-safe' };
+      const replacement = envelope(competing);
+      row = { ...row, metadataVersion: 18, metadata: replacement.sharedMetadata.ciphertext, ownerMetadata: replacement.ownerMetadata };
+      const approved = await executor.execute('approval.request.decide', { artifactId: 'profile-change', decision: 'approve' },
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, runtimeAccountId: accountId });
+      expect(approved).toMatchObject({ ok: true, result: { delivery: {
+        status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false,
+      } } });
+      const persisted = tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode: 'plain', rawSession: row });
+      if (interveningWrite === 'title') {
+        expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed',
+          execution: { ok: true, result: { approvalProfileId: null } } } });
+        expect(persisted).toMatchObject({ approvalProfileId: null, summary: competing.summary });
+        expect(row.metadataVersion).toBe(19);
+      } else {
+        expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'conflict', effectAttempted: false } } });
+        expect(persisted).toMatchObject({ approvalProfileId: 'builtin:apply-safe' });
+        expect(row.metadataVersion).toBe(18);
+        expect(patch).not.toHaveBeenCalled();
+      }
+    } finally { patch.mockRestore(); fixture.cleanup(); }
+  });
+
   it.each(['bound', 'remote'] as const)('releases an admitted Workflow Role mutation without original-principal reads (%s)', async route => {
     const fixture = callerSessionFixture();
     const accountId = 'workflow-role-owner';

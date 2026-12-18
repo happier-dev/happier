@@ -110,6 +110,7 @@ import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/prot
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { StoredApprovalRequestSchema, readApprovalRequesterDecisionV1, resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation } from '@/sync/api/externalActionAccountTransport';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -2777,7 +2778,8 @@ function deferActionPort<T>(create: () => T): () => T {
       return Boolean(source && source.revokedAt === null && source.replacedByMachineId === null
         && source.installationId === authorization.binding.installationId && source.installationPublicKey
         && verifyExternalActionApprovalInputV1({ authorizationToken: authorization.token,
-          actionId: request.actionId, input: request.actionArgs, target: origin.target,
+          actionId: request.actionId, target: origin.target,
+          input: bindSessionStateFieldBasisToApprovalInputV1(request.actionId, request.actionArgs, request.preview),
           ...(request.v === 2 && request.requesterConfirmation ? { requesterConfirmation: request.requesterConfirmation } : {}),
           ...(request.v === 2 && request.executionOriginV1.sessionTargetsV1 ? { sessionTargetsV1: request.executionOriginV1.sessionTargetsV1 } : {}),
           signature: origin.externalActionInputSignature, publicKey: source.installationPublicKey })) || stale('credential_changed');
@@ -5053,6 +5055,7 @@ function deferActionPort<T>(create: () => T): () => T {
         metadataReason: `ui-${actionId}`,
         expectedMetadataRevision: 'expectedMetadataRevision' in write ? write.expectedMetadataRevision : undefined,
         expectedValue: 'expectedValue' in write ? write.expectedValue : undefined,
+        expectedFieldBasis: write.expectedFieldBasis,
         updateSessionMetadataWithRetry: async (targetSessionId, updater) => {
           throwIfAborted(context.signal);
           let committedRevision: number | undefined;
@@ -5071,7 +5074,8 @@ function deferActionPort<T>(create: () => T): () => T {
           return { version: committedRevision };
         },
       });
-      if (!result.ok) return { ok: false, errorCode: result.reason, error: result.reason };
+      if (!result.ok) return { ok: false, errorCode: result.reason, error: result.reason,
+        ...('effectAttempted' in result && result.effectAttempted === false ? { effectAttempted: false } : {}) };
       return { ok: true, sessionId: sid, ...(fieldId === 'display.title' ? { title: value, updatedAt }
         : fieldId === 'display.statusReason' ? { reason: value }
         : fieldId === 'display.statusProgress' ? { progress: value === 'clear' ? null : value }

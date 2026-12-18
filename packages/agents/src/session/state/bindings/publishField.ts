@@ -1,3 +1,6 @@
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import type { SessionStateFieldApprovalBasisV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { SESSION_RUNNER_RUNTIME_METADATA_KEY } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionMetadata, SessionStateFieldId, SessionStateFieldValue } from '@happier-dev/protocol';
@@ -191,11 +194,32 @@ export function clearSessionStateFieldFromMetadata(
   return next as SessionMetadata;
 }
 
+export function readSessionStateFieldApprovalBasis(
+  metadata: SessionMetadata,
+  fieldId: SessionStateFieldId,
+): SessionStateFieldApprovalBasisV1 | null {
+  const binding = getBinding(fieldId);
+  if (!binding?.readMutationBasis) return null;
+  const basis = projectNativeJsonValueForTransport(binding.readMutationBasis(metadata));
+  return { v: 1, digest: computeCanonicalDomainSeparatedDigest('session.state.field.approval.v1',
+    [fieldId, createCanonicalJsonSigningInput(basis)]) };
+}
+
+export class SessionStateFieldApprovalConflict extends Error {
+  readonly code = 'conflict';
+  readonly retryable = false;
+
+  constructor() {
+    super('Approved Session field changed');
+  }
+}
+
 export function createSessionStateFieldMetadataUpdater<F extends SessionStateFieldId>(
   fieldId: F,
   value: SessionStateFieldWriteValue<F>,
   expectedMetadataRevision?: number,
   expectedValue?: SessionStateFieldValue<F> | null,
+  expectedFieldBasis?: SessionStateFieldApprovalBasisV1,
 ): (metadata: SessionMetadata, metadataRevision?: number) => SessionMetadata {
   const binding = getBinding(fieldId);
   const expected = expectedValue === undefined ? undefined : projectNativeJsonValueForTransport(expectedValue);
@@ -208,8 +232,14 @@ export function createSessionStateFieldMetadataUpdater<F extends SessionStateFie
       projectNativeJsonValueForTransport(binding.read(metadata).value ?? null))) {
       throw Object.assign(new Error('Session field no longer matches the expected value'), { code: 'conflict', retryable: false });
     }
-    // Admission uses the caller's exact read, including approval replay. Once
-    // admitted, the field basis below permits unrelated tuple changes on retry.
+    // A replay carries its admitted field basis. For direct writes and older
+    // approvals, the input revision still establishes the first CAS candidate.
+    if (expectedFieldBasis !== undefined) {
+      if (readSessionStateFieldApprovalBasis(metadata, fieldId)?.digest !== expectedFieldBasis.digest) {
+        throw new SessionStateFieldApprovalConflict();
+      }
+      return writeSessionStateFieldToMetadata(metadata, fieldId, value);
+    }
     if (firstRead && expectedMetadataRevision !== undefined && (
       !Number.isSafeInteger(expectedMetadataRevision) || expectedMetadataRevision < 0
       || metadataRevision !== expectedMetadataRevision
