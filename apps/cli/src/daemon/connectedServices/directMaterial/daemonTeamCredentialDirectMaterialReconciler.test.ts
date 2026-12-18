@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import {
   accountSettingsParse,
@@ -682,7 +682,7 @@ describe('daemon Team credential direct-material wake economy', () => {
         sourceCredentialIncarnation: null, publishedSourceVersion: null, recipients: [], nextCursor: null };
     });
   };
-  const passRecords = (log: ReturnType<typeof vi.spyOn>) => log.mock.calls
+  const passRecords = (log: MockInstance<typeof logger.debug>) => log.mock.calls
     .filter(([message]) => message === '[DAEMON RUN] Team credential direct-material pass');
 
   beforeEach(() => { vi.mocked(fetchTeamCredentialDirectMaterialPreparation).mockReset(); });

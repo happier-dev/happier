@@ -409,7 +409,7 @@ export function createDaemonTeamCredentialDirectMaterialReconciler(params: Reado
         return trailing.result;
       }
       let start!: () => void;
-      const result = new Promise<void>(resolve => { start = resolve; })
+      const result: Promise<TeamCredentialDirectMaterialReconcileOutputV1> = new Promise<void>(resolve => { start = resolve; })
         .then(() => run(pending.wakeReason, pending.sourceWake));
       const pending = { wakeReason, sourceWake, result, start };
       trailing = pending;

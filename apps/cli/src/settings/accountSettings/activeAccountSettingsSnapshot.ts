@@ -984,7 +984,7 @@ function publishSavedSecretCatalogIfChanged(slot: AccountSettingsSlot, active: A
   // A row another refresh withdrew stays at its settled value for listeners
   // until that refresh settles it; `active` keeps it withdrawn meanwhile.
   const refreshing = refreshingSavedSecretIds(slot);
-  const publishedRows = refreshing?.size && published?.scopeKey === active.scopeKey
+  const publishedRows = refreshing?.size && published && published.scopeKey === active.scopeKey
     ? new Map((published.savedSecretResources ?? []).map(row => [row.resourceId, row])) : undefined;
   const next = publishedRows && active.savedSecretResources ? { ...active, savedSecretResources: active.savedSecretResources
     .map(row => refreshing!.has(row.resourceId) ? publishedRows.get(row.resourceId) ?? row : row) } : active;
