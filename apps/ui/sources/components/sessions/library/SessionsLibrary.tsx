@@ -257,10 +257,8 @@ export function SessionsLibrary() {
     useSessionListFoldCommands({ branches: foldBranches, collapseContextKey: filters.retentionScopeKey, active });
     const columnsFit = useCollectionColumnsFit();
     const menuColumns = React.useMemo(() => collectionColumnsMenuColumns(
-        { id: 'title', title: anatomy.columnTitles.title }, grouped ? [...anatomy.fields ?? [], {
-            key: 'folder', title: t('sessionsList.library.folder'), defaultHidden: true, description: t('sessionsList.library.folderShownInTree'),
-        }] : anatomy.fields ?? [],
-    ), [anatomy, grouped]);
+        { id: 'title', title: anatomy.columnTitles.title }, anatomy.fields ?? [],
+    ), [anatomy]);
     const visibleWorkCount = React.useMemo(() => projection.rows.filter(row => row.item.type !== 'header').length,
         [projection.rows]);
     const { filterResult: paneFilterResult } = pane;
@@ -365,7 +363,11 @@ export function SessionsLibrary() {
                         id: groupBy, testID: `sessions-library:group:${groupBy}`, selected: groupBy === display.groupBy, singleChoice: true,
                         label: groupBy === 'none' ? t('sessionsList.library.groupNone') : t('sessionsList.library.sectionsAndFolders'),
                         onPress: () => { void display.setGroupBy(groupBy); },
-                    }))} />} /></>}
+                    }))} />}
+                    afterColumns={grouped ? <ActionListSection actions={[{
+                        id: 'folder', testID: 'sessions-library:view.column:folder',
+                        label: t('sessionsList.library.folder'), subtitle: t('sessionsList.library.folderShownInTree'), disabled: true,
+                    }]} /> : undefined} /></>}
                 band={<SegmentedTabBar<SessionsLibraryTab> testIDPrefix="sessions-library:tab" tabs={[
                     { id: 'active', label: t('common.active') }, { id: 'all', label: t('common.all') },
                     { id: 'archived', label: t('sessionsList.library.archived') },

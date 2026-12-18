@@ -257,6 +257,33 @@ it('operates the real Sessions destination independently of My work, with qualif
                 expect(screen.getTextContent()).toContain('Other sessions');
             });
 
+            const { readCollectionColumnPreferences } = await import('@/components/ui/lists/collection/useCollectionColumnPreferences');
+            const folderOption = () => screen.findHostByTestId('sessions-library:view.column:folder');
+            const folderPreference = () => readCollectionColumnPreferences('happier.sessions')?.placements.folder;
+            const chooseGrouping = (value: 'none' | 'sectionsAndFolders') =>
+                screen.pressByTestIdAsync(`sessions-library:group:${value}`);
+            await screen.pressByTestIdAsync('sessions-library:view');
+            await chooseGrouping('none');
+            await waitForHomeGovernance(() => expect(folderOption()?.props.accessibilityState?.checked).toBe(false));
+            await screen.pressByTestIdAsync('sessions-library:view.column:folder');
+            await waitForHomeGovernance(() => {
+                expect(folderPreference()).toBe('pinned');
+                expect(folderOption()?.props.accessibilityState?.checked).toBe(true);
+            });
+
+            await chooseGrouping('sectionsAndFolders');
+            await waitForHomeGovernance(() => {
+                expect(folderOption()?.props.accessibilityState).toMatchObject({ disabled: true });
+                expect(folderOption()?.props.accessibilityState?.checked).toBeUndefined();
+                expect(screen.getTextContent()).toContain(t('sessionsList.library.folderShownInTree'));
+            });
+            expect(folderPreference()).toBe('pinned');
+
+            await chooseGrouping('none');
+            await waitForHomeGovernance(() => expect(folderOption()?.props.accessibilityState?.checked).toBe(true));
+            expect(folderPreference()).toBe('pinned');
+            await screen.pressByTestIdAsync('sessions-library:view');
+
             const beforeArchive = reads().length;
             await act(async () => {
                 expect(await set({ tab: 'archived', filters: { searchQuery: 'absent' } })).toMatchObject({ ok: true });
