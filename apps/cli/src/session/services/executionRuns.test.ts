@@ -313,8 +313,9 @@ describe('listExecutionRuns', () => {
         });
     });
 
-    it('lists only Runs of the admitted requester from the local fallback', async () => {
-        const { retainExecutionRunState } = await import('@/daemon/executionRunRegistry');
+    it('lists and gets only Runs of the admitted requester from the local fallback', async () => {
+        const registry = await vi.importActual<typeof import('@/daemon/executionRunRegistry')>('@/daemon/executionRunRegistry');
+        const { retainExecutionRunState } = registry;
         const sessionId = 'sess-list-requester';
         const requester = (accountId: string) => ({ serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' });
         await retainExecutionRunState({
@@ -322,11 +323,12 @@ describe('listExecutionRuns', () => {
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Work', permissionMode: 'read_only',
             retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
         }, undefined, requester('run-requester'));
-        listExecutionRunMarkers.mockResolvedValue([
-            { ...createMarker({ runId: 'run-list-marker', status: 'succeeded', startedAtMs: 3 }),
-                happySessionId: sessionId, requesterWorkAttributionV1: requester('run-requester') },
-            { ...createMarker({ runId: 'run-list-unattributed', status: 'succeeded', startedAtMs: 4 }), happySessionId: sessionId },
-        ]);
+        // Real stored markers: the published marker carries no attribution, so the scope must come from the store.
+        await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-marker', status: 'succeeded', startedAtMs: 3 }),
+            pid: process.pid, updatedAtMs: 4, happySessionId: sessionId, requesterWorkAttributionV1: requester('run-requester') });
+        await registry.writeExecutionRunMarker({ ...createMarker({ runId: 'run-list-unattributed', status: 'succeeded', startedAtMs: 4 }),
+            pid: process.pid, updatedAtMs: 5, happySessionId: sessionId });
+        listExecutionRunMarkers.mockImplementation(registry.listExecutionRunMarkers);
         readRawSessionHistoryRows.mockResolvedValue([]);
         const list = async (requesterAccountId: string) => {
             callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
@@ -334,8 +336,17 @@ describe('listExecutionRuns', () => {
             return result.ok ? (result.data as { runs: { runId: string }[] }).runs.map(run => run.runId) : [];
         };
 
+        const get = async (requesterAccountId: string, runId: string) => {
+            callSessionRpc.mockRejectedValueOnce(new Error('RPC method not available'));
+            const result = await getExecutionRun({ token: 'token', sessionId, mode: 'plain', ctx: null, requesterAccountId, request: { runId } });
+            return result.ok ? (result.data as { run: { runId: string } }).run.runId : result.code;
+        };
+
         expect(await list('other-requester')).toEqual([]);
         expect(await list('run-requester')).toEqual(['run-list-retained', 'run-list-marker']);
+        expect(await get('run-requester', 'run-list-marker')).toBe('run-list-marker');
+        expect(await get('other-requester', 'run-list-marker')).not.toBe('run-list-marker');
+        expect(await get('run-requester', 'run-list-unattributed')).not.toBe('run-list-unattributed');
     });
 
     it('does not invent public execution-run policy for a partial historical marker', async () => {

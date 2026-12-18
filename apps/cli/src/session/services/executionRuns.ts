@@ -204,9 +204,9 @@ function toExecutionRunPublicState(marker: ExecutionRunMarkerRecord): ExecutionR
 }
 
 async function listMarkerBackedExecutionRuns(params: Readonly<{ sessionId: string; requesterAccountId?: string }>): Promise<ExecutionRunPublicState[]> {
-    const markers = await listExecutionRunMarkers();
+    const markers = await listExecutionRunMarkers(requesterMarkerScope(params.requesterAccountId));
     const runs = markers
-        .filter((marker) => marker.happySessionId === params.sessionId && isMarkerInRequesterScope(marker, params.requesterAccountId))
+        .filter((marker) => marker.happySessionId === params.sessionId)
         .map((marker) => toExecutionRunPublicState(marker as ExecutionRunMarkerRecord))
         .filter((run): run is ExecutionRunPublicState => run !== null);
     runs.sort((left, right) => left.startedAtMs - right.startedAtMs);
@@ -219,9 +219,9 @@ function isRetainedRunInRequesterScope(record: RetainedExecutionRunRecord, reque
         || isExecutionRunInRequesterAccountScope(record, requesterAccountId, record.state.personStarterAccountId);
 }
 
-/** Run markers carry the same attribution; an unattributed marker belongs to no signed requester. */
-function isMarkerInRequesterScope(marker: Parameters<typeof isExecutionRunInRequesterAccountScope>[0], requesterAccountId: string | undefined): boolean {
-    return requesterAccountId === undefined || isExecutionRunInRequesterAccountScope(marker, requesterAccountId);
+/** A signed requester reads only its own markers; unsigned local callers keep the Session scope. */
+function requesterMarkerScope(requesterAccountId: string | undefined) {
+    return requesterAccountId === undefined ? undefined : { requesterAccountId };
 }
 
 async function listRetainedExecutionRuns(sessionId: string, requesterAccountId?: string): Promise<readonly ExecutionRunPublicState[]> {
@@ -256,9 +256,10 @@ export async function readRetainedAttachedExecutionRun(params: Readonly<{
 }
 
 async function getMarkerBackedExecutionRun(params: Readonly<{ sessionId: string; runId: string; requesterAccountId?: string }>): Promise<ExecutionRunPublicState | null> {
-    const marker = await readExecutionRunMarker(params.runId);
+    const marker = params.requesterAccountId === undefined
+        ? await readExecutionRunMarker(params.runId)
+        : (await listExecutionRunMarkers(requesterMarkerScope(params.requesterAccountId))).find(candidate => candidate.runId === params.runId);
     if (!marker || marker.happySessionId !== params.sessionId) return null;
-    if (!isMarkerInRequesterScope(marker, params.requesterAccountId)) return null;
     return toExecutionRunPublicState(marker as ExecutionRunMarkerRecord);
 }
 

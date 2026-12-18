@@ -34,6 +34,7 @@ import {
   type RetainedExecutionRunRecord,
 } from '@/agent/runtime/bridges/executionRun/retainedState';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { composeExecutionRunWorkerUpdate } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import type { LiveWorkItemV1, LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { resolveExecutionRunLifecycle } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
@@ -1164,15 +1165,22 @@ export async function listExecutionRunMarkersForRehydration(): Promise<Execution
   return await listExecutionRunMarkersRaw();
 }
 
-export async function listExecutionRunMarkers(scope?: Readonly<{
-  requester: RequesterWorkAttributionV1;
-  homeServerIdentityId: string | null;
-}>): Promise<ExecutionRunMarker[]> {
+/**
+ * Publication strips the requester attribution, so the scope is applied to the
+ * stored marker. A daemon process reader names the requester's exact
+ * installation; an attached Run reader names only its Account. An unattributed
+ * marker belongs to no requester.
+ */
+export async function listExecutionRunMarkers(scope?: Readonly<
+  | { requester: RequesterWorkAttributionV1; homeServerIdentityId: string | null }
+  | { requesterAccountId: string }
+>): Promise<ExecutionRunMarker[]> {
   const markers = await listExecutionRunMarkersRaw();
   const visibleMarkers = scope ? markers.filter(marker => {
+    if ('requesterAccountId' in scope) return isExecutionRunInRequesterAccountScope(marker, scope.requesterAccountId);
     const requester = scope.requester;
     const attribution = marker.requesterWorkAttributionV1;
-    return attribution?.accountId === requester.accountId
+    return isExecutionRunInRequesterAccountScope(marker, requester.accountId) && attribution !== undefined
       && attribution.machineId === requester.machineId
       && attribution.installationId === requester.installationId
       && areServerProfileIdentifiersEquivalent(attribution.serverId, requester.serverId,
