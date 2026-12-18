@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "native-overlay",
+  "description": "Allow the native overlay surface to listen for host events and acknowledge its first paint",
+  "windows": ["native_overlay"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-desktop-native-overlay-ready"
+  ]
+}

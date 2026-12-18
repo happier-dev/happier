@@ -50,6 +50,9 @@ mod activity_overlay;
 mod desktop_panel;
 
 #[cfg(desktop)]
+mod native_overlay;
+
+#[cfg(desktop)]
 mod desktop_window;
 
 #[cfg(desktop)]
@@ -197,7 +200,9 @@ pub fn run() {
 
     #[cfg(target_os = "macos")]
     {
-        builder = builder.plugin(tauri_nspanel::init());
+        builder = builder
+            .plugin(tauri_nspanel::init())
+            .manage(native_overlay::OverlayState::default());
     }
 
     #[cfg(desktop)]
@@ -314,6 +319,8 @@ pub fn run() {
                     capture::refresh_consumed_permissions(app_handle);
                 }
                 tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } => {
+                    #[cfg(target_os = "macos")]
+                    native_overlay::owner_destroyed(app_handle, &label);
                     if label == desktop_window::MAIN_WINDOW_LABEL {
                         desktop_startup::schedule_deferred(app_handle);
                     }

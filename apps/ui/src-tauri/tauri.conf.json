@@ -18,6 +18,7 @@
         "default",
         "overlay",
         "notch-presentation",
+        "native-overlay",
         "capture",
         "capture-selection",
         "first-open",
