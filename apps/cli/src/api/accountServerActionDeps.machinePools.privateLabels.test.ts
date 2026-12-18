@@ -4,6 +4,8 @@ import tweetnacl from 'tweetnacl';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { StoredCredentials } from '@/persistence';
+import { CliAccountModeDowngradeUnverifiedError } from './client/accountModeAdmission';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 
@@ -34,6 +36,28 @@ describe('Machine Pool recipient labels through Account HTTP Actions', () => {
       .resolves.toMatchObject({ ok: true, result: { pool: { id: poolId, name: 'Private workers' } } });
     await expect(executor.execute('machines.pools.list', {}, { surface: 'cli' }))
       .resolves.toMatchObject({ ok: true, result: { pools: [{ pool: { name: 'Private workers' } }] } });
+  });
+
+  it.each([
+    ['machines.pools.get', { poolId }],
+    ['machines.pools.list', {}],
+    ['machines.pools.create', { poolId, name: 'Workers', members: [] }],
+    ['machines.pools.update', { poolId, expectedRevision: 0, name: 'Workers', members: [] }],
+  ] as const)('preserves the downgrade refusal and recovery for %s', async (actionId, input) => {
+    const credentials: StoredCredentials = { token: 'bound-home-token',
+      encryption: { type: 'dataKey', publicKey: new Uint8Array(32).fill(1), machineKey: new Uint8Array(32).fill(2) } };
+    const execute = (custody: StoredCredentials) => createActionExecutor(createAccountServerActionDeps({
+      token: custody.token, credentials: custody, serverId: 'home', serverHttpBaseUrl: 'http://account.test',
+    }));
+    // The same Home response is readable after the person explicitly retains historical keys.
+    await expect(execute({ ...credentials, accountE2eeCustody: 'historical' })
+      .execute('machines.pools.get', { poolId }, { surface: 'cli' }))
+      .resolves.toMatchObject({ ok: true, result: { pool: { name: 'Private workers' } } });
+    const refusal = new CliAccountModeDowngradeUnverifiedError();
+    await expect(execute(credentials).execute(actionId, input, { surface: 'cli', bypassApprovals: true, runtimeAccountId: 'owner' }))
+      .resolves.toMatchObject({ ok: false, errorCode: refusal.code, error: refusal.message,
+        details: { canTryAgain: false, retryable: false },
+        failureCause: { errorCode: refusal.code, phase: 'account.content.currentness' } });
   });
 
   it('preserves a signed requester’s empty inventory without using the installed Account’s label custody', async () => {

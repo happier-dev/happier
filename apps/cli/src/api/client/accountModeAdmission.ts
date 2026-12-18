@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AccountModeDowngradeUnverifiedError, admitMachineRowPlainMode, admitReportedAccountMode } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 
 import { readAccountE2eeCustody, readAccountE2eeCustodyForToken, type AccountE2eeCustodyHolder } from '@/persistence';
@@ -7,6 +8,9 @@ export class CliAccountModeDowngradeUnverifiedError extends AccountModeDowngrade
   constructor() {
     super('The Home reports this Account as unencrypted, but this computer still holds its active encryption keys. '
       + 'Run `happier auth keep-encryption-keys` to keep them for older encrypted history and continue.');
+    this.cause = createActionExecuteFailureError({ ok: false, errorCode: this.code, error: this.message,
+      details: { canTryAgain: this.canTryAgain, retryable: this.retryable },
+      failureCause: { ...projectActionFailureCauseV1(this, 'account.content.currentness'), errorCode: this.code } });
   }
 }
 

@@ -1,3 +1,4 @@
+import { MachinePoolDeleteWireInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { createDeferred } from '@/testkit/async/deferred';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1067,6 +1068,87 @@ describe('actions root command', () => {
       expect(JSON.stringify(approval)).not.toContain(result.token);
     } finally { cancellation.abort(); }
   });
+  it.each(['active', 'historical'] as const)('Pool deletion keeps the Account content admission contract with %s keys', async custody => {
+    installAxiosRequestMethodAdapter();
+    let output = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+      output += String(chunk);
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    const poolId = '99d55938-f860-4af8-8023-01fecec86f35';
+    const cancellation = new AbortController();
+    const stored: StoredCredentials = { ...credentials('stored_session'),
+      token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`,
+      accountE2eeCustody: custody,
+      encryption: { type: 'dataKey', publicKey: new Uint8Array(32).fill(1), machineKey: new Uint8Array(32).fill(2) } };
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
+      serverIdentity: { serverIdentityId: 'srv_pool-home' },
+      encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' },
+    } });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
+    const sockets = await createRequesterCurrentnessSocketHarness();
+    sockets.server.on('connection', socket => {
+      socket.on(SOCKET_RPC_EVENTS.REGISTER, packet => socket.emit(SOCKET_RPC_EVENTS.REGISTERED, packet));
+      socket.on(SOCKET_RPC_EVENTS.CALL, (packet, ack) => {
+        socket.emit(SOCKET_RPC_EVENTS.REQUEST, { ...packet, callerAuthority: 'present_user' },
+          (result: unknown) => ack({ ok: true, result }));
+      });
+    });
+    const home = Fastify();
+    registerPlainArtifactRoutes(home, 'account-1');
+    home.get('/v1/account/encryption/currentness', async () => ({
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    }));
+    home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: sockets.serverUrl });
+    onTestFinished(async () => { cancellation.abort(); restoreHttp(); await home.close(); await sockets.close(); });
+    let exists = true;
+    home.post('/v1/machines/pools/get', async (_request, reply) => exists ? {
+      pool: { id: poolId, name: { kind: 'available', label: { content: { t: 'plain', v: 'Workers' }, recipientEnvelope: null } },
+        description: null, revision: 0, createdAt: 1, updatedAt: 1, members: [] },
+      availability: { state: 'known', connectedCount: 0, enabledCount: 0 },
+    } : reply.code(404).send({ code: 'pool_not_found' }));
+    home.post('/v1/machines/pools/delete', async request => {
+      const body = MachinePoolDeleteWireInputV1Schema.parse(request.body);
+      if ('prepareDelete' in body) return { witness: 'reviewed-pool' };
+      expect(body).toEqual({ poolId, expectedRevision: 0, expectedBrokerReferencesWitness: 'reviewed-pool' });
+      exists = false;
+      return { poolId, deleted: true };
+    });
+    const settings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1,
+      actions: { ['machines.pools.delete']: { approvalRequiredSurfaces: ['cli'] } } } });
+    const createExecutor = (params: Partial<Parameters<typeof createCliActionExecutor>[0]> = {}) => createCliActionExecutor({ ...params, token: stored.token, credentials: stored,
+      sessionId: '', mode: 'plain', ctx: null, serverId: 'home-1', serverIdentityId: 'srv_pool-home',
+      serverHttpBaseUrl: sockets.serverUrl, runtimeActionMachineId: 'pool-machine',
+      isApprovalExecutionOriginCurrent: createHostApprovalOriginCurrentness({ credentials: stored,
+        serverId: 'home-1', serverApiUrl: sockets.serverUrl,
+        resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: sockets.serverUrl, token: stored.token }),
+        checkDaemonOrigin: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials: stored,
+          machineId: 'pool-machine', serverId: 'home-1', serverApiUrl: sockets.serverUrl }),
+      }),
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings, allowEnvironmentOverride: false }),
+      accountServerActionDeps: createAccountServerActionDeps({ token: stored.token, credentials: stored,
+        serverId: 'home-1', serverIdentityId: 'srv_pool-home', serverHttpBaseUrl: sockets.serverUrl }) });
+    const executor = createExecutor();
+    if (custody === 'historical') {
+      await expect(executor.execute('machines.pools.get', { poolId }, { surface: 'cli' }))
+        .resolves.toMatchObject({ ok: true, result: { pool: { id: poolId, name: 'Workers' } } });
+    }
+    await handleActionsCommand(['invoke', 'machines.pools.delete', '--input-json',
+      JSON.stringify({ poolId, expectedRevision: 0 }), '--yes', '--json'], {
+      readCredentialsFn: async () => stored,
+      createExecutorFn: params => ({ ...createExecutor(params),
+        resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); } }),
+    }, cancellation.signal);
+    expect(JSON.parse(output), output).toMatchObject(custody === 'historical'
+      ? { ok: true, data: { poolId, deleted: true } }
+      : { ok: false, error: { code: 'account_mode_downgrade_unverified',
+        failureCause: { errorCode: 'account_mode_downgrade_unverified' } } });
+    expect(exists).toBe(custody === 'active');
+  });
+
   it('refuses a filesystem byte transfer without local custody before reading credentials', async () => {
     let output = '';
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
