@@ -908,13 +908,19 @@ export async function runStackScriptWithStackEnv(input, dependencies = {}) {
         stoppedDaemonForRollback: error.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED,
         extraEnv: { ...input.extraEnv, HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1', HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK: '1' } },
       dependencies);
+      if (restored?.readiness === 'pending') {
+        throw createStackReadinessPendingError(`The incumbent runner (pid=${restored.runnerPid}) is still waiting for readiness.`);
+      }
+      if (restored?.readiness !== 'ready') {
+        throw new Error('The incumbent restart returned without a readiness result.');
+      }
     } catch (rollbackError) {
-      throw Object.assign(new Error(`[reload] replacement failed after retirement and the incumbent revision did not restart: ${
+      throw Object.assign(new Error(`[reload] replacement failed after retirement and the incumbent revision did not reach readiness: ${
         rollbackError instanceof Error ? rollbackError.message.split('\n')[0] : String(rollbackError)}`, { cause: error }),
       { code: 'ESOURCERELOADROLLBACKFAILED', reason: rollbackError?.code ?? null,
         ...(error.daemonRestart ? { daemonRestart: error.daemonRestart } : {}) });
     }
-    if (error.daemonRestart && (restored?.daemonRestart || restored?.readiness === 'pending')) {
+    if (error.daemonRestart && restored.daemonRestart) {
       throw Object.assign(new Error(`[reload] replacement failed after retirement and the incumbent daemon has not restarted: ${reason}`,
         { cause: error }), { code: 'ESOURCERELOADROLLEDBACK', reason: error?.code ?? null, daemonRestart: error.daemonRestart });
     }

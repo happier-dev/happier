@@ -543,10 +543,12 @@ replacement, and waits for its readiness. Activation records the selection it
 replaces (`source-runtime/rollback.json`), and retirement keeps that
 revision's tree. If the replacement fails to start or become ready after
 retirement, the controller's restart owner selects the incumbent revision
-again (on each execution host too) and restarts it once, then reports
-`ESOURCERELOADROLLEDBACK`, or `ESOURCERELOADROLLBACKFAILED` if the incumbent
-revision did not restart either. A readiness budget that runs out on a live
-runner is reported as pending, not rolled back. A successful reload releases
+again (on each execution host too) and restarts it once. It reports
+`ESOURCERELOADROLLEDBACK` after confirming readiness, or
+`ESOURCERELOADROLLBACKFAILED` if the incumbent fails to reach readiness. If the
+incumbent runner stays alive past its readiness budget, the failure carries
+`ESTACKREADINESSPENDING` and the runner continues starting. A live replacement
+that exhausts its readiness budget stays pending. A successful reload releases
 the controller's rollback record. The controller and execution hosts retire
 obsolete server and daemon trees once the replacement is ready. A tree stays
 on disk while a Stack on the host selects it, a rollback record names it, or

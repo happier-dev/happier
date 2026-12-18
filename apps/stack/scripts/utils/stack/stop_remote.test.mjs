@@ -362,6 +362,61 @@ for (const serverRunning of [true, false]) {
   });
 }
 
+test('finalized native Stop survives a late controller target publication', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t);
+  const runner = spawnDetachedInlineNodeTestProcess(`
+    (async () => {
+      const { recordStackRuntimeUpdate } = await import(${JSON.stringify(new URL('./runtime_state.mjs', import.meta.url).href)});
+      process.once('SIGTERM', async () => {
+        await recordStackRuntimeUpdate(${JSON.stringify(f.statePath)}, { remoteTargets: { linux1: {
+          status: 'retrying', serviceStatus: { server: 'retrying', daemon: 'sign-in-required' },
+        } } });
+        process.exit(0);
+      });
+      setInterval(() => {}, 60_000);
+      console.log('ready');
+    })().catch(error => { console.error(error); process.exit(1); });
+  `, { env: {
+    ...f.input.env,
+    HAPPIER_STACK_STACK: f.input.stackName,
+    HAPPIER_STACK_PROCESS_KIND: 'infra',
+  }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const exited = once(runner, 'exit');
+  t.after(async () => {
+    if (runner.exitCode == null && runner.signalCode == null) runner.kill('SIGKILL');
+    await exited;
+  });
+  await Promise.race([once(runner.stdout, 'data'), exited.then(([code, signal]) => {
+    throw new Error(`fixture runner exited before ready (${code}, ${signal})`);
+  })]);
+  const incumbent = await recordStackRuntimeStart(f.statePath, {
+    stackName: f.input.stackName, ownerPid: runner.pid, sourceRuntimeIdentities: {},
+    placement: { server: 'linux1', daemon: 'disabled' },
+    remoteTargets: { linux1: {
+      runtimeMode: 'source-snapshot', services: { server: true, daemon: true },
+      status: 'running', serviceStatus: { server: 'running', daemon: 'sign-in-required' },
+    } },
+  }, { env: f.input.env });
+  const stopped = await stopStackWithEnv({ ...f.input, preserveDaemon: true,
+    expectedOwnerPid: runner.pid, expectedOwnerStartedAt: incumbent.startedAt }, {
+    runCaptureResultImpl: async (_command, args) => String(args.at(-1)).includes('stack stop')
+      ? { ok: true, exitCode: 0, out: JSON.stringify({ ok: true, stopped: {
+        stackName: f.input.stackName, preserveDaemon: true, errors: [],
+        finalization: { finalized: true, reason: 'ports_retained', runtimeState: {
+          version: 1, stackName: f.input.stackName, ownerPid: null, processes: {},
+          portAllocations: { controller: { port: 3060 } },
+        } },
+      } }) }
+      : { ok: false, exitCode: 1 },
+  });
+  assert.deepEqual(await exited, [0, null], 'the runner wrote its final observation before exiting');
+  assert.equal(stopped.finalization.finalized, true, stopped.finalization.reason);
+  const retained = await readStackRuntimeStateFile(f.statePath);
+  assert.equal(retained.ownerPid, null);
+  assert.equal(retained.stopRequest, null);
+  assert.equal(retained.remoteTargets.linux1.serviceStatus.server, 'stopped');
+});
+
 for (const recoveredReason of ['ports_retained', 'daemon_preserved']) {
 test(`server reload settles remote daemon custody after a lost native Stop receipt (${recoveredReason})`, async t => {
   const f = await fixture(t);

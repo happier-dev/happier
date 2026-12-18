@@ -676,7 +676,7 @@ async function stopStackWithEnvInternal({
   // Retire native roles while the controller's forwards still exist. The same
   // target-owned stop guards Sessions. Unreachable targets retain their remote
   // retirement obligation, but must not strand the local controller and forwards.
-  const deferredRetirements = [];
+  const remoteRetirementUpdates = new Map();
   for (const [name, state] of getStackRuntimePendingRemoteTargets(runtimeState)) {
     const runtimeMode = state.runtimeMode ?? runtimeState.runtimeMode ?? (runtimeState.sourceRuntimeIdentities ? 'source-snapshot'
       : runtimeState.runtimeSnapshotId || state.runtimeSnapshotId ? 'controlled' : 'source');
@@ -698,14 +698,17 @@ async function stopStackWithEnvInternal({
         actions.remoteDaemonStopped = true;
       }
       actions.warnings.push(...(retirement?.warnings ?? []).map(warning => ({ ...warning, target: name })));
-      const stateAfterRetirement = projectStackDevTargetRetirement({
+      remoteRetirementUpdates.set(name, projectStackDevTargetRetirement({
         services: state.services, preserveDaemon, retirement, previousDaemonStatus: state.serviceStatus?.daemon ?? state.status,
-      });
-      await recordStackRuntimeUpdate(runtimeStatePath, { remoteTargets: { [name]: stateAfterRetirement } });
+      }));
     } catch (error) {
       if (error?.reason !== 'ssh-authentication-failed') {
         const message = redactFailureDiagnostic(error instanceof Error ? error.message : String(error), env);
-        deferredRetirements.push({ name, services: state.services, runtimeMode, error: message });
+        remoteRetirementUpdates.set(name, {
+          services: state.services, runtimeMode, status: 'retirement-pending', phase: 'stop', error: message,
+          serviceStatus: Object.fromEntries(Object.entries(state.services)
+            .filter(([, enabled]) => enabled === true).map(([service]) => [service, 'retirement-pending'])),
+        });
         actions.remoteRetirementPending ??= [];
         actions.remoteRetirementPending.push({ target: name, error: message });
         if (error.actions?.daemonSessionsStopped?.ok === false) {
@@ -1056,14 +1059,10 @@ async function stopStackWithEnvInternal({
     actions.sweep = { pids: swept, skipped: sweepSkipped, auto: shouldAutoSweep && !sweepOwned };
   }
 
-  // Publish after controller shutdown: its final supervisor projection must
-  // not overwrite the owed retirement. Preserve process membership until the
-  // finalizer checks that this is still the authorized local incarnation.
-  for (const { name, services, runtimeMode, error } of deferredRetirements) {
-    await recordStackRuntimeUpdate(runtimeStatePath, { remoteTargets: { [name]: {
-      services, runtimeMode, status: 'retirement-pending', phase: 'stop', error,
-      serviceStatus: Object.fromEntries(Object.entries(services).filter(([, enabled]) => enabled === true).map(([service]) => [service, 'retirement-pending'])),
-    } } });
+  // The controller can publish a worker exit during shutdown. Apply native
+  // retirement results after that publisher exits, before finalizing custody.
+  if (remoteRetirementUpdates.size > 0) {
+    await recordStackRuntimeUpdate(runtimeStatePath, { remoteTargets: Object.fromEntries(remoteRetirementUpdates) });
   }
 
   actions.finalization = await (runtimeStopTransaction

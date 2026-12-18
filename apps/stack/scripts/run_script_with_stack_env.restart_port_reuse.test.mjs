@@ -1180,14 +1180,18 @@ test('a source reload waits for an active dependency refresh before any retireme
 
 for (const [outcome, title] of [
   ['failed', 'failed source activation restores the incumbent HTTP service and export'],
+  ['rollback-pending', 'failed source activation reports unconfirmed recovery while the incumbent runner has no listener'],
   ['unit-failed', 'rollback keeps serving after the transient reload unit exits'],
   ['retired', 'explicit stop during prepared source activation retires it without restoration'],
   ['ready', 'two prepared source activations overlap on one host and both serve the shared export'],
 ]) {
   const managedUnit = outcome === 'unit-failed';
-  const activationFails = outcome === 'failed' || managedUnit;
+  const rollbackPending = outcome === 'rollback-pending';
+  const activationFails = outcome === 'failed' || managedUnit || rollbackPending;
   test(title, { skip: managedUnit && (process.platform !== 'linux'
     || process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1') }, async t => {
+    // This fixture owns the controller restart even when validation runs on a worker.
+    withPatchedProcessEnv(t, { HAPPIER_DEV_TARGET_EXECUTION: undefined });
     const { rootDir, stackName, runtimeStatePath, incumbent } = await createRestartPreflightFixture(t, 'run.mjs');
     const stacksRoot = dirname(dirname(runtimeStatePath));
     const { recordSourceSelectionRollback } = await import('./runtime/shared/source_selection_rollback.mjs');
@@ -1236,6 +1240,10 @@ for (const [outcome, title] of [
       const index = await readFile(join(selected.uiDir, selected.entrypoint), 'utf8');
       const pidFile = join(baseDir, 'fixture-runner.pid');
       await writeFile(pidFile, String(process.pid));
+      if (${rollbackPending} && process.env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK === '1') {
+        setInterval(() => {}, 60_000);
+        await new Promise(() => {});
+      }
       if (selected.uiDir === ${JSON.stringify(sharedExport)}) {
         // Each replacement must enter activation before either exposes health.
         await writeFile(join(baseDir, 'activation-entered'), '');
@@ -1297,6 +1305,16 @@ for (const [outcome, title] of [
       if (outcome === 'retired') {
         await assert.rejects(launch(first, true), { code: 'ESTACKSTARTRETIRED' });
         assert.equal(JSON.parse(await readFile(first.selection, 'utf8')).uiDir, sharedExport);
+        await assert.rejects(fetch(`http://127.0.0.1:${first.port}/health`));
+        return;
+      }
+      if (rollbackPending) {
+        withPatchedProcessEnv(t, { HAPPIER_STACK_STACK_BACKGROUND_READY_TIMEOUT_MS: '1500' });
+        await assert.rejects(launch(first, true), {
+          code: 'ESOURCERELOADROLLBACKFAILED', reason: 'ESTACKREADINESSPENDING',
+        });
+        const pid = Number(await readFile(join(first.baseDir, 'fixture-runner.pid'), 'utf8'));
+        assert.equal(isPidAlive(pid), true);
         await assert.rejects(fetch(`http://127.0.0.1:${first.port}/health`));
         return;
       }
