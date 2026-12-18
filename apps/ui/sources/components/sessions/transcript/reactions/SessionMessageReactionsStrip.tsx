@@ -15,6 +15,8 @@ import { useSessionMessageReactions } from '@/sync/api/session/sessionMessageRea
 import {
     MessageReactionPills,
     useMessageReactionToggle,
+    useResolvedReactionAssetUris,
+    type ReactionAssetUriResolver,
     type MessageReactionChange,
 } from './MessageReactions';
 import {
@@ -83,6 +85,7 @@ export function SessionMessageReactionsStrip(props: Readonly<{
         viewerAccountId,
         mutate,
     });
+    const resolveAssetUri = useResolvedReactionAssetUris(pills, pickerLifetime ?? undefined);
     const pickReaction = React.useCallback((reaction: MessageReactionV1) => {
         if (!readOnly) void toggle(reaction);
     }, [readOnly, toggle]);
@@ -110,20 +113,21 @@ export function SessionMessageReactionsStrip(props: Readonly<{
                         testID={`session-message-reactions:${messageId}`}
                         pills={pills}
                         disabled={busy}
-                        accountLifetime={binding ?? undefined}
+                        resolveAssetUri={resolveAssetUri}
                         onToggle={readOnly ? undefined : pickReaction}
                         onOpenReactors={openReactors}
                     />
                 </View>
             ) : null}
-            {reactorsTab && binding && pills.length > 0 ? (
+            {reactorsTab && pickerLifetime && pills.length > 0 ? (
                 <SessionMessageReactorList
                     testID={`session-message-reactors:${messageId}`}
                     anchorRef={reactorsAnchorRef}
                     pills={pills}
                     initialKey={reactorsTab.key}
                     viewerAccountId={viewerAccountId}
-                    binding={binding}
+                    binding={pickerLifetime}
+                    resolveAssetUri={resolveAssetUri}
                     onToggle={readOnly ? undefined : pickReaction}
                     onReplace={readOnly || busy ? undefined : openReplacementPicker}
                     onClose={closeReactors}
@@ -163,6 +167,7 @@ function SessionMessageReactorList(props: Readonly<{
     initialKey: string | null;
     viewerAccountId: string;
     binding: ServerCredentialAccountScopeBinding;
+    resolveAssetUri?: ReactionAssetUriResolver;
     onToggle?: (reaction: MessageReactionV1) => void;
     onReplace?: (token: string) => void;
     onClose: () => void;
@@ -191,6 +196,7 @@ function SessionMessageReactorList(props: Readonly<{
             initialKey={props.initialKey}
             viewerAccountId={viewerAccountId}
             resolveActor={resolveActor}
+            resolveAssetUri={props.resolveAssetUri}
             onToggle={props.onToggle}
             onReplace={props.onReplace}
             onClose={props.onClose}

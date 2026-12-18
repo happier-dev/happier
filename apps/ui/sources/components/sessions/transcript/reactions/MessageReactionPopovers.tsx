@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
-import { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import {
   HAPPIER_PAGE_METRICS,
   HappierFilterChip,
@@ -29,7 +28,7 @@ import { useInstalledAssetPacks } from '@/components/store/catalog/storeAssetsIn
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 
-import { MessageReactionGlyph } from './MessageReactions';
+import { formatMessageReactionLabel, MessageReactionGlyph, type ReactionAssetUriResolver } from './MessageReactions';
 import { messageReactionKey, type MessageReactionPillModel } from './messageReactionSummary';
 
 const REACTOR_AVATAR_PX = 28;
@@ -107,7 +106,7 @@ export function MessageQuickReactionPopover(
                 key={key}
                 testID={`${props.testID}:${reaction.kind === 'unicode' ? reaction.emoji : key}`}
                 accessibilityRole="button"
-                accessibilityLabel={reaction.kind === 'unicode' ? reaction.emoji : formatExpressionFallbackV1(reaction)}
+                accessibilityLabel={formatMessageReactionLabel(reaction)}
                 style={[styles.quickCell, cell]}
                 onPress={() => {
                   if (lifetime?.isCurrent()) recordExpressionRecent(lifetime.scope, reaction);
@@ -206,6 +205,7 @@ export function MessageReactorListPopover(
     initialKey: string | null;
     viewerAccountId: string;
     resolveActor: (accountId: string) => MessageReactorPresentation;
+    resolveAssetUri?: ReactionAssetUriResolver;
     onToggle?: (reaction: MessageReactionV1) => void;
     onReplace?: (token: string) => void;
     onClose: () => void;
@@ -230,6 +230,12 @@ export function MessageReactorListPopover(
         Number(left === props.viewerAccountId),
     );
   }, [props.viewerAccountId, shown]);
+  const renderGlyph = (reaction: MessageReactionV1) => (
+    <MessageReactionGlyph
+      reaction={reaction}
+      assetUri={reaction.kind === 'pack_asset' ? props.resolveAssetUri?.(reaction) : undefined}
+    />
+  );
   const total = props.pills.reduce((sum, pill) => sum + pill.count, 0);
   const active = theme.colors.state.active;
   const tabChip = (
@@ -292,14 +298,12 @@ export function MessageReactorListPopover(
                 tabChip(
                   pill.key,
                   <>
-                    <MessageReactionGlyph reaction={pill.reaction} />
+                    {renderGlyph(pill.reaction)}
                     <Text variant="meta" style={styles.tabCount}>
                       {pill.count}
                     </Text>
                   </>,
-                  pill.reaction.kind === 'unicode'
-                    ? pill.reaction.emoji
-                    : pill.reaction.label,
+                  formatMessageReactionLabel(pill.reaction),
                 ),
               )}
             </View>
@@ -341,15 +345,15 @@ export function MessageReactorListPopover(
                             onPress={() => props.onToggle?.(pill.reaction)}
                             style={styles.ownGlyph}
                           >
-                            <MessageReactionGlyph reaction={pill.reaction} />
+                            {renderGlyph(pill.reaction)}
                           </HappierPressable>
-                        ) : <MessageReactionGlyph reaction={pill.reaction} />}
+                        ) : renderGlyph(pill.reaction)}
                         {you && pill.viewerToken && props.onReplace ? (
                           <HappierPressable
                             testID={`${props.testID}:replace:${pill.key}`}
                             accessibilityRole="button"
                             accessibilityLabel={t('committedMessageActions.changeOwnReaction', {
-                              reaction: pill.reaction.kind === 'unicode' ? pill.reaction.emoji : pill.reaction.label,
+                              reaction: formatMessageReactionLabel(pill.reaction),
                             })}
                             hasPopup="dialog"
                             onPress={() => props.onReplace?.(pill.viewerToken!)}

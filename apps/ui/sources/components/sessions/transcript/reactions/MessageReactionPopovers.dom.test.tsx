@@ -86,7 +86,7 @@ async function renderAt(
   };
 }
 
-it('sizes the quick bar to its six reactions and + instead of the popover width cap', async () => {
+it('fits the six quick reactions and + and gives the reaction buttons spoken names', async () => {
   const screen = await renderAt(
     { width: 1440, height: 900 },
     { x: 364, y: 196 },
@@ -110,6 +110,8 @@ it('sizes the quick bar to its six reactions and + instead of the popover width 
     expect(Number.parseFloat(panel!.style.maxWidth)).toBeLessThanOrEqual(
       CONTENT_SIZED_POPOVER_WIDTH.maxPx,
     );
+    expect(panel?.querySelector('[data-testid="quick:👍"]')?.getAttribute('aria-label')).toBe('thumbs up');
+    expect(panel?.querySelector('[data-testid="quick:❤️"]')?.getAttribute('aria-label')).toBe('red heart');
   } finally {
     await screen.unmount();
   }
@@ -170,6 +172,49 @@ it('offers explicit replacement only for the viewer’s own reaction', async () 
     expect(screen.panel()?.querySelector('[data-testid="reactors:replace:unicode:🎉"]')).toBeNull();
     await act(async () => { own!.click(); });
     expect(onReplace).toHaveBeenCalledWith('own-token');
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('shows resolved pack artwork in the tab and both reactor rows and uses the label for missing artwork', async () => {
+  const reaction = { kind: 'pack_asset' as const, packId: 'launch-crew', assetId: 'stamp', version: '2', label: 'launchstamp' };
+  const missing = { ...reaction, version: '1', label: 'oldstamp' };
+  const image = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const assetProjection = {
+    resolveAssetUri: (ref: typeof reaction) => ref.version === reaction.version ? image : null,
+  };
+  const screen = await renderAt(
+    { width: 1440, height: 900 },
+    { x: 364, y: 196 },
+    (anchorRef) => (
+      <MessageReactorListPopover
+        testID="reactors"
+        open
+        anchorRef={anchorRef}
+        initialKey={null}
+        viewerAccountId="alice"
+        pills={[
+          { key: 'current-stamp', reaction, count: 2, actorIds: ['alice', 'bob'], mine: true, viewerToken: 'own-token' },
+          { key: 'older-stamp', reaction: missing, count: 1, actorIds: ['bob'], mine: false, viewerToken: null },
+        ]}
+        {...assetProjection}
+        resolveActor={(accountId) => ({ label: accountId, avatar: { id: accountId, imageUrl: null } })}
+        onToggle={() => {}}
+        onClose={() => {}}
+      />
+    ),
+  );
+  try {
+    const panel = screen.panel();
+    const currentTab = panel?.querySelector('[data-testid="reactors:tab:current-stamp"]');
+    const ownRow = panel?.querySelector('[data-testid="reactors:actor:alice"]');
+    const otherRow = panel?.querySelector('[data-testid="reactors:actor:bob"]');
+    const imageLabel = '[alt=":launchstamp:"], [aria-label=":launchstamp:"]';
+    expect(currentTab?.querySelector(imageLabel)).toBeTruthy();
+    expect(ownRow?.querySelector(imageLabel)).toBeTruthy();
+    expect(otherRow?.querySelector(imageLabel)).toBeTruthy();
+    expect(otherRow?.textContent).toContain(':oldstamp:');
   } finally {
     await screen.unmount();
   }
@@ -398,7 +443,7 @@ it.each(['reaction', 'hosted compose'] as const)('uses the held Account’s inst
     try {
       const shown = () => [...document.querySelectorAll(
         '[data-testid="session-message-quick-react:held-message"] [role="button"]',
-      )].map(button => button.getAttribute('aria-label'));
+      )].map(button => button.textContent || button.getAttribute('aria-label'));
       await vi.waitFor(() => expect(shown().slice(0, 2)).toEqual(['🚀', ':shipit:']));
       expect(shown()).not.toContain(':focused-only:');
       expect(shown()).not.toContain(':dance:');
@@ -523,7 +568,7 @@ it('shows a picker-produced installed custom recent and drops it from the quick 
     <MessageQuickReactionPopover testID="quick-uninstall" open anchorRef={anchorRef} quickReactions={SESSION_QUICK_REACTIONS}
       accountLifetime={history.account.accountLifetime} onClose={() => {}} onPick={() => {}} />);
   const shown = () => [...screen.panel()!.querySelectorAll<HTMLElement>('[data-testid^="quick-uninstall:"]')]
-    .map(button => button.getAttribute('aria-label'));
+    .map(button => button.textContent || button.getAttribute('aria-label'));
   try {
     expect(readExpressionRecents(history.scope)).toEqual([history.custom, history.sticker]);
     await vi.waitFor(() => expect(shown()).toEqual([':shipit:', ...SESSION_QUICK_REACTIONS.slice(0, -1)]));

@@ -16,6 +16,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
+import { findUnicodeEmoji } from '@/components/expressions/unicodeEmojiCatalog';
 import { useExactPackAssetUris } from '@/components/expressions/useExactPackAssetUris';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { Text } from '@/components/ui/text/Text';
@@ -160,7 +161,7 @@ export function useMessageReactionToggle(
 
 export type ReactionAssetUriResolver = (reaction: PackAssetExpressionRefV1) => string | null;
 
-function useResolvedReactionAssetUris(
+export function useResolvedReactionAssetUris(
   pills: readonly MessageReactionPillModel[],
   accountLifetime?: ServerAccountScopeLifetime,
   override?: ReactionAssetUriResolver,
@@ -175,6 +176,12 @@ function useResolvedReactionAssetUris(
     if (resolved.size === 0) return undefined;
     return (reaction: PackAssetExpressionRefV1) => resolved.get(packAssetKey(reaction)) ?? null;
   }, [override, resolved]);
+}
+
+export function formatMessageReactionLabel(reaction: MessageReactionV1): string {
+  return reaction.kind === 'unicode'
+    ? findUnicodeEmoji(reaction.emoji)?.name ?? reaction.emoji
+    : formatExpressionFallbackV1(reaction);
 }
 
 const packGlyphSize = { width: 18, height: 18 };
@@ -225,11 +232,7 @@ export function MessageReactionPill(
     <HappierPressable
       testID={props.testID}
       accessibilityRole="button"
-      accessibilityLabel={
-        pill.reaction.kind === 'unicode'
-          ? pill.reaction.emoji
-          : formatExpressionFallbackV1(pill.reaction)
-      }
+      accessibilityLabel={formatMessageReactionLabel(pill.reaction)}
       accessibilityValue={{ text: String(pill.count) }}
       selected={pill.mine}
       disabled={props.disabled}
@@ -293,14 +296,14 @@ export function MessageReactions(
   }>,
 ) {
   const { pills, toggle, busy } = useMessageReactionToggle(props);
+  const resolveAssetUri = useResolvedReactionAssetUris(pills, props.accountLifetime, props.resolveAssetUri);
   if (pills.length === 0) return null;
   return (
     <MessageReactionPills
       testID={props.testID}
       pills={pills}
       disabled={busy}
-      accountLifetime={props.accountLifetime}
-      resolveAssetUri={props.resolveAssetUri}
+      resolveAssetUri={resolveAssetUri}
       onToggle={toggle}
       onOpenReactors={props.onOpenReactors}
     />
@@ -312,17 +315,11 @@ export function MessageReactionPills(
     testID: string;
     pills: readonly MessageReactionPillModel[];
     disabled?: boolean;
-    accountLifetime?: ServerAccountScopeLifetime;
     resolveAssetUri?: ReactionAssetUriResolver;
     onToggle?: (reaction: MessageReactionV1) => void | Promise<void>;
     onOpenReactors?: (key: string) => void;
   }>,
 ) {
-  const resolveAssetUri = useResolvedReactionAssetUris(
-    props.pills,
-    props.accountLifetime,
-    props.resolveAssetUri,
-  );
   if (props.pills.length === 0) return null;
   return (
     <View testID={props.testID} style={styles.row}>
@@ -334,7 +331,7 @@ export function MessageReactionPills(
           disabled={props.disabled}
           assetUri={
             pill.reaction.kind === 'pack_asset'
-              ? resolveAssetUri?.(pill.reaction) ?? null
+              ? props.resolveAssetUri?.(pill.reaction) ?? null
               : null
           }
           onToggle={props.onToggle}

@@ -90,7 +90,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SaveMemoryDecisionSheet } from '@/components/memory/SaveMemoryDecisionSheet';
 import { seedMemoryDecisionFromMessage } from '@/components/memory/memoryDecisionSeed';
 import { DiscussionMessageMenu, type DiscussionMessageMenuItemId } from './DiscussionMessageMenu';
-import { MessageReactionPills, useMessageReactionToggle, type MessageReactionChange } from '@/components/sessions/transcript/reactions/MessageReactions';
+import { MessageReactionPills, useMessageReactionToggle, useResolvedReactionAssetUris, type MessageReactionChange } from '@/components/sessions/transcript/reactions/MessageReactions';
 import { MessageQuickReactionPopover, MessageReactionPickerPopover, MessageReactorListPopover, type MessageReactorPresentation } from '@/components/sessions/transcript/reactions/MessageReactionPopovers';
 import { resolveMessageReactorPresentation } from '@/components/sessions/transcript/reactions/messageReactorPresentation';
 import { DISCUSSION_QUICK_REACTIONS } from '@/components/expressions/quickReactions';
@@ -2047,6 +2047,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const { toggle: toggleReaction } = reactionToggle;
     const pickReaction = React.useCallback((reaction: Parameters<typeof toggleReaction>[0]) => { void toggleReaction(reaction); }, [toggleReaction]);
     const reactionPills = isCommittedDisplayMessage(message) ? reactionToggle.pills : NO_REACTIONS_PILLS;
+    const resolveReactionAssetUri = useResolvedReactionAssetUris(reactionPills, props.accountLifetime);
     const { onReply } = props;
     const chooseMenuItem = React.useCallback((id: DiscussionMessageMenuItemId) => {
         if (id === 'reply') onReply?.(message.id);
@@ -2163,7 +2164,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 attachments={attachments} removedAttachments={message.removedAttachments} /> : null}
             {reactionPills.length > 0 ? <View ref={reactorsAnchorRef} collapsable={false}>
                 <MessageReactionPills testID={`session-discussion-reactions-${message.id}`} pills={reactionPills}
-                    accountLifetime={props.accountLifetime}
+                    resolveAssetUri={resolveReactionAssetUri}
                     disabled={!reactable || reactionToggle.busy} onToggle={pickReaction} onOpenReactors={(key) => setReactorsTab({ key })} />
             </View> : null}
             {/* Open run belongs to the Run: its header under the asking message carries it, and no reply repeats it
@@ -2199,7 +2200,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 onClose={() => setReactPickerOpen(false)} onPick={pickReaction} /> : null}
             {reactorsTab && reactionPills.length > 0 ? <DiscussionReactorList
                 testID={`session-discussion-reactors-${message.id}`} open anchorRef={reactorsAnchorRef} pills={reactionPills}
-                initialKey={reactorsTab.key} viewerAccountId={props.viewerAccountId}
+                initialKey={reactorsTab.key} viewerAccountId={props.viewerAccountId} resolveAssetUri={resolveReactionAssetUri}
                 onToggle={pickReaction} onClose={() => setReactorsTab(null)} /> : null}
             {decisionOpen && decisionSource ? <SaveMemoryDecisionSheet
                 seed={seedMemoryDecisionFromMessage(decisionSource, textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel))}
