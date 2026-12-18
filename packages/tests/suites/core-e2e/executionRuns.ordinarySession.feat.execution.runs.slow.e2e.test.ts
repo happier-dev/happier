@@ -469,7 +469,7 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
   try {
     const account = await project.createAccount('attached-run-host-loss-owner');
     await project.claimHomeOwner(account);
-    const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [] });
+    const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: false });
     const machine = await project.enrollDaemon(account, { env: {
       HAPPIER_CLAUDE_PATH: native.executablePath, HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0',
     } });
