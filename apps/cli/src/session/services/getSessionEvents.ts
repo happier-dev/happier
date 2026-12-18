@@ -60,6 +60,7 @@ export async function getSessionEvents(params: Readonly<{
 }>): Promise<GetSessionEventsResult> {
   const sessionTarget = await resolveSessionTransportContext({
     reason: 'session-content',
+    usage: 'transcript-read',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
     ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),

@@ -7,7 +7,12 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
+import {
+    fetchAccountEncryptionCurrentness,
+    isAccountEncryptionCurrentnessRouteAbsent,
+    readPlainBearerToken,
+} from '@/api/client/accountEncryptionCurrentness';
 import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readCliAccountPredecessorHistory } from '@/api/client/accountKvJsonTransport';
@@ -28,12 +33,14 @@ import { type ResolveSessionIdResult, resolveSessionIdOrPrefix } from '@/session
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/ui/logger';
 
-export type ResolveSessionTransportContextResult =
+export type ResolveSessionTransportContextResult<
+    Currentness extends AccountEncryptionCurrentnessResponse | null = AccountEncryptionCurrentnessResponse,
+> =
     | {
           ok: true;
           sessionId: string;
           rawSession: RawSessionRecord;
-          accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+          accountEncryptionCurrentness: Currentness;
           ctx: null;
           mode: 'plain';
       }
@@ -41,7 +48,7 @@ export type ResolveSessionTransportContextResult =
           ok: true;
           sessionId: string;
           rawSession: RawSessionRecord;
-          accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
+          accountEncryptionCurrentness: Currentness;
           ctx: SessionEncryptionContext;
           mode: 'e2ee';
       }
@@ -115,7 +122,7 @@ export function runWithScopedSessionTransportSeed<T>(
     }, run);
 }
 
-export async function resolveSessionTransportContext(params: Readonly<{
+type SessionTransportContextRequest = Readonly<{
     reason: SessionSnapshotRefreshReason;
     credentials: StoredCredentials;
     idOrPrefix: string;
@@ -138,13 +145,24 @@ export async function resolveSessionTransportContext(params: Readonly<{
      * write with the result omit it and keep a fresh witness. Signed Action requests always
      * keep their own fresh authenticated read.
      */
-    usage?: 'read';
+    usage?: 'read' | 'transcript-read';
     /**
      * This exact Session's record, read fresh by the same caller operation moments ago (for example a
      * watch wake's summary read). It replaces the selector's own record read; signed requests ignore it.
      */
     session?: RawSessionRecord;
-}>): Promise<ResolveSessionTransportContextResult> {
+}>;
+
+/** Ordinary transcript reads also work on predecessor Homes that publish only the persisted Account mode. */
+export function resolveSessionTransportContext(
+    params: SessionTransportContextRequest & Readonly<{ usage: 'transcript-read' }>,
+): Promise<ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>>;
+export function resolveSessionTransportContext(
+    params: SessionTransportContextRequest & Readonly<{ usage?: 'read' }>,
+): Promise<ResolveSessionTransportContextResult>;
+export async function resolveSessionTransportContext(
+    params: SessionTransportContextRequest,
+): Promise<ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>> {
     const resolutionStartedAt = performance.now();
     let phaseStartedAt = resolutionStartedAt;
     const phase = (name: 'account_currentness' | 'session_lookup' | 'session_record' | 'encryption_material', startedAt = phaseStartedAt) => {
@@ -211,12 +229,13 @@ export async function resolveSessionTransportContext(params: Readonly<{
         // evidence; they do not establish Home unreachability or missing keys.
         throw error;
     };
-    const accountEncryptionCurrentnessRead = scopedSeed?.accountEncryptionCurrentness
+    const readOnly = params.usage !== undefined;
+    const accountEncryptionRead = scopedSeed?.accountEncryptionCurrentness
         ? Promise.resolve(scopedSeed.accountEncryptionCurrentness).then(currentness => {
             phase('account_currentness', resolutionStartedAt);
             return currentness;
         })
-        : (params.usage === 'read' && !currentnessAuthorizationHeaders
+        : (readOnly && !currentnessAuthorizationHeaders
         ? readAccountEncryptionCurrentnessForRead({
             credentials: params.credentials, token: params.credentials.token,
             ...(params.signal ? { signal: params.signal } : {}),
@@ -227,8 +246,24 @@ export async function resolveSessionTransportContext(params: Readonly<{
                 ? { authorizationHeaders: currentnessAuthorizationHeaders }
                 : {}),
             ...(params.signal ? { signal: params.signal } : {}),
-        })).catch(error => refuseHomeRead(error, 'session_transport.account_currentness', 'Account encryption currentness'))
-        .then(currentness => { phase('account_currentness', resolutionStartedAt); return currentness; });
+        })).catch(async (error: unknown) => {
+            if (params.usage !== 'transcript-read' || params.signal?.aborted
+                || !isAccountEncryptionCurrentnessRouteAbsent(error)
+                || (currentnessAuthorizationHeaders
+                    && readPlainBearerToken(currentnessAuthorizationHeaders) !== params.credentials.token)) {
+                throw error;
+            }
+            // The predecessor answers for this Account bearer. Mode alone cannot
+            // authorize recovery history or stand in for a currentness witness.
+            const mode = await new ConnectedServiceCredentialHttpClient(params.credentials).getAccountEncryptionMode({
+                usage: 'fresh-authority',
+                throwOnTransportError: true,
+                signal: params.signal,
+            });
+            if (mode === 'unknown') throw error;
+            return mode;
+        }).catch(error => refuseHomeRead(error, 'session_transport.account_currentness', 'Account encryption currentness'))
+        .then(accountEncryption => { phase('account_currentness', resolutionStartedAt); return accountEncryption; });
     const lookupStartedAt = performance.now();
     const knownSession = !params.resolveAuthorizationHeaders
         ? (params.session && params.session.id === params.idOrPrefix
@@ -250,7 +285,7 @@ export async function resolveSessionTransportContext(params: Readonly<{
     }).then(resolved => { phase('session_lookup', lookupStartedAt); return resolved; });
     // The Session read stays fresh. No transport or encryption material is published
     // until the Account witness and the canonical selector have both settled.
-    const [accountEncryptionCurrentness, resolved] = await Promise.all([accountEncryptionCurrentnessRead, sessionLookup]);
+    const [accountEncryption, resolved] = await Promise.all([accountEncryptionRead, sessionLookup]);
     params.signal?.throwIfAborted();
     if (!resolved.ok) {
         return {
@@ -289,6 +324,12 @@ export async function resolveSessionTransportContext(params: Readonly<{
         };
     }
 
+    const accountEncryptionCurrentness = typeof accountEncryption === 'string' ? null : accountEncryption;
+    if (accountEncryption === 'e2ee' && !params.credentials.encryption) {
+        assertAccountContentKeysAvailable(params.credentials);
+        return { ok: false, code: 'encryption_material_unavailable', sessionId: resolved.sessionId };
+    }
+
     if (exactMaterial) {
         if (rawSession.id !== exactMaterial.sessionId) {
             return { ok: false, code: 'encryption_material_unavailable', sessionId: resolved.sessionId };
@@ -313,7 +354,7 @@ export async function resolveSessionTransportContext(params: Readonly<{
     // A read may open a Session written before a recovery-key replacement with the Account's signed
     // history, fetched at most once and only when current custody cannot open the key. The history owner
     // decides eligibility against the currentness this resolution already admitted.
-    const history = params.usage === 'read' ? createRecoverySelectedResealHistoryReader(async () => readCliAccountPredecessorHistory({
+    const history = readOnly && accountEncryptionCurrentness ? createRecoverySelectedResealHistoryReader(async () => readCliAccountPredecessorHistory({
         credentials: params.credentials, admittedCurrentness: accountEncryptionCurrentness,
         ...(currentnessAuthorizationHeaders ? { authorizationHeaders: currentnessAuthorizationHeaders } : {}),
         ...(params.signal ? { signal: params.signal } : {}),

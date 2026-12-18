@@ -6,7 +6,8 @@ import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncr
 import { fetchTranscriptSemanticPage } from './transcript/fetchTranscriptSemanticPage';
 import { projectExternalShareableTranscriptPage } from './transcript/projectExternalShareableTranscriptPage';
 import type { TranscriptDirection, TranscriptScope } from './transcript/semanticTranscriptItem';
-import { resolveSessionTransportContext, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
+import { resolveSessionTransportContext } from './resolveSessionTransportContext';
+import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 
@@ -108,7 +109,7 @@ export async function getSessionTranscript(
   // observation (signed requests keep their own fresh read inside the resolver).
   const sessionTarget = await resolveSessionTransportContext({
     reason: 'session-content',
-    usage: 'read',
+    usage: 'transcript-read',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
     ...(params.session ? { session: params.session } : {}),
@@ -210,7 +211,7 @@ export async function getSessionTranscript(
 /** One logical paged read retains its admitted Session and crypto context. */
 export async function getSessionTranscriptWithContext(
   params: Omit<GetSessionTranscriptParams, 'idOrPrefix' | 'projection' | 'callerPluginId' | 'serverFeaturesSnapshot'>,
-  sessionTarget: Extract<ResolveSessionTransportContextResult, { ok: true }>,
+  sessionTarget: SessionStoredContentCryptoContext & Readonly<{ sessionId: string }>,
 ): Promise<GetSessionTranscriptResult> {
   const roles = normalizeTranscriptRoles(params.roles);
   if (roles.length === 0) {

@@ -14,10 +14,10 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { decodeBase64, encodeBase64, decryptResult, encrypt } from '@/api/encryption';
 import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { readAccountEncryptionCurrentnessForRead } from './accountEncryptionCurrentnessObservation';
-import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentness } from './accountEncryptionCurrentness';
+import { fetchAccountEncryptionCurrentness, isAccountEncryptionCurrentnessRouteAbsent } from './accountEncryptionCurrentness';
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
-import { classifyServerEndpointError, isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from './classifyServerEndpointError';
+import { isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from './classifyServerEndpointError';
 import { createAuthenticationHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveConnectedServicesServerApiTimeoutMs } from './connectedServicesServerApiTimeout';
@@ -112,8 +112,7 @@ export async function resolveCliAccountContentStorageWithPredecessorHome(params:
   const serverBaseUrl = params.serverBaseUrl.replace(/\/+$/, '');
   const credentials = params.credentials?.token === params.token ? params.credentials : undefined;
   const currentness = await fetchAccountEncryptionCurrentness({ ...params, credentials, serverBaseUrl }).catch(error => {
-    if (params.signal?.aborted || !(error instanceof AccountEncryptionCurrentnessUnavailableError)
-      || classifyServerEndpointError(error, { featureAbsentStatusCodes: [404] }).kind !== 'unsupported') throw error;
+    if (params.signal?.aborted || !isAccountEncryptionCurrentnessRouteAbsent(error)) throw error;
     return null;
   });
   if (currentness) {

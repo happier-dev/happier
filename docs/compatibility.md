@@ -17400,6 +17400,14 @@ rollback obligation.
 
 ## Session read observations (0.3 development)
 
+An ordinary 0.3 CLI transcript or event read against a 0.2 Home can use the
+authenticated `GET /v1/account/encryption` response when the Account currentness
+route returns 404. The Session transport resolver checks the reported Account
+mode with the invocation's own bearer, then uses the existing Session envelope
+and key opener. A mode response supplies no recovery-history witness. Signed
+requests and writes still require currentness. The fallback can be removed
+when the CLI no longer supports Homes that lack the currentness route.
+
 Ordinary list and exact Session envelopes add optional `observationCursor`, captured from the
 viewer's Account change sequence with the returned content. Older readers can ignore it and
 older producers omit it. It changes no persisted shape, authorization, SDK epoch or applied

@@ -56,6 +56,11 @@ export function isRetryableAccountEncryptionCurrentnessError(error: unknown): bo
     && classifyServerEndpointError(error).retryable;
 }
 
+export function isAccountEncryptionCurrentnessRouteAbsent(error: unknown): boolean {
+  return error instanceof AccountEncryptionCurrentnessUnavailableError
+    && classifyServerEndpointError(error, { featureAbsentStatusCodes: [404] }).kind === 'unsupported';
+}
+
 type AccountEncryptionCurrentnessRead = Readonly<{
   token: string;
   /** The in-hand credential behind `token`; without it custody is read for the bearer. */
@@ -118,7 +123,7 @@ function resolveCurrentnessCacheKey(
   return `${serverBaseUrl}\0${hashCurrentnessToken(bearerToken)}\0${path}`;
 }
 
-function readPlainBearerToken(headers: Readonly<Record<string, string>>): string | null {
+export function readPlainBearerToken(headers: Readonly<Record<string, string>>): string | null {
   let authorization: string | null = null;
   for (const [key, value] of Object.entries(headers)) {
     const lower = key.toLowerCase();
