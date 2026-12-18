@@ -597,6 +597,9 @@ export function HappierPressable({
       onPress={handlePress}
       onPointerDown={Platform.OS === 'web' ? event => {
         contextPressRef.current = false;
+        // The pointer is now the input: a ring this control took from earlier keyboard focus goes with it, as a
+        // pointer focus never shows one (`isHappierFocusVisible`); otherwise Tab-then-click kept the ring (R6 L-R6-2).
+        setFocused(false);
         if (preserveFocusOnPress) event.preventDefault();
       } : undefined}
       onPressIn={(event) => { if (Platform.OS !== 'web') contextPressRef.current = false; setPressed(true); onPressIn?.(event); }}
