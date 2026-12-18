@@ -180,7 +180,20 @@ class PlacedWorkflowSourceUnavailable extends Error {
   }
 }
 
+type PrivateGscSchedule = NonNullable<WorkflowTriggerContextV1['privateGscSchedule']>;
+
+export type PreparePrivateGscSchedule = (input: Readonly<{
+  cloudGrowth: Extract<NonNullable<WorkflowTriggerAddRequestV1['cloudGrowth']>, { jobKind: 'gsc_sync' }>;
+  automationId: string;
+  triggerId: string;
+  triggerRevision: number;
+  enrollment?: PrivateGscSchedule['enrollment'];
+  schedule: Extract<Extract<WorkflowTriggerAddRequestV1['trigger'], { kind: 'schedule' }>['schedule'], { kind: 'interval' }>;
+}>, signal?: AbortSignal) => Promise<Readonly<{ startsAt: number; enrollment: PrivateGscSchedule['enrollment'] }>>;
+
 export type WorkflowTriggerActionsDependencies = Readonly<{
+  preparePrivateGscSchedule?: PreparePrivateGscSchedule;
+  withdrawPrivateGscSchedule?: (arm: PrivateGscSchedule, signal?: AbortSignal) => Promise<void>;
   automations: WorkflowTriggerAutomationOperations;
   listContributedActionDefinitions?: (selection: Readonly<{ id: QualifiedPluginActionId }>, caller?: Caller,
     placement?: WorkflowProjectTargetV1) =>
@@ -907,6 +920,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (!deps.withdrawPrivateProvisionArm) refuse('automation_rearm_required');
     await deps.withdrawPrivateProvisionArm(arm, caller.signal);
   };
+  const withdrawPrivateGscSchedule = async (
+    arm: PrivateGscSchedule | undefined,
+    actionId: typeof WORKFLOW_TRIGGER_UPDATE_ACTION_ID | typeof WORKFLOW_TRIGGER_REMOVE_ACTION_ID,
+    input: Readonly<Record<string, unknown>>, caller?: Caller,
+  ) => {
+    if (!arm) return;
+    if (!caller || !hasPresentUserActionConsentV1(actionId, input, caller)) refuse('present_user_required');
+    if (!deps.withdrawPrivateGscSchedule) refuse('broker_signer_unavailable');
+    await deps.withdrawPrivateGscSchedule(arm, caller.signal);
+  };
   const prepareActionConsent = async (input: Readonly<{
     context: WorkflowTriggerContextV1; definition: WorkflowDefinitionV1; project: WorkflowProjectTargetV1 | undefined; target: TriggerTargetV1;
     triggerId: string; enabled: boolean; mode?: 'automatic' | 'ask'; initialDeployment?: boolean;
@@ -1052,7 +1075,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
       } else triggers.push(trigger);
     }
-    const base = { ...triggerSetReceipt(row, options?.missedSchedules), triggers };
+    const base = { ...triggerSetReceipt(row, options?.missedSchedules), triggers,
+      ...(row.cloudGscSchedule ? { cloudGscSchedule: row.cloudGscSchedule } : {}) };
     if (row.observationOnly) return { set: { ...base, observationOnly: row.observationOnly, health: 'available',
       ...(row.hostedDataViewDeliveryReview === undefined ? {} : { hostedDataViewDeliveryReview: row.hostedDataViewDeliveryReview }) } };
     if (prepared) {
@@ -1678,6 +1702,15 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const parsed = WorkflowTriggerAddRequestV1Schema.parse(raw);
       admitArming(WORKFLOW_TRIGGER_ADD_ACTION_ID, parsed, caller, scope);
       const input = { ...parsed, trigger: AutomationTriggerDefinitionInputSchema.parse(parsed.trigger) };
+      const privateGsc = input.cloudGrowth?.jobKind === 'gsc_sync' && input.cloudGrowth.secret.issuer === 'private_broker'
+        ? input.cloudGrowth : undefined;
+      if (privateGsc) {
+        if (scope || !caller || !hasPresentUserActionConsentV1(WORKFLOW_TRIGGER_ADD_ACTION_ID, input, caller)) refuse('present_user_required');
+        if (!deps.preparePrivateGscSchedule) refuse('broker_signer_unavailable');
+        if (input.trigger.kind !== 'schedule' || input.trigger.schedule.kind !== 'interval' || !input.trigger.enabled) {
+          refuse('invalid_input');
+        }
+      }
       if (input.trigger.kind === 'sessionLifecycle' && input.trigger.policy.kind === 'currentTurn'
         && (!('subject' in input.trigger) || input.trigger.subject?.kind !== 'session')) refuseInput('session_trigger_current_turn_requires_session');
       if (input.observationOnly) {
@@ -1717,7 +1750,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const context = triggerContext({ ...input, ...(scope?.onComplete === undefined ? {} : { onComplete: scope.onComplete }) }, target, targetProject, caller);
       const triggerId = AutomationTriggerIdSchema.parse(deps.newId('trigger'));
       const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
-      const existing = target.kind === 'workflow' && !('armingIssuer' in input && input.armingIssuer) ? (await scopedRows(deps.automations, scope?.sessionId,
+      const existing = target.kind === 'workflow' && !privateGsc && !('armingIssuer' in input && input.armingIssuer) ? (await scopedRows(deps.automations, scope?.sessionId,
         { workflowDefinitionId: target.ref })).filter(row => row.workflowDefinitionId === target.ref) : [];
       const isSchedule = input.trigger.kind === 'schedule';
       const scheduleConsent = isSchedule ? readWorkflowOnceScheduleConsent(caller, parsed) : undefined;
@@ -1730,7 +1763,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const attached = linked !== undefined && linked.previewRole === undefined;
         const placementDiffers = usesInvocationPlacement !== (targetProject === undefined);
         const current = await opened(row, false, caller);
-        if (current.context.privateProvisionArm) continue;
+        if (current.context.privateProvisionArm || current.context.privateGscSchedule) continue;
         if (!attached && !isSchedule && placementDiffers) refuseInput('workflow_trigger_placement_mismatch');
         if (isSchedule) {
           if (!linked && placementDiffers) {
@@ -1809,6 +1842,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const prepared = await prepareTriggerProjection({ target, context }, scope?.sessionId, admittedSource, resolveSelectedWorkflow(targetProject, caller));
       const arming = await prepareArming(input, { automationId, templateVersion: 1 }, context, caller?.signal,
         { triggerId, trigger: input.trigger, definition: admittedSource.definition });
+      let intervalStartsAt: number | undefined;
+      if (privateGsc && input.trigger.kind === 'schedule' && input.trigger.schedule.kind === 'interval') {
+        const { startsAt, enrollment } = await deps.preparePrivateGscSchedule!({ cloudGrowth: privateGsc, automationId, triggerId,
+          triggerRevision: 0, schedule: input.trigger.schedule }, caller?.signal);
+        intervalStartsAt = startsAt;
+        context.privateGscSchedule = { siteId: privateGsc.siteId, automationId, triggerId, triggerRevision: 0, enrollment };
+      }
       const row = await createTriggerSet({ automationId,
         name: context.display?.name ?? WORKFLOW_TRIGGER_SET_STORAGE_NAME,
         description: context.display?.description ?? null,
@@ -1817,6 +1857,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ...dispatchSettings(input), ...arming,
         ...(input.cloudGrowth ? { cloudGrowth: input.cloudGrowth } : {}),
         assignments: input.cloudGrowth ? [] : targetProject ? [{ machineId: targetProject.machineId, enabled: true }] : [], triggers: [{ triggerId, trigger: input.trigger,
+          ...(intervalStartsAt === undefined ? {} : { intervalStartsAt }),
           ...('managedGithubRepositoryId' in input && input.managedGithubRepositoryId !== undefined
             ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, context, caller, deploymentEnvironment);
       return writeResult(row, triggerId, false, prepared);
@@ -1864,6 +1905,45 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         refuseInput('trigger_approval_profile_choice_required');
       }
       const { target: nextTarget, project: nextProject, cloudDataView: _cloudDataView, cloudGrowth, enabled, trigger, deployment, actionApproval, managedGithubRepositoryId: registrationRepository, priority, maxActiveRuns, ...contextPatch } = patch;
+      const privateGsc = current.context.privateGscSchedule;
+      if (row.cloudGscSchedule?.issuer === 'private_broker' && !privateGsc) refuse('gsc_rearm_required');
+      if (cloudGrowth?.jobKind === 'gsc_sync' && cloudGrowth.secret.issuer === 'private_broker') {
+        if (scope || !caller || !hasPresentUserActionConsentV1(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller)) {
+          refuse('present_user_required');
+        }
+        if (!deps.preparePrivateGscSchedule) refuse('broker_signer_unavailable');
+        const [incumbent] = row.triggers;
+        if (row.cloudGscSchedule && (row.cloudGscSchedule.siteId !== cloudGrowth.siteId
+          || row.cloudGscSchedule.property !== cloudGrowth.gscProperty)) refuse('broker_scope_mismatch');
+        const resumesPrivateSchedule = row.cloudGscSchedule?.issuer === 'private_broker'
+          && privateGsc?.triggerId === incumbent?.id;
+        if (Object.keys(input.patch).length !== 1 || input.confirmLegacyConversion || input.armingCustody !== undefined
+          || row.assignments.length !== 0 || row.triggers.length !== 1 || !incumbent || incumbent.id !== input.triggerId
+          || (!resumesPrivateSchedule && (!row.enabled || !incumbent.enabled))
+          || incumbent.kind !== 'schedule' || incumbent.schedule.kind !== 'interval') {
+          refuse('gsc_rearm_required');
+        }
+        const { id: triggerId, schedule } = incumbent;
+        const replacement = { kind: 'schedule' as const, schedule, advanceRevision: true };
+        const triggerRevision = incumbent.revision + 1;
+        const { target, context } = current;
+        const admittedSource = await assertWrite(target, context, undefined, caller, undefined, false, false, undefined,
+          [], [{ triggerId, trigger: { ...replacement, enabled: true } }], 'unavailable');
+        const prepared = await prepareTriggerProjection(current, row.scopeSessionId, admittedSource);
+        const { startsAt, enrollment } = await deps.preparePrivateGscSchedule({ cloudGrowth, automationId: row.id,
+          triggerId, triggerRevision, schedule, ...(input.privateGscEnrollment ? { enrollment: input.privateGscEnrollment } : {}) }, caller.signal);
+        const saved = await reconcile(row, { ...context, privateGscSchedule: { siteId: cloudGrowth.siteId,
+          automationId: row.id, triggerId, triggerRevision, enrollment } }, target, undefined, {
+          cloudGrowth, triggers: [{ kind: 'existing', triggerId, expectedRevision: incumbent.revision, enabled: true,
+            trigger: replacement, intervalStartsAt: startsAt }], removedTriggers: [],
+        }, true, false, current.storedContext, caller);
+        return writeResult(saved, triggerId, false, prepared);
+      }
+      if (privateGsc) {
+        if (enabled !== false || Object.keys(input.patch).length !== 1
+          || (input.triggerId !== undefined && input.triggerId !== privateGsc.triggerId)) refuse('gsc_rearm_required');
+        await withdrawPrivateGscSchedule(privateGsc, WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller);
+      }
       const previousArm = current.context.privateProvisionArm;
       if (previousArm && input.armingIssuer !== 'private_provision_broker'
         && (enabled !== false || (input.triggerId !== undefined && input.triggerId !== previousArm.triggerId))) {
@@ -2003,8 +2083,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const row = await read(input.automationId, sessionId, caller);
       const trigger = row.triggers.find((item) => item.id === input.triggerId);
       if (!trigger) return writeResult(row, input.triggerId);
-      if (row.executionRecipe?.v === 2 && row.executionRecipe.presetTarget) {
-        const { privateProvisionArm } = (await opened(row, false, caller)).context;
+      if (row.executionRecipe?.v === 2 && (row.executionRecipe.presetTarget || row.cloudGscSchedule?.issuer === 'private_broker')) {
+        const { privateProvisionArm, privateGscSchedule } = (await opened(row, false, caller)).context;
+        if (row.cloudGscSchedule?.issuer === 'private_broker' && !privateGscSchedule) refuse('gsc_rearm_required');
+        if (privateGscSchedule?.triggerId === trigger.id) {
+          await withdrawPrivateGscSchedule(privateGscSchedule, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, caller);
+        }
         if (privateProvisionArm?.triggerId === trigger.id) {
           await withdrawPrivateProvisionArm(privateProvisionArm, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, caller);
         }
@@ -2190,9 +2274,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const admission = caller?.workflowTriggerMutationAdmission;
       const row = admission?.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID && admission.row.id === input.automationId
         ? admission.row : await readRemovalSet(input.automationId, caller);
-      if (row.executionRecipe?.v === 2 && row.executionRecipe.presetTarget) {
-        const { privateProvisionArm } = (await opened(row, false, caller)).context;
+      if (row.executionRecipe?.v === 2 && (row.executionRecipe.presetTarget || row.cloudGscSchedule?.issuer === 'private_broker')) {
+        const { privateProvisionArm, privateGscSchedule } = (await opened(row, false, caller)).context;
+        if (row.cloudGscSchedule?.issuer === 'private_broker' && !privateGscSchedule) refuse('gsc_rearm_required');
         await withdrawPrivateProvisionArm(privateProvisionArm, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, caller);
+        await withdrawPrivateGscSchedule(privateGscSchedule, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, input, caller);
       }
       const deleted = await deps.automations.delete(row.id, row, caller?.signal);
       const result = { automationId: row.id, deleted: true as const,

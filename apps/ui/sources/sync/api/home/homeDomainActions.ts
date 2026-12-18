@@ -1,9 +1,10 @@
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -269,7 +270,8 @@ export function createHomeDomainActionExecutorForScope(
             ...(teamRef?.success ? { batchableTeamId: teamRef.data.teamId } : {}),
             // The host-stamped caller authority travels to the Home, as on every other Account transport.
             ...(context?.authority === 'account_automation' ? { authorityCeiling: 'account_automation' as const } : {}),
-            ...(errorSchema ? { errorSchema } : {}),
+            ...(actionId === PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1
+                ? { errorSchema: ActionExecuteFailureSchema.shape.errorCode } : errorSchema ? { errorSchema } : {}),
             ...(signal ? { signal } : {}),
             ...(retiredSessionId ? { projectCurrentAccountResult: (settled: HomeDomainResult<unknown, string>) => {
                 if (settled.ok || settled.failure.code === 'session_absent') {

@@ -29,7 +29,7 @@ import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createPersistentUiState } from '@/sync/domains/state/persistentUiState';
 import { signInstalledPrivateBrokerProof } from '@/sync/ops/actions/actionAccountAutomationArming';
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 import { WorkflowActionError } from './workflowActionError';
@@ -243,6 +243,24 @@ async function signPlainDataViewBrokerProof(key: string, publicKey: string | nul
     } finally {
         seed.fill(0);
     }
+}
+
+export async function signBrokerConsentWithInstalledAccount(account: LazyActionAccountContext,
+    binding: Readonly<{ homeId: string; accountId: string }>, publicKey: string | null, message: Uint8Array, signal?: AbortSignal) {
+    requireInstalledDataViewBrokerClient({ accountLifetime: account.accountLifetime, signal });
+    const homeId = account.serverIdentityId;
+    if (!homeId || homeId !== binding.homeId || account.accountId !== binding.accountId
+        || account.credentialAuthorityKind !== 'account') return null;
+    const mode = await account.resolveAccountMode(signal);
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    const signature = mode === 'plain'
+        ? await signPlainDataViewBrokerProof(await plainSignerStorageKey(homeId, account.accountId), publicKey, message)
+        : await signInstalledPrivateBrokerProof({ homeId, accountId: account.accountId, credentials: account.credentials,
+            isCurrent: () => account.accountLifetime.isCurrent() && !signal?.aborted }, publicKey, message);
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    return signature;
 }
 
 /** The installed Account signs the exact authoring intent. Home only relays the request. */

@@ -107,7 +107,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                 expect((await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key } } })).value).toBeNull();
                 expect(advances).toBe(1);
             } else {
-                expect(await deleteAccountForErasure({ accountId: account.id })).toEqual({ status: 'deleted' });
+                expect(await deleteAccountForErasure({ accountId: account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
                 expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull();
                 expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
                 expect(await db.account.findUniqueOrThrow({ where: { id: survivor!.id }, select: { homeRole: true, status: true } }))
@@ -147,7 +147,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             const foreignMessage = await db.sessionMessage.create({ data: { sessionId: foreignId, seq: 1, content: { t: 'encrypted', c: 'AQ==' } } });
 
             await expect(deleteAccountForErasure({ accountId: account.id,
-                actor: { kind: 'home_administration', actorAccountId: admin.id } })).resolves.toEqual({ status: 'deleted' });
+                actor: { kind: 'home_administration', actorAccountId: admin.id } })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
 
             expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull();
             expect(await db.session.findUnique({ where: { id: ownedId } })).toBeNull();
@@ -198,7 +198,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             const outcomes = await Promise.allSettled(owners.map(owner => deleteAccountForErasure({ accountId: owner.id })));
             for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
             const results = outcomes.flatMap(outcome => outcome.status === 'fulfilled' ? [outcome.value] : []);
-            expect(results).toContainEqual({ status: 'deleted' });
+            expect(results).toContainEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
             expect(results).toContainEqual({ status: 'failed', code: 'home_owner_transfer_required' });
             expect(await db.account.count({ where: { homeRole: 'owner', status: 'active' } })).toBe(1);
         } finally {
@@ -337,7 +337,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                         discussionId, accountId, createdByAccountId: ownerId, accessLevel: 'edit',
                     } });
                 }
-                expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'deleted' });
+                expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
                 expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
                 if (machineId) {
                     expect(await db.machine.findUnique({ where: { id: machineId }, select: { accountId: true } }))
@@ -478,7 +478,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             if (writerOutcome.status === 'rejected') throw writerOutcome.reason;
             expect(writerOutcome.value).toMatchObject({ ok: true });
             if (erasureOutcome.status === 'rejected') throw erasureOutcome.reason;
-            expect(erasureOutcome.value).toEqual({ status: 'deleted' });
+            expect(erasureOutcome.value).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
             expect(await db.account.findUnique({ where: { id: erasedAccountId } })).toBeNull();
             expect(await db.session.findUnique({ where: { id: erasedSession.id } })).toBeNull();
             expect(await db.session.findUniqueOrThrow({ where: { id: sharedSession.id }, select: { accountId: true } }))
@@ -564,7 +564,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             await holderOutcome;
             await holder;
             await erasureOutcome;
-            await expect(erasure).resolves.toEqual({ status: 'deleted' });
+            await expect(erasure).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
             expect(await db.account.findUnique({ where: { id: accountId }, select: { status: true } })).toBeNull();
             expect(await db.sessionTeamCredentialBinding.findMany({ where: { sessionId: f.session.id },
                 select: { nativeManagedId: true } })).toEqual([]);

@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import type { LookupAddress } from 'node:dns';
 import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
@@ -23,6 +23,13 @@ import {
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
     PrivateBrokerDataViewRunV1Schema,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import { GSC_OAUTH_SCOPE } from '@happier-dev/plugins-seo/identity';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 as encodeBrokerBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createPrivateGscOAuthSigningInput, PRIVATE_BROKER_GSC_EFFECT_PATH,
+    type PrivateGscOAuthIntent } from '@happier-dev/protocol/growth/privateGscOAuth';
+import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -690,6 +697,176 @@ describe('Growth worker SQLite execution', () => {
         expect(fetch.mock.calls.filter(([request]) =>
             String(request).includes('oauth2.googleapis.com/token'))).toHaveLength(tokenRequestsBeforeOauth + 1);
     });
+
+    it.each(['initial sync', 'finalized decline'] as const)('settles a Broker-bound Search Console occurrence for %s without opening its Home credential', async scenario => {
+        const requester = await account('pro');
+        const { store, siteId } = await cloudSite(requester.id);
+        const property = 'sc-domain:example.com';
+        const previousFinalDate = '2025-01-07';
+        const currentFinalDate = '2025-01-08';
+        const day = (offset: number) => new Date(Date.parse(previousFinalDate) + offset * 86_400_000).toISOString().slice(0, 10);
+        if (scenario === 'finalized decline') {
+            expect(await store.writeSiteRows(siteId, 1, [{ kind: 'site', id: `gsc-sync-state:${property}`,
+                value: { property, latestFinalDate: previousFinalDate } }])).toEqual({ ok: true });
+        }
+        const resourceId = `broker:${randomUUID()}`;
+        const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: requester.id,
+            displayName: 'Matching Home credential', kind: 'token', encryptionMode: 'plain', revision: 1,
+            storedContent: encodeSensitiveContentForAtRestStorage({
+                contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                content: { t: 'plain', v: { v: 1, name: 'Matching Home credential', kind: 'token',
+                    value: JSON.stringify({ client_email: 'gsc@example.com',
+                        private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) }),
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }] } },
+                contentSchema: SavedSecretResourceStoredContentV1Schema,
+            }),
+        } });
+        const origin = 'https://private-broker.example';
+        const redirectUri = 'https://oauth-broker.example/gsc/callback';
+        const token = randomBytes(32).toString('base64url');
+        const binding = { brokerId: 'private-broker', homeId: 'srv_growth_test', accountId: requester.id,
+            tenantId: requester.id, projectId: siteId, resourceId, resourceRevision: 1 };
+        await worker.stop();
+        worker = execution.startGrowthWorker({ env: { ...env, HAPPIER_SERVER_IDENTITY_ID: binding.homeId } });
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', token);
+        const requests: unknown[] = [];
+        const grants: string[] = [];
+        const queries: string[] = [];
+        const firstPassAt = Date.now();
+        if (scenario === 'initial sync') {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(firstPassAt);
+        }
+        const due = new Date(firstPassAt - 1_000);
+        const schedule = { kind: 'interval' as const, everyMs: 86_400_000, timezone: null, scheduleExpr: null };
+        const target = { siteId, jobKind: 'gsc_sync', gscProperty: property,
+            connectedAccountId: 'private-gsc', secret: { resourceId, revision: 1, issuer: 'private_broker' } };
+        const create = (name: string) => db.automation.create({ data: { accountId: requester.id, name,
+            templateCiphertext: 'opaque-gsc-definition', templateVersion: 1,
+            cloudSiteId: siteId, cloudJobKind: 'gsc_sync', cloudGrowthTarget: target,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'interval', everyMs: schedule.everyMs, nextRunAt: due } },
+        }, include: { triggers: true } });
+        const accepted = await create('Private GSC');
+        const storage = await createBrokerTestDatabase();
+        const signingSeed = randomBytes(32);
+        const { publicKey, secretKey: brokerPrivateKey } = await createXWingDraft11Recipient(randomBytes(32));
+        let latestFinalDate: string | undefined;
+        let closeBroker: (() => Promise<void>) | undefined;
+        try {
+            const broker = await createPrivateDeploymentBroker({
+                databaseUrl: storage.url, brokerId: binding.brokerId, submissionTokens: [{ homeId: binding.homeId, token }],
+                key: { keyId: 'test-gsc-key', publicKey, privateKey: brokerPrivateKey },
+                gscOAuth: { redirectUri, client: { clientId: 'fixture-client', clientSecret: 'fixture-secret' } },
+                async fetchProvider(input, init) {
+                    const url = new URL(String(input));
+                    if (url.href === 'https://oauth2.googleapis.com/token') {
+                        const grant = new URLSearchParams(String(init?.body)).get('grant_type')!;
+                        grants.push(grant);
+                        return Response.json({ access_token: 'fixture-bearer', refresh_token: 'fixture-refresh',
+                            expires_in: 3600, token_type: 'Bearer', scope: GSC_OAUTH_SCOPE });
+                    }
+                    expect(decodeURIComponent(url.pathname)).toContain('/sites/sc-domain:example.com/searchAnalytics/query');
+                    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-bearer');
+                    expect(init?.body).toBeInstanceOf(Uint8Array);
+                    const { dimensions: [dimension], startDate, endDate } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as {
+                        dimensions: [string]; startDate: string; endDate: string;
+                    };
+                    queries.push(dimension);
+                    if (dimension !== 'date') return Response.json({ rows: [] });
+                    const row = (date: string, clicks: number) => ({ keys: [date], clicks, impressions: 100, ctr: clicks / 100, position: 9 });
+                    if (scenario === 'finalized decline' && startDate === day(-55)) {
+                        expect(endDate).toBe(currentFinalDate);
+                        return Response.json({ rows: [row(day(-54), 50), row(day(-27), 10),
+                            row(previousFinalDate, 33), row(currentFinalDate, 2)] });
+                    }
+                    latestFinalDate = scenario === 'finalized decline' ? currentFinalDate : endDate;
+                    return Response.json({ rows: [row(latestFinalDate, 2)] });
+                },
+            });
+            closeBroker = broker.close;
+            const oauth = broker.gscOAuth!;
+            const auth = new URL(await oauth.beginEnrollment({ binding, connectedAccountId: target.connectedAccountId,
+                property: target.gscProperty, proofLifetimeMs: 60_000,
+                accountSigningPublicKey: encodeBrokerBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url') }));
+            const callback = await oauth.callback.inject({ url: new URL(redirectUri).pathname, method: 'GET',
+                query: { state: auth.searchParams.get('state')!, code: 'fixture-code' } });
+            expect(callback.statusCode, callback.body).toBe(200);
+            const approvedTrigger = accepted.triggers[0]!;
+            const issuedAt = Date.now();
+            const intent: PrivateGscOAuthIntent = { ...binding, operation: 'gsc.arm', operationId: randomUUID(), issuedAt,
+                expiresAt: issuedAt + 60_000, startsAt: due.getTime(), schedule, siteId, automationId: accepted.id,
+                triggerId: approvedTrigger.id, triggerRevision: approvedTrigger.revision, property: target.gscProperty,
+                connectedAccountId: target.connectedAccountId };
+            const signature = encodeBrokerBase64(await signAccountMlDsa65(
+                createPrivateGscOAuthSigningInput(intent), signingSeed, randomBytes), 'base64url');
+            const armed = await broker.app.inject({ method: 'POST', url: PRIVATE_BROKER_GSC_EFFECT_PATH,
+                payload: { request: intent, signature }, headers: { authorization: `Bearer ${token}` } });
+            expect(armed.statusCode, armed.body).toBe(200);
+
+            const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
+                const url = new URL(String(request));
+                expect(url.origin).toBe(origin);
+                expect(url.pathname).toBe('/v1/private/growth/search-console/run');
+                const body = JSON.parse(String(init?.body));
+                requests.push(body);
+                const result = await broker.app.inject({ method: 'POST', url: url.pathname, payload: JSON.stringify(body),
+                    headers: Object.fromEntries(new Headers(init?.headers)) });
+                return new Response(result.body, { status: result.statusCode });
+            });
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            const read = (automationId: string) => db.automationRun.findFirstOrThrow({ where: { automationId },
+                select: { state: true, errorCode: true } });
+            await vi.waitFor(async () => {
+                expect(await read(accepted.id)).toEqual({ state: 'succeeded', errorCode: null });
+            }, { timeout: 10_000 });
+            const refused = await create('Private GSC refusal');
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            await vi.waitFor(async () => {
+                expect(await read(refused.id)).toEqual({ state: 'failed', errorCode: 'gsc_rearm_required' });
+            }, { timeout: 10_000 });
+            expect(requests).toEqual(expect.arrayContaining([accepted, refused].map(({ id, triggers }) => expect.objectContaining({
+                accountId: requester.id, resourceId, resourceRevision: 1, siteId, automationId: id,
+                triggerId: triggers[0]!.id, triggerRevision: triggers[0]!.revision,
+                property: target.gscProperty, connectedAccountId: target.connectedAccountId,
+                scheduledFor: due.getTime(),
+            }))));
+            if (scenario === 'finalized decline') expect(requests[0]).toMatchObject({ latestFinalDate: previousFinalDate });
+            else expect(requests[0]).not.toHaveProperty('latestFinalDate');
+            expect(fetch).toHaveBeenCalledTimes(2);
+            expect(grants).toEqual(['authorization_code', 'refresh_token']);
+            expect(queries.sort()).toEqual(scenario === 'finalized decline' ? ['date', 'date', 'page', 'query'] : ['date', 'page', 'query']);
+            expect(latestFinalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
+            expect((await store.readSiteRow(siteId, 'site', `gsc-sync-state:${property}`))?.value)
+                .toMatchObject({ latestFinalDate });
+            const artifacts = await db.artifact.findMany({ where: { accountId: requester.id }, select: { kind: true } });
+            const notices = artifacts.filter(row => decodeArtifactKindV1(row.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1);
+            expect(notices).toHaveLength(scenario === 'finalized decline' ? 1 : 0);
+
+            if (scenario === 'initial sync') {
+                // The worker started after the first tick. Its second claim must still use the signed cadence.
+                const nextTick = due.getTime() + schedule.everyMs;
+                vi.setSystemTime(nextTick + 5_000);
+                expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                await vi.waitFor(async () => {
+                    const runs = await db.automationRun.findMany({ where: { automationId: accepted.id },
+                        orderBy: { causeScheduledFor: 'asc' }, select: { state: true, errorCode: true, causeScheduledFor: true } });
+                    expect(runs).toEqual([
+                        { state: 'succeeded', errorCode: null, causeScheduledFor: due },
+                        { state: 'succeeded', errorCode: null, causeScheduledFor: new Date(nextTick) },
+                    ]);
+                }, { timeout: 10_000 });
+                expect(requests.filter(item => item && typeof item === 'object' && Reflect.get(item, 'automationId') === accepted.id))
+                    .toMatchObject([{ scheduledFor: due.getTime() }, { scheduledFor: nextTick }]);
+            }
+        } finally {
+            if (scenario === 'initial sync') vi.useRealTimers();
+            signingSeed.fill(0);
+            await closeBroker?.();
+            await storage.close();
+        }
+    }, 60_000);
 
     it.each(['due', 'due_staged', 'due_history_write_failure', 'due_history_recovery', 'manual', 'manual_partial'] as const)('publishes a %s Cloud Social post from one sealed row with zero Machine assignments', async mode => {
         const owner = await account('pro');

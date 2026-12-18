@@ -547,6 +547,48 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         randomBytes: getRandomBytes,
     });
     const triggers = createAccountWorkflowTriggerActions({
+        preparePrivateGscSchedule: async ({ cloudGrowth, automationId, triggerId, triggerRevision, schedule, enrollment: suppliedEnrollment }, signal) => {
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            const unavailable = () => Object.assign(new Error('broker_signer_unavailable'), { code: 'broker_signer_unavailable' });
+            if (Platform.OS === 'web') throw unavailable();
+            const [{ Modal }, { t }, { PrivateGscOAuthEnrollmentSchema }, { writeHostedSearchConsoleConsent }] = await Promise.all([
+                import('@/modal'), import('@/text'), import('@happier-dev/protocol/growth/privateGscOAuth'),
+                import('@/sync/domains/workflows/hostedSearchConsoleBroker'),
+            ]);
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            let raw: unknown = suppliedEnrollment;
+            if (!raw) {
+                const packageText = await Modal.prompt(t('projects.deployments.platformLink.brokerPilot.package'),
+                    t('projects.deployments.platformLink.brokerPilot.packageBody'),
+                    { inputType: 'secure-text', confirmText: t('projects.deployments.platformLink.brokerPilot.usePackage') });
+                account.assertCurrent();
+                signal?.throwIfAborted();
+                if (packageText === null) throw unavailable();
+                try { raw = JSON.parse(packageText); } catch { throw unavailable(); }
+            }
+            const enrollment = PrivateGscOAuthEnrollmentSchema.safeParse(raw);
+            if (!enrollment.success || enrollment.data.binding.homeId !== account.serverIdentityId
+                || enrollment.data.binding.accountId !== account.accountId
+                || enrollment.data.binding.projectId !== cloudGrowth.siteId
+                || enrollment.data.property !== cloudGrowth.gscProperty
+                || enrollment.data.connectedAccountId !== cloudGrowth.connectedAccountId
+                || enrollment.data.binding.resourceId !== cloudGrowth.secret.resourceId
+                || enrollment.data.binding.resourceRevision !== cloudGrowth.secret.revision) throw unavailable();
+            const consent = await writeHostedSearchConsoleConsent(account, enrollment.data, {
+                operation: 'gsc.arm', startsAt: Date.now() + schedule.everyMs, schedule,
+                property: cloudGrowth.gscProperty, connectedAccountId: cloudGrowth.connectedAccountId,
+                siteId: cloudGrowth.siteId, automationId, triggerId, triggerRevision }, signal);
+            if (!('startsAt' in consent)) {
+                throw Object.assign(new Error('broker_operation_outcome_uncertain'), { code: 'broker_operation_outcome_uncertain' });
+            }
+            return { startsAt: consent.startsAt, enrollment: enrollment.data };
+        },
+        withdrawPrivateGscSchedule: async ({ enrollment, ...scope }, signal) => {
+            const { writeHostedSearchConsoleConsent } = await import('@/sync/domains/workflows/hostedSearchConsoleBroker');
+            await writeHostedSearchConsoleConsent(account, enrollment, { operation: 'gsc.disarm', ...scope }, signal);
+        },
         withdrawPrivateProvisionArm: async (arm, signal) => {
             account.assertCurrent();
             signal?.throwIfAborted();

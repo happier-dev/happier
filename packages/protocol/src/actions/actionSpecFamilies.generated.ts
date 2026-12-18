@@ -411,7 +411,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["plugins.settings.list", "plugins.settings.get", "plugins.settings.set", "plugins.settings.reset", "plugins.settings.secret.status", "plugins.settings.secret.bind", "plugins.settings.secret.unbind", "plugins.settings.secret.delete"],
   ["plugins.permissions.grants.list", "plugins.permissions.grants.request", "plugins.permissions.grants.grant", "plugins.permissions.grants.revoke", "plugins.permissions.grants.dismissRequest"],
   ["plugin.webhook.endpoint.ensure", "plugin.webhook.endpoint.read", "plugin.webhook.endpoint.revoke", "plugin.webhook.endpoint.retarget", "plugin.webhook.endpoint.routingPolicy.update", "plugin.webhook.endpoint.checkCorrespondence", "plugin.webhook.endpoint.convergeTarget", "plugin.webhook.delivery.movePending", "plugin.webhook.delivery.replay", "plugin.webhook.delivery.discard", "plugin.webhook.endpoint.credential.configure", "plugin.webhook.endpoint.credential.rotate", "plugin.webhook.endpoint.credential.finishRotation"],
-  ["plugin.webhook.status.read"],
+  ["plugin.webhook.status.read", "plugin.webhook.endpoint.credential.private.write"],
   ["automation.event.sources.list", "automation.event.admit", "automation.event.source.status.report"],
   ["automation.run.reply_handoff.retry", "automation.run.result.redeliver"],
   ["automation.conversation.targets.list", "automation.conversation.target.verify", "automation.conversation.admit"],

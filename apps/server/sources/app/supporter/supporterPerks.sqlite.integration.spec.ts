@@ -308,7 +308,7 @@ describe("Cloud supporter perks on SQLite", () => {
                 expect((await app.inject({ url: "/v1/supporters/public" })).json()).toMatchObject({
                     total: 1, entries: [{ number: 7, name: "Supporter Seven" }], githubLabels: ["supporter-seven"],
                 });
-                await expect(deleteAccountForErasure({ accountId: supporter.id })).resolves.toEqual({ status: "deleted" });
+                await expect(deleteAccountForErasure({ accountId: supporter.id })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
                 expect(await db.supporterRecord.findUniqueOrThrow({ where: { id } })).toMatchObject({
                     accountId: null, number: 7, publicName: null, publicLink: null, githubLogin: null, discordUserId: null,
                 });

@@ -346,6 +346,50 @@ function AccountTriggerPopover(props: Readonly<{
             label={set.observationOnly ? t('projects.deployments.sectionController') : undefined} /> : null;
     const accountReviewHabit = triggerId !== null && findAccountReviewHabit([set], triggerId) !== null;
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
+    const searchConsole = set.cloudGscSchedule;
+    const searchConsoleScheduleActive = set.enabled && savedTrigger?.enabled;
+    const canAuthorizeSearchConsole = props.refusal === undefined && Platform.OS !== 'web'
+        && set.triggers.length === 1 && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind === 'interval'
+        && (searchConsoleScheduleActive ? searchConsole?.issuer === 'home' : searchConsole?.issuer === 'private_broker');
+    const authorizeSearchConsole = async () => {
+        if (!canAuthorizeSearchConsole || triggerId === null || !searchConsole) return;
+        const accountLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
+        if (!accountLifetime?.isCurrent()) return;
+        const packageText = await Modal.prompt(t('projects.deployments.platformLink.brokerPilot.package'),
+            t('projects.deployments.platformLink.brokerPilot.packageBody'),
+            { inputType: 'secure-text', confirmText: t('projects.deployments.platformLink.brokerPilot.usePackage') });
+        if (packageText === null || !accountLifetime.isCurrent()) return;
+        try {
+            const { PrivateGscOAuthEnrollmentSchema } = await import('@happier-dev/protocol/growth/privateGscOAuth');
+            let input: unknown;
+            try { input = JSON.parse(packageText); } catch { input = undefined; }
+            const enrollment = PrivateGscOAuthEnrollmentSchema.safeParse(input);
+            if (!enrollment.success || enrollment.data.binding.projectId !== searchConsole.siteId
+                || enrollment.data.property !== searchConsole.property) {
+                throw new WorkflowActionError({ rawCode: 'broker_scope_mismatch', message: 'broker_scope_mismatch' });
+            }
+            const saved = await updateWorkflowTrigger({
+                automationId: set.automationId,
+                triggerId,
+                expectedRevision: set.revision,
+                privateGscEnrollment: enrollment.data,
+                patch: { cloudGrowth: {
+                    siteId: searchConsole.siteId,
+                    jobKind: 'gsc_sync',
+                    gscProperty: searchConsole.property,
+                    connectedAccountId: enrollment.data.connectedAccountId,
+                    secret: {
+                        issuer: 'private_broker',
+                        resourceId: enrollment.data.binding.resourceId,
+                        revision: enrollment.data.binding.resourceRevision,
+                    },
+                } },
+            }, { accountLifetime });
+            if (accountLifetime.isCurrent()) props.onWritten(saved.set);
+        } catch (error) {
+            if (accountLifetime.isCurrent()) Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
+        }
+    };
     const deploymentTrigger = set.context?.deploymentTriggers?.find(trigger => trigger.triggerId === triggerId);
     const [branch, setBranch] = React.useState(deploymentTrigger?.branch ?? '');
     const [actionApproval, setActionApproval] = React.useState<'automatic' | 'ask' | undefined>();
@@ -408,6 +452,12 @@ function AccountTriggerPopover(props: Readonly<{
                     title={t('workflows.triggers.row.machines', { count: placements.length })}
                     subtitle={placements.map((placement) => `${placementMachineNames[placement.machineId] ?? getMachineDisplayName({ id: placement.machineId, absence: 'unlisted' })} · ${placement.directory}`).join('\n')}
                     subtitleLines={0} showChevron={false} /> : null}
+                {canAuthorizeSearchConsole && searchConsole ? <Item
+                    title={searchConsole.issuer === 'home' ? t('workflows.triggers.hosted.moveSearchConsoleToBroker')
+                        : t('workflows.triggers.hosted.resumeSearchConsole')}
+                    subtitle={searchConsole.property}
+                    testID="workflows-column-trigger-search-console-broker"
+                    onPress={authorizeSearchConsole} /> : null}
                 {set.deploymentEnvironment
                     ? controllerField
                     : <TriggerRunsOnRow testID="workflows-column-trigger-runs-on" target={project}

@@ -538,7 +538,7 @@ describe('HomeAdministrationAccountScreen', () => {
 
     it('changes nothing and stays quiet when the shared destructive confirmation is declined', async () => {
         const home = await addAdministeredHome();
-        harness.answer(home, DELETE_PATH, { body: { status: 'deleted' } });
+        harness.answer(home, DELETE_PATH, { body: { status: 'deleted', unconfirmedExternalSteps: [] } });
         modalState.confirmResult = false;
 
         const screen = await renderAccount(home);
@@ -581,7 +581,9 @@ describe('HomeAdministrationAccountScreen', () => {
 
     it('reports an unfinished deletion as unfinished and keeps the page open', async () => {
         const home = await addAdministeredHome();
-        harness.answer(home, DELETE_PATH, { body: { status: 'disabled_pending_completion' } });
+        harness.answer(home, DELETE_PATH, { body: {
+            status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId: 'pending-managed-machine' }],
+        } });
 
         const screen = await renderAccount(home);
         await screen.pressByTestIdAsync('home-account-delete');
@@ -589,6 +591,8 @@ describe('HomeAdministrationAccountScreen', () => {
         // The page read, the confirmation's own read naming the person, and one refresh after the change.
         await waitForHomeGovernance(() => {
             expect(modalState.alerts).toHaveLength(1);
+            expect(modalState.alerts[0]?.body).toContain('homeGovernance.deleteIncompleteBody');
+            expect(modalState.alerts[0]?.body).toContain('pending-managed-machine');
             expect(harness.requestsFor(GET_PATH)).toHaveLength(3);
         });
         expect(routerBack).not.toHaveBeenCalled();
@@ -603,7 +607,7 @@ describe('HomeAdministrationAccountScreen', () => {
             const auth = (await import('@/auth/context/currentAuth')).getCurrentAuth();
             if (!auth) throw new Error('Expected real authenticated Home owner');
             await auth.logout();
-            return { body: { status } };
+            return { body: status === 'deleted' ? { status, unconfirmedExternalSteps: [] } : { status } };
         } });
         const screen = await renderScreen(<AuthProvider initialCredentials={{ token: createAccountTokenForTests('account-admin', { currentAccount: true }) }}>
             <HomeAdministrationAccountScreen serverId={home} accountId="account-admin" />
@@ -622,9 +626,34 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(harness.requestsFor(GET_PATH)).toHaveLength(2);
     });
 
+    it('reports a leftover shared-cloud Machine and the pending Vault as it leaves the deleted Account page', async () => {
+        const home = await addAdministeredHome();
+        harness.answer(home, DELETE_PATH, { body: {
+            status: 'deleted',
+            unconfirmedExternalSteps: ['backup_vault'],
+            unconfirmedMachines: [
+                { managedId: 'shared-cloud-machine', name: 'Shared Build Machine', provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' }, providerName: 'E2B' },
+                { managedId: 'unreadable-foreign-machine' },
+            ],
+        } });
+        const screen = await renderAccount(home);
+        await screen.pressByTestIdAsync('home-account-delete');
+        await waitForHomeGovernance(() => {
+            expect(modalState.alerts).toContainEqual({
+                title: 'settingsAccount.deleteAccountDeletedTitle', body: expect.stringContaining('accountErasureExternalStepBackupVault'),
+            });
+            expect(modalState.alerts).toContainEqual({
+                title: 'settingsAccount.deleteAccountDeletedTitle', body: expect.stringContaining('Shared Build Machine'),
+            });
+            expect(modalState.alerts[0]?.body).toContain('E2B');
+            expect(modalState.alerts[0]?.body).toContain('unreadable-foreign-machine');
+            expect(routerBack).toHaveBeenCalled();
+        });
+    });
+
     it('leaves the person page once a deletion actually completed', async () => {
         const home = await addAdministeredHome();
-        harness.answer(home, DELETE_PATH, { body: { status: 'deleted' } });
+        harness.answer(home, DELETE_PATH, { body: { status: 'deleted', unconfirmedExternalSteps: [] } });
 
         const screen = await renderAccount(home);
         await screen.pressByTestIdAsync('home-account-delete');
@@ -638,7 +667,7 @@ describe('HomeAdministrationAccountScreen', () => {
         let attempts = 0;
         harness.answer(home, DELETE_PATH, { select: () => attempts++ < 2
             ? { status: 409, body: { error: 'account_erasure_managed_resources_review_required', resources: [resources[attempts - 1]] } }
-            : { body: { status: 'deleted' } } });
+            : { body: { status: 'deleted', unconfirmedExternalSteps: [] } } });
         const screen = await renderAccount(home);
         // Focusing a different saved Home while reviewing cannot retarget an administrator's captured person.
         modalState.confirmWith = async () => {
@@ -689,7 +718,7 @@ describe('HomeAdministrationAccountScreen', () => {
         let attempts = 0;
         harness.answer(home, DELETE_PATH, { select: () => attempts++ === 0
             ? { status: 409, body: { error: 'account_erasure_managed_resources_review_required', resources: [resource] } }
-            : { body: { status: 'deleted' } } });
+            : { body: { status: 'deleted', unconfirmedExternalSteps: [] } } });
         await harness.requireUiApproval(home, 'home.accounts.delete');
         const focused = await harness.addHome({ name: 'Focused Home', serverUrl: 'https://focused-delete.example', accountId: 'focused-account', currentAccount: true });
         for (const serverId of [home, focused]) harness.answer(serverId, '/v1/auth/ping', { body: {} });

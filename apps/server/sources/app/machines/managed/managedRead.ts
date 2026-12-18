@@ -50,7 +50,7 @@ export async function revokePendingManagedPairingInTx(tx: Tx,
 }
 
 type ManagedResourceDependencyTarget =
-    | Readonly<{ kind: "account"; accountId: string }>
+    | Readonly<{ kind: "account"; accountId: string; hostedIdsHandledByErasure?: ReadonlySet<string> }>
     | Readonly<{ kind: "plugin"; accountId: string; pluginId: string;
         controller?: Readonly<{ machineId: string; installationId: string }> }>
     | Readonly<{ kind: "connected-account"; accountId: string; ref: QualifiedConnectedAccountRef }>
@@ -101,6 +101,7 @@ export async function readManagedResourceDependenciesInTx(tx: Tx, target: Manage
     // reference; project it once after the bounded independent selections.
     const selectedRows = target.kind === 'account' ? new Map(rows.map(row => [row.id, row])).values() : rows;
     for (const row of selectedRows) {
+        if (target.kind === "account" && target.hostedIdsHandledByErasure?.has(row.id)) continue;
         let matches: boolean;
         if (target.kind === 'account' || target.kind === 'saved-secret') {
             const bootstrap = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);

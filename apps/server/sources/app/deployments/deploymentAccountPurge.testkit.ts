@@ -92,7 +92,7 @@ export function deploymentAccountPurgeCases() {
             await expect(inTx(tx => deleteProjectSourceInTx(tx, maintainer.id, {
                 serverId: 'home', sourceId: f.source.id, expectedRevision: f.source.revision,
             }))).resolves.toMatchObject({ ok: true, sourceId: f.source.id });
-            await expect(deleteAccountForErasure({ accountId: f.account.id })).resolves.toEqual({ status: 'deleted' });
+            await expect(deleteAccountForErasure({ accountId: f.account.id })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
             await expect(db.account.findUnique({ where: { id: f.account.id } })).resolves.toBeNull();
             await expect(db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).resolves.toBeNull();
             await expect(db.deployment.findUnique({ where: { id: f.receipt.id } })).resolves.toBeNull();
@@ -118,7 +118,7 @@ export function deploymentAccountPurgeCases() {
         const eraser = graph[first];
         const other = first === 'owner' ? graph.admin : graph.owner;
 
-        expect(await deleteAccountForErasure({ accountId: eraser.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: eraser.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: eraser.account.id } })).toBeNull();
         expect(await db.account.findUnique({ where: { id: other.account.id }, select: { status: true } })).toEqual({ status: 'active' });
         expect(await db.artifact.findUnique({ where: { id: other.artifact.id } })).toEqual(other.artifact);
@@ -137,7 +137,7 @@ export function deploymentAccountPurgeCases() {
             await expect(db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: graph.owner.source.id } }))
                 .resolves.toMatchObject({ contentArtifactId: other.artifact.id });
         }
-        expect(await deleteAccountForErasure({ accountId: other.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: other.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: other.account.id } })).toBeNull();
         expect(await db.projectSource.findUnique({ where: { id: graph.owner.source.id }, select: {
             owner: true, createdByAccountId: true, deletedAt: true,
@@ -233,7 +233,7 @@ export function deploymentAccountPurgeCases() {
                 await expect(db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: source.id } }))
                     .resolves.toMatchObject({ contentArtifactId: defaultsContent.id });
             } else {
-                expect(result).toEqual({ status: 'deleted' });
+                expect(result).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
                 await expect(db.account.findUnique({ where: { id: eraser.id } })).resolves.toBeNull();
                 await expect(db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: source.id } })).resolves.toBeNull();
             }
@@ -264,7 +264,7 @@ export function deploymentAccountPurgeCases() {
             defaults: { engine: 'fixture' },
         } });
 
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
         expect(await db.projectSource.findUnique({ where: { id: f.source.id }, select: {
             owner: true, createdByAccountId: true, deletedAt: true,
@@ -281,7 +281,7 @@ export function deploymentAccountPurgeCases() {
         const creator = await db.account.create({ data: { encryptionMode: 'plain' } });
         await db.projectSource.update({ where: { id: f.source.id }, data: { createdByAccountId: creator.id } });
 
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.projectSource.findUnique({ where: { id: f.source.id } })).toBeNull();
         expect(await db.account.findUnique({ where: { id: creator.id } })).not.toBeNull();
     });
@@ -394,7 +394,7 @@ export function deploymentAccountPurgeCases() {
             state: 'outcome_unknown', operation: 'deploy', requestKey: randomUUID(), actionOperationId: randomUUID(),
             requestedAt: new Date(1), startedAt: new Date(2), settledAt: removedAt,
             requestedByAccountId: f.account.id, ...content } });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
         expect(await db.deploymentEnvironment.count({ where: { projectSourceId: f.source.id } })).toBe(0);
         expect(await db.deploymentTargetLink.count({ where: { id: { in: [f.link.id, previewLink.id] } } })).toBe(0);
@@ -494,7 +494,7 @@ export function deploymentAccountPurgeCases() {
                 expect(await deleteAccountForErasure({ accountId: grantee.id })).toEqual({ status: 'disabled_pending_completion' });
                 expect(await db.artifactBlob.findUnique({ where: { id: blobId } })).not.toBeNull();
                 expect(await db.deployment.findUnique({ where: { id: rollback.id } })).toEqual(rollback);
-                expect(await deleteAccountForErasure({ accountId: grantee.id })).toEqual({ status: 'deleted' });
+                expect(await deleteAccountForErasure({ accountId: grantee.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
                 expect(removePrivate.mock.calls).toEqual([[storageKey], [storageKey]]);
                 expect(await db.artifactBlob.findUnique({ where: { id: blobId } })).toBeNull();
             } finally {
@@ -503,7 +503,7 @@ export function deploymentAccountPurgeCases() {
         }
         const accountOrder = first === 'grantee' ? [grantee.id, f.account.id] : [f.account.id, grantee.id];
         if (!(first === 'grantee' && separateReceiptArtifact)) {
-            expect(await deleteAccountForErasure({ accountId: accountOrder[0] })).toEqual({ status: 'deleted' });
+            expect(await deleteAccountForErasure({ accountId: accountOrder[0] })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         }
         expect(await db.account.findUnique({ where: { id: accountOrder[0] } })).toBeNull();
         const detached = platform && await readDeploymentTargetInTx(db, platform.environment.id, platform.link.id);
@@ -531,7 +531,7 @@ export function deploymentAccountPurgeCases() {
             }
             expect(await db.artifact.findUnique({ where: { id: f.artifact.id } })).toEqual(f.artifact);
             await retireOwnServer();
-            expect(await deleteAccountForErasure({ accountId: accountOrder[1] })).toEqual({ status: 'deleted' });
+            expect(await deleteAccountForErasure({ accountId: accountOrder[1] })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
             if (platform) {
                 expect(detached).toMatchObject({ state: 'detached', detachedAtMs: expect.any(Number) });
                 expect(detached?.activeDeploymentId).toBe(platform.release.id);
@@ -543,7 +543,7 @@ export function deploymentAccountPurgeCases() {
             expect(await db.account.findUnique({ where: { id: grantee.id }, select: { status: true } })).toEqual({ status: 'active' });
             if (separateReceiptArtifact) expect(await db.artifact.findUnique({ where: { id: receiptArtifact.id } })).toEqual(receiptArtifact);
         }
-        if (first === 'owner') expect(await deleteAccountForErasure({ accountId: accountOrder[1] })).toEqual({ status: 'deleted' });
+        if (first === 'owner') expect(await deleteAccountForErasure({ accountId: accountOrder[1] })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: accountOrder[1] } })).toBeNull();
         expect(await db.deployment.count({ where: { environmentId: f.environment.id } })).toBe(0);
         expect(await db.artifact.findUnique({ where: { id: f.artifact.id } })).toBeNull();
@@ -600,7 +600,7 @@ export function deploymentAccountPurgeCases() {
         await db.deployment.update({ where: { id: f.receipt.id }, data: {
             teardownProof: { ...teardownProof(f.machine, false), targetLinkRevision: 2 },
         } });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.deploymentTargetLink.findUnique({ where: { id: f.link.id } })).toBeNull();
     });
 
@@ -618,7 +618,7 @@ export function deploymentAccountPurgeCases() {
         } });
         await db.machine.update({ where: { id: f.machine.id }, data: { installationId: randomUUID() } });
 
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
         expect(await db.deploymentTargetLink.findUnique({ where: { id: f.link.id } })).toBeNull();
     });
@@ -661,7 +661,7 @@ export function deploymentAccountPurgeCases() {
             owner: { kind: 'team', teamId: team.id }, deletedAt: new Date(),
         } });
 
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
         expect(await db.projectSource.findUnique({ where: { id: f.source.id }, select: {
             owner: true, createdByAccountId: true, deletedAt: true,
@@ -682,13 +682,13 @@ export function deploymentAccountPurgeCases() {
             environmentId: f.environment.id, purpose: 'deploy', principalKind: 'account',
             principalId: grantee.id, createdByAccountId: f.account.id,
         } });
-        expect(await deleteAccountForErasure({ accountId: grantee.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: grantee.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         await db.machine.update({ where: { id: f.machine.id }, data: { revokedAt: new Date() } });
         await db.projectSource.update({ where: { id: f.source.id }, data: { deletedAt: new Date() } });
         await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: {
             buildMachineId: f.machine.id, deployerMode: 'chosen',
         } });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).toBeNull();
         expect(await db.machine.findUnique({ where: { id: f.machine.id } })).toBeNull();
     });
@@ -725,7 +725,7 @@ export function deploymentAccountPurgeCases() {
             requestKey: randomUUID(), detachKeepRunning: true,
         }))).toMatchObject({ ok: true, detached: true });
         expect(await db.deploymentTargetLink.findUnique({ where: { id: f.link.id } })).toMatchObject({ state: 'detached' });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.deploymentDomain.count({ where: { targetLinkId: f.link.id } })).toBe(0);
     });
 
@@ -767,7 +767,7 @@ export function deploymentAccountPurgeCases() {
         }));
         expect(disposition.ok, JSON.stringify(disposition)).toBe(true);
         expect(disposition).toMatchObject({ detached: true });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).toBeNull();
     });
 
@@ -783,7 +783,7 @@ export function deploymentAccountPurgeCases() {
         const f = await fixture(true);
         await db.automation.create({ data: { accountId: f.account.id, name: 'Retired deployment', enabled: false,
             deploymentEnvironmentId: f.environment.id, templateCiphertext: '{}' } });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
     });
 
     it('names a foreign Automation and allows erasure after its owner deletes it', async () => {
@@ -796,7 +796,7 @@ export function deploymentAccountPurgeCases() {
             blocker: { reason: 'foreign_automation', environmentId: own.environment.id },
         });
         expect(await deleteAutomation({ accountId: other.id, automationId: automation.id })).toBeTruthy();
-        expect(await deleteAccountForErasure({ accountId: own.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: own.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.automation.findUnique({ where: { id: automation.id } })).toMatchObject({
             accountId: other.id, deploymentEnvironmentId: null, name: automation.name, deletedAt: expect.any(Date),
         });
@@ -820,7 +820,7 @@ export function deploymentAccountPurgeCases() {
         });
         expect(beforeErasedChange.hint).toEqual({ deploymentSavedCheckEnvironmentId: own.environment.id });
 
-        expect(await deleteAccountForErasure({ accountId: own.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: own.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
 
         const afterErasedChange = await db.accountChange.findUnique({
             where: { accountId_kind_entityId: { accountId: other.id, kind: 'automation', entityId: erasedAutomation.id } },
@@ -845,7 +845,7 @@ export function deploymentAccountPurgeCases() {
         } else {
             await db.deploymentEnvironment.update({ where: { id: own.environment.id }, data: { contentArtifactId: foreign.artifact.id } });
         }
-        expect(await deleteAccountForErasure({ accountId: own.account.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: own.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.deployment.findUnique({ where: { id: own.receipt.id } })).toBeNull();
         expect(await db.deployment.findUnique({ where: { id: foreign.receipt.id } })).toEqual(foreign.receipt);
         expect(await db.machine.findUnique({ where: { id: foreign.machine.id } })).toEqual(foreign.machine);

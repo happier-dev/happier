@@ -1163,7 +1163,7 @@ it('removes an empty Project through deleteEnvironment only when this Environmen
             ...f.base, removeEmptyProject: true,
         })).finally(() => vi.unstubAllEnvs());
         expect(deleted).toMatchObject({ ok: true, environmentId: f.environmentId, detached: false });
-        expect(await db.repeatKey.findUnique({ where: {
+        expect(await db.simpleCache.findUnique({ where: {
             key: `hosted-analytics.environment-erasure.v1:${f.environmentId}`,
         } })).toMatchObject({ value: `hosted:source:${f.sourceId}:${f.environmentId}` });
         expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } })).deletedAt).toBeInstanceOf(Date);

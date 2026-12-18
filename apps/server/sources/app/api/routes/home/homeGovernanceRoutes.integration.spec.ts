@@ -1,7 +1,7 @@
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HomeAccountListResultV1Schema } from "@happier-dev/protocol/home/governance";
 
 import { auth } from "@/app/auth/auth";
@@ -632,13 +632,33 @@ describe("Home governance routes", () => {
             accountId: member.accountId,
         });
         expect(deleted.statusCode).toBe(200);
-        expect(deleted.json()).toEqual({ status: "deleted" });
+        expect(deleted.json()).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: member.accountId } })).toBeNull();
 
         // A retry of a finished deletion is the outcome the owner asked for.
         expect((await post(app, "/v1/home/accounts/delete", owner.token, {
             accountId: member.accountId,
-        })).json()).toEqual({ status: "deleted" });
+        })).json()).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
+    });
+
+    it('shows the same physical erasure and retry status to the authorized Home owner', async () => {
+        const app = createTestApp();
+        const owner = await createAccount('owner');
+        const member = await createAccount('member');
+        const tokenBefore = process.env.POLAR_ACCESS_TOKEN;
+        process.env.POLAR_ACCESS_TOKEN = 'polar_oat_erasure_test';
+        const fetchProvider = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}, { status: 503 }));
+        try {
+            const result = await post(app, '/v1/home/accounts/delete', owner.token, { accountId: member.accountId });
+            expect(result.statusCode).toBe(200);
+            expect(result.json()).toEqual({ status: 'deleted', unconfirmedExternalSteps: ['billing'] });
+            expect(await db.account.findUnique({ where: { id: member.accountId } })).toBeNull();
+        } finally {
+            fetchProvider.mockRestore();
+            if (tokenBefore === undefined) delete process.env.POLAR_ACCESS_TOKEN;
+            else process.env.POLAR_ACCESS_TOKEN = tokenBefore;
+            await db.simpleCache.deleteMany({ where: { key: `account-erasure.home_administration.v1:${member.accountId}` } });
+        }
     });
 
     it("reports the deployment's identity-service ceiling without disclosing its configuration", async () => {

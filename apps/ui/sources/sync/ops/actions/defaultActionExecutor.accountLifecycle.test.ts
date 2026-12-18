@@ -43,7 +43,7 @@ describe('Account leaving Action admission', () => {
     it('carries reviewed store cancellation disclosure into confirmed Account deletion', async () => {
         const accountLifecycleAction: NonNullable<ActionExecutorDeps['accountLifecycleAction']> = async ({ context }) => {
             expect(context.presentUserConfirmation?.accountErasureStoreCancellationReviewed).toBe(true);
-            return { ok: true as const, result: { status: 'deleted' as const } };
+            return { ok: true as const, result: { status: 'deleted' as const, unconfirmedExternalSteps: [] } };
         };
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             presentUserActionConfirmation: async () => true,
@@ -56,14 +56,14 @@ describe('Account leaving Action admission', () => {
             { serverId: 'home-a', accountId: 'alice' },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 serverId: 'home-a', expectedAccountId: 'alice' })).resolves.toEqual({
-            ok: true, result: { status: 'deleted' },
+            ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] },
         });
     });
 
     it('keeps the new acknowledgment off deletion when an older Home review has no store links', async () => {
         const accountLifecycleAction: NonNullable<ActionExecutorDeps['accountLifecycleAction']> = async ({ context }) => {
             expect(context.presentUserConfirmation?.accountErasureStoreCancellationReviewed).toBeUndefined();
-            return { ok: true, result: { status: 'deleted' } };
+            return { ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } };
         };
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             presentUserActionConfirmation: async () => true,
@@ -74,7 +74,7 @@ describe('Account leaving Action admission', () => {
             { serverId: 'home-a', accountId: 'alice' },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 serverId: 'home-a', expectedAccountId: 'alice' })).resolves.toEqual({
-            ok: true, result: { status: 'deleted' },
+            ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] },
         });
     });
 

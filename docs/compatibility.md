@@ -10388,9 +10388,13 @@ This extends the undeployed V1 read response without changing cursor semantics.
 
 ### Direct sharing and Account erasure (development)
 
-Self-erasure and Home administration share the closed Account deletion result:
-`deleted` confirms physical completion; `disabled_pending_completion` confirms
-retirement and credential revocation while physical deletion remains unconfirmed.
+Self-erasure and Home administration share the closed Account deletion result.
+`disabled_pending_completion` confirms retirement and credential revocation
+while Home deletion is pending. `deleted` confirms the Home's Account content
+and keys are gone. It carries `unconfirmedExternalSteps` separately. Either
+result may carry `unconfirmedMachines`. A Machine may still incur charges, and
+its cloud account owner can remove it. Account erasure never uses someone
+else's cloud sign-in or keeps the erased person's sign-in for later attempts.
 The erasure owner refuses with `account_erasure_upload_pending` before
 retirement while private upload IO is outstanding. Both routes relay this as
 HTTP 409 without disabling the Account, revoking credentials or signing out the
@@ -10412,9 +10416,16 @@ result after the retirement transaction committed. Revocation is immediate.
 Self-erasure records its admitted intent and reviewed managed-resource dispositions
 in the retirement transaction. The existing retention worker retries the same
 erasure owner at startup and on its regular sweep. It needs no signed-in device
-or recovery key. Blob locators stay available for retry, and physical deletion
-clears the intent in the same commit as the Account. The Home's age-based
-retention settings do not govern this already admitted deletion.
+or recovery key. Blob locators stay available while Home deletion is pending.
+The purge replaces the retirement intent with the minimum references for
+unfinished outside steps in the same transaction. The retention worker
+retries each configured step separately and clears the marker once those
+steps settle or their services are removed. A removed service is reported
+as unconfirmed. The Home's age-based retention settings do not govern this
+already admitted deletion. Hosted Analytics uses the existing tombstone for
+each removed Environment's Source partition. The purge commits it with the
+Home deletion. The Environment retention sweep retries unfinished partitions
+while Analytics for Environments that remain live stays available.
 
 An active Home owner can still resume cleanup through `home.accounts.delete`.
 This is the recovery path for Accounts retired by earlier builds and for
@@ -10426,14 +10437,13 @@ The existing status-only retirement receipt admits these results for
 `account.delete` and `home.accounts.delete`, so a Home owner deleting their own
 Account can receive the acknowledgement without disclosing old Account data.
 
-This is an unreleased development-contract cut: matching Server, Protocol and UI
-readers reload together. The prior strict self-erasure response rejects the partial
-status; the scoped-clean `../0.2` frontier at
-`afd83d1e5bc594c624f6caa9546028b74a75de54` has no corresponding self-erasure
-endpoint or result schema. Pending self-erasure uses a versioned key in the
-existing server metadata table. A disabled Account without that key is never
-eligible for unattended deletion. There is no schema migration, API shape change,
-wire epoch or client adapter.
+Matching Server, Protocol, CLI and UI readers reload together for this unreleased
+response shape. Older strict readers cannot decode the extra fields, and the
+scoped-clean `../0.2` frontier at `afd83d1e5bc594c624f6caa9546028b74a75de54`
+has no corresponding self-erasure endpoint or result schema. The existing
+server metadata key holds retirement or outside cleanup progress. A disabled
+Account without that key is ineligible for unattended deletion. No database
+migration or wire epoch is required.
 
 The development Account-erasure transaction preserves direct grants that the erased
 Account authored on somebody else's Session. The canonical grant service reassigns

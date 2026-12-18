@@ -1,8 +1,19 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { createPrivateWebhookSigningInputV1, HOME_PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, SignedPrivateWebhookCredentialV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+
+import { PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1 } from "@happier-dev/protocol/plugins/webhooks/statusV1";
+
+import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from '@/app/deployments/privateBroker/privateDeploymentBroker';
+
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
-import { managedGithubEndpointKey, revokePluginWebhookEndpointV1 } from './endpointStore';
+import { managedGithubEndpointKey, retargetPluginWebhookEndpointV1, revokePluginWebhookEndpointV1 } from './endpointStore';
 import { removeUnusedManagedRepositoryWebhook } from './removeUnusedManagedRepositoryWebhook';
 import { updateAutomationTrigger } from '@/app/automations/automationCrudService';
 import { removeAdmittedDeploymentEnvironmentInTx } from '@/app/deployments/deploymentDispositionService';
@@ -58,6 +69,7 @@ import {
     admitPluginWebhookDeliveryV1,
     movePendingPluginWebhookDeliveriesV1,
 } from "./deliveryStore";
+import { createPluginWebhookDeliveryIdentityDigestV1 } from "./deliveryIdentity";
 import { ingestPluginWebhookV1, type PluginWebhookIngestDependenciesV1 } from "./ingest";
 import { slackProviderInstallationIdV1 } from "./routingKind";
 import { startHomeDiscordGateway } from "./homeDiscordGateway";
@@ -65,7 +77,7 @@ import { ensureDiscordGatewayWebhookRouteV1 } from "./routeStore";
 import { authorizeSharedInstallationV1 } from "./sharedInstallationAuthorization";
 import { createPluginWebhookStoredEnvelopeV1 } from "./storedEnvelope";
 import { emitPluginWebhookDeliveryCommittedWakeV1 } from "./wake";
-import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
+import { createInitialPluginWebhookCredentialV1, rotatePluginWebhookCredentialV1 } from "./credentialStore";
 import { claimPluginWebhookDeliveryV1 } from "./claimStore";
 import { discardPluginWebhookDeliveryV1, purgeExpiredPluginWebhookDeliveriesV1 } from "./retention";
 
@@ -1236,6 +1248,185 @@ describe("plugin webhook durable delivery admission", () => {
             hint: { pluginDomain: "webhook", pluginId: "acme.github" },
         });
     });
+
+    it.each(["retargeted", "live", "retired"] as const)("withdraws the exact private GitHub credential (%s)", async (lifecycle) => {
+        const retired = lifecycle === "retired";
+        const { account, route, endpoint } = await seedCurrentTarget();
+        const legacySecret = 'legacy-home-github-test-key';
+        await rotatePluginWebhookCredentialV1({ routeId: route.id, credentialVersionId: 'legacy-home', secret: legacySecret });
+        expect(await db.pluginWebhookCredential.count({ where: { routeId: route.id } })).toBe(2);
+
+        const storage = await createBrokerTestDatabase();
+        const signingSeed = randomBytes(32);
+        const submitToken = randomBytes(32).toString("base64url");
+        const origin = "https://private-broker.test";
+        const binding = { brokerId: "private-webhook", homeId: SERVER_IDENTITY_ID, accountId: account.id,
+            projectId: account.id, tenantId: account.id, resourceId: "broker:github-webhook", resourceRevision: 1 };
+        const target = { provider: "github-hmac" as const, routeId: route.id,
+            endpointId: endpoint.id, endpointRevision: endpoint.revision };
+        const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+        const key = { keyId: "webhook-key", publicKey, privateKey };
+        const proofLifetimeMs = 60_000;
+        let closeBroker: (() => Promise<void>) | undefined;
+        const home = createAuthenticatedTestApp();
+        const webhookEnv = { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" };
+
+        try {
+            registerPluginWebhookEndpointRoutes(home, undefined, webhookEnv);
+            registerPluginWebhookIngressRoute(home, {
+                env: webhookEnv,
+                distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+            });
+            await registerPrivateBrokerCredential(storage.url, { binding, target, proofLifetimeMs,
+                webhookSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), "base64url") });
+            const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
+                submissionTokens: [{ homeId: binding.homeId, token: submitToken }], key });
+            closeBroker = broker.close;
+            vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://happier.example");
+            vi.stubEnv("HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN", origin);
+            vi.stubEnv("HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN", submitToken);
+            vi.stubGlobal("fetch", async (input: URL, init: RequestInit) => {
+                expect(input.origin).toBe(origin);
+                const result = await broker.app.inject({ method: "POST", url: input.pathname,
+                    headers: Object.fromEntries(new Headers(init.headers)), payload: String(init.body) });
+                return new Response(result.body, { status: result.statusCode });
+            });
+            const secret = randomBytes(32).toString("base64url");
+            const sign = async (operation: "webhook.enroll" | "webhook.rotate" | "webhook.withdraw",
+                resourceRevision: number, signingSecret = secret, enrolledBinding = binding, enrolledTarget = target) => {
+                const issuedAt = Date.now();
+                const scope = { ...enrolledBinding, resourceRevision };
+                const request = { ...scope, ...enrolledTarget, issuedAt, expiresAt: issuedAt + proofLifetimeMs,
+                    ...(operation === "webhook.withdraw" ? { operation } : {
+                        operation, envelope: await sealPrivateBrokerCredentialV1(key, scope, signingSecret, randomBytes),
+                    }) };
+                const signature = encodeBase64(await signAccountMlDsa65(createPrivateWebhookSigningInputV1(request),
+                    signingSeed, randomBytes), "base64url");
+                return SignedPrivateWebhookCredentialV1Schema.parse({ request, signature });
+            };
+            const credential = (accountId: string, payload: Awaited<ReturnType<typeof sign>>) => home.inject({
+                method: "POST", url: HOME_PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1,
+                headers: { "x-test-user-id": accountId, "content-type": "application/json" }, payload,
+            });
+            const enrollment = await sign("webhook.enroll", 1);
+            const foreign = await credential("another-account", enrollment);
+            expect(foreign.statusCode).toBe(403);
+            expect(foreign.json()).toMatchObject({ ok: false, errorCode: "broker_signer_unavailable" });
+            const enrolled = await credential(account.id, enrollment);
+            expect(enrolled.statusCode).toBe(200);
+            expect(enrolled.json()).toEqual({ ok: true });
+            expect((await credential(account.id, enrollment)).statusCode).toBe(200);
+            expect(await db.pluginWebhookCredential.count({ where: { routeId: route.id } })).toBe(0);
+            expect(await db.pluginWebhookRoute.findUnique({ where: { id: route.id } })).toMatchObject({
+                currentCredentialId: null, previousCredentialId: null,
+                privateBrokerCredential: { active: true, reference: { ...binding, ...target } },
+            });
+            const rawBody = Buffer.from('{"action":"opened","issue":{"id":17}}');
+            const send = (signingSecret: string, deliveryId: string, bytes = rawBody, signedBytes = bytes) => home.inject({
+                method: "POST", url: `/v1/plugins/webhooks/${route.opaqueRouteId}`,
+                payload: bytes,
+                headers: { "x-hub-signature-256": `sha256=${createHmac("sha256", signingSecret).update(signedBytes).digest("hex")}`,
+                    "x-github-delivery": deliveryId, "x-github-event": "issues", "content-type": "application/json" },
+            });
+            const replies = await Promise.all([send(secret, "delivery-1"), send(secret, "delivery-2")]);
+            const occurrenceId = createHash("sha256").update(rawBody).digest("hex");
+            const digest = createPluginWebhookDeliveryIdentityDigestV1({ verifierKind: "github_hmac_sha256_v1",
+                routeId: route.id, providerDeliveryId: occurrenceId });
+            const rows = await db.pluginWebhookDelivery.findMany({ where: { endpointId: endpoint.id },
+                select: { id: true, deliveryIdentityDigest: true } });
+            expect(rows).toEqual([{ id: expect.any(String), deliveryIdentityDigest: digest }]);
+            expect(replies.some(response => response.statusCode === 202)).toBe(true);
+            for (const response of replies) {
+                if (response.statusCode === 202) continue;
+                // The public ingress owner can ask the provider to retry during contention.
+                expect(response.statusCode).toBe(503);
+                expect(response.headers["retry-after"]).toMatch(/^[1-9][0-9]*$/u);
+            }
+            expect((await send(secret, "delivery-retry")).statusCode).toBe(202);
+            expect(await db.pluginWebhookDelivery.findMany({ where: { endpointId: endpoint.id },
+                select: { id: true, deliveryIdentityDigest: true } })).toEqual(rows);
+            expect((await send(secret, "delivery-3", Buffer.from('{"action":"closed"}'), rawBody)).statusCode).toBe(401);
+            expect((await send(legacySecret, "delivery-4")).statusCode).toBe(401);
+
+            let activeRevision = 1;
+            let activeSecret = secret;
+            if (retired) {
+                await revokePluginWebhookEndpointV1({ accountId: account.id, webhookEndpointId: endpoint.id,
+                    expectedRevision: endpoint.revision, idempotencyKey: "retire-public-before-private" });
+            } else if (lifecycle === "retargeted") {
+                const nextTarget = { machineId: "machine-2", materializationId: "materialization-2", pluginId: "acme.github" };
+                await seedAdditionalTarget(nextTarget.machineId, "installation-2", nextTarget.materializationId);
+                await expect(retargetPluginWebhookEndpointV1({ accountId: account.id, webhookEndpointId: endpoint.id,
+                    expectedRevision: endpoint.revision, idempotencyKey: "retarget-private-webhook",
+                    target: { materialization: nextTarget, machineInstallationId: "installation-2", pluginVersion: "1.0.0" },
+                })).resolves.toMatchObject({ kind: "retargeted", revision: endpoint.revision + 1 });
+
+                const retargeted = Buffer.from('{"action":"opened","issue":{"id":18}}');
+                const afterMove = await send(secret, "delivery-retargeted", retargeted);
+                expect(afterMove.statusCode, afterMove.body).toBe(202);
+                const retargetedDigest = createPluginWebhookDeliveryIdentityDigestV1({ verifierKind: "github_hmac_sha256_v1",
+                    routeId: route.id, providerDeliveryId: createHash("sha256").update(retargeted).digest("hex") });
+                await expect(db.pluginWebhookDelivery.findUniqueOrThrow({ where: { deliveryIdentityDigest: retargetedDigest } }))
+                    .resolves.toMatchObject({ targetMachineId: nextTarget.machineId, targetMaterializationId: nextTarget.materializationId });
+
+                activeRevision = 2;
+                activeSecret = randomBytes(32).toString("base64url");
+                const rotation = await credential(account.id, await sign("webhook.rotate", activeRevision, activeSecret));
+                expect(rotation.statusCode, rotation.body).toBe(200);
+                const rotated = Buffer.from('{"action":"opened","issue":{"id":19}}');
+                expect((await send(secret, "delivery-old-signing-secret", rotated)).statusCode).toBe(401);
+                expect((await send(activeSecret, "delivery-rotated", rotated)).statusCode).toBe(202);
+            }
+            const withdrawal = await sign("webhook.withdraw", activeRevision);
+            const withdrawn = await credential(account.id, withdrawal);
+            expect(withdrawn.statusCode).toBe(200);
+            expect(withdrawn.json()).toEqual({ ok: true });
+            expect((await credential(account.id, withdrawal)).statusCode).toBe(200);
+            const { rows: privateRows } = await storage.database.query(
+                "SELECT revision::text AS revision, withdrawn, envelope IS NULL AS cleared FROM broker_credential_binding WHERE resource_id = $1",
+                [binding.resourceId],
+            );
+            expect(privateRows).toMatchObject([{ revision: String(activeRevision + 1), withdrawn: true, cleared: true }]);
+            if (retired) {
+                const status = await home.inject({ method: "POST", url: PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1,
+                    headers: { "x-test-user-id": account.id, "content-type": "application/json" }, payload: { pageSize: 10 } });
+                expect(status.statusCode, status.body).toBe(200);
+                expect(status.json().endpoints.filter((row: { webhookEndpointId: string; privateCredential?: { status: string } }) =>
+                    row.webhookEndpointId === endpoint.id && row.privateCredential?.status === "available")).toEqual([]);
+            } else {
+                expect((await send(activeSecret, "delivery-1")).statusCode).toBe(401);
+                expect((await send(legacySecret, "delivery-1")).statusCode).toBe(401);
+
+                const status = await home.inject({ method: "POST", url: PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1,
+                    headers: { "x-test-user-id": account.id, "content-type": "application/json" }, payload: { pageSize: 10 } });
+                expect(status.statusCode, status.body).toBe(200);
+                expect(status.json().endpoints).toContainEqual(expect.objectContaining({
+                    webhookEndpointId: endpoint.id, privateCredential: { status: "available", reEnrollment: true },
+                }));
+                expect((await credential(account.id, enrollment)).statusCode).toBe(409);
+
+                const replacementBinding = { ...binding, resourceId: "broker:github-webhook-replacement" };
+                const replacementTarget = { ...target, endpointRevision: endpoint.revision + (lifecycle === "retargeted" ? 1 : 0) };
+                await registerPrivateBrokerCredential(storage.url, { binding: replacementBinding, target: replacementTarget, proofLifetimeMs,
+                    webhookSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), "base64url") });
+                const replacementSecret = randomBytes(32).toString("base64url");
+                const replacement = await sign("webhook.enroll", 1, replacementSecret, replacementBinding, replacementTarget);
+                const reenrolled = await credential(account.id, replacement);
+                expect(reenrolled.statusCode, reenrolled.body).toBe(200);
+                expect((await credential(account.id, withdrawal)).statusCode).toBe(200);
+                const newDelivery = Buffer.from('{"action":"opened","issue":{"id":20}}');
+                expect((await send(activeSecret, "delivery-old-after-reenrollment", newDelivery)).statusCode).toBe(401);
+                expect((await send(replacementSecret, "delivery-after-reenrollment", newDelivery)).statusCode).toBe(202);
+            }
+        } finally {
+            await home.close();
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+            signingSeed.fill(0);
+            await closeBroker?.();
+            await storage.close();
+        }
+    }, 60_000);
 
     it.each([false, true])("routes verified ingress through durable admission (managed GitHub hook: %s)", async (managed) => {
         const { account, endpoint } = await seedCurrentTarget();

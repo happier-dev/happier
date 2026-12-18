@@ -13,6 +13,7 @@ import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { AccountDeletedLocalCleanupError, completeAccountDeletion, type AccountDeletionLifecycleResult } from '@/components/settings/account/accountDeletionLifecycle';
 import { openAccountDeletionProgress } from '@/components/settings/account/openAccountDeletionProgress';
+import { presentAccountErasureWarning } from '@/components/settings/account/presentAccountErasureWarning';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { deleteCurrentAccount } from '@/sync/api/account/deleteCurrentAccount';
@@ -225,19 +226,23 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                     deletion.manualRevokeRequired = result.manualRevokeRequired === true;
                     return result;
                 }, onCompleted: () => { completed = true; } });
-                const status = completed && deletion.erasure ? deletion.erasure.status : 'cancelled';
-                if (status === 'cancelled') progress?.close();
-                else progress?.update({
-                    kind: status === 'deleted' && !deletion.manualRevokeRequired ? 'success' : 'warning',
-                    title: t(status === 'disabled_pending_completion' ? 'homeGovernance.deleteIncompleteTitle'
-                        : 'settingsAccount.deleteAccountDeletedTitle'),
-                    reason: [t(status === 'disabled_pending_completion' ? 'settingsAccount.deleteAccountFinishing'
-                        : 'settingsAccount.deleteAccountCompletedBody'),
+                const erasure = completed ? deletion.erasure : null;
+                if (!erasure) {
+                    progress?.close();
+                    return { ok: true, result: { status: 'cancelled' } };
+                }
+                const warning = presentAccountErasureWarning(erasure);
+                const pending = erasure.status === 'disabled_pending_completion';
+                progress?.update({
+                    kind: pending || warning || deletion.manualRevokeRequired ? 'warning' : 'success',
+                    title: t(pending ? 'homeGovernance.deleteIncompleteTitle' : 'settingsAccount.deleteAccountDeletedTitle'),
+                    reason: [pending ? t('settingsAccount.deleteAccountFinishing') : t('settingsAccount.deleteAccountCompletedBody'),
+                        ...(warning ? [warning] : []),
                         ...(deletion.manualRevokeRequired ? [t('settingsAccount.deleteAccountOauthRevokeUnconfirmed')] : [])].join('\n\n'),
                     action: { label: t('common.ok'), invitation: true, onPress: () => progress?.close() },
                     secondaryAction: undefined,
                 });
-                return { ok: true, result: { status,
+                return { ok: true, result: { ...erasure,
                     ...(deletion.manualRevokeRequired ? { manualRevokeNotice: t('settingsAccount.deleteAccountOauthRevokeUnconfirmed') } : {}) } };
             } catch (error) {
                 if (!(error instanceof AccountDeletedLocalCleanupError)) {
@@ -246,16 +251,20 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                 }
                 deletion.manualRevokeRequired ||= error.manualRevokeRequired;
                 const deletionPending = error.erasure.status === 'disabled_pending_completion';
+                const warning = presentAccountErasureWarning(error.erasure);
                 const retry = await new Promise<boolean>(resolve => {
                     progress?.update({ kind: 'warning',
                         title: t(deletionPending ? 'homeGovernance.deleteIncompleteTitle' : 'settingsAccount.deleteAccountCleanupFailedTitle'),
-                        reason: [t(deletionPending ? 'settingsAccount.deleteAccountFinishingCleanupFailed' : 'settingsAccount.deleteAccountCleanupFailed'),
+                        reason: [t(deletionPending && warning ? 'settingsAccount.accountErasureDeviceSignOutPending'
+                            : deletionPending ? 'settingsAccount.deleteAccountFinishingCleanupFailed' : 'settingsAccount.deleteAccountCleanupFailed'),
+                            ...(warning ? [warning] : []),
                             ...(deletion.manualRevokeRequired ? [t('settingsAccount.deleteAccountOauthRevokeUnconfirmed')] : [])].join('\n\n'),
                         action: { label: t('common.retry'), invitation: true, onPress: () => resolve(true) },
                         secondaryAction: { label: t('common.cancel'), onPress: () => { progress?.close(); resolve(false); } },
                     });
                 });
-                if (!retry) return { ok: true, result: { status: deletionPending ? 'disabled_pending_completion' : 'deleted_cleanup_pending',
+                if (!retry) return { ok: true, result: {
+                    ...(error.erasure.status === 'deleted' ? { ...error.erasure, status: 'deleted_cleanup_pending' } : error.erasure),
                     ...(deletion.manualRevokeRequired ? { manualRevokeNotice: t('settingsAccount.deleteAccountOauthRevokeUnconfirmed') } : {}) } };
                 run = error.retryLocalCleanup;
             }

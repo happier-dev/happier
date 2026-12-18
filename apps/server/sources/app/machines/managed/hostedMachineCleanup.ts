@@ -9,25 +9,28 @@ import {
     type ManagedMachinePresetContentV1,
     type ManagedMachinePresetStoredContentV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { projectManagedOpaquePresetIntentResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1, projectManagedOpaquePresetIntentResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { AccountErasureUnconfirmedMachineV1 } from '@happier-dev/protocol/home/governance';
 import { PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import { projectManagedOpaquePresetObservationV1, SharedSavedSecretRefV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectManagedOpaquePresetObservationV1, SharedSavedSecretRefV1Schema, AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { settleErasedHostedSandboxLeasesInTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
+import { settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
 import { openHostedProvider, openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
-import { createHostedMachineMaterializer } from '@/app/workers/hostedMachineProvisionerTargets';
+import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
 
-import { admitManagedControl, reportManagedIntent, submitManagedIntent } from './managedMutations';
+import { admitManagedControl, reportManagedAcquire, reportManagedIntent, submitManagedIntent } from './managedMutations';
 import { cancelManagedCreation } from './managedRead';
-import { submitPrivateProvisionLifecycle } from './readPrivateProvisionBrokerReceipt';
+import { readPrivateProvisionLifecycleRequest, submitPrivateProvisionLifecycle } from './readPrivateProvisionBrokerReceipt';
 import { ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedCurrentRequestId, readStoredOpaquePresetLaunch,
     type StoredManagedMachine } from './managedRows';
 
@@ -49,6 +52,8 @@ type CleanupIO = Readonly<{
     /** In-memory reconciled bound resource for an encrypted `may-exist` row (never persisted in plaintext). */
     reconciledNativeResult?: Extract<AcquireResultV1, { kind: 'bound' }>;
     now?: () => Date;
+    /** Erasure must distinguish native confirmation from ordinary manual retirement. */
+    accountErasure?: true;
 }>;
 
 type HostedTeardownCopyKeyScope = Pick<StoredManagedMachine, 'homeId' | 'custodianAccountId' | 'id' | 'admittedActionRequestId'>;
@@ -197,7 +202,7 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     const nowMs = endedAt().getTime();
     const deleteDeadlineMs = hostedLifecycle?.deleteAt
         ?? (row.desired === 'delete' ? row.createdAt.getTime() + HOSTED_SANDBOX_DELETE_AFTER_MS : null);
-    const cleanupTerminalDue = deleteDeadlineMs !== null && nowMs >= deleteDeadlineMs;
+    const cleanupTerminalDue = !io.accountErasure && deleteDeadlineMs !== null && nowMs >= deleteDeadlineMs;
     const retireUnreachableCleanup = async (expectedIntentRevision: number): Promise<boolean> => {
         await admitManagedControl({
             actorAccountId: row.custodianAccountId,
@@ -315,9 +320,83 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     return false;
 }
 
-function hostedManagedMachineWhere(accountId: string, homeId?: string) {
+/** Reconcile an unresolved acquisition after its Run ends without acquiring again. */
+export async function reconcileMayExistHostedPresetOrphan(
+    row: StoredManagedMachine,
+    io: CleanupIO,
+): Promise<boolean> {
+    const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
+    const machine = projectManagedMachine(row);
+    if (!ref.success || ref.data.resourceRevision === undefined || !isManagedOpaquePresetMachineV1(machine)) return false;
+    const snapshot = await openHostedPresetSnapshotForTeardown(row);
+    if (!snapshot) return false;
+    const { parsed, recipients, opened } = snapshot;
+    const launch = opened.launch;
+    if (!launch || !isJsonObject(launch.choices)) return false;
+    const openedProvider = await openHostedProvider({
+        managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
+        pluginId: launch.provider.pluginId, localId: launch.provider.localId,
+        resourceId: ref.data.resourceId, resourceRevision: ref.data.resourceRevision,
+        ...(row.creationState === 'canceled' ? { orphanCleanup: true } : {}),
+        ifSupported: provisioner => provisioner.reconciliation?.action,
+    });
+    if (!openedProvider) return false;
+    const { target, provider, policy, credential, savedSecret } = openedProvider;
+    const { provisioner, invoke } = openManagedMachineProviderEffectHost({
+        plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
+        signal: io.signal, fetch: io.fetch, ...policy,
+        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
+    });
+    if (!provisioner.reconciliation?.action) return false;
+    const lookup = opened.nativeResult?.kind === 'pending'
+        ? { nativeOperation: opened.nativeResult.nativeOperationRef.value }
+        : { correlation: { managedId: row.id, requestId: row.admittedActionRequestId, launch: launch.choices } };
+    const result = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, lookup));
+    if (result.kind === 'unknown') return false;
+    // For encrypted `may-exist` orphans, keep `allocation: 'may-exist'` until destroy is terminal so
+    // a transient destroy failure can re-reconcile from `launch.choices` without rewriting ciphertext.
+    if (parsed.t === 'encrypted' && result.kind === 'bound') {
+        return await destroyHostedPresetMachine(row, { ...io, reconciledNativeResult: result });
+    }
+    // For encrypted rows, preserve the existing stored ciphertext unchanged (copyDataKey is strictly read-only).
+    const presetContent = parsed.t === 'encrypted'
+        ? parsed
+        : (() => {
+            const normalizedOpened = { ...opened, launch: { ...launch, provider: {
+                pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
+            } } };
+            const reportContent = ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalizedOpened });
+            return prepareManagedOpaquePresetReportV1({
+                machine, content: reportContent, recipients, opened: normalizedOpened,
+                accountId: row.custodianAccountId, randomBytes, nativeResult: result,
+            })?.content;
+        })();
+    if (!presetContent) throw new ManagedMachineError('invalid_request');
+    const reported = await reportManagedAcquire({
+        homeId: row.homeId, requestId: row.admittedActionRequestId, managedId: row.id,
+        expectedIntentRevision: row.intentRevision, presetContent,
+        result: projectManagedOpaquePresetAcquireResultV1(result),
+    }, { expectedPresetContentDigest: digestManagedControllerPresetContentV1(parsed) });
+    if (result.kind === 'pending') return false;
+    if (result.kind === 'rejected') {
+        await cancelManagedCreation({
+            actorAccountId: row.custodianAccountId,
+            input: { homeId: row.homeId, managedId: row.id, expectedIntentRevision: reported.machine.intentRevision },
+        }, { admittedCreationRecovery: true });
+        await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+            managedMachineId: row.id, endedAt: (io.now ?? (() => new Date()))(), activeStatus: 'settled',
+        }));
+        return true;
+    }
+    const bound = await db.managedMachine.findUnique({ where: { id: row.id } });
+    if (!bound || bound.archivedAt !== null) return !io.accountErasure;
+    if (bound.enrolledMachineId !== null && !io.accountErasure) return true;
+    return await destroyHostedPresetMachine(bound, io);
+}
+
+function hostedManagedMachineWhere(accountId: string, homeId: string) {
     return {
-        ...(homeId ? { homeId } : {}),
+        homeId,
         custodianAccountId: accountId,
         controllerMachineId: null,
         controllerInstallationId: null,
@@ -345,30 +424,72 @@ export async function listHostedManagedMachineIdsForAccountInTx(
     return rows.map(row => row.id);
 }
 
-/** The Account erasure coordinator calls this after retiring the Account, while credential custody still exists. */
-export async function eraseHostedMachinesForAccount(accountId: string, env: NodeJS.ProcessEnv): Promise<boolean> {
-    const account = await db.account.findUnique({ where: { id: accountId }, select: { status: true } });
-    if (!account) return true;
-    if (account.status !== 'disabled') return false;
-    const homeId = await readCurrentServerIdentityId(env);
-    if (!homeId) {
-        const hostedCount = await db.managedMachine.count({ where: hostedManagedMachineWhere(accountId) });
-        if (hostedCount > 0) return false;
-        return await inTx(tx => settleErasedHostedSandboxLeasesInTx(tx, accountId, new Date()));
-    }
+/** Project the existing Broker cleanup request before the Account cascade removes its admitted occurrence. */
+export async function readAccountErasureBrokerOperationsInTx(tx: Tx, accountId: string) {
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    if (!homeId) return [];
+    const rows = await tx.managedMachine.findMany({
+        where: {
+            ...hostedManagedMachineWhere(accountId, homeId),
+            allocation: { in: ['may-exist', 'bound'] },
+            admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'provider'], PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1),
+        },
+        select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true, admittedInput: true },
+    });
+    return rows.map(row => readPrivateProvisionLifecycleRequest(row, 'cleanup'));
+}
+
+/** Only the Account's own sign-in can be consumed before its final purge. */
+export async function attemptOrdinaryHostedMachineErasure(accountId: string, attempt: boolean) {
+    const homeId = await readCurrentServerIdentityId(process.env);
+    if (!homeId) return [];
     const rows: StoredManagedMachine[] = await db.managedMachine.findMany({
         where: hostedManagedMachineWhere(accountId, homeId),
     });
-    const io = { signal: new AbortController().signal, fetch: globalThis.fetch };
-    const destroyOutcomes = await Promise.all(rows.map(async (row) => {
-        try {
-            return await destroyHostedPresetMachine(row, io);
-        } catch {
-            warn({ module: 'hosted-machine-cleanup', accountId, managedId: row.id }, 'Hosted Machine erasure is pending');
-            return false;
-        }
+    const ordinary = rows.filter(row => !readManagedAdmissionState(row.admittedInput).privateProvisionBroker).map(row => ({
+        row, ref: SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef).data,
     }));
-    const pending = destroyOutcomes.some(destroyed => !destroyed);
-    const leasesSettled = await inTx(tx => settleErasedHostedSandboxLeasesInTx(tx, accountId, new Date()));
-    return !pending && leasesSettled;
+    const resourceIds = [...new Set(ordinary.flatMap(({ ref }) => ref ? [ref.resourceId] : []))];
+    const owned = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: resourceIds, bindingsPerValue: 1 })) {
+        const resources = await db.savedSecretResource.findMany({
+            where: { id: { in: [...chunk] }, ownerAccountId: accountId },
+            select: { id: true },
+        });
+        for (const { id } of resources) owned.add(id);
+    }
+    const io = { signal: new AbortController().signal, fetch: globalThis.fetch, accountErasure: true } as const;
+    const unconfirmed = await Promise.all(ordinary.map(async ({ row, ref }) => {
+        const ownSignIn = ref !== undefined && owned.has(ref.resourceId);
+        if (attempt && (ownSignIn || row.allocation === 'unsubmitted')) {
+            try {
+                const cleaned = row.allocation === 'may-exist'
+                    ? await reconcileMayExistHostedPresetOrphan(row, io)
+                    : await destroyHostedPresetMachine(row, io);
+                if (cleaned) return null;
+            } catch {
+                warn({ module: 'hosted-machine-cleanup', managedId: row.id }, 'Hosted Machine deletion is unconfirmed');
+            }
+        }
+        const machine: AccountErasureUnconfirmedMachineV1 = { managedId: row.id };
+        try {
+            const launch = (await openHostedPresetSnapshotForTeardown(row))?.opened.launch;
+            if (launch) {
+                machine.name = launch.name;
+                machine.provider = launch.provider;
+                const targetKey = readHostedMachineProvisionerTargetKey(launch.provider.pluginId, launch.provider.localId);
+                if (targetKey !== null) {
+                    const { PLUGIN } = await hostedMachineProvisionerTargets[targetKey]!.load();
+                    if ('displayName' in PLUGIN.manifest) {
+                        const displayName = resolvePluginLocalizedStringV2Text(PLUGIN.manifest.displayName);
+                        if (displayName) machine.providerName = displayName;
+                    }
+                }
+            }
+        } catch {
+            // An unreadable launch or unavailable catalog leaves the facts already read usable.
+        }
+        return { machine, ownSignIn };
+    }));
+    return unconfirmed.flatMap(item => item ? [item] : []);
 }

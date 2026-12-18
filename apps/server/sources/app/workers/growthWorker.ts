@@ -19,14 +19,7 @@ import { subscribeHomeWorkerWake } from './homeWorkerWake';
 import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
 import { db } from '@/storage/db';
 
-type GscSyncJob = Readonly<{
-    requesterAccountId: string;
-    siteId: string;
-    gscProperty: string;
-    connectedAccountId: string;
-    secret: Readonly<{ resourceId: string; revision: number }>;
-    signal: AbortSignal;
-}>;
+type GscSyncClaim = Extract<CloudAutomationClaim, { jobKind: 'gsc_sync' }>;
 
 type GrowthFailure = Readonly<{ ok: false; error: string }>;
 type GscSyncEntry = ReturnType<typeof selectVerifiedCloudGrowthJob<'gsc_sync'>>;
@@ -260,12 +253,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 return;
             }
             if (claim.jobKind === 'gsc_sync') {
-                const target = claim.gscTarget;
-                const result = target ? await worker.syncGsc({
-                    requesterAccountId: claim.requesterAccountId, siteId: claim.siteId,
-                    gscProperty: target.gscProperty,
-                    connectedAccountId: target.connectedAccountId, secret: target.secret, signal,
-                }, { runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt }) : { ok: false as const, error: 'invalid_input' };
+                const result = await run(signal, attemptSignal => executeGscSync(claim, env, attemptSignal,
+                    { runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt }));
                 if (signal.aborted) return;
                 await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
                     outcome: result.ok
@@ -410,8 +399,6 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
     }
 
     const worker = {
-        syncGsc: (job: GscSyncJob, attempt: CloudGrowthAttempt) =>
-            run(job.signal, signal => executeGscSync(job, env, signal, attempt)),
         publish: ({ claim, workerId, signal, occurrenceSignal }: SocialPublishJob) =>
             run<SocialOccurrenceOutcome | GrowthFailure | undefined>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
                 if (!claim.recoveryOnly) {
@@ -510,104 +497,63 @@ async function deliverGrowthNotice(accountId: string, runId: string, signal: Abo
 }
 
 /** Execute one consented Search Console sync for the requester's Cloud site. */
-async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: AbortSignal,
+async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signal: AbortSignal,
     attempt: CloudGrowthAttempt): Promise<GscSyncResult> {
-    const [
-        { selectVerifiedCloudGrowthJob },
-        { createHostedGrowthStore },
-        { mintGrowthWorkerSecretUseInTx },
-        { readHostedWorkerMaterialInTx },
-        { reserveCloudGrowthOccurrenceUsage },
-    ] = await Promise.all([
-        import('@/app/growth/verifiedCloudGrowthJobs'),
+    const target = claim.gscTarget;
+    if (!target) return { ok: false, error: 'invalid_input' };
+    const { siteId, requesterAccountId } = claim;
+    const { gscProperty, secret } = target;
+    const [{ createHostedGrowthStore }, { reserveCloudGrowthOccurrenceUsage }, { selectVerifiedCloudGrowthJob }] = await Promise.all([
         import('@/app/growth/growthStore'),
-        import('@/app/account/savedSecrets/admittedSecretUse'),
-        import('@/app/account/savedSecrets/savedSecretResourceService'),
         import('@/app/automations/automationCloudGrowthUsage'),
+        import('@/app/growth/verifiedCloudGrowthJobs'),
     ]);
     const entry = selectVerifiedCloudGrowthJob('gsc_sync');
-    const parsed = entry.input.safeParse({ kind: 'gsc_sync', gscProperty: job.gscProperty, secret: job.secret });
+    const parsed = entry.input.safeParse({ kind: 'gsc_sync', gscProperty, secret });
     if (!parsed.success) return { ok: false, error: 'invalid_input' };
-    const store = createHostedGrowthStore(job.requesterAccountId);
-    const placement = await store.readPlacement(job.siteId);
+    const store = createHostedGrowthStore(requesterAccountId);
+    const placement = await store.readPlacement(siteId);
     if (placement?.placement.kind !== 'cloud') return { ok: false, error: 'placement_conflict' };
-    const grant = await inTx(async tx => {
-        const minted = await mintGrowthWorkerSecretUseInTx(tx, {
-            requesterAccountId: job.requesterAccountId, resourceId: parsed.data.secret.resourceId,
-            expectedRevision: parsed.data.secret.revision, purpose: 'growth_gsc_sync', jobId: attempt.runId,
-            expiresAt: new Date(Date.now() + 30_000),
-        });
-        return minted.ok ? readHostedWorkerMaterialInTx(tx, minted.value) : minted;
-    });
-    if (!grant.ok) return grant;
+    const grant = secret.issuer === 'private_broker' ? null : await readHomeGscCredential(claim, secret);
+    if (grant && !grant.ok) return grant;
     const reservation = await reserveCloudGrowthOccurrenceUsage(attempt, env, signal);
     if (!reservation.ok) return reservation;
     try {
         signal.throwIfAborted();
-        const previous = await store.readSiteRow(job.siteId, 'site', `gsc-sync-state:${job.gscProperty}`);
+        const previous = await store.readSiteRow(siteId, 'site', `gsc-sync-state:${gscProperty}`);
         const previousValue = previous?.value;
         const latestFinalDate = previousValue && typeof previousValue === 'object' && !Array.isArray(previousValue)
             && 'latestFinalDate' in previousValue && typeof previousValue.latestFinalDate === 'string'
             ? previousValue.latestFinalDate : undefined;
-        const { exchangeGscServiceAccountToken, parseHostedGscCredential, projectSearchDecayNotice } =
-            await import('@happier-dev/plugins-seo/hosted');
-        const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
-        let accessToken: string;
-        if ('ref' in grant.value) {
-            const [{ gscServiceRef }, { exchangeGscOAuthGrant, readGscOAuthWebClient }, { acquireHostedQualifiedCredential }] = await Promise.all([
-                import('@happier-dev/plugins-seo/identity'),
-                import('@/app/growth/gscOAuth'),
-                import('@/app/growth/hostedQualifiedConnectedAccount'),
-            ]);
-            const ref = grant.value.ref;
-            if (ref.service.pluginId !== gscServiceRef.pluginId || ref.service.localId !== gscServiceRef.localId
-                || ref.accountId !== job.connectedAccountId) {
-                throw new PluginError({ code: 'cloud_credential_missing' });
-            }
-            const { invokeHostedGscCredential } = await import('@happier-dev/plugins-seo/hosted');
-            const client = readGscOAuthWebClient(env);
-            const acquired = await acquireHostedQualifiedCredential({
-                ownerAccountId: grant.value.ownerAccountId, ref, jobId: attempt.runId, signal,
-                invoke: value => invokeHostedGscCredential({ ...value,
-                    ...(client ? { exchangeConfidentialOAuth: async ({ clientId, grant: oauthGrant }, options) => {
-                        if (client.clientId !== clientId) throw new PluginError({ code: 'reconnect_required' });
-                        return exchangeGscOAuthGrant({ client, grant: oauthGrant, fetcher: globalThis.fetch,
-                            signal: options?.signal ?? signal });
-                    } } : {}),
-                }),
-            });
-            if (!acquired.ok) throw new PluginError({ code: acquired.error });
-            accessToken = acquired.value;
-        } else {
-            const credential = parseHostedGscCredential(grant.value.secretValue);
-            if (credential.kind === 'oauth') throw new PluginError({ code: 'reauth_required' });
-            accessToken = await exchangeGscServiceAccountToken({ ...credential,
-                http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
-        }
-        const value = await entry.execute(parsed.data, accessToken, signal, latestFinalDate);
+        const result = grant
+            ? await runHomeGscSync(entry, parsed.data, target.connectedAccountId, grant.value, attempt.runId, env, signal, latestFinalDate)
+            : await runBrokerGscSync(claim, target, env, signal, latestFinalDate);
+        if (!result.ok) return result;
+        const { value } = result;
         signal.throwIfAborted();
         const syncedAt = Date.now();
         const rows = [
-            { kind: 'site' as const, id: `gsc-sync-state:${job.gscProperty}`,
-                value: { property: job.gscProperty, latestFinalDate: value.latestFinalDate, syncedAt } },
+            { kind: 'site' as const, id: `gsc-sync-state:${gscProperty}`,
+                value: { property: gscProperty, latestFinalDate: value.latestFinalDate, syncedAt } },
             ...value.daily.map(({ keys, ...metrics }) => {
                 const date = keys[0]!; // The hosted parser requires exactly one date key.
                 return { kind: 'gscDay' as const,
-                    id: `${job.gscProperty}:${date}`, value: { property: job.gscProperty, date, syncedAt, ...metrics } };
+                    id: `${gscProperty}:${date}`, value: { property: gscProperty, date, syncedAt, ...metrics } };
             }),
             ...(['query', 'page'] as const).flatMap(dimension => value[dimension === 'query' ? 'queries' : 'pages']
                 .map(({ keys, ...metrics }) => {
                     const key = keys[0]!; // The hosted parser requires exactly one dimension key.
                     return { kind: 'gscDimension' as const,
-                        id: JSON.stringify([job.gscProperty, dimension, key]),
-                        value: { property: job.gscProperty, dimension, key, windowStart: value.windowStart,
+                        id: JSON.stringify([gscProperty, dimension, key]),
+                        value: { property: gscProperty, dimension, key, windowStart: value.windowStart,
                             windowEnd: value.windowEnd, syncedAt, ...metrics } };
                 })),
         ];
-        const written = await store.writeGscSnapshot(job.siteId, placement.revision, job.gscProperty, rows);
+        const written = await store.writeGscSnapshot(siteId, placement.revision, gscProperty, rows);
         if (!written.ok) return written;
-        const notice = projectSearchDecayNotice(job.siteId, value.decay);
-        if (notice) await deliverGrowthNotice(job.requesterAccountId, attempt.runId, signal, notice);
+        const { projectSearchDecayNotice } = await import('@happier-dev/plugins-seo/hosted');
+        const notice = projectSearchDecayNotice(siteId, value.decay);
+        if (notice) await deliverGrowthNotice(requesterAccountId, attempt.runId, signal, notice);
         if (value.decay?.kind === 'unavailable' && !signal.aborted) {
             warn({ module: 'growth-worker', runId: attempt.runId, errorCode: value.decay.code }, 'Could not compare finalized Search Console clicks');
         }
@@ -615,4 +561,86 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
     } catch (error) {
         return growthFailure(error, signal);
     }
+}
+
+type GscTarget = NonNullable<GscSyncClaim['gscTarget']>;
+
+async function readHomeGscCredential(claim: GscSyncClaim, secret: GscTarget['secret']) {
+    const [{ mintGrowthWorkerSecretUseInTx }, { readHostedWorkerMaterialInTx }] = await Promise.all([
+        import('@/app/account/savedSecrets/admittedSecretUse'),
+        import('@/app/account/savedSecrets/savedSecretResourceService'),
+    ]);
+    return inTx(async tx => {
+        const minted = await mintGrowthWorkerSecretUseInTx(tx, {
+            requesterAccountId: claim.requesterAccountId, resourceId: secret.resourceId,
+            expectedRevision: secret.revision, purpose: 'growth_gsc_sync', jobId: claim.runId,
+            expiresAt: new Date(Date.now() + 30_000),
+        });
+        return minted.ok ? readHostedWorkerMaterialInTx(tx, minted.value) : minted;
+    });
+}
+
+type HomeGscMaterial = Extract<Awaited<ReturnType<typeof readHomeGscCredential>>, { ok: true }>['value'];
+
+async function runHomeGscSync(entry: GscSyncEntry, job: Parameters<GscSyncEntry['execute']>[0],
+    connectedAccountId: string, material: HomeGscMaterial, runId: string, env: NodeJS.ProcessEnv,
+    signal: AbortSignal, latestFinalDate: string | undefined): Promise<GscSyncResult> {
+    const [{ exchangeGscServiceAccountToken, parseHostedGscCredential }, { createFetchPluginHttpRuntime }] = await Promise.all([
+        import('@happier-dev/plugins-seo/hosted'),
+        import('@happier-dev/cli-common/plugins/http'),
+    ]);
+    let accessToken: string;
+    if ('ref' in material) {
+        const [{ gscServiceRef }, { exchangeGscOAuthGrant, readGscOAuthWebClient }, { acquireHostedQualifiedCredential }] = await Promise.all([
+            import('@happier-dev/plugins-seo/identity'),
+            import('@/app/growth/gscOAuth'),
+            import('@/app/growth/hostedQualifiedConnectedAccount'),
+        ]);
+        const ref = material.ref;
+        if (ref.service.pluginId !== gscServiceRef.pluginId || ref.service.localId !== gscServiceRef.localId
+            || ref.accountId !== connectedAccountId) {
+            throw new PluginError({ code: 'cloud_credential_missing' });
+        }
+        const { invokeHostedGscCredential } = await import('@happier-dev/plugins-seo/hosted');
+        const client = readGscOAuthWebClient(env);
+        const acquired = await acquireHostedQualifiedCredential({
+            ownerAccountId: material.ownerAccountId, ref, jobId: runId, signal,
+            invoke: value => invokeHostedGscCredential({ ...value,
+                ...(client ? { exchangeConfidentialOAuth: async ({ clientId, grant: oauthGrant }, options) => {
+                    if (client.clientId !== clientId) throw new PluginError({ code: 'reconnect_required' });
+                    return exchangeGscOAuthGrant({ client, grant: oauthGrant, fetcher: globalThis.fetch,
+                        signal: options?.signal ?? signal });
+                } } : {}),
+            }),
+        });
+        if (!acquired.ok) throw new PluginError({ code: acquired.error });
+        accessToken = acquired.value;
+    } else {
+        const credential = parseHostedGscCredential(material.secretValue);
+        if (credential.kind === 'oauth') throw new PluginError({ code: 'reauth_required' });
+        accessToken = await exchangeGscServiceAccountToken({ ...credential,
+            http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
+    }
+    return { ok: true, value: await entry.execute(job, accessToken, signal, latestFinalDate) };
+}
+
+async function runBrokerGscSync(claim: GscSyncClaim, target: GscTarget, env: NodeJS.ProcessEnv,
+    signal: AbortSignal, latestFinalDate: string | undefined): Promise<GscSyncResult> {
+    const [{ readCurrentServerIdentityId }, { submitPrivateBrokerRequest },
+        { PRIVATE_BROKER_GSC_RUN_PATH, PrivateGscScheduledRunSchema, PrivateGscSyncResultSchema }] = await Promise.all([
+        import('@/app/serverIdentity/serverIdentity'),
+        import('@/app/deployments/privateBroker/submitPrivateBrokerOperation'),
+        import('@/app/growth/privateGscScheduledContract'),
+    ]);
+    const input = PrivateGscScheduledRunSchema.safeParse({
+        homeId: await readCurrentServerIdentityId(env), accountId: claim.requesterAccountId,
+        resourceId: target.secret.resourceId, resourceRevision: target.secret.revision,
+        siteId: claim.siteId, automationId: claim.automationId, triggerId: claim.triggerId,
+        triggerRevision: claim.causeTriggerRevision, property: target.gscProperty, connectedAccountId: target.connectedAccountId,
+        scheduledFor: claim.causeScheduledFor, leaseExpiresAt: claim.leaseExpiresAt.getTime(), latestFinalDate,
+    });
+    if (!input.success) return { ok: false, error: 'gsc_rearm_required' };
+    const answer = await submitPrivateBrokerRequest(PRIVATE_BROKER_GSC_RUN_PATH, input.data, PrivateGscSyncResultSchema, signal);
+    return answer.ok ? { ok: true, value: answer.snapshot }
+        : { ok: false, error: answer.errorCode ?? 'broker_operation_unavailable' };
 }

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AutomationCloudSeoCrawlTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationCloudGscCredentialSchema, AutomationCloudSeoCrawlTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { MAX_HOSTED_USAGE_BUCKET_UNITS } from '@/app/plans/hostedUsageBucket';
 
@@ -16,7 +16,7 @@ const seoCrawlInput = z.strictObject({
 const gscSyncInput = z.strictObject({
     kind: z.literal('gsc_sync'),
     gscProperty: z.string().min(1),
-    secret: z.strictObject({ resourceId: z.string().min(1), revision: z.number().int().positive() }),
+    secret: AutomationCloudGscCredentialSchema,
 });
 
 // Only Home's deployed imports can enter this registry. Cloud scheduling of

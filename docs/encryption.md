@@ -9064,6 +9064,22 @@ analytics Data Views.
    installed client's private enrollment. Keep old Home backups subject to
    the handling required for their historical credential access.
 
+#### Move GitHub webhook verification to the private broker
+
+Use the installed Account client to enroll a replacement GitHub signing
+secret. The operator pins the Account signing key, route, endpoint and
+endpoint revision. Select the private Broker credential on the webhook and
+use the operator package from the trusted channel. Replace the old secret at
+GitHub. The installed client seals the replacement before Home relays it.
+
+Home forwards the signed request body for verification. The broker binds
+verification to the enrolled endpoint revision and computes the delivery
+identity from the signed body. Moving delivery to a different target keeps the
+same credential binding. Rotate or withdraw it through the installed client.
+After withdrawal, a live endpoint accepts a fresh operator package for its
+current revision. If the endpoint is retired, withdraw the original binding so
+the broker erases its remaining secret.
+
 #### Enroll a Linux guest for repair
 
 The 0.3 development pilot uses a dedicated Linux repair account. Pin the
@@ -9093,6 +9109,22 @@ After withdrawing the binding, delete the operator pin input file and any
 other operator-held copies of the Repair SSH private key. The pin command
 reads the file and keeps the public enrollment in the Broker database. The
 operator owns disposal of the input file.
+
+#### Move a Cloud Search Console schedule to the private broker
+
+Configure `HAPPIER_GSC_OAUTH_WEB_CLIENT` on the isolated worker. Set
+`HAPPIER_PRIVATE_GSC_OAUTH_CALLBACK_URI` to the registered HTTPS callback and
+`HAPPIER_PRIVATE_GSC_OAUTH_CALLBACK_PORT` to a separate loopback listener.
+Route the public callback to that listener on the isolation host. Keep the
+private broker submission origin behind its existing private ingress.
+
+The operator pins the Account signing key, Site and Search Console property
+and starts the `gsc-oauth` enrollment. Complete the provider authorization
+through that enrollment link. In the installed Workflow trigger editor,
+review the private Search Console enrollment for the existing schedule.
+The broker authorizes the signed schedule and its due occurrences. OAuth
+exchange and refresh run on the isolated worker. Home receives the scoped
+Search Console result for the existing Site.
 
 #### Re-arm a scheduled Data View
 

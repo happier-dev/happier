@@ -1,3 +1,4 @@
+import { recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
@@ -295,6 +296,9 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     await forIds(linkIds, ids => tx.deploymentTargetLinkMachine.deleteMany({ where: { targetLinkId: { in: ids } } }));
     await forIds(linkIds, ids => tx.deploymentTargetLink.deleteMany({ where: { id: { in: ids } } }));
     await forIds(environmentIds, ids => tx.deploymentEnvironmentDeployer.deleteMany({ where: { environmentId: { in: ids } } }));
+    for (const environment of admitted.retiringEnvironments) {
+        await recordHostedAnalyticsEnvironmentErasureInTx(tx, environment, process.env);
+    }
     await forIds(environmentIds, ids => tx.deploymentEnvironment.deleteMany({ where: { id: { in: ids } } }));
     await publishAutomationAssignmentResidencyChangesInTx(tx, retiringEnvironmentControllerIds.map(machineId =>
         ({ machineId, excludingAccountId: accountId })));

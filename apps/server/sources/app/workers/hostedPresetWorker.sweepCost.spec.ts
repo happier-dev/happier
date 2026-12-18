@@ -7,10 +7,11 @@ import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachinePr
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { db } from '@/storage/db';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
+import { reconcileMayExistHostedPresetOrphan } from '@/app/machines/managed/hostedMachineCleanup';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { hostedMachineProvisionerTargets } from './hostedMachineProvisionerTargets';
-import { reconcileMayExistHostedPresetOrphan, startHostedPresetWorker } from './hostedPresetWorker';
+import { startHostedPresetWorker } from './hostedPresetWorker';
 
 const homeId = `srv_${'c'.repeat(32)}`;
 

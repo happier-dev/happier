@@ -5,7 +5,10 @@ import { isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantV1 } fro
 import { log } from '@/utils/logging/log';
 
 import type { PrivateBrokerCredentialBindingV1, PrivateBrokerCredentialEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import type { z } from 'zod/mini';
+import type { PrivateGscArmConsentSchema } from '@happier-dev/protocol/growth/privateGscOAuth';
 import type { PrivateBrokerDataViewArmV1, PrivateBrokerDataViewPinV1, PrivateBrokerDataViewRequestV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import type { PrivateWebhookBrokerPin } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { PrivateBrokerOperationRequestV1, PrivateBrokerTargetPinV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 const install = `
@@ -36,9 +39,16 @@ const install = `
         digest text NOT NULL,
         arm jsonb,
         PRIMARY KEY (home_id, account_id, trigger_id)
-    );`;
+    );
+    CREATE TABLE IF NOT EXISTS broker_gsc_oauth_attempt (
+        resource_id text PRIMARY KEY REFERENCES broker_credential_binding(resource_id),
+        state_digest text NOT NULL UNIQUE,
+        verifier text NOT NULL,
+        expires_at bigint NOT NULL
+    )`;
 
-export type BrokerTargetPin = PrivateBrokerTargetPinV1 | PrivateBrokerDataViewPinV1;
+type PrivateGscPin = Readonly<{ provider: 'gsc-oauth'; connectedAccountId: string; property: string }>;
+export type BrokerTargetPin = PrivateBrokerTargetPinV1 | PrivateBrokerDataViewPinV1 | PrivateWebhookBrokerPin | PrivateGscPin;
 
 type BindingRow = {
     scope: Omit<PrivateBrokerCredentialBindingV1, 'resourceRevision'>;
@@ -52,9 +62,10 @@ type GrantBinding = Omit<BindingRow, 'target' | 'proof_lifetime_ms'> & {
 };
 
 type CredentialMutation = Extract<PrivateBrokerOperationRequestV1, { operation: 'enroll' | 'rotate' | 'withdraw' }>;
-type StandingMutation = Extract<PrivateBrokerDataViewRequestV1, { operation: 'dataView.arm' | 'dataView.disarm' }>;
+type StandingMutation = Pick<Extract<PrivateBrokerDataViewRequestV1, { operation: 'dataView.arm' }>,
+    'homeId' | 'accountId' | 'resourceId' | 'resourceRevision' | 'automationId' | 'triggerId' | 'triggerRevision'>
+    & { operation: 'dataView.arm' | 'dataView.disarm' | 'gsc.arm' | 'gsc.disarm' };
 type StandingAddress = Pick<StandingMutation, 'homeId' | 'accountId' | 'triggerId'>;
-
 export async function connectPrivateBrokerStore(databaseUrl: string) {
     const pool = new Pool({ connectionString: databaseUrl });
     pool.on('error', () => log({ module: 'private-deployment-broker', level: 'error' }, 'Broker database connection was lost'));
@@ -78,6 +89,15 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             const { rows } = await pool.query<BindingRow>(`SELECT scope, target, signing_public_key, proof_lifetime_ms
                 FROM broker_credential_binding WHERE resource_id = $1`, [resourceId]);
             return rows[0];
+        },
+        async readActiveWebhookEnvelope(binding: PrivateBrokerCredentialBindingV1, pin: PrivateWebhookBrokerPin) {
+            const { resourceRevision, ...scope } = binding;
+            const { rows } = await pool.query<{ envelope: PrivateBrokerCredentialEnvelopeV1 }>(
+                `SELECT envelope FROM broker_credential_binding WHERE resource_id = $1 AND revision = $2
+                    AND NOT withdrawn AND envelope IS NOT NULL AND scope = $3::jsonb AND target = $4::jsonb`,
+                [scope.resourceId, resourceRevision, scope, pin],
+            );
+            return rows[0]?.envelope;
         },
         async mutate(request: Pick<CredentialMutation, 'resourceId' | 'resourceRevision'> & (
             { operation: 'enroll' | 'rotate'; envelope: PrivateBrokerCredentialEnvelopeV1 } | { operation: 'withdraw' }
@@ -131,32 +151,99 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 WHERE resource_id = $1 AND scope = $2 AND withdrawn AND target->>'kind' = 'deploymentGrant'`, [resourceId, scope])).rows[0];
             return settled ? Number(settled.revision) : undefined;
         },
-        async writeStandingDataView(request: StandingMutation, digest: string): Promise<boolean> {
+        async replaceGscRefreshToken(
+            binding: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'>,
+            current: PrivateBrokerCredentialEnvelopeV1,
+            replacement: PrivateBrokerCredentialEnvelopeV1,
+        ) {
+            await pool.query(`UPDATE broker_credential_binding SET envelope = $4
+                WHERE resource_id = $1 AND revision = $2 AND NOT withdrawn AND envelope = $3::jsonb`,
+            [binding.resourceId, binding.resourceRevision, current, replacement]);
+        },
+        async beginGscOAuthAttempt(input: Readonly<{
+            binding: PrivateBrokerCredentialBindingV1;
+            connectedAccountId: string;
+            property: string;
+            accountSigningPublicKey: string;
+            proofLifetimeMs: number;
+            stateDigest: string;
+            verifier: string;
+            expiresAt: number;
+        }>) {
+            const { resourceRevision, ...scope } = input.binding;
+            const target = { provider: 'gsc-oauth', connectedAccountId: input.connectedAccountId, property: input.property };
+            const { rowCount } = await pool.query(`
+                WITH pinned AS (
+                    INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, proof_lifetime_ms)
+                    VALUES ($1, $2, $3, $4, $5, $6)
+                    ON CONFLICT (resource_id) DO UPDATE SET scope = EXCLUDED.scope
+                    WHERE NOT broker_credential_binding.withdrawn AND broker_credential_binding.envelope IS NULL
+                      AND broker_credential_binding.scope = EXCLUDED.scope AND broker_credential_binding.target = EXCLUDED.target
+                      AND broker_credential_binding.signing_public_key = EXCLUDED.signing_public_key
+                      AND broker_credential_binding.revision = EXCLUDED.revision
+                      AND broker_credential_binding.proof_lifetime_ms = EXCLUDED.proof_lifetime_ms
+                    RETURNING resource_id
+                )
+                INSERT INTO broker_gsc_oauth_attempt (resource_id, state_digest, verifier, expires_at)
+                SELECT resource_id, $7, $8, $9 FROM pinned
+                ON CONFLICT (resource_id) DO UPDATE SET state_digest = EXCLUDED.state_digest,
+                    verifier = EXCLUDED.verifier, expires_at = EXCLUDED.expires_at`,
+            [scope.resourceId, resourceRevision, scope, target, input.accountSigningPublicKey, input.proofLifetimeMs,
+                input.stateDigest, input.verifier, input.expiresAt]);
+            if (rowCount !== 1) throw new Error('Search Console credential belongs to another enrollment');
+        },
+        async consumeGscOAuthAttempt(digest: string, now: number) {
+            const { rows } = await pool.query<{
+                scope: Omit<PrivateBrokerCredentialBindingV1, 'resourceRevision'>;
+                resource_revision: string;
+                verifier: string;
+            }>(`
+                DELETE FROM broker_gsc_oauth_attempt AS attempt USING broker_credential_binding AS binding
+                WHERE attempt.state_digest = $1 AND attempt.expires_at > $2 AND binding.resource_id = attempt.resource_id
+                  AND NOT binding.withdrawn AND binding.envelope IS NULL
+                RETURNING binding.scope AS scope, binding.revision AS resource_revision, attempt.verifier AS verifier`,
+            [digest, now]);
+            const attempt = rows[0];
+            return attempt && { binding: { ...attempt.scope, resourceRevision: Number(attempt.resource_revision) },
+                verifier: attempt.verifier };
+        },
+        async writeStandingSchedule<T extends StandingMutation>(request: T, digest: string): Promise<{ startsAt?: number } | null> {
             const address = [request.homeId, request.accountId, request.triggerId, request.automationId, request.triggerRevision, digest];
-            if (request.operation === 'dataView.disarm') {
+            if (request.operation === 'dataView.disarm' || request.operation === 'gsc.disarm') {
+                const armOperation = request.operation === 'gsc.disarm' ? 'gsc.arm' : 'dataView.arm';
                 // A disarm applies only to the exact standing authority. Keep its digest for retries.
                 const result = await pool.query(`
                     UPDATE broker_data_view_arm SET digest = $6, arm = NULL
                     WHERE home_id = $1 AND account_id = $2 AND trigger_id = $3 AND automation_id = $4 AND revision = $5
-                    AND ((arm->>'resourceId' = $7 AND arm->'resourceRevision' = to_jsonb($8::bigint))
+                    AND ((arm->>'resourceId' = $7 AND arm->'resourceRevision' = to_jsonb($8::bigint) AND arm->>'operation' = $9
+                        AND ($10::text IS NULL OR arm->>'siteId' = $10))
                         OR (arm IS NULL AND digest = $6))`,
-                [...address, request.resourceId, request.resourceRevision]);
-                return result.rowCount === 1;
+                [...address, request.resourceId, request.resourceRevision, armOperation,
+                        'siteId' in request ? request.siteId : null]);
+                return result.rowCount === 1 ? {} : null;
             }
-            const result = await pool.query(`
+            const { rows } = await pool.query<{ startsAt: number }>(`
                 INSERT INTO broker_data_view_arm (home_id, account_id, trigger_id, automation_id, revision, digest, arm)
                 VALUES ($1, $2, $3, $4, $5, $6, $7)
                 ON CONFLICT (home_id, account_id, trigger_id) DO UPDATE
-                SET revision = EXCLUDED.revision, digest = EXCLUDED.digest, arm = EXCLUDED.arm
-                WHERE broker_data_view_arm.automation_id = EXCLUDED.automation_id AND (
+                SET revision = EXCLUDED.revision,
+                    digest = CASE WHEN broker_data_view_arm.revision = EXCLUDED.revision THEN broker_data_view_arm.digest ELSE EXCLUDED.digest END,
+                    arm = CASE WHEN broker_data_view_arm.revision = EXCLUDED.revision THEN broker_data_view_arm.arm ELSE EXCLUDED.arm END
+                WHERE broker_data_view_arm.automation_id = EXCLUDED.automation_id
+                AND (broker_data_view_arm.arm IS NULL OR broker_data_view_arm.arm->>'operation' = EXCLUDED.arm->>'operation') AND (
                     broker_data_view_arm.revision < EXCLUDED.revision
-                    OR (broker_data_view_arm.revision = EXCLUDED.revision AND broker_data_view_arm.digest = EXCLUDED.digest)
-                )`, [...address, request]);
-            return result.rowCount === 1;
+                    OR (broker_data_view_arm.revision = EXCLUDED.revision AND (
+                        broker_data_view_arm.digest = EXCLUDED.digest
+                        OR (EXCLUDED.arm->>'operation' = 'gsc.arm'
+                            AND broker_data_view_arm.arm - 'startsAt' = EXCLUDED.arm - 'startsAt')
+                    ))
+                )
+                RETURNING arm->'startsAt' AS "startsAt"`, [...address, request]);
+            return rows[0] ?? null;
         },
-        async readStandingDataView({ homeId, accountId, triggerId }: StandingAddress) {
+        async readStandingSchedule({ homeId, accountId, triggerId }: StandingAddress) {
             const { rows } = await pool.query<{
-                automation_id: string; revision: string; arm: PrivateBrokerDataViewArmV1 | null; digest: string; binding: BindingRow | null;
+                automation_id: string; revision: string; arm: PrivateBrokerDataViewArmV1 | z.output<typeof PrivateGscArmConsentSchema> | null; digest: string; binding: BindingRow | null;
             }>(
                 `SELECT a.automation_id, a.revision, a.arm, a.digest,
                     CASE WHEN b.resource_id IS NOT NULL THEN json_build_object(

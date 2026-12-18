@@ -1,3 +1,4 @@
+import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hostedAnalyticsService';
 import { eraseProjectSourceAccountReferencesInTx } from '@/app/projects/sources/projectSourceService';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
@@ -5,9 +6,9 @@ import { AccountErasureRequestV1Schema } from '@happier-dev/protocol/auth/accoun
 import { z } from 'zod';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
-import type { AccountErasureDeploymentBlockerV1, HomeGovernanceErrorV1 } from "@happier-dev/protocol/home/governance";
+import type { AccountErasureDeploymentBlockerV1, HomeAccountDeleteResultV1, HomeGovernanceErrorV1 } from "@happier-dev/protocol/home/governance";
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from "@/app/machines/managed/managedRead";
-import { listHostedManagedMachineIdsForAccountInTx } from "@/app/machines/managed/hostedMachineCleanup";
+import { attemptOrdinaryHostedMachineErasure, listHostedManagedMachineIdsForAccountInTx, readAccountErasureBrokerOperationsInTx } from "@/app/machines/managed/hostedMachineCleanup";
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { endCollectionSharingInTx, readCollectionSharingAudienceInTx } from './collections/sharingStorage';
 
@@ -22,7 +23,8 @@ import { eraseMachineRecoveryNoticeRequestsForAccountInTx } from '@/app/activity
 import { clearBillingReconcileEpochInTx } from '@/app/billing/reconcileBilling';
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
 import { clearProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
-import { finishHostedAccountErasure } from '@/app/account/erasure/hostedAccountErasureRegistry';
+import { finishHostedAccountErasure, makeInitialOutsideAccountErasure, readOutsideAccountErasure } from '@/app/account/erasure/hostedAccountErasureRegistry';
+import { pendingAccountErasureKeys, pendingAdminErasurePrefix, pendingSelfErasurePrefix } from '@/app/account/erasure/accountErasureIntent';
 import { enqueueEndingTeamBillingInTx } from '@/app/billing/teamBillingCancellation';
 import { eraseSessionRetentionNoticeInTx } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
@@ -519,8 +521,7 @@ export async function erasePluginAccountData(input: Readonly<{
 }
 
 export type DeleteAccountForErasureResult =
-    | Readonly<{ status: "disabled_pending_completion" }>
-    | Readonly<{ status: "deleted" }>
+    | HomeAccountDeleteResultV1
     | Readonly<{ status: "already-deleted" }>
     | Readonly<{ status: "failed"; code: "account_erasure_managed_resources_review_required"; resources: readonly ManagedResourceDependencyV1[] }>
     | Readonly<{ status: "failed"; code: "account_erasure_deployment_cleanup_required"; blocker: AccountErasureDeploymentBlockerV1 }>
@@ -747,8 +748,6 @@ async function publishAccountNativeCredentialPolicyChangesInTx(tx: Tx, accountId
     await publishNativeCredentialPolicyChangesInTx(tx, { accountId });
 }
 
-const pendingSelfErasurePrefix = "account-erasure.self.v1:";
-const pendingAdminErasurePrefix = "account-erasure.home_administration.v1:";
 const pendingAdminErasureSchema = z.object({
     actorAccountId: z.string().min(1),
     managedResourceDispositions: AccountErasureRequestV1Schema.shape.managedResourceDispositions,
@@ -804,6 +803,12 @@ export async function finishPendingAccountErasures(): Promise<void> {
     let deleted = 0;
     for (const row of pending) {
         try {
+            const outside = readOutsideAccountErasure(row.value);
+            if (outside) {
+                const prefix = row.key.startsWith(pendingSelfErasurePrefix) ? pendingSelfErasurePrefix : pendingAdminErasurePrefix;
+                await finishHostedAccountErasure({ accountId: row.key.slice(prefix.length), env: process.env }, row, outside);
+                continue;
+            }
             const result = await eraseAccount(readPendingErasure(row), "resume");
             if (result.status === "deleted") {
                 deleted++;
@@ -822,10 +827,8 @@ export async function finishPendingAccountErasures(): Promise<void> {
 
 /** Owns retirement, idempotent external cleanup, and the fenced database purge. */
 export async function readManualAccountManagedResourceDependenciesInTx(tx: Tx, accountId: string): Promise<readonly ManagedResourceDependencyV1[]> {
-    const resources = await readManagedResourceDependenciesInTx(tx, { kind: "account", accountId });
-    if (resources.length === 0) return resources;
-    const hosted = new Set(await listHostedManagedMachineIdsForAccountInTx(tx, accountId));
-    return resources.filter(resource => !hosted.has(resource.managedId));
+    const hostedIdsHandledByErasure = new Set(await listHostedManagedMachineIdsForAccountInTx(tx, accountId));
+    return readManagedResourceDependenciesInTx(tx, { kind: "account", accountId, hostedIdsHandledByErasure });
 }
 
 /** The read-only deterministic refusal checks used by both preview and retirement. */
@@ -848,14 +851,13 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
     ]);
     return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
         transitionActive: activeTransitionId !== null, uploadPending,
-        retiringEnvironments: deploymentCleanup.retiringEnvironments,
         retiringEnvironmentControllerIds: deploymentCleanup.retiringEnvironmentControllerIds };
 }
 
 async function eraseAccount(input: AccountErasureRequest, invocation: "request" | "resume"): Promise<DeleteAccountForErasureResult> {
     const actor: AccountErasureActor = input.actor ?? { kind: "self" };
     const pendingKey = pendingErasureKey(input.accountId, actor);
-    const pendingKeys = [pendingSelfErasurePrefix + input.accountId, pendingAdminErasurePrefix + input.accountId];
+    const pendingKeys = pendingAccountErasureKeys(input.accountId);
     const fenceAccounts = async (tx: Tx, admittingActorAccountId: string | null,
         environmentControllerIds?: readonly string[],
     ) => {
@@ -892,9 +894,16 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         );
         if (fence.status === "account_not_found") {
             const actorRejection = await admitAccountErasureActorForAbsentTargetInTx(tx, actor);
-            return actorRejection
-                ? { status: "rejected" as const, code: actorRejection }
-                : { status: "already-deleted" as const };
+            if (actorRejection) return { status: "rejected" as const, code: actorRejection };
+            const markers = await tx.simpleCache.findMany({
+                where: { key: { in: pendingKeys } },
+                select: { value: true },
+            });
+            for (const { value } of markers) {
+                const outside = readOutsideAccountErasure(value);
+                if (outside) return { status: "outside-pending" as const, pending: outside.pending };
+            }
+            return { status: "already-deleted" as const };
         }
         if (fence.status === "account_inconsistent") {
             throw new Error("Plugin Account deletion requires a consistent Account encryption mode.");
@@ -969,6 +978,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         for (const team of precondition.soleOwnerTeams) {
             await enqueueEndingTeamBillingInTx(tx, team, process.env);
         }
+        const alreadyRetiring = invocation === "request" && retired.status === "unchanged"
+            && await tx.simpleCache.count({ where: { key: { in: pendingKeys } } }) !== 0;
         if (invocation === "request") {
             const value = actor.kind === "self"
                 ? JSON.stringify(dispositions ?? [])
@@ -996,8 +1007,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         });
         return {
             status: "captured" as const,
+            alreadyRetiring,
             dispositions,
-            retiringEnvironments: precondition.retiringEnvironments,
             retiringEnvironmentControllerIds: precondition.retiringEnvironmentControllerIds,
             soleOwnerTeamIds: new Set(precondition.soleOwnerTeams.map(team => team.id)),
             locators: await captureAccountErasureBlobLocatorsInTx(tx, input.accountId),
@@ -1015,6 +1026,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         return { status: "not_started" as const };
     });
     if (preflight.status === "not_started") return { status: "failed", code: "account_erasure_not_started" };
+    if (preflight.status === "outside-pending") return { status: "deleted", unconfirmedExternalSteps: preflight.pending };
     if (preflight.status === "already-deleted") return { status: "already-deleted" };
     if (preflight.status === "rejected") {
         if (preflight.code === "account_erasure_managed_resources_review_required") return { status: "failed", code: preflight.code, resources: preflight.resources };
@@ -1024,21 +1036,24 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     // The actor was admitted above; Phase C finishes this admitted invocation.
     const capturedLocators = preflight.locators;
 
-    if (!await finishHostedAccountErasure({ accountId: input.accountId,
-        retiringEnvironments: preflight.retiringEnvironments, env: process.env,
-    })) {
-        return { status: "disabled_pending_completion" };
-    }
-
     const blobsDeleted = await deleteAccountErasureBlobLocators(capturedLocators);
-    if (!blobsDeleted) {
-        return { status: "disabled_pending_completion" };
+    const unconfirmed = await attemptOrdinaryHostedMachineErasure(input.accountId, !preflight.alreadyRetiring);
+    const readingOwnAccount = actor.kind === "self" || actor.actorAccountId === input.accountId;
+    const unconfirmedMachines = unconfirmed.map(({ machine }) => readingOwnAccount ? machine : { managedId: machine.managedId });
+    const machineNotice = unconfirmedMachines.length ? { unconfirmedMachines } : {};
+    if (!blobsDeleted || (invocation === "request" && unconfirmed.some(({ ownSignIn }) => ownSignIn))) {
+        return { status: "disabled_pending_completion", ...machineNotice };
     }
 
     // Retirement and the Account fences protect admission and owned locators.
     // ReadCommitted lets late publication allocate current cursors for the wider
     // Home/Team/Session audience, including Accounts updated during this cleanup.
-    return await inTx<DeleteAccountForErasureResult>(async (tx) => {
+    const purged = await inTx<Exclude<DeleteAccountForErasureResult, { status: "deleted" }> | Readonly<{
+        status: "purged";
+        outside: ReturnType<typeof makeInitialOutsideAccountErasure>;
+        retiringEnvironmentIds: readonly string[];
+        marker: { key: string; value: string };
+    }>>(async (tx) => {
         // Retirement already removed this Account from active ownership and
         // prevents new ownership/admission. Its existing Account fence also
         // serializes Session, content and managed-resource publication.
@@ -1147,6 +1162,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         // The exact recovery facts were reviewed before retirement; no secret escrow survives erasure.
         const managedMachineWhere = { custodianAccountId: input.accountId };
         const managedMachines = await tx.managedMachine.findMany({ where: managedMachineWhere, select: { id: true } });
+        const outside = makeInitialOutsideAccountErasure(await readAccountErasureBrokerOperationsInTx(tx, input.accountId), process.env);
+        const marker = { key: pendingKey, value: JSON.stringify(outside) };
         await tx.managedMachine.deleteMany({ where: managedMachineWhere });
         // Apply Account-FK grant withdrawal before computing access effects;
         // waiting for the terminal Account cascade would lose its before-state.
@@ -1208,7 +1225,11 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await publicationTx.hostedUsageBucket.deleteMany({ where: { ownerKind: 'account', ownerId: deletedAccountId } });
             await anonymizeAccountDailyCostsInTx(publicationTx, deletedAccountId);
             await eraseSessionRetentionNoticeInTx(publicationTx, deletedAccountId);
-            await publicationTx.simpleCache.deleteMany({ where: { key: { in: pendingKeys } } });
+            // Commit the minimum outside custody atomically with the physical purge.
+            await publicationTx.simpleCache.deleteMany({ where: { key: { in: pendingKeys, not: marker.key } } });
+            await publicationTx.simpleCache.upsert({
+                where: { key: marker.key }, create: marker, update: { value: marker.value },
+            });
             await eraseCommunityIndexAccountInTx(publicationTx, deletedAccountId);
             await deleteDiscussionMessageReactionsInTx(publicationTx, { ownerAccountId: deletedAccountId });
             const machineAuditTargetIds = [...machines, ...managedMachines].map(machine => machine.id);
@@ -1226,7 +1247,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 ]),
             });
         });
-        return { status: "deleted" };
+        return { status: "purged", outside, marker,
+            retiringEnvironmentIds: deploymentCleanup.retiringEnvironments.map(environment => environment.id) };
     }, { isolationLevel: "ReadCommitted", transactionClass: "account-erasure.delete-retired" }).catch((error: unknown) => {
         // Phase A already committed credential revocation, and this purge is one
         // transaction, so any failure here rolled the purge back whole. It can
@@ -1239,4 +1261,15 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         }
         return { status: "disabled_pending_completion" as const };
     });
+    if (purged.status === "disabled_pending_completion") return { ...purged, ...machineNotice };
+    if (purged.status !== "purged") return purged;
+    const unconfirmedExternalSteps = await finishHostedAccountErasure(
+        { accountId: input.accountId, env: process.env }, purged.marker, purged.outside,
+    );
+    let analyticsUnconfirmed = false;
+    for (const environmentId of purged.retiringEnvironmentIds) {
+        if (!await finishHostedAnalyticsEnvironmentErasure(environmentId, process.env)) analyticsUnconfirmed = true;
+    }
+    if (analyticsUnconfirmed) unconfirmedExternalSteps.push('hosted_analytics');
+    return { status: "deleted", unconfirmedExternalSteps, ...machineNotice };
 }

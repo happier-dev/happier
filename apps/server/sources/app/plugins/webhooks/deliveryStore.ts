@@ -1,3 +1,5 @@
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { StoredPrivateWebhookBindingV1Schema, type PrivateWebhookBrokerReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { Prisma } from "@prisma/client";
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginWebhookTelegramStatusNoticeBindingV1Schema, type PluginWebhookDeliveryMovePendingResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -220,15 +222,13 @@ async function confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(
         providerRepositoryHookId: string | null;
         githubHookId?: string;
         accountId: string;
-        currentCredentialVersionId: string | null;
-        authenticatedCredentialVersionId?: string;
+        credentialIsCurrent: boolean;
         now: Date;
     }>,
 ): Promise<void> {
     if (
         params.providerConfirmedAt !== null
-        || params.authenticatedCredentialVersionId === undefined
-        || params.currentCredentialVersionId !== params.authenticatedCredentialVersionId
+        || !params.credentialIsCurrent
     ) return;
     const pendingAttachment = {
         automation: { accountId: params.accountId, deletedAt: null },
@@ -263,28 +263,39 @@ async function confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(
     });
 }
 
-function isPluginWebhookCredentialAcceptedAt(params: Readonly<{
+function resolveVerifiedWebhookCredential(params: Readonly<{
+    endpoint: {
+        accountId: string;
+        id: string;
+        route: {
+            privateBrokerCredential: Prisma.JsonValue;
+            currentCredential: { credentialVersionId: string } | null;
+            previousCredential: { credentialVersionId: string; state: string; acceptUntil: Date | null } | null;
+        };
+    };
     verifierKind: PluginWebhookVerifierV1['kind'];
-    currentCredentialVersionId: string | null;
-    previousCredential: Readonly<{
-        credentialVersionId: string;
-        state: string;
-        acceptUntil: Date | null;
-    }> | null;
-    authenticatedCredentialVersionId?: string;
+    credentialVersionId?: string;
+    privateCredential?: PrivateWebhookBrokerReferenceV1;
     now: Date;
-}>): boolean {
-    if (params.verifierKind === "capabilityUrl_v1" || params.verifierKind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1) {
-        return params.authenticatedCredentialVersionId === undefined;
+}>): Readonly<{ current: boolean }> | null {
+    const { endpoint, credentialVersionId, privateCredential } = params;
+    const { privateBrokerCredential, currentCredential, previousCredential } = endpoint.route;
+    if (privateBrokerCredential !== null) {
+        const stored = StoredPrivateWebhookBindingV1Schema.safeParse(privateBrokerCredential);
+        if (!stored.success || !stored.data.active || !privateCredential
+            || privateCredential.accountId !== endpoint.accountId || privateCredential.endpointId !== endpoint.id
+            || createCanonicalJsonSigningInput(privateCredential) !== createCanonicalJsonSigningInput(stored.data.reference)) return null;
+        return { current: true };
     }
-    if (params.authenticatedCredentialVersionId === undefined) return false;
-    return params.currentCredentialVersionId === params.authenticatedCredentialVersionId
-        || (
-            params.previousCredential?.credentialVersionId === params.authenticatedCredentialVersionId
-            && params.previousCredential.state === "previous"
-            && params.previousCredential.acceptUntil !== null
-            && params.previousCredential.acceptUntil.getTime() > params.now.getTime()
-        );
+    if (privateCredential) return null;
+    if (params.verifierKind === "capabilityUrl_v1" || params.verifierKind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1) {
+        return credentialVersionId === undefined ? { current: false } : null;
+    }
+    if (credentialVersionId === undefined) return null;
+    if (currentCredential?.credentialVersionId === credentialVersionId) return { current: true };
+    return previousCredential?.credentialVersionId === credentialVersionId && previousCredential.state === "previous"
+        && previousCredential.acceptUntil !== null && previousCredential.acceptUntil.getTime() > params.now.getTime()
+        ? { current: false } : null;
 }
 
 class WebhookIngressEventAdmissionRollbackError extends Error {
@@ -304,6 +315,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     verifierKind: PluginWebhookVerifierV1['kind'];
     /** The exact credential version whose secret verified this delivery. */
     credentialVersionId?: string;
+    privateCredential?: PrivateWebhookBrokerReferenceV1;
     githubHookId?: string;
     providerDeliveryId?: string;
     /** Cursor from the verified SEP-3415 event envelope, when sealed for Machine delivery. */
@@ -373,6 +385,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     executionTarget: true,
                     route: {
                         select: {
+                            privateBrokerCredential: true,
                             currentCredential: { select: { credentialVersionId: true } },
                             previousCredential: {
                                 select: {
@@ -411,14 +424,8 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             // Verification streams the request before this transaction. Recheck
             // the exact credential membership at durable admission so retiring
             // a credential cannot race an already verified request into custody.
-            const credentialStillAccepted = isPluginWebhookCredentialAcceptedAt({
-                verifierKind: params.verifierKind,
-                currentCredentialVersionId: endpoint.route.currentCredential?.credentialVersionId ?? null,
-                previousCredential: endpoint.route.previousCredential,
-                authenticatedCredentialVersionId: params.credentialVersionId,
-                now,
-            });
-            if (!credentialStillAccepted || (params.verifierKind === "github_hmac_sha256_v1" && endpoint.providerRepositoryHookId !== null
+            const credential = resolveVerifiedWebhookCredential({ ...params, endpoint: { ...endpoint, accountId: endpoint.accountId }, now });
+            if (!credential || (params.verifierKind === "github_hmac_sha256_v1" && endpoint.providerRepositoryHookId !== null
                 && endpoint.providerRepositoryHookId !== params.githubHookId)) {
                 return { kind: "endpointUnavailable" };
             }
@@ -434,8 +441,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     providerRepositoryHookId: endpoint.providerRepositoryHookId,
                     githubHookId: params.githubHookId,
                     accountId: endpoint.accountId,
-                    currentCredentialVersionId: endpoint.route.currentCredential?.credentialVersionId ?? null,
-                    authenticatedCredentialVersionId: params.credentialVersionId,
+                    credentialIsCurrent: credential.current,
                     now,
                 });
                 return { kind: "duplicate", deliveryId: duplicate.id };
@@ -599,8 +605,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             providerRepositoryHookId: endpoint.providerRepositoryHookId,
             githubHookId: params.githubHookId,
             accountId: endpoint.accountId,
-            currentCredentialVersionId: endpoint.route.currentCredential?.credentialVersionId ?? null,
-            authenticatedCredentialVersionId: params.credentialVersionId,
+            credentialIsCurrent: credential.current,
             now,
         });
         const accountId = endpoint.accountId;
@@ -682,10 +687,12 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 select: {
                     id: true,
                     accountId: true,
+                    revision: true,
                     providerConfirmedAt: true,
                     providerRepositoryHookId: true,
                     route: {
                         select: {
+                            privateBrokerCredential: true,
                             currentCredential: { select: { credentialVersionId: true } },
                             previousCredential: {
                                 select: { credentialVersionId: true, state: true, acceptUntil: true },
@@ -696,13 +703,8 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             });
             if (!endpoint || endpoint.accountId === null || (params.verifierKind === "github_hmac_sha256_v1" && endpoint.providerRepositoryHookId !== null
                 && endpoint.providerRepositoryHookId !== params.githubHookId)) return null;
-            if (!isPluginWebhookCredentialAcceptedAt({
-                verifierKind: params.verifierKind,
-                currentCredentialVersionId: endpoint.route.currentCredential?.credentialVersionId ?? null,
-                previousCredential: endpoint.route.previousCredential,
-                authenticatedCredentialVersionId: params.credentialVersionId,
-                now,
-            })) return null;
+            const credential = resolveVerifiedWebhookCredential({ ...params, endpoint: { ...endpoint, accountId: endpoint.accountId }, now });
+            if (!credential) return null;
             const row = await tx.pluginWebhookDelivery.findUnique({
                 where: { deliveryIdentityDigest: params.deliveryIdentityDigest },
                 select: { id: true },
@@ -714,8 +716,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 providerRepositoryHookId: endpoint.providerRepositoryHookId,
                 githubHookId: params.githubHookId,
                 accountId: endpoint.accountId,
-                currentCredentialVersionId: endpoint.route.currentCredential?.credentialVersionId ?? null,
-                authenticatedCredentialVersionId: params.credentialVersionId,
+                credentialIsCurrent: credential.current,
                 now,
             });
             return row;

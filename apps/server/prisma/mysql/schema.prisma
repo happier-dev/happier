@@ -5130,6 +5130,8 @@ model PluginMachineMaterialization {
 /// Server-owned public-route custody. Account-owned routes point at their one endpoint;
 /// shared routes instead carry the operator-qualified contribution allowed to use them.
 model PluginWebhookRoute {
+    /// A signed private verifier has exclusive custody for this route after cutover, including after withdrawal.
+    privateBrokerCredential       Json?
     id                            String @db.VarChar(25)   @id @default(cuid())
     opaqueRouteId                 String @db.VarChar(128)   @unique
     verifierKind                  String @db.VarChar(64)

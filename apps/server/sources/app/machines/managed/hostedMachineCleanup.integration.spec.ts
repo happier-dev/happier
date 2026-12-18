@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
+import fastify from 'fastify';
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { HOSTED_SANDBOX_DELETE_AFTER_MS } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { digestManagedControllerPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import {
     replaceManagedMachinePresetLaunchNameV1,
@@ -15,7 +15,17 @@ import {
     readArmedWorkflowStartForRunInTx,
     withdrawQueuedArmedWorkflowStartsInTx,
 } from '@/app/automations/automationArmingGrant';
+import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
+import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
+import { homeGovernanceRoutes } from '@/app/api/routes/home/homeGovernanceRoutes';
+import { startSocket } from '@/app/api/socket';
+import type { Fastify as AppFastify } from '@/app/api/types';
+import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { auth } from '@/app/auth/auth';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
+import { startAccountErasureTestProcess } from '@/app/plugins/data/accountErasureProcess.testkit';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
@@ -23,13 +33,14 @@ import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import {
     destroyHostedPresetMachine,
-    eraseHostedMachinesForAccount,
     listHostedManagedMachineIdsForAccountInTx,
+    reconcileMayExistHostedPresetOrphan,
     sealHostedTeardownCopyDataKey,
 } from './hostedMachineCleanup';
-import { reportManagedAcquire } from './managedMutations';
+import * as publicFiles from '@/storage/blob/files';
+import { admitManagedControl, reportManagedAcquire, submitManagedAcquire } from './managedMutations';
 import { ManagedMachineError, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedRows';
-import { reconcileMayExistHostedPresetOrphan } from '@/app/workers/hostedPresetWorker';
+import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 
 const homeId = 'srv_hosted_cleanup_test_home_001';
 const initialEnv = snapshotEnv();
@@ -98,19 +109,11 @@ it('lists only current-Home hosted managed Machine IDs eligible for automatic er
     expect(await inTx(tx => listHostedManagedMachineIdsForAccountInTx(tx, account.id, {}))).toEqual([]);
 });
 
-it('allows self-host erasure without a Home ID only when the retired Account has no hosted Machine custody', async () => {
-    const account = await db.account.create({ data: { encryptionMode: 'plain', status: 'disabled' } });
-
-    expect(await eraseHostedMachinesForAccount(account.id, {})).toBe(true);
-
-    await createManagedRow({ custodianAccountId: account.id });
-    expect(await eraseHostedMachinesForAccount(account.id, {})).toBe(false);
-});
-
 async function createEncryptedHostedCleanupFixture(input: Readonly<{
     sandboxId: string;
     allocation?: 'bound' | 'may-exist';
-    accountStatus?: 'active' | 'disabled';
+    unsubmitted?: true;
+    secretOwnerAccountId?: string;
     hostedLifecycle?: Readonly<{
         state: 'running' | 'stopped' | 'archived';
         stoppedAt?: number;
@@ -118,25 +121,24 @@ async function createEncryptedHostedCleanupFixture(input: Readonly<{
         deleteAt: number | null;
     }>;
 }>) {
-    const accountKeys = tweetnacl.box.keyPair();
-    const account = await db.account.create({
-        data: {
-            encryptionMode: 'e2ee',
-            ...(input.accountStatus ? { status: input.accountStatus } : {}),
-        },
-    });
+    const { accountId, currentRecipient } = await createRotatedE2eeAccount();
+    const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
     const secretResourceId = randomUUID();
+    const secretOwnerAccountId = input.secretOwnerAccountId ?? account.id;
     await db.savedSecretResource.create({
         data: {
             id: secretResourceId,
-            ownerAccountId: account.id,
+            ownerAccountId: secretOwnerAccountId,
+            ...(input.secretOwnerAccountId ? { accountGrants: { create: {
+                accountId: account.id, createdByAccountId: secretOwnerAccountId,
+            } } } : {}),
             displayName: 'E2B Hosted Key',
             kind: 'token',
             encryptionMode: 'plain',
             revision: 1,
             storedContent: encodeSensitiveContentForAtRestStorage({
-                ownerAccountId: account.id,
-                resourceId: secretResourceId,
+                contentMode: 'plain',
+                keyPath: ['storage', 'saved_secret_resource', secretResourceId, 'v1'],
                 contentSchema: SavedSecretResourceStoredContentV1Schema,
                 content: {
                     t: 'plain',
@@ -163,20 +165,17 @@ async function createEncryptedHostedCleanupFixture(input: Readonly<{
         name: 'Scoped Copy E2B Sandbox',
         choices: { templateId: 'base', timeoutSeconds: 300 },
     };
-    const authored = sealManagedMachinePresetContentV1({
+    const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
+        ownerAccountId: account.id, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
+    }));
+    const authored = await sealManagedMachinePresetContentV1({
+        homeId,
         presetId,
         mode: 'e2ee',
         copyDataKey,
-        randomBytes: n => new Uint8Array(randomBytes(n)),
-        recipientCensus: [{
-            account: { kind: 'account', accountId: account.id, firstName: account.id, lastName: null, username: account.id, avatarUrl: null },
-            readiness: {
-                status: 'available',
-                contentPublicKey: encodeBase64(accountKeys.publicKey, 'base64'),
-                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountKeys.publicKey),
-            },
-            envelopeStatus: 'prepared',
-        }],
+        randomBytes,
+        recipientCensus: census.recipients,
+        actor: { accountId: account.id, readXWingPublicKey: async () => currentRecipient.publicKey },
         content: {
             v: 1,
             name: 'Scoped Copy E2B Sandbox',
@@ -232,11 +231,11 @@ async function createEncryptedHostedCleanupFixture(input: Readonly<{
             presetRevision: 1,
             presetConfigurationRevision: 1,
             presetSetupRevision: 1,
-            allocation: input.allocation ?? 'bound',
+            allocation: input.unsubmitted ? 'unsubmitted' : input.allocation ?? 'bound',
             bootstrapCredentialRef: { kind: 'shared_resource', resourceId: secretResourceId, resourceRevision: 1 },
         },
     });
-    return { account, presetId, copyDataKey, row };
+    return { account, presetId, copyDataKey, row, secretResourceId };
 }
 
 function createFakeE2bDeleteFetch(options: Readonly<{
@@ -371,26 +370,357 @@ it('Proof 1: opt-out revokes start authority immediately while delete-only copyD
     // F2: copyDataKey is strictly read-only — launch.content ciphertext MUST NOT be rewritten during teardown.
     expect(readStoredOpaquePresetLaunch(after.launch).content).toEqual(originalLaunchContent);
 
-    // Also verify eraseHostedMachinesForAccount completes teardown for a disabled Account with encrypted snapshot.
+    // Account erasure uses the encrypted snapshot for teardown and then purges the row.
     const erasedSandboxId = 'sbx-scoped-copy-proof-1-erasure';
-    const disabledFixture = await createEncryptedHostedCleanupFixture({
-        sandboxId: erasedSandboxId,
-        accountStatus: 'disabled',
-    });
+    const erasureFixture = await createEncryptedHostedCleanupFixture({ sandboxId: erasedSandboxId });
     const erasedIds: string[] = [];
     vi.stubGlobal('fetch', createFakeE2bDeleteFetch({
         deletedIds: erasedIds,
-        managedIdBySandboxId: new Map([[erasedSandboxId, disabledFixture.row.id]]),
+        managedIdBySandboxId: new Map([[erasedSandboxId, erasureFixture.row.id]]),
     }));
     try {
-        expect(await eraseHostedMachinesForAccount(disabledFixture.account.id, { HAPPIER_SERVER_IDENTITY_ID: homeId })).toBe(true);
+        expect(await deleteAccountForErasure({ accountId: erasureFixture.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
     } finally {
         vi.unstubAllGlobals();
     }
     expect(erasedIds).toEqual([erasedSandboxId]);
-    const erasedRow = await db.managedMachine.findUniqueOrThrow({ where: { id: disabledFixture.row.id } });
-    expect(erasedRow.allocation).toBe('confirmed-absent');
-    expect(readManagedAdmissionState(erasedRow.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
+    await expect(db.managedMachine.findUnique({ where: { id: erasureFixture.row.id } })).resolves.toBeNull();
+});
+
+it('purges an Account after its own cloud provider still refuses on the retention sweep', async () => {
+    const sandboxId = 'erasure-own-cloud-sandbox';
+    const deleteAt = Date.now() - 1;
+    const { account, row } = await createEncryptedHostedCleanupFixture({
+        sandboxId,
+        hostedLifecycle: { state: 'stopped', stoppedAt: deleteAt - HOSTED_SANDBOX_DELETE_AFTER_MS, archiveAt: null, deleteAt },
+    });
+    const failedDestroyPath = `/sandboxes/${sandboxId}`;
+    const child = startAccountErasureTestProcess(`
+        const [accountId, expectedPath, managedId, sandboxId] = process.argv.slice(1);
+        const attemptedPaths = [];
+        const providerRequests = [];
+        globalThis.fetch = async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input.toString());
+            const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+            providerRequests.push({ origin: url.origin, path: url.pathname, method });
+            if (url.origin === 'https://api.e2b.app' && url.pathname === expectedPath && method === 'GET') {
+                return Response.json({ sandboxID: sandboxId, state: 'running', endAt: '2027-01-01T00:00:00.000Z',
+                    metadata: { 'happier-managed-id': managedId } });
+            }
+            if (url.origin !== 'https://api.e2b.app' || url.pathname !== expectedPath || method !== 'DELETE') {
+                throw new Error('Unexpected request in the first Account erasure process');
+            }
+            attemptedPaths.push(url.pathname);
+            return Response.json({ message: 'provider unavailable' }, { status: 503 });
+        };
+        const result = await deleteAccountForErasure({ accountId });
+        process.send({ result, attemptedPaths, providerRequests });
+    `, [account.id, failedDestroyPath, row.id, sandboxId]);
+    try {
+        const outcome = await child.message;
+        expect(outcome).toHaveProperty('providerRequests');
+        expect(outcome, JSON.stringify(outcome)).toMatchObject({
+            result: { status: 'disabled_pending_completion', unconfirmedMachines: [
+                { managedId: row.id, provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' } },
+            ] },
+            attemptedPaths: [failedDestroyPath],
+        });
+    } finally {
+        await child.completed;
+    }
+    await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toMatchObject({ status: 'disabled' });
+
+    const attempts = [failedDestroyPath];
+    harness?.resetEnv({ POLAR_ACCESS_TOKEN: 'polar_oat_erasure_test' });
+    const providerFetch = createFakeE2bDeleteFetch({ deletedIds: [], managedIdBySandboxId: new Map([[sandboxId, row.id]]) });
+    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const address = new URL(input instanceof Request ? input.url : input.toString());
+        if (address.pathname === '/v1/subscriptions/') {
+            await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toBeNull();
+            return Response.json({ items: [{ id: 'erasure-own-cloud-plan', status: 'active',
+                product_id: 'plan-product', recurring_interval: 'month', metadata: { reference_id: account.id } }],
+                pagination: { total_count: 1, max_page: 1 } });
+        }
+        if (address.pathname === '/v1/subscriptions/erasure-own-cloud-plan' && init?.method === 'DELETE') {
+            attempts.push('billing');
+            return Response.json({ message: 'billing unavailable' }, { status: 503 });
+        }
+        if (address.origin === 'https://api.e2b.app' && init?.method === 'DELETE') {
+            attempts.push(address.pathname);
+            return Response.json({ message: 'provider unreachable' }, { status: 503 });
+        }
+        return providerFetch(input, init);
+    });
+    const providerAttempts = () => attempts.filter(attempt => attempt !== 'billing');
+    try {
+        await finishPendingAccountErasures();
+        expect(attempts).toEqual([failedDestroyPath, failedDestroyPath, 'billing']);
+        await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toBeNull();
+        await expect(db.managedMachine.findUnique({ where: { id: row.id } })).resolves.toBeNull();
+        await expect(db.savedSecretResource.findMany({ where: { ownerAccountId: account.id } })).resolves.toEqual([]);
+
+        const pending = await db.simpleCache.findUniqueOrThrow({ where: { key: `account-erasure.self.v1:${account.id}` } });
+        expect(pending.value).not.toContain('e2b-test-secret-key');
+        expect(pending.value).not.toContain(readManagedAdmissionState(row.admittedInput).hostedTeardownCopyDataKeySealed);
+        await finishPendingAccountErasures();
+        expect(providerAttempts()).toHaveLength(2);
+    } finally {
+        fetchBoundary.mockRestore();
+    }
+});
+
+it('purges without using the provider sign-in owned by another Account', async () => {
+    const secretOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const sandboxId = 'erasure-shared-cloud-sandbox';
+    const { account, row, secretResourceId } = await createEncryptedHostedCleanupFixture({
+        sandboxId, secretOwnerAccountId: secretOwner.id,
+    });
+    const providerFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(createFakeE2bDeleteFetch({
+        deletedIds: [], managedIdBySandboxId: new Map([[sandboxId, row.id]]),
+    }));
+    try {
+        const result = await deleteAccountForErasure({ accountId: account.id });
+        expect(providerFetch.mock.calls.filter(([input]) => new URL(input instanceof Request ? input.url : input.toString()).origin === 'https://api.e2b.app')).toEqual([]);
+        expect(result).toMatchObject({ status: 'deleted', unconfirmedMachines: [
+            { managedId: row.id, name: 'Scoped Copy E2B Sandbox', providerName: 'E2B Machines',
+                provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' } },
+        ] });
+        expect(JSON.stringify(result)).not.toContain(secretOwner.id);
+        await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toBeNull();
+        await expect(db.savedSecretResource.findUnique({ where: { id: secretResourceId } })).resolves.toMatchObject({
+            ownerAccountId: secretOwner.id,
+        });
+        await finishPendingAccountErasures();
+        expect(providerFetch.mock.calls.filter(([input]) => new URL(input instanceof Request ? input.url : input.toString()).origin === 'https://api.e2b.app')).toEqual([]);
+    } finally {
+        providerFetch.mockRestore();
+    }
+});
+
+it('discloses sealed hosted Machine details only to the Account erasing itself', async () => {
+    await auth.init();
+    const owner = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+    const signIn = (id: string) => auth.createToken(id, undefined, { signIn: { replaces: { tokenEpoch: 0 } },
+        kind: 'account', authority: 'present_user',
+        authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
+    });
+    const self = await createEncryptedHostedCleanupFixture({ sandboxId: 'self-display', secretOwnerAccountId: owner.id });
+    const other = await createEncryptedHostedCleanupFixture({ sandboxId: 'admin-display', secretOwnerAccountId: owner.id });
+    const adminToken = await signIn(owner.id);
+    const selfToken = await signIn(self.account.id);
+    const app = fastify({ logger: false });
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+    enableAuthentication(typed);
+    startSocket(typed);
+    registerAccountErasureRoute(typed);
+    homeGovernanceRoutes(typed);
+    try {
+        const selfReply = await app.inject({
+            method: 'POST', url: '/v1/auth/account/delete', headers: { authorization: `Bearer ${selfToken}` },
+            payload: { confirmation: 'DELETE', storeCancellationAcknowledged: true },
+        });
+        expect({ code: selfReply.statusCode, body: selfReply.json() }).toMatchObject({
+            code: 200, body: { status: 'deleted', unconfirmedMachines: [
+                { managedId: self.row.id, name: 'Scoped Copy E2B Sandbox', providerName: 'E2B Machines' },
+            ] },
+        });
+        const adminReply = await app.inject({
+            method: 'POST', url: '/v1/home/accounts/delete', headers: { authorization: `Bearer ${adminToken}` },
+            payload: { accountId: other.account.id },
+        });
+        expect(adminReply.statusCode).toBe(200);
+        expect(adminReply.json()).toMatchObject({ status: 'deleted' });
+        expect(adminReply.json().unconfirmedMachines).toEqual([{ managedId: other.row.id }]);
+    } finally {
+        await app.close();
+    }
+});
+
+it('preserves the unconfirmed Machine notice if the physical Account purge fails', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const { account, row } = await createEncryptedHostedCleanupFixture({
+        sandboxId: 'db-purge-fails', secretOwnerAccountId: owner.id,
+    });
+    await db.$executeRawUnsafe(`CREATE TRIGGER refuse_account_purge BEFORE DELETE ON "Account"
+        WHEN OLD.id = '${account.id}' BEGIN SELECT RAISE(ABORT, 'test purge refused'); END`);
+    expect(await deleteAccountForErasure({ accountId: account.id })).toMatchObject({
+        status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId: row.id }],
+    });
+    await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toMatchObject({ status: 'disabled' });
+});
+
+it('cancels an unsubmitted Machine without using another Account’s Saved Secret', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const { account, secretResourceId, row } = await createEncryptedHostedCleanupFixture({
+        sandboxId: 'cancel-unsubmitted-foreign', secretOwnerAccountId: owner.id, unsubmitted: true,
+    });
+    // Require the real cancellation before the purge can consume the allocation.
+    await db.$executeRawUnsafe(`CREATE TRIGGER require_canceled_machine BEFORE DELETE ON "ManagedMachine"
+        WHEN OLD.id = '${row.id}' AND OLD.allocation <> 'confirmed-absent'
+        BEGIN SELECT RAISE(ABORT, 'test cancellation not applied'); END`);
+    const providerFetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected cloud request'));
+    try {
+        expect(await deleteAccountForErasure({ accountId: account.id })).toEqual({
+            status: 'deleted', unconfirmedExternalSteps: [],
+        });
+        expect(providerFetch).not.toHaveBeenCalled();
+        await expect(db.savedSecretResource.findUnique({ where: { id: secretResourceId } })).resolves.toMatchObject({
+            ownerAccountId: owner.id,
+        });
+    } finally {
+        providerFetch.mockRestore();
+    }
+});
+
+it('finds and destroys an unresolved own-cloud allocation before purging the Account', async () => {
+    const sandboxId = 'erasure-unresolved-own-cloud';
+    const { account, row } = await createEncryptedHostedCleanupFixture({ sandboxId, allocation: 'may-exist', unsubmitted: true });
+    expect(await submitManagedAcquire({ homeId, managedId: row.id, requestId: row.admittedActionRequestId,
+        expectedIntentRevision: row.intentRevision })).toMatchObject({ submitted: true, machine: { allocation: 'may-exist' } });
+    const deletedIds: string[] = [];
+    const deleteFetch = createFakeE2bDeleteFetch({ deletedIds, managedIdBySandboxId: new Map([[sandboxId, row.id]]) });
+    const lookups: string[] = [];
+    const providerFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const address = new URL(input instanceof Request ? input.url : input.toString());
+        if (address.origin === 'https://api.e2b.app' && address.pathname === '/v2/sandboxes' && init?.method === 'GET') {
+            lookups.push(new URLSearchParams(address.searchParams.get('metadata') ?? '').get('happier-managed-id') ?? '');
+        }
+        return deleteFetch(input, init);
+    });
+    try {
+        const result = await deleteAccountForErasure({ accountId: account.id });
+        expect(new Set(lookups)).toEqual(new Set([row.id]));
+        expect(result).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+        expect(deletedIds).toEqual([sandboxId]);
+        await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toBeNull();
+    } finally {
+        providerFetch.mockRestore();
+    }
+});
+
+it('tries the owned cloud Machine and reports it when deleting a public blob fails', async () => {
+    const sandboxId = 'erasure-blob-failure-machine';
+    const { account, row } = await createEncryptedHostedCleanupFixture({ sandboxId });
+    const path = 'account-erasure/' + account.id + '/public.png';
+    await db.uploadedFile.create({ data: { accountId: account.id, path } });
+    const effects: string[] = [];
+    const deleteFile = vi.spyOn(publicFiles, 'deletePublicFile').mockImplementation(async (key) => {
+        expect(key).toBe(path);
+        effects.push('blob');
+        throw new Error('Public object store unavailable');
+    });
+    const providerFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const address = new URL(input instanceof Request ? input.url : input.toString());
+        expect(address.pathname).toBe('/sandboxes/' + sandboxId);
+        if (init?.method === 'GET') return Response.json({ sandboxID: sandboxId, state: 'running',
+            endAt: '2027-01-01T00:00:00.000Z', metadata: { 'happier-managed-id': row.id } });
+        expect(init?.method).toBe('DELETE');
+        effects.push('machine');
+        return new Response(null, { status: 503 });
+    });
+    try {
+        expect(await deleteAccountForErasure({ accountId: account.id })).toMatchObject({
+            status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId: row.id }],
+        });
+        expect(effects).toEqual(['blob', 'machine']);
+        await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toMatchObject({ status: 'disabled' });
+    } finally {
+        deleteFile.mockRestore();
+        providerFetch.mockRestore();
+    }
+});
+
+it('purges a retiring Account even when its hosted Machine launch is unreadable', async () => {
+    const { account, row, secretResourceId } = await createEncryptedHostedCleanupFixture({ sandboxId: 'unreadable-launch-sandbox' });
+    await db.managedMachine.update({
+        where: { id: row.id },
+        data: { launch: { contentEncryptionMode: 'e2ee' } },
+    });
+    const providerFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));
+    try {
+        expect(await deleteAccountForErasure({ accountId: account.id })).toEqual({
+            status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId: row.id }],
+        });
+        expect(providerFetch).not.toHaveBeenCalled();
+        await finishPendingAccountErasures();
+        expect(providerFetch).not.toHaveBeenCalled();
+        await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toBeNull();
+        await expect(db.managedMachine.findUnique({ where: { id: row.id } })).resolves.toBeNull();
+        await expect(db.savedSecretResource.findUnique({ where: { id: secretResourceId } })).resolves.toBeNull();
+    } finally {
+        providerFetch.mockRestore();
+    }
+});
+
+it('leaves the retiring Account Machine to the erasure sweep while the hosted worker cleans other Machines', async () => {
+    const stoppedAt = Date.now();
+    const deleteAt = stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS;
+    const retiring = await createEncryptedHostedCleanupFixture({
+        sandboxId: 'erasing-owner-sandbox',
+        hostedLifecycle: { state: 'stopped', stoppedAt, archiveAt: null, deleteAt },
+    });
+    const stillActive = await createEncryptedHostedCleanupFixture({ sandboxId: 'active-owner-sandbox' });
+    for (const fixture of [retiring, stillActive]) {
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: fixture.account.id, metadata: '{}',
+        } });
+        await db.managedMachine.update({ where: { id: fixture.row.id }, data: {
+            enrolledMachineId: machine.id,
+        } });
+    }
+    await admitManagedControl({
+        actorAccountId: stillActive.account.id,
+        custodianAccountId: stillActive.account.id,
+        admittedCreationRecovery: true,
+        input: {
+            action: MANAGED_DELETE_ACTION_ID_V1,
+            requestId: randomUUID(),
+            input: {
+                homeId, managedId: stillActive.row.id, intent: 'delete', when: 'now',
+                expectedRevision: stillActive.row.intentRevision, reviewedDependencies: true,
+            },
+        },
+    });
+    const removed: string[] = [];
+    const fallback = createFakeE2bDeleteFetch({ deletedIds: removed, managedIdBySandboxId: new Map([
+        ['erasing-owner-sandbox', retiring.row.id],
+        ['active-owner-sandbox', stillActive.row.id],
+    ]) });
+    const attempts: string[] = [];
+    const providerFetch: typeof fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input.toString());
+        if (url.origin === 'https://api.e2b.app' && init?.method === 'DELETE') {
+            attempts.push(url.pathname);
+            if (url.pathname === '/sandboxes/erasing-owner-sandbox') {
+                return Response.json({ message: 'provider unavailable' }, { status: 503 });
+            }
+        }
+        return await fallback(input, init);
+    };
+    const external = vi.spyOn(globalThis, 'fetch').mockImplementation(providerFetch);
+    try {
+        expect(await deleteAccountForErasure({ accountId: retiring.account.id }))
+            .toMatchObject({ status: 'disabled_pending_completion' });
+        expect(attempts).toEqual(['/sandboxes/erasing-owner-sandbox']);
+
+        const worker = startHostedPresetWorker({
+            serverRole: 'all', fetch: providerFetch, sandboxPool: { now: () => new Date(deleteAt + 1) },
+        });
+        try {
+            await worker.settled();
+        } finally {
+            await worker.stop();
+        }
+
+        expect(removed).toEqual(['active-owner-sandbox']);
+        expect(attempts).toEqual(['/sandboxes/erasing-owner-sandbox', '/sandboxes/active-owner-sandbox']);
+        await expect(db.account.findUnique({ where: { id: retiring.account.id } })).resolves.toMatchObject({ status: 'disabled' });
+        await expect(db.managedMachine.findUnique({ where: { id: retiring.row.id } })).resolves.toMatchObject({ allocation: 'bound', archivedAt: null });
+    } finally {
+        external.mockRestore();
+    }
 });
 
 it('Proof 2: erases copyDataKey in the same transaction as terminal destroy and on +30d unreachable cleanup', async () => {

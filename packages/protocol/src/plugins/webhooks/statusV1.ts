@@ -110,6 +110,11 @@ const PluginWebhookEndpointSafeStatusV1Schema = lazyZodSchema(() => z.strictObje
   pendingTargetTransfer: z.optional(z.strictObject({
     eligibleDeliveryCount: CountSchema,
   })),
+  privateCredential: z.optional(z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('available'), reEnrollment: z.optional(z.literal(true)) }),
+    z.strictObject({ status: z.literal('enrolled'), resourceRevision: RevisionSchema }),
+    z.strictObject({ status: z.literal('withdrawn') }),
+  ])),
   credentialRotation: z.optional(z.strictObject({
     previousCredentialVersionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
     previousAcceptUntilMs: TimestampSchema,

@@ -17,6 +17,10 @@ import {
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, type SignedPrivateBrokerDataViewArmV1,
     type SignedPrivateBrokerDataViewCancelV1Schema,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 }
+    from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { PRIVATE_BROKER_GSC_EFFECT_PATH } from '@happier-dev/protocol/growth/privateGscOAuth';
+import { PRIVATE_BROKER_GSC_RUN_PATH } from '@/app/growth/privateGscScheduledContract';
 import type { DeploymentCredentialCustodyV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { z } from 'zod/mini';
 
@@ -55,7 +59,9 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1 | typeof MACHINE_REPAIR_BROKER_PRIVATE_OPERATION_HTTP_PATH_V1
     | typeof DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 | typeof DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1
     | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1
-    | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1;
+    | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1
+    | typeof PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1 | typeof PRIVATE_WEBHOOK_VERIFICATION_PATH_V1
+    | typeof PRIVATE_BROKER_GSC_RUN_PATH | typeof PRIVATE_BROKER_GSC_EFFECT_PATH;
 
 /** Fixed private broker routes share origin pinning and typed transport outcomes. */
 export async function submitPrivateBrokerRequest<T extends z.ZodMiniType>(

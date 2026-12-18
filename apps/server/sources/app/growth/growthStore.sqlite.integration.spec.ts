@@ -28,7 +28,7 @@ it('erases Cloud Growth placement and history with their Account and retains ano
         await expect(store.writeSiteRows(siteId, 1, [site])).resolves.toEqual({ ok: true });
     }
 
-    await expect(deleteAccountForErasure({ accountId: account.id })).resolves.toEqual({ status: 'deleted' });
+    await expect(deleteAccountForErasure({ accountId: account.id })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
     await expect(owner.readPlacement(siteId)).resolves.toBeNull();
     await expect(owner.listSiteRows(siteId, 'site', { take: 10 })).resolves.toEqual([]);
     await expect(other.listSiteRows(siteId, 'site', { take: 10 })).resolves.toEqual([site]);

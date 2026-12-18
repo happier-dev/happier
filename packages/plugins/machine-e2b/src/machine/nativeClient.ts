@@ -1,4 +1,4 @@
-import { isMachineProvisionerCreateRefusal, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { isMachineProvisionerCreateRefusal, MANAGED_NATIVE_NO_MATCH_V1, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { E2B_ACCESS_PROBE_PATH, E2B_API_ORIGIN } from '../api.js';
 import { E2bNativeError, projectE2bNativeFailure } from './nativeFailure.js';
 import { decodeBase64, encodeBase64, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
@@ -28,8 +28,8 @@ const invalid = () => new E2bNativeError({ code: 'e2b_invalid_response' });
 const pathOf = (resource: E2bResource) => '/sandboxes/' + encodeURIComponent(resource.sandboxId);
 const safeCode = (error: unknown) => error instanceof Error && error.message === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable';
 const pending = (operation: E2bOperation): Acquisition => ({ kind: 'pending', nativeOperationRef: reference(operation) });
-const unknown = (operation: E2bOperation): Acquisition => ({ kind: 'unknown', recovery: {
-  reference: operation.managedId, reason: 'e2b_acquisition_unconfirmed', consoleUrl: 'https://e2b.dev/dashboard',
+const unknown = (operation: E2bOperation, reason = 'e2b_acquisition_unconfirmed'): Acquisition => ({ kind: 'unknown', recovery: {
+  reference: operation.managedId, reason, consoleUrl: 'https://e2b.dev/dashboard',
 } });
 
 // Linux MAX_ARG_STRLEN is 128 KiB per env/argv entry and default pipe capacity
@@ -130,6 +130,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
   async function recover(operation: E2bOperation): Promise<Acquisition> {
     try {
       const matches = await listManagedSandboxes(operation.managedId);
+      if (matches.size === 0) return unknown(operation, MANAGED_NATIVE_NO_MATCH_V1);
       if (matches.size !== 1) return unknown(operation);
       return { kind: 'bound', resource: { ...reference({ sandboxId: [...matches][0]!, managedId: operation.managedId, timeoutSeconds: operation.launch.timeoutSeconds }), origin: 'created' as const } };
     } catch (error) { return projectE2bNativeFailure(error, () => unknown(operation)); }

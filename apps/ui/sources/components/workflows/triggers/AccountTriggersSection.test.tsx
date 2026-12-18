@@ -129,9 +129,12 @@ let legacyRead = createDeferred<void>();
 const mutations: Array<Readonly<{ automationId: string; input: ReturnType<typeof AutomationDefinitionReconcileRequestSchema.parse> }>> = [];
 
 function listRows() {
-    return AutomationDefinitionListResponseSchema.parse({ automations: rows.map(({ executionRecipe: _recipe, templateCiphertext: _template, ...row }) => ({
-        ...row, triggers: row.triggers.map(({ triggerDefinitionEnvelope: _envelope, ...trigger }) => trigger),
-    })), nextCursor: null });
+    return AutomationDefinitionListResponseSchema.parse({
+        automations: rows.map(({ executionRecipe: _recipe, templateCiphertext: _template, cloudGscSchedule: _gscReview, ...row }) => ({
+            ...row, triggers: row.triggers.map(({ triggerDefinitionEnvelope: _envelope, ...trigger }) => trigger),
+        })),
+        nextCursor: null,
+    });
 }
 function installRow(id: string) {
     const path = `/v3/automations/${id}`;
@@ -2505,6 +2508,39 @@ describe('Account Workflow Library and settings', () => {
         await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
         await waitForHomeGovernance(() => expect(rows).toHaveLength(0));
         await waitForHomeGovernance(() => expect(library.getCurrent().libraryRows).toHaveLength(0));
+    });
+    it('offers Search Console re-authorization from the existing paused trigger', async () => {
+        const set = fixture();
+        serve(set);
+        const [row] = rows;
+        if (!row) throw new Error('Expected the existing Search Console Automation');
+        rows = [AutomationDefinitionDetailSchema.parse({ ...row, assignments: [], enabled: false,
+            cloudGscSchedule: { issuer: 'private_broker', siteId: 'growth-site', property: 'sc-domain:example.test' },
+            triggers: [{ ...row.triggers[0], enabled: false,
+                schedule: { kind: 'interval', everyMs: 86_400_000, scheduleExpr: null, timezone: null } }],
+        })];
+        const library = await renderHook(() => {
+            const view = useWorkflowLibraryView(true);
+            return { ...view, editor: useAccountWorkflowEditor({ read: view.accountWorkflows }) };
+        });
+        await waitForHomeGovernance(() => expect(library.getCurrent().libraryRows.map(row => row.key)).toEqual([
+            `account-trigger:${set.automationId}`,
+        ]));
+        const target = library.getCurrent().libraryRows[0]!.openTarget;
+        if (target.kind !== 'accountTrigger') throw new Error('Expected the existing Search Console schedule settings');
+        const { Platform } = await import('react-native');
+        const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS');
+        if (!originalPlatform) throw new Error('Expected the installed platform property');
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        try {
+            await act(async () => library.getCurrent().editor.open(target, { current: null }));
+            const popover = library.getCurrent().editor.popover;
+            if (popover === null) throw new Error('Expected the paused Search Console settings popover');
+            const screen = await renderAccountScreen(popover);
+            expect(screen.findByTestId('workflows-column-trigger-search-console-broker')).not.toBeNull();
+        } finally {
+            Object.defineProperty(Platform, 'OS', originalPlatform);
+        }
     });
     it('shows a saved Cloud Data View schedule and removes its whole Automation after confirmation', async () => {
         const id = 'revenue-cloud-schedule';

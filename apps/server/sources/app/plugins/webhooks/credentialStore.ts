@@ -1,3 +1,4 @@
+import { getActivePrismaRuntime } from '@/storage/prisma';
 import { db, getDbProviderFromEnv } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -49,10 +50,11 @@ export async function createInitialPluginWebhookCredentialTxV1(tx: Tx, _params: 
                 verifierKind: true,
                 currentCredentialId: true,
                 previousCredentialId: true,
+                privateBrokerCredential: true,
             },
         });
         assertSignedRoute(route);
-        if (route.currentCredentialId !== null || route.previousCredentialId !== null) {
+        if (route.privateBrokerCredential !== null || route.currentCredentialId !== null || route.previousCredentialId !== null) {
             throw new Error("Plugin webhook route already has credential custody");
         }
 
@@ -77,6 +79,7 @@ export async function createInitialPluginWebhookCredentialTxV1(tx: Tx, _params: 
                 id: _params.routeId,
                 currentCredentialId: null,
                 previousCredentialId: null,
+                privateBrokerCredential: { equals: getActivePrismaRuntime().DbNull },
             },
             data: { currentCredentialId: credential.id },
         });
@@ -127,11 +130,12 @@ export async function rotatePluginWebhookCredentialTxV1(tx: Tx, _params: Readonl
                 verifierKind: true,
                 currentCredentialId: true,
                 previousCredentialId: true,
+                privateBrokerCredential: true,
                 currentCredential: { select: { credentialVersionId: true } },
             },
         });
         assertSignedRoute(route);
-        if (!route.currentCredentialId || !route.currentCredential) {
+        if (route.privateBrokerCredential !== null || !route.currentCredentialId || !route.currentCredential) {
             throw new Error("Plugin webhook route has no current credential");
         }
 
@@ -170,6 +174,7 @@ export async function rotatePluginWebhookCredentialTxV1(tx: Tx, _params: Readonl
                 id: _params.routeId,
                 currentCredentialId: route.currentCredentialId,
                 previousCredentialId: route.previousCredentialId,
+                privateBrokerCredential: { equals: getActivePrismaRuntime().DbNull },
             },
             data: {
                 currentCredentialId: next.id,
@@ -212,6 +217,7 @@ export async function readPluginWebhookVerificationCredentialsV1(_params: Readon
     const read = (tx: Tx) => tx.pluginWebhookRoute.findFirst({
         where: {
             id: _params.routeId,
+            privateBrokerCredential: { equals: getActivePrismaRuntime().DbNull },
             enabled: true,
             revokedAt: null,
         },
@@ -345,6 +351,7 @@ export async function readPluginWebhookVerificationCredentialsBatchV1(params: Re
             collected.push(...await tx.pluginWebhookRoute.findMany({
                 where: {
                     id: { in: [...chunk] },
+                    privateBrokerCredential: { equals: getActivePrismaRuntime().DbNull },
                     enabled: true,
                     revokedAt: null,
                 },
@@ -440,6 +447,7 @@ export async function readPluginWebhookVerificationCredentialsBatchV1(params: Re
                 selected.push(...await tx.pluginWebhookRoute.findMany({
                     where: {
                         id: { in: [...chunk] },
+                        privateBrokerCredential: { equals: getActivePrismaRuntime().DbNull },
                         enabled: true,
                         revokedAt: null,
                     },

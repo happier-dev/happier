@@ -549,39 +549,3 @@ export async function pruneExpiredTerminalHostedSandboxLeases(params: Readonly<{
     }
     return { deleted, examined: candidates.length, hasMore, nextCursor };
 }
-
-/** Release Account-erasure holds only after the recorded resource is absent. */
-export async function settleErasedHostedSandboxLeasesInTx(tx: Tx, accountId: string, endedAt: Date): Promise<boolean> {
-    const leases = await tx.hostedSandboxLease.findMany({ where: { accountId, status: { in: [...activeStatuses, 'hibernated'] } } });
-    if (leases.length === 0) return true;
-    const distinctMachineIds = [...new Set(leases.map(lease => lease.managedMachineId))];
-    const machinesById = new Map<string, Readonly<{ custodianAccountId: string; allocation: string }>>();
-    for (const chunk of portableQueryChunks({ values: distinctMachineIds, bindingsPerValue: 1 })) {
-        const machines = await tx.managedMachine.findMany({
-            where: { id: { in: [...chunk] } },
-            select: { id: true, custodianAccountId: true, allocation: true },
-        });
-        for (const machine of machines) machinesById.set(machine.id, machine);
-    }
-    let pending = false;
-    const pendingEntries: SandboxCreditEntryInsert[] = [];
-    for (const lease of leases) {
-        const machine = machinesById.get(lease.managedMachineId) ?? null;
-        const absent = machine?.custodianAccountId === accountId && machine.allocation === 'confirmed-absent';
-        const neverStarted = !machine && lease.status === 'reserved' && !lease.providerResourceId && lease.resource === null;
-        if (!absent && !neverStarted) {
-            pending = true;
-            continue;
-        }
-        if (lease.status === 'hibernated') continue;
-        await settleLoadedHostedSandboxLeaseInTx(tx, lease, {
-            fenceToken: lease.fenceToken,
-            endedAt,
-            status: lease.status === 'running' ? 'settled' : 'failed',
-        }, { skipReadback: true, pendingEntries });
-    }
-    if (pendingEntries.length > 0) {
-        await tx.sandboxCreditEntry.createMany({ data: pendingEntries });
-    }
-    return !pending;
-}

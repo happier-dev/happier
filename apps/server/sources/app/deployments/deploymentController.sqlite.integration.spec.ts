@@ -302,7 +302,9 @@ describe('storage-only Environment controller assignment', () => {
         await expect(installedController()).resolves.toBe(true);
         const custodianCursor = (await db.account.findUniqueOrThrow({ where: { id: successor.id }, select: { seq: true } })).seq;
 
-        await expect(deleteAccountForErasure({ accountId: creator.id })).resolves.toEqual({ status: 'deleted' });
+        await expect(deleteAccountForErasure({ accountId: creator.id })).resolves.toEqual({
+            status: 'deleted', unconfirmedExternalSteps: [],
+        });
         await expect(db.account.findUnique({ where: { id: creator.id } })).resolves.toBeNull();
         await expect(db.projectSource.findUnique({ where: { id: source.source.id } })).resolves.toMatchObject({
             owner: teamOwner, createdByAccountId: null, deletedAt: expect.any(Date),

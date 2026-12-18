@@ -4,6 +4,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as blobFiles from '@/storage/blob/files';
 import * as logging from '@/utils/logging/log';
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import type { Prisma } from "@prisma/client";
 import * as privacyKit from 'privacy-kit';
 import {
@@ -46,10 +47,6 @@ import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativ
     readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from '@/app/teams/credentials/sessionBinding';
 import { readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { beginHostedSandboxLeaseInTx, recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
-import {
-    createLightSqliteHarness,
-    type LightSqliteHarness,
-} from "@/testkit/lightSqliteHarness";
 
 const PLUGIN_ID = "example.erase";
 const COLLECTION_ID = "tasks";
@@ -243,6 +240,7 @@ describe("plugin Account data erasure", () => {
         vi.restoreAllMocks();
         harness.resetEnv();
         await harness.resetDbTables([
+            () => db.simpleCache.deleteMany({ where: { key: { startsWith: 'account-erasure.' } } }),
             () => db.accountChange.deleteMany(),
             () => db.pluginCollectionCandidatePreparationStage.deleteMany(),
             () => db.pluginCollectionIndexEntry.deleteMany(),
@@ -274,7 +272,7 @@ describe("plugin Account data erasure", () => {
             { teamId: shared.id, accountId, role: "owner" },
             { teamId: shared.id, accountId: survivingOwnerId, role: "owner" },
         ] });
-        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toBeNull();
         await expect(db.teamBillingCancellation.findMany({
             where: { teamId: { in: [sole.id, shared.id] }, completedAt: null },
@@ -282,11 +280,13 @@ describe("plugin Account data erasure", () => {
         })).resolves.toEqual([{ teamId: sole.id, immediate: true }]);
     });
 
-    it('cancels every live Account Polar subscription before erasure and retries a provider failure', async () => {
+    it('erases Account content and retries every live Polar subscription after a provider failure', async () => {
         const accountId = 'polar-erasure-owner';
         await createPlainAccount(accountId);
+        const privateSession = await db.session.create({ data: { accountId, tag: 'polar-outage', metadata: '{}' } });
         const otherAccountId = 'polar-erasure-other';
         await createPlainAccount(otherAccountId);
+        const otherSession = await db.session.create({ data: { accountId: otherAccountId, tag: 'foreign-polar', metadata: '{}' } });
         const vault = { productId: 'vault-product', tierId: 'vault_500gb', storageBytes: 500_000_000_000 } as const;
         const vaultReadback = (owner: string) => db.simpleCache.findUnique({
             where: { key: `billing.polar-backup-vault.v1:${owner}` },
@@ -301,13 +301,13 @@ describe("plugin Account data erasure", () => {
             { id: 'vault-monthly', status: 'active', product_id: 'vault-product', recurring_interval: 'month', metadata: { reference_id: accountId } },
         ];
         const revoked: string[] = [];
-        let failFirstRevoke = true;
+        let providerAvailable = false;
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === '/v1/subscriptions/') return Response.json({ items: subscriptions,
                 pagination: { total_count: subscriptions.length, max_page: 1 } });
             if (init?.method === 'DELETE' && url.pathname.startsWith('/v1/subscriptions/')) {
-                if (failFirstRevoke) { failFirstRevoke = false; return new Response('{}', { status: 503 }); }
+                if (!providerAvailable) return new Response('{}', { status: 503 });
                 const id = url.pathname.split('/').at(-1)!;
                 revoked.push(id);
                 subscriptions.find(subscription => subscription.id === id)!.status = 'canceled';
@@ -315,10 +315,20 @@ describe("plugin Account data erasure", () => {
             }
             throw new Error(`unexpected Polar request: ${url.pathname}`);
         });
-        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
-        expect(await db.account.findUnique({ where: { id: accountId } })).not.toBeNull();
-        expect(await vaultReadback(accountId)).not.toBeNull();
+        const result = await deleteAccountForErasure({ accountId });
+        await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toBeNull();
+        await expect(db.session.findUnique({ where: { id: privateSession.id } })).resolves.toBeNull();
+        expect(result).toEqual({ status: 'deleted', unconfirmedExternalSteps: ['billing'] });
+        await expect(vaultReadback(accountId)).resolves.toBeNull();
+        await expect(db.session.findUnique({ where: { id: otherSession.id } })).resolves.toMatchObject({ accountId: otherAccountId });
+        const markerKey = `account-erasure.self.v1:${accountId}`;
+        await expect(db.simpleCache.findUnique({ where: { key: markerKey } })).resolves.not.toBeNull();
         await finishPendingAccountErasures();
+        expect(revoked).toEqual([]);
+        await expect(db.simpleCache.findUnique({ where: { key: markerKey } })).resolves.not.toBeNull();
+        providerAvailable = true;
+        await finishPendingAccountErasures();
+        await expect(db.simpleCache.findUnique({ where: { key: markerKey } })).resolves.toBeNull();
         expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'already-deleted' });
         expect(revoked.sort()).toEqual(['plan-monthly', 'vault-monthly']);
         expect(await vaultReadback(accountId)).toBeNull();
@@ -359,7 +369,7 @@ describe("plugin Account data erasure", () => {
         expect(await db.session.findUnique({ where: { id: session.id } })).toBeNull();
     });
 
-    it('resumes an admitted Home-admin erasure after Polar cancellation fails', async () => {
+    it('retries Polar cancellation after the admitted Home-admin erasure purges the Account', async () => {
         const accountId = 'polar-admin-erasure-target';
         const administratorId = 'polar-admin-erasure-owner';
         await createPlainAccount(accountId);
@@ -395,8 +405,9 @@ describe("plugin Account data erasure", () => {
 
         expect(await deleteAccountForErasure({ accountId,
             actor: { kind: 'home_administration', actorAccountId: administratorId },
-        })).toEqual({ status: 'disabled_pending_completion' });
-        expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toMatchObject({ status: 'disabled' });
+        })).toEqual({ status: 'deleted', unconfirmedExternalSteps: ['billing'] });
+        expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+        expect(revokeAttempts).toBe(1);
 
         await finishPendingAccountErasures();
         expect(revokeAttempts).toBe(2);
@@ -490,7 +501,7 @@ describe("plugin Account data erasure", () => {
                     expect(await db.session.findUnique({ where: { id: f.session.id } })).toBeNull();
                 }
             };
-            await expect(erase()).resolves.toEqual({ status: 'deleted' });
+            await expect(erase()).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
             await assertErased();
         },
     );
@@ -507,7 +518,7 @@ describe("plugin Account data erasure", () => {
             intents: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: f.resource.id,
                 expectedResourceRevision: f.resource.revision, deliveryMode }],
         }))).resolves.toEqual({ ok: true });
-        await expect(deleteAccountForErasure({ accountId: f.custodian.id })).resolves.toEqual({ status: 'deleted' });
+        await expect(deleteAccountForErasure({ accountId: f.custodian.id })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: f.custodian.id } })).toBeNull();
         expect(await db.session.findUnique({ where: { id: session.id } })).not.toBeNull();
         expect(await db.sessionTeamCredentialBinding.findMany({ where: { sessionId: session.id } })).toEqual([]);
@@ -519,7 +530,7 @@ describe("plugin Account data erasure", () => {
         const key = { ownerKind: "account", ownerId: accountId, metric: "analytics_events", period: "2026-12" } as const;
         await expect(inTx(tx => reserveHostedUsageBucketInTx(tx, { ...key, delta: 3, limit: 10 })))
             .resolves.toMatchObject({ ok: true, bucket: { reserved: 3, settled: 0 } });
-        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         const count = () => db.hostedUsageBucket.count({ where: { ownerId: accountId, ownerKind: "account" } });
         expect(await count()).toBe(0);
         await inTx(tx => settleHostedUsageBucketInTx(tx, { ...key, reservedDelta: 3, settledDelta: 2 }));
@@ -532,7 +543,7 @@ describe("plugin Account data erasure", () => {
         const attached = await db.contributorRecord.create({ data: { accountId, githubLogin: "fixture-login" } });
         const detached = await db.contributorRecord.create({ data: {} });
 
-        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         await expect(db.contributorRecord.findUnique({ where: { number: attached.number } })).resolves.toBeNull();
         await expect(db.contributorRecord.findUnique({ where: { number: detached.number } })).resolves.toEqual(detached);
     });
@@ -545,7 +556,7 @@ describe("plugin Account data erasure", () => {
         }, accountId, new Date());
         const key = `retention.session-notice.v1:${accountId}`;
         expect(await db.simpleCache.findUnique({ where: { key } })).not.toBeNull();
-        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: "deleted" });
+        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         expect(await db.simpleCache.findUnique({ where: { key } })).toBeNull();
     });
 
@@ -605,7 +616,7 @@ describe("plugin Account data erasure", () => {
         }));
         for (const accountId of recipientIds) expect(await admission(accountId)).toMatchObject({ kind: 'admitted', role: 'use' });
         const emit = vi.spyOn(eventRouter, 'emitUpdate'); // Observe the real publisher; no domain logic is replaced.
-        expect(await deleteAccountForErasure({ accountId: custodianId })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: custodianId })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.machine.findUnique({ where: { id: machine.id } })).toBeNull();
         expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId: machine.id } })).toBe(0);
         expect(await db.machineGrant.count({ where: { principalKind: 'team', machineId: machine.id } })).toBe(0);
@@ -683,7 +694,7 @@ describe("plugin Account data erasure", () => {
             }, options]);
         } });
         try {
-            expect(await deleteAccountForErasure({ accountId: target })).toEqual({ status: 'deleted' });
+            expect(await deleteAccountForErasure({ accountId: target })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
             expect(await db.accessKey.findMany({ where: { sessionId: session.id }, select: { machineId: true } }))
                 .toEqual([{ machineId: retained }]);
             expect(await db.discussion.count({ where: { id: { in: discussionIds } } })).toBe(0);
@@ -712,7 +723,7 @@ describe("plugin Account data erasure", () => {
             { principalKind: 'account', machineId: machine.id, accountId: 'grant-creator', accessLevel: 'admin', createdByAccountId: 'grant-custodian' },
             { principalKind: 'account', machineId: machine.id, accountId: 'grant-recipient', accessLevel: 'view', createdByAccountId: 'grant-creator' },
         ] });
-        expect(await deleteAccountForErasure({ accountId: 'grant-creator' })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: 'grant-creator' })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.machine.findUnique({ where: { id: machine.id } })).not.toBeNull();
         expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId: machine.id } })).toBe(0);
         expect(await db.accountChange.findMany({ where: { kind: 'machineRecipientAccess', entityId: machine.id },
@@ -736,7 +747,7 @@ describe("plugin Account data erasure", () => {
             { principalKind: 'group', sessionId: session.id, teamGroupId: group.id, accessLevel: 'edit', createdByAccountId: adminId, effectiveAt },
         ] });
 
-        expect(await deleteAccountForErasure({ accountId: adminId })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: adminId })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
 
         expect(await db.account.findUnique({ where: { id: adminId } })).toBeNull();
         // Every retained authored grant, whatever its principal, moves to the Session owner.
@@ -775,7 +786,7 @@ describe("plugin Account data erasure", () => {
             reuseKey: `discussion-attachment-conversion-v1:${blobId}:e2ee:35` } });
         const removePrivate = vi.spyOn(blobFiles, 'deletePrivateFile').mockResolvedValue(undefined);
         const removePublic = vi.spyOn(blobFiles, 'deletePublicFile').mockResolvedValue(undefined);
-        expect(await deleteAccountForErasure({ accountId: 'attachment-recipient' })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: 'attachment-recipient' })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(removePrivate).not.toHaveBeenCalled();
         expect(await db.discussionAttachment.count()).toBe(1);
         const pending = await db.uploadedFile.create({ data: { accountId: 'attachment-owner',
@@ -789,7 +800,7 @@ describe("plugin Account data erasure", () => {
         expect(await db.discussionAttachment.count()).toBe(1);
         expect(await db.uploadedFile.count({ where: { accountId: 'attachment-owner', path: rejectedKey } })).toBe(1);
         removePrivate.mockResolvedValue(undefined);
-        expect(await deleteAccountForErasure({ accountId: 'attachment-owner' })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: 'attachment-owner' })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(removePrivate).toHaveBeenCalledWith(storageKey);
         expect(removePrivate).toHaveBeenCalledWith(rejectedKey);
         expect(removePrivate).toHaveBeenCalledWith(stagedKey);
@@ -839,7 +850,7 @@ describe("plugin Account data erasure", () => {
         });
     });
 
-    it("keeps an Account retired but preserves its sandbox custody while the native resource may exist", async () => {
+    it("purges Account-owned metering for a lease without a managed Machine to clean up", async () => {
         const accountId = "hosted-sandbox-account-erasure";
         const managedMachineId = "pending-hosted-sandbox-erasure";
         await createPlainAccount(accountId);
@@ -857,11 +868,11 @@ describe("plugin Account data erasure", () => {
             resource: { machineId: "native-sandbox" }, startedAt: new Date(),
         }));
 
-        await expect(deleteAccountForErasure({ accountId })).resolves.toMatchObject({ status: "disabled_pending_completion" });
-        await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toMatchObject({ status: "disabled" });
-        await expect(db.hostedSandboxLease.findUnique({ where: { id: lease.id } })).resolves.toMatchObject({
-            status: "running", providerResourceId: "native-sandbox",
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
+            status: "deleted", unconfirmedExternalSteps: [],
         });
+        await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toBeNull();
+        await expect(db.hostedSandboxLease.findUnique({ where: { id: lease.id } })).resolves.toBeNull();
     });
 
     it("reviews retained native custody before retirement and erases only after exact manual responsibility", async () => {
@@ -903,7 +914,7 @@ describe("plugin Account data erasure", () => {
             managedId: retained.id, expectedIntentRevision: 3, responsibility: "manual",
             expectedAllocation: 'bound', expectedResource: { contributionRef: provider, schemaVersion: 1, value: { id: 'native-123' } },
             expectedRecovery: { reference: 'native-123', reason: 'credential_missing', consoleUrl: 'https://provider.example/resources/native-123' },
-        }] })).resolves.toEqual({ status: "deleted" });
+        }] })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         expect(await db.managedMachine.findUnique({ where: { id: retained.id } })).toBeNull();
         expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
     });
@@ -931,7 +942,7 @@ describe("plugin Account data erasure", () => {
             } });
             auditIds.push({ eventId: event.id, custodianAccountId });
         }
-        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         expect(await db.managedMachine.count({ where: { custodianAccountId: accountId } })).toBe(0);
         expect(await db.homeAdministrationEvent.findMany({
             where: { id: { in: auditIds.map(({ eventId }) => eventId) } }, select: { id: true },
@@ -984,7 +995,7 @@ describe("plugin Account data erasure", () => {
             managedResourceDispositions: [{ managedId: managed.id, expectedIntentRevision: 0, responsibility: 'manual',
                 expectedAllocation: 'bound', expectedResource: resource,
                 expectedRecovery: { reference: 'paid-after-review', reason: 'manual_recovery' } }],
-        })).resolves.toEqual({ status: 'deleted' });
+        })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
         expect(await db.account.findUniqueOrThrow({ where: { id: administratorId } })).toMatchObject({ status: 'active', homeRole: 'owner' });
     });

@@ -2,6 +2,7 @@ import { MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1 } from '../../machines/ma
 import * as zMini from '../../zodRuntimePolicy.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from '../../automations/automationEventSetupResultV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { PrivateGscOAuthEnrollmentSchema } from '../../growth/privateGscOAuth.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { ActionRefusalDiagnosticV1Schema } from '../../actions/actionRefusalDiagnostic.js';
 import { DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentBackupActionsV1.js';
@@ -423,6 +424,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   triggerId: zMini.optional(AutomationTriggerIdSchema),
   expectedRevision: Revision,
   confirmLegacyConversion: z.optional(z.literal(true)),
+  privateGscEnrollment: z.optional(PrivateGscOAuthEnrollmentSchema),
   ...triggerArmingFields(),
   armingIssuer: z.optional(privateProvisionIssuerSchema),
   patch: z.strictObject({
@@ -446,6 +448,10 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
 }).check(z.superRefine((value, ctx) => {
   if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
     ctx.addIssue({ code: 'custom', path: ['armingIssuer'], message: 'A private provision issuer requires hosted custody' });
+  }
+  if (value.privateGscEnrollment !== undefined && (value.patch.cloudGrowth?.jobKind !== 'gsc_sync'
+    || value.patch.cloudGrowth.secret.issuer !== 'private_broker' || value.triggerId === undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['privateGscEnrollment'], message: 'A private Search Console enrollment needs its exact trigger' });
   }
   if (value.armingCustody === undefined && Object.keys(value.patch).length === 0) {
     ctx.addIssue({ code: 'custom', path: ['patch'], message: 'A trigger update needs a change' });
@@ -512,6 +518,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   observationOnly: z.ZodMiniOptional<typeof AutomationObservationOnlyDefinitionV1Schema>;
   hostedDataViewArtifactId: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId;
   hostedDataViewDeliveryReview: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview;
+  cloudGscSchedule: typeof AutomationDefinitionDetailSchema.shape.cloudGscSchedule;
   arming: typeof AutomationDefinitionDetailSchema.shape.arming;
   deploymentEnvironment: typeof AutomationDefinitionDetailSchema.shape.deploymentEnvironment;
   legacy: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -562,6 +569,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   hostedDataViewArtifactId: AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId,
   hostedDataViewDeliveryReview: AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview,
+  cloudGscSchedule: AutomationDefinitionDetailSchema.shape.cloudGscSchedule,
   arming: AutomationDefinitionDetailSchema.shape.arming,
   deploymentEnvironment: AutomationDefinitionDetailSchema.shape.deploymentEnvironment,
   legacy: z.optional(z.strictObject({ editable: z.literal(false), reason: z.literal('created_in_0_2'),

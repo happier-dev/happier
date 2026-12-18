@@ -477,9 +477,9 @@ export function registerPluginWebhookIngressRoute(
                 }
 
                 const ingestPromise = streamingVerifier
-                    ? (() => {
-                        const verification = streamingVerifier.verify(rawBody);
-                        if (verification && 'challenge' in verification) return Promise.resolve(verification);
+                    ? (async () => {
+                        const verification = await streamingVerifier.verify(rawBody);
+                        if (verification && 'kind' in verification) return verification;
                         return verification
                             ? admitVerifiedPluginWebhookV1({
                                 verification,
@@ -490,7 +490,7 @@ export function registerPluginWebhookIngressRoute(
                                 ...(options.onCommittedWake ? { onCommittedWake: options.onCommittedWake } : {}),
                                 ...(reserveResolvedEndpoint ? { reserveResolvedEndpoint } : {}),
                             })
-                            : Promise.resolve({ kind: "rejected" as const, statusCode: 401 as const, code: "unauthorized" as const });
+                            : { kind: "rejected" as const, statusCode: 401 as const, code: "unauthorized" as const };
                     })()
                     : suppliedIngest!({
                         opaqueRouteId: (request.params as { opaqueRouteId: string }).opaqueRouteId,

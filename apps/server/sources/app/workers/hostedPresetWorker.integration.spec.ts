@@ -695,7 +695,7 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 return;
             }
             if (scenario === 'account-erasure') {
-                const { eraseHostedMachinesForAccount } = await import('../machines/managed/hostedMachineCleanup');
+                const { deleteAccountForErasure, finishPendingAccountErasures } = await import('../plugins/data/accountDataErase');
                 const machine = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
                 expect(machine).toMatchObject({ allocation: 'bound', enrolledMachineId: expect.any(String) });
                 const lease = await db.hostedSandboxLease.create({ data: {
@@ -707,22 +707,19 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 await worker.stop();
                 vi.stubGlobal('fetch', fakeE2bFetch);
                 try {
-                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(false);
-                    expect(calls.filter(url => url.endsWith('/sandboxes/sandbox-1'))).toHaveLength(1);
-                    await db.account.update({ where: { id: account.id }, data: { status: 'disabled' } });
-                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(false);
+                    await expect(deleteAccountForErasure({ accountId: account.id })).resolves.toMatchObject({
+                        status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId: machine.id }],
+                    });
                     expect(deleted).toBe(false);
                     expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } }))
                         .toMatchObject({ status: 'running', endedAt: null });
                     refuseDelete = false;
-                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(true);
+                    await finishPendingAccountErasures();
                     expect(deleted).toBe(true);
-                    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }))
-                        .toMatchObject({ allocation: 'confirmed-absent' });
-                    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } }))
-                        .toMatchObject({ status: 'settled', endedAt: expect.any(Date) });
+                    await expect(db.managedMachine.findUnique({ where: { id: machine.id } })).resolves.toBeNull();
+                    await expect(db.hostedSandboxLease.findUnique({ where: { id: lease.id } })).resolves.toBeNull();
                     const effects = [...calls];
-                    expect(await eraseHostedMachinesForAccount(account.id, process.env)).toBe(true);
+                    await finishPendingAccountErasures();
                     expect(calls).toEqual(effects);
                 } finally { vi.unstubAllGlobals(); }
                 return;

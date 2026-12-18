@@ -66,7 +66,7 @@ describe("Account erasure resource census cost", () => {
                 return Reflect.apply(client.$transaction, client, args);
             } });
             const started = performance.now();
-            expect(await deleteAccountForErasure({ accountId: owner })).toEqual({ status: "deleted" });
+            expect(await deleteAccountForErasure({ accountId: owner })).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
             console.info(`erasure elapsedMs=${Math.round(performance.now() - started)} size=${size} statements=${statements.length}`);
             expect(await db.account.findUnique({ where: { id: owner } })).toBeNull();
             expect(await db.session.count()).toBe(size);

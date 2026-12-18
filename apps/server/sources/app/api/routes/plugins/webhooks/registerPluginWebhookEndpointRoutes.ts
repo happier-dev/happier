@@ -10,6 +10,7 @@ import {
     createPluginWebhookEndpointActionsV1,
     type PluginWebhookEndpointActionsV1,
 } from "@/app/plugins/webhooks/endpointActions";
+import { registerPrivateWebhookCredentialRoute } from "./registerPrivateWebhookCredentialRoute";
 import { PluginWebhookEndpointStoreError } from "@/app/plugins/webhooks/endpointStore";
 import { readPluginWebhookAccountStatusV1, readPluginWebhookDeliveryWakeV1 } from "@/app/plugins/webhooks/statusStore";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "../../../utils/enableAuthentication";
@@ -80,6 +81,7 @@ export function registerPluginWebhookEndpointRoutes(
     );
     const featureGate = createServerFeatureGatePreHandler("plugins.webhooks", env);
     const authenticatedWebhookPreHandler = [app.authenticate, requirePresentUser, featureGate];
+    registerPrivateWebhookCredentialRoute(app, authenticatedWebhookPreHandler);
     app.post(PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.ensure"], {
         preHandler: authenticatedWebhookPreHandler,
         schema: {

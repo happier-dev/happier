@@ -12,8 +12,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { registerBackupVaultRoutes } from './routes';
 import { registerTermsAcceptanceRoutes } from '@/app/legal/termsAcceptanceRoutes';
-import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
-import { eraseExpiredBackupVaultForAccount, eraseExpiredBackupVaults, markBackupVaultAttached, markBackupVaultLapsedInTx } from './lifecycle';
+import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
+import { eraseExpiredBackupVaultForAccount, eraseExpiredBackupVaults, markBackupVaultAttached, markBackupVaultLapsedInTx, readAttachedBackupVaultPrefixInTx } from './lifecycle';
 import { deliverDueBackupVaultLapseNotices } from './lapseNotices';
 import type { AuthEmailDelivery, AuthEmailMessage } from '@/app/auth/email/authEmailDelivery';
 import { reconcileBillingForRef } from '@/app/billing/reconcileBilling';
@@ -413,6 +413,16 @@ describe('Backup Vault B2 admission', () => {
         } finally { await app.close(); }
     });
 
+    it('does not warn about an unattached Vault when the Home lacks B2 configuration', async () => {
+        delete process.env.HAPPIER_BACKUP_VAULT__B2;
+        const fetchImpl = vi.fn<typeof fetch>();
+        vi.stubGlobal('fetch', fetchImpl);
+
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+        await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toBeNull();
+        expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
     it('retries Account erasure until all scoped keys and object versions are removed', async () => {
         await markBackupVaultAttached(accountId);
         const objects = new Map([['file-1', { fileName: `accounts/${accountId}/vault/data`, fileId: 'file-1',
@@ -437,16 +447,17 @@ describe('Backup Vault B2 admission', () => {
             throw new Error(`unexpected B2 operation: ${path}`);
         });
         vi.stubGlobal('fetch', fetchImpl);
-        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
-        expect(await db.account.findUnique({ where: { id: accountId } })).not.toBeNull();
+        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'deleted', unconfirmedExternalSteps: ['backup_vault'] });
+        await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toBeNull();
+        await expect(db.account.findUnique({ where: { id: otherId } })).resolves.not.toBeNull();
+        expect(objects.size).toBe(1);
         failDelete = false;
-        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'deleted' });
-        expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+        await finishPendingAccountErasures();
         expect(keys.size).toBe(0);
         expect(objects.size).toBe(0);
     });
 
-    it('keeps Account erasure pending when a B2 response body stalls and completes on retry', async () => {
+    it('reports pending Backup Vault cleanup when a B2 response body stalls and completes it on retry', async () => {
         await markBackupVaultAttached(accountId);
         const timeout = vi.spyOn(AbortSignal, 'timeout');
         let deadline: AbortController;
@@ -473,16 +484,17 @@ describe('Backup Vault B2 admission', () => {
             throw new Error(`unexpected B2 operation: ${path}`);
         }));
         try {
-            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
-            expect(await db.account.findUnique({ where: { id: accountId } })).not.toBeNull();
+            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'deleted', unconfirmedExternalSteps: ['backup_vault'] });
+            await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toBeNull();
             stall = false;
-            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'deleted' });
+            await finishPendingAccountErasures();
+            await expect(inTx(tx => readAttachedBackupVaultPrefixInTx(tx, accountId))).resolves.toBeNull();
         } finally {
             timeout.mockRestore();
         }
     });
 
-    it('finishes pending Account erasure before measuring another Account’s Vault storage', async () => {
+    it('finishes pending Backup Vault cleanup before measuring another Account’s Vault storage', async () => {
         await markBackupVaultAttached(accountId);
         await markBackupVaultAttached(otherId);
         const costRead = Promise.withResolvers<void>();
@@ -505,7 +517,7 @@ describe('Backup Vault B2 admission', () => {
             }
             throw new Error(`unexpected B2 operation: ${path}`);
         }));
-        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
+        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'deleted', unconfirmedExternalSteps: ['backup_vault'] });
         erasureReady = true;
         const worker = startRetentionWorker({ readEnv: async () => ({
             ...process.env,
@@ -517,7 +529,7 @@ describe('Backup Vault B2 admission', () => {
         const dayKey = new Date().toISOString().slice(0, 10);
         try {
             await costRead.promise;
-            expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+            await expect(inTx(tx => readAttachedBackupVaultPrefixInTx(tx, accountId))).resolves.toBeNull();
         } finally {
             worker.stop();
             finishCostRead.resolve();

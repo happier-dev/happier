@@ -21,13 +21,13 @@ describe('deleteCurrentAccount', () => {
   });
   afterEach(async () => { resetRuntimeFetch(); await homes.reset(); });
   it('sends exact confirmation and accepts only typed success', async () => {
-    serverFetch.mockResolvedValue(new Response(JSON.stringify({ status: 'deleted' }), { status: 200 }));
-    await expect(deleteCurrentAccount({ token: 'signed' })).resolves.toEqual({ status: 'deleted' });
+    serverFetch.mockResolvedValue(new Response(JSON.stringify({ status: 'deleted', unconfirmedExternalSteps: [] }), { status: 200 }));
+    await expect(deleteCurrentAccount({ token: 'signed' })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
     expect(serverFetch).toHaveBeenCalledWith('https://delete-account.test/v1/auth/account/delete', expect.objectContaining({ body: JSON.stringify({ confirmation: 'DELETE' }) }));
     expect(new Headers(serverFetch.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer signed');
   });
   it('sends store cancellation acknowledgment only when explicitly supplied', async () => {
-    serverFetch.mockResolvedValue(Response.json({ status: 'deleted' }));
+    serverFetch.mockResolvedValue(Response.json({ status: 'deleted', unconfirmedExternalSteps: [] }));
     await deleteCurrentAccount({ token: 'signed' }, { storeCancellationAcknowledged: true });
     expect(serverFetch.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ confirmation: 'DELETE', storeCancellationAcknowledged: true }));
   });
@@ -82,8 +82,8 @@ describe('deleteCurrentAccount', () => {
     const disposition = { managedId: resource.managedId, expectedIntentRevision: resource.intentRevision,
       expectedAllocation: resource.allocation, expectedResource: resource.resource,
       expectedNativeOperationRef: resource.nativeOperationRef, expectedRecovery: resource.recovery, responsibility: 'manual' } as const;
-    serverFetch.mockResolvedValueOnce(Response.json({ status: 'deleted' }));
-    await expect(deleteCurrentAccount({ token: 'signed' }, { managedResourceDispositions: [disposition] })).resolves.toEqual({ status: 'deleted' });
+    serverFetch.mockResolvedValueOnce(Response.json({ status: 'deleted', unconfirmedExternalSteps: [] }));
+    await expect(deleteCurrentAccount({ token: 'signed' }, { managedResourceDispositions: [disposition] })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
     expect(serverFetch.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ confirmation: 'DELETE', managedResourceDispositions: [disposition] }));
   });
   it('does not expose malformed resource review bytes as an actionable dependency', async () => {

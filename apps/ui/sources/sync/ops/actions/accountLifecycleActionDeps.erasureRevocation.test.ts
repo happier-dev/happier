@@ -32,7 +32,7 @@ async function eraseWith(rows: unknown[], revoke: (account: unknown) => unknown,
     return { kind: 'completed' } as never;
   });
   vi.spyOn(openProgressModule, 'openAccountDeletionProgress').mockReturnValue({ pending: () => {}, update: () => {}, close: () => {} } as never);
-  vi.spyOn(deleteCurrentAccountModule, 'deleteCurrentAccount').mockResolvedValue({ status: 'deleted' } as never);
+  vi.spyOn(deleteCurrentAccountModule, 'deleteCurrentAccount').mockResolvedValue({ status: 'deleted', unconfirmedExternalSteps: [] } as never);
   const daemon = vi.spyOn(connectedAccountDaemonModule, 'runConnectedAccountControlCommand')
     .mockImplementation(async params => revoke('account' in params.command ? params.command.account : null) as never);
   try {
@@ -62,7 +62,7 @@ describe('Account deletion upstream revocation notice', () => {
       connectedAccount('cursor-key', { accessMode: 'apiKey' }),
       connectedAccount('bot-token', { kind: 'token' }),
     ], () => { throw new Error('no provider grant to revoke'); }, []);
-    expect(result).toEqual({ ok: true, result: { status: 'deleted' } });
+    expect(result).toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
     expect(daemon).not.toHaveBeenCalled();
   });
 
@@ -70,7 +70,7 @@ describe('Account deletion upstream revocation notice', () => {
     const { result, daemon } = await eraseWith([
       connectedAccount('grant', { kind: 'oauth' }), connectedAccount('cursor-key', { accessMode: 'apiKey' }),
     ], account => ({ status: 'remoteOnly', remoteStatus: 'remoteRevoked', account }));
-    expect(result).toEqual({ ok: true, result: { status: 'deleted' } });
+    expect(result).toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
     expect(daemon).toHaveBeenCalledOnce();
   });
 

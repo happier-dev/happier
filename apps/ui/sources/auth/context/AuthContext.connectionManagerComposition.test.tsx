@@ -428,6 +428,8 @@ describe('AuthContext with the production connection manager', () => {
         { name: 'waived Account deletion with exact retained-resource dispositions', entrypoint: 'delete-waived' },
         { name: 'Account deletion pending and completed feedback', entrypoint: 'delete-feedback' },
         { name: 'disabled Account with cleanup pending feedback', entrypoint: 'delete-finishing' },
+        { name: 'deleted Account with outside cleanup pending', entrypoint: 'delete-outside-pending' },
+        { name: 'disabled Account with an unconfirmed cloud Machine', entrypoint: 'delete-cloud-unconfirmed' },
         { name: 'failed Account deletion preserves credentials and typed cause', entrypoint: 'delete-failure' },
         { name: 'refused Account deletion', entrypoint: 'delete-reject' },
         { name: 'retired Account deletion confirmation', entrypoint: 'delete-stale' },
@@ -479,6 +481,8 @@ describe('AuthContext with the production connection manager', () => {
         let retainedResources: ReturnType<typeof createManagedResourceDependencyFixture>[] = [];
         const erasureRequests: import('@happier-dev/protocol/auth/accountErasure').AccountErasureRequestV1[] = [];
         const erasureResponse = createDeferred<Response>();
+        const pendingFeedback = entrypoint === 'delete-feedback' || entrypoint === 'delete-finishing'
+            || entrypoint === 'delete-outside-pending' || entrypoint === 'delete-cloud-unconfirmed';
         // Bearers each Home was asked to sign out with; the Home is the network boundary.
         const homeSignOutBearers: string[] = [];
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -490,11 +494,11 @@ describe('AuthContext with the production connection manager', () => {
             }
             if (url.pathname === ACCOUNT_ERASURE_HTTP_PATH_V1) {
                 erasureRequests.push(AccountErasureRequestV1Schema.parse(JSON.parse(String(init?.body))));
-                if (entrypoint === 'delete-feedback' || entrypoint === 'delete-finishing' || entrypoint === 'delete-failure') return await erasureResponse.promise;
+                if (pendingFeedback || entrypoint === 'delete-failure') return await erasureResponse.promise;
                 return erasureRequests.length <= retainedResources.length
                     ? Response.json({ error: 'account_erasure_managed_resources_review_required',
                         resources: [retainedResources[erasureRequests.length - 1]] }, { status: 409 })
-                    : Response.json({ status: 'deleted' });
+                    : Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
             }
             if (url.pathname === '/v1/auth/account/delete/preview') return Response.json({ sharedEnvironments: [], managedResources: [], erasureBlocked: false });
             if (url.pathname === '/v1/account/profile') return Response.json({ id: url.origin === 'https://action-keep.test' ? 'account-b' : 'account-a' });
@@ -701,7 +705,7 @@ describe('AuthContext with the production connection manager', () => {
                 try {
                     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
                     await waitForHomeGovernance(() => expect(presentations.length > 0 || erasureRequests.length > 0).toBe(true));
-                    expect(await pending).toMatchObject({ ok: true, result: { status: 'deleted' } });
+                    expect(await pending).toMatchObject({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
                     expect(request).toBeNull();
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
                     expect(await TokenStorage.getCredentialsForServerUrl(otherHome.serverUrl, { serverId: otherHome.id })).toEqual(other);
@@ -729,7 +733,7 @@ describe('AuthContext with the production connection manager', () => {
                     expect(visiblePresentations.size).toBe(0);
                     expect(presentations.filter(p => p.config.type === 'alert')).toEqual([]);
                 } finally {
-                    erasureResponse.resolve(Response.json({ status: 'deleted' }));
+                    erasureResponse.resolve(Response.json({ status: 'deleted', unconfirmedExternalSteps: [] }));
                     await pendingFailure.catch(() => undefined);
                 }
                 return;
@@ -746,22 +750,47 @@ describe('AuthContext with the production connection manager', () => {
                     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, replacement);
                 }
                 confirmations[0]!.resolve(entrypoint !== 'delete-reject');
-                if (entrypoint === 'delete-feedback' || entrypoint === 'delete-finishing') {
+                if (pendingFeedback) {
                     await vi.waitFor(() => expect(erasureRequests).toHaveLength(1));
                     // The Home request is the pending authority, and credentials remain until it settles.
                     expect(presentations.filter(p => p.config.type === 'custom' && visiblePresentations.has(p.id))).toHaveLength(1);
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
-                    erasureResponse.resolve(Response.json({ status: entrypoint === 'delete-finishing' ? 'disabled_pending_completion' : 'deleted' }));
+                    const erasure = entrypoint === 'delete-outside-pending'
+                        ? { status: 'deleted', unconfirmedExternalSteps: ['billing'] }
+                        : entrypoint === 'delete-cloud-unconfirmed'
+                            ? { status: 'disabled_pending_completion',
+                                unconfirmedMachines: [{ managedId: 'machine-still-running', provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' } }] }
+                            : entrypoint === 'delete-finishing' ? { status: 'disabled_pending_completion' }
+                                : { status: 'deleted', unconfirmedExternalSteps: [] };
+                    erasureResponse.resolve(Response.json(erasure));
                     await vi.waitFor(() => expect(presentationUpdates).toHaveLength(1));
-                    await expect(pendingOwnAction).resolves.toMatchObject({ ok: true, result: { status: entrypoint === 'delete-finishing' ? 'disabled_pending_completion' : 'deleted' } });
                     // The admitted wait remains the same presentation through Auth retirement.
                     const progress = presentations.find(p => p.config.type === 'custom')!;
                     expect(visiblePresentations).toEqual(new Set([progress.id]));
                     expect(presentations.filter(p => p.config.type === 'alert')).toEqual([]);
+                    const { t } = await import('@/text');
+                    const warning = entrypoint === 'delete-outside-pending'
+                        ? t('settingsAccount.accountErasureRetryingExternalSteps', {
+                            steps: t('settingsAccount.accountErasureExternalStepBilling'),
+                        })
+                        : entrypoint === 'delete-cloud-unconfirmed'
+                            ? t('settingsAccount.accountErasureUnconfirmedCloud', {
+                                machines: t('settingsAccount.accountErasureMachineAtProvider', {
+                                    machine: 'machine-still-running', provider: 'happier.machine.e2b',
+                                }),
+                            })
+                            : undefined;
                     expect(presentationUpdates).toEqual([expect.objectContaining({ id: progress.id,
-                        props: expect.objectContaining({ kind: entrypoint === 'delete-finishing' ? 'warning' : 'success' }) })]);
+                        props: expect.objectContaining({
+                            kind: entrypoint === 'delete-feedback' ? 'success' : 'warning',
+                            ...(warning ? { reason: expect.stringContaining(warning) } : {}),
+                        }) })]);
+                    await expect(pendingOwnAction).resolves.toMatchObject({ ok: true, result: erasure });
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
                     const outcome = presentationUpdates[0]!.props;
+                    if (entrypoint === 'delete-cloud-unconfirmed') {
+                        expect(outcome.reason).toContain(t('settingsAccount.deleteAccountFinishing'));
+                    }
                     const action = outcome.action as { onPress(): void };
                     action.onPress();
                     expect(visiblePresentations.size).toBe(0);
@@ -795,7 +824,7 @@ describe('AuthContext with the production connection manager', () => {
                                 expectedRecovery: resource.recovery, responsibility: 'manual' }],
                         }))]);
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
-                    expect(settled).toMatchObject({ ok: true, result: { status: 'deleted' } });
+                    expect(settled).toMatchObject({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
                 } else {
                     expect(erasureRequests).toHaveLength(entrypoint === 'delete-resource-cancel' ? 1 : 0);
                     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id }))
@@ -829,7 +858,7 @@ describe('AuthContext with the production connection manager', () => {
             expect([...homeSignOutBearers].sort()).toEqual((forgetting
                 ? [credentials.token, other.token] : [credentials.token]).map(token => `Bearer ${token}`).sort());
         } finally {
-            erasureResponse.resolve(Response.json({ status: 'deleted' }));
+            erasureResponse.resolve(Response.json({ status: 'deleted', unconfirmedExternalSteps: [] }));
             for (const confirmation of confirmations) confirmation.resolve(false);
             for (const presentation of presentations) {
                 if (presentation.config.type === 'prompt') Modal.resolvePrompt(presentation.id, null);
@@ -863,7 +892,7 @@ describe('AuthContext with the production connection manager', () => {
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
             if (!['https://erase-a.example.test', 'https://erase-b.example.test'].includes(url.origin)) throw new Error(`Unexpected Home: ${url.origin}`);
-            if (url.pathname === '/v1/auth/account/delete') { erasures.push(url.origin); return Response.json({ status: 'deleted' }); }
+            if (url.pathname === '/v1/auth/account/delete') { erasures.push(url.origin); return Response.json({ status: 'deleted', unconfirmedExternalSteps: [] }); }
             if (erasures.length && new Headers(init?.headers).get('authorization') === `Bearer ${original.token}`) {
                 requestsWithErasedBearer.push(url.pathname);
                 return new Response(null, { status: 401 });
@@ -939,7 +968,7 @@ describe('AuthContext with the production connection manager', () => {
                 await expect(resolveBootCredentials('ios')).resolves.toBeNull();
             } else {
                 nativeStorage.beforeDelete = undefined;
-                await act(async () => { await expect(failure.retryLocalCleanup()).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted' } }); });
+                await act(async () => { await expect(failure.retryLocalCleanup()).resolves.toEqual({ kind: 'completed', erasure: { status: 'deleted', unconfirmedExternalSteps: [] } }); });
                 if (native) expect(failure.cause).toMatchObject({
                     code: 'account_erasure_credential_remove_failed',
                     cause: { code: 'ERR_SECURESTORE_DELETE' },

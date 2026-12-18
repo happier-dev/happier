@@ -92,7 +92,7 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
         if (request.path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) return signOut ? signOut() : Response.json({ status: 'signed_out' });
         if (request.path === '/v1/auth/account/delete') return erase ? erase() : refuseDeletion
             ? Response.json({ error: 'account_erasure_transition_cleanup_pending' }, { status: 409 })
-            : Response.json({ status: 'deleted' });
+            : Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
         return undefined;
     } });
     const { storage } = await import('@/sync/domains/state/storage');

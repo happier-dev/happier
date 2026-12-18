@@ -1,5 +1,5 @@
 import { decodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
-import { AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationCloudGscTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import { parseAutomationStoredDefinitionExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -377,6 +377,11 @@ export function toAutomationDefinitionDetailApiDto(
     hostedViewArtifactIds?: ReadonlyMap<string, string>,
 ) {
     assertPrivateTriggerDefinitionEnvelopes(item, accountCurrentness);
+    const gscTarget = item.cloudJobKind === 'gsc_sync' ? AutomationCloudGscTargetSchema.safeParse(item.cloudGrowthTarget) : undefined;
+    const cloudGscSchedule = gscTarget?.success ? {
+        siteId: gscTarget.data.siteId, property: gscTarget.data.gscProperty,
+        issuer: gscTarget.data.secret.issuer ?? 'home' as const,
+    } : undefined;
     const parsedTemplate = parseAutomationProjectionTemplateOnce(item.templateCiphertext);
     if (parsedTemplate.kind === "observationOnly") {
         return AutomationDefinitionDetailSchema.parse(
@@ -398,6 +403,7 @@ export function toAutomationDefinitionDetailApiDto(
         content = { executionRecipe: parsedTemplate.recipe };
         return AutomationDefinitionDetailSchema.parse({
             ...definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate, { hostedViewArtifactIds }),
+            ...(cloudGscSchedule ? { cloudGscSchedule } : {}),
             ...content,
         });
     } else {

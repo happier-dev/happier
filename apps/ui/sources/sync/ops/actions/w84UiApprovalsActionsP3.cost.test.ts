@@ -351,7 +351,8 @@ describe("W84 UI Approvals & Actions P3 cost contracts", () => {
     vi.spyOn(openProgressModule, "openAccountDeletionProgress").mockReturnValue({ pending: () => {}, update: () => {}, close: () => {} } as never);
     vi.spyOn(deleteCurrentAccountModule, "deleteCurrentAccount").mockResolvedValue({
       status: "deleted",
-    } as never);
+      unconfirmedExternalSteps: [],
+    });
     vi.spyOn(connectedAccountDaemonModule, "runConnectedAccountControlCommand").mockImplementation(async (params) => {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
@@ -403,7 +404,7 @@ describe("W84 UI Approvals & Actions P3 cost contracts", () => {
         } as never,
       });
 
-      expect(res).toMatchObject({ ok: true, result: { status: "deleted" } });
+      expect(res).toMatchObject({ ok: true, result: { status: "deleted", unconfirmedExternalSteps: [] } });
       expect(revokedAccounts.size).toBe(M);
       // BEFORE: sequential across M=6 OAuth accounts (maxInFlight = 1). AFTER: concurrent (maxInFlight = 6).
       expect(maxInFlight).toBe(M);

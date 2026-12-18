@@ -49,7 +49,7 @@ import {
 } from "@/app/workflows/workflowRunAccess";
 import { ACCOUNT_ENCRYPTION_MIGRATE_AUTOMATIONS_MAX_ITEMS, ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, AccountEncryptionMigrateAutomationsDirectiveSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
-import { automationAssignmentsMatch, automationCreateHeaderMatches, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import { automationAssignmentsMatch, automationCreateHeaderMatches, AutomationCloudGscTargetSchema, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
@@ -5452,6 +5452,14 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     const consentOnly = isAutomationConsentDefinition(triggerInputs.map(item => item.trigger));
     const cloudGrowth = isAutomationCurrentUpsertInput(params.input) ? params.input.cloudGrowth : undefined;
     const cloudDataView = isAutomationCurrentUpsertInput(params.input) ? params.input.cloudDataView : undefined;
+    const privateGsc = cloudGrowth?.jobKind === 'gsc_sync' && cloudGrowth.secret.issuer === 'private_broker';
+    const firstOccurrence = triggerInputs[0]?.intervalStartsAt;
+    if (privateGsc ? firstOccurrence === undefined || !params.input.enabled || triggerInputs.length !== 1
+        || triggerInputs[0]?.trigger.kind !== 'schedule' || !triggerInputs[0].trigger.enabled
+        || triggerInputs[0].trigger.schedule.kind !== 'interval'
+        : triggerInputs.some(trigger => trigger.intervalStartsAt !== undefined)) {
+        throw new AutomationValidationError('A reviewed first occurrence requires an enabled private Search Console interval');
+    }
     if (cloudGrowth && cloudDataView) throw new AutomationValidationError('Choose one Cloud target');
     if (cloudDataView) {
         if (triggerInputs.length !== 1 || triggerInputs[0]?.trigger.kind !== 'schedule') {
@@ -5582,7 +5590,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     let hasEnabledRunLifecycleTrigger = false;
     let hasCreatedScheduleCursor = false;
     const createdTriggers: AutomationTriggerItem[] = [];
-    for (const { triggerId, trigger: input } of triggerInputs) {
+    for (const { triggerId, trigger: input, intervalStartsAt } of triggerInputs) {
         const normalized = await normalizeAutomationTriggerWriteTx({
             tx,
             accountId: params.accountId,
@@ -5604,9 +5612,11 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
                 automationId: created.id,
                 revision: 0,
                 ...normalized.data,
+                ...(intervalStartsAt === undefined ? {} : { nextRunAt: new Date(intervalStartsAt) }),
             },
             select: automationTriggerSelect,
         });
+        if (intervalStartsAt !== undefined) afterTx(tx, emitAutomationScheduleWake);
         createdTriggers.push(createdTrigger as AutomationTriggerItem);
         hasEnabledEventTrigger ||= normalized.isEvent && input.enabled;
         hasEnabledScheduleTrigger ||= input.kind === "schedule" && input.enabled;
@@ -6557,10 +6567,19 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 continue;
             }
             const trigger = existingTriggersById.get(item.triggerId)!;
-            if (item.intervalStartsAt !== undefined && (!cloudDataView || !params.input.enabled || !(item.enabled ?? trigger.enabled)
-                || (existing.enabled && trigger.enabled) || trigger.kind !== "schedule" || item.trigger?.kind !== "schedule"
-                || item.trigger.schedule.kind !== "interval" || !item.trigger.advanceRevision)) {
-                throw new AutomationValidationError("An interval start requires a paused hosted Data View schedule");
+            if (item.intervalStartsAt !== undefined) {
+                const retainedGsc = cloudGrowth?.jobKind === 'gsc_sync' && cloudGrowth.secret.issuer === 'private_broker'
+                    && existing.cloudJobKind === 'gsc_sync' && existing.cloudSiteId === cloudGrowth.siteId
+                    && trigger.scheduleKind === 'interval';
+                const savedGsc = retainedGsc ? AutomationCloudGscTargetSchema.safeParse(existing.cloudGrowthTarget).data : undefined;
+                const reviewedGsc = retainedGsc && savedGsc !== undefined && savedGsc.gscProperty === cloudGrowth.gscProperty
+                    && ((existing.enabled && trigger.enabled) || savedGsc.secret.issuer === 'private_broker');
+                const pausedDataView = cloudDataView && (!existing.enabled || !trigger.enabled);
+                if ((!reviewedGsc && !pausedDataView) || !params.input.enabled || !(item.enabled ?? trigger.enabled)
+                    || trigger.kind !== 'schedule' || item.trigger?.kind !== 'schedule'
+                    || item.trigger.schedule.kind !== 'interval' || !item.trigger.advanceRevision) {
+                    throw new AutomationValidationError('An interval start requires a reviewed hosted schedule');
+                }
             }
             const unchanged = automationTriggerPatchMatches(existing, trigger, item, settledWebhookFingerprints);
             if (!unchanged) changedTriggerIds.add(item.triggerId);

@@ -41,7 +41,7 @@ describe('CLI Account self-deletion', () => {
     reply?: (attempt: number) => Readonly<{ status: number; body: unknown }>; retire?: () => Promise<void>;
     profile?: unknown; machines?: unknown[]; preview?: unknown }> = {}) {
     const serverId = 'home';
-    const server = await home(options.reply ?? (() => ({ status: 200, body: { status: 'deleted' } })),
+    const server = await home(options.reply ?? (() => ({ status: 200, body: { status: 'deleted', unconfirmedExternalSteps: [] } })),
       options.profile, options.machines, options.preview);
     closers.push(server.close);
     const retireLocalSignIn = vi.fn(options.retire ?? (async () => undefined));
@@ -53,7 +53,7 @@ describe('CLI Account self-deletion', () => {
   it('deletes the signed-in person’s own Account and retires this terminal’s sign-in', async () => {
     const { serverId, server, retireLocalSignIn, action } = await setup();
     await expect(action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal }))
-      .resolves.toEqual({ ok: true, result: { status: 'deleted' } });
+      .resolves.toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
     expect(server.bodies).toEqual([{ confirmation: 'DELETE' }]);
     expect(retireLocalSignIn).toHaveBeenCalledOnce();
   });
@@ -80,9 +80,9 @@ describe('CLI Account self-deletion', () => {
       ref: account, status: 'connected', authenticationModeId: null, revisionSemantics: 'revisioned',
       credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: true,
       configurationRevision: '1', scopes: [], kind: 'oauth',
-    }] }, reply: () => { expect(rpc).toHaveBeenCalledOnce(); return { status: 200, body: { status: 'deleted' } }; } });
+    }] }, reply: () => { expect(rpc).toHaveBeenCalledOnce(); return { status: 200, body: { status: 'deleted', unconfirmedExternalSteps: [] } }; } });
     const result = await action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal });
-    expect(result).toEqual({ ok: true, result: { status: 'deleted' } });
+    expect(result).toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
     expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-a',
       request: expect.objectContaining({ command: expect.objectContaining({ remoteOnlyForErasure: true,
         account }) }) }));
@@ -112,7 +112,7 @@ describe('CLI Account self-deletion', () => {
         connectedAccount('cursor-key', { accessMode: 'apiKey' }),
         connectedAccount('bot-token', { kind: 'token' }),
       ], []);
-      expect(result).toEqual({ ok: true, result: { status: 'deleted' } });
+      expect(result).toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
       expect(rpc).not.toHaveBeenCalled();
     });
 
@@ -120,7 +120,7 @@ describe('CLI Account self-deletion', () => {
       const rpc = await revokeAs(account => ({ status: 'remoteOnly', remoteStatus: 'remoteRevoked', account }));
       const result = await erase([connectedAccount('grant', { kind: 'oauth' }),
         connectedAccount('cursor-key', { accessMode: 'apiKey' })]);
-      expect(result).toEqual({ ok: true, result: { status: 'deleted' } });
+      expect(result).toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
       expect(rpc).toHaveBeenCalledOnce();
     });
 
@@ -134,10 +134,19 @@ describe('CLI Account self-deletion', () => {
     });
   });
 
+  it('carries unconfirmed outside cleanup even if retiring this terminal fails', async () => {
+    const { serverId, action } = await setup({
+      reply: () => ({ status: 200, body: { status: 'deleted', unconfirmedExternalSteps: ['billing'] } }),
+      retire: async () => { throw new Error('daemon stop incomplete'); },
+    });
+    await expect(action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal }))
+      .resolves.toEqual({ ok: true, result: { status: 'deleted_cleanup_pending', unconfirmedExternalSteps: ['billing'] } });
+  });
+
   it('reports retained local sign-in after a confirmed deletion as cleanup pending', async () => {
     const { serverId, action } = await setup({ retire: async () => { throw new Error('daemon stop incomplete'); } });
     await expect(action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal }))
-      .resolves.toEqual({ ok: true, result: { status: 'deleted_cleanup_pending' } });
+      .resolves.toEqual({ ok: true, result: { status: 'deleted_cleanup_pending', unconfirmedExternalSteps: [] } });
   });
 
   it.each([

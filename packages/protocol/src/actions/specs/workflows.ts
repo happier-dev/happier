@@ -12,6 +12,7 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
   WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1,
   WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
+import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
 import { getWorkflowInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING } from './workflowInputHints.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 
@@ -126,6 +127,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
   // Voice reaches the canonical Workflow Action owner and uses the shared Ask policy.
   const voice = true;
   const voiceArgsExample = WORKFLOW_TRIGGER_VOICE_ARGS_EXAMPLES[actionId];
+  const isTriggerWrite = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID;
   const sideEffectClass = WORKFLOW_DANGER_ACTION_IDS.has(actionId)
     ? 'danger' as const
     : WORKFLOW_READ_ACTION_IDS.has(actionId)
@@ -186,6 +188,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
         ? { agentDefault: 'authority' as const } : {}),
       ...(actionId === 'workflow.run.resume'
         ? { agentDefaultForInput: (input: unknown) => readRecord(input).mode === 'recover' } : {}),
+      ...(isTriggerWrite ? { uiConfirmationForInput: (input: unknown) =>
+        isPrivateSearchConsoleEnrollmentInputV1(actionId, input) } : {}),
       // Removing a child leaves the Habit intact; deleting the whole set loses its saved recipe.
       ...(actionId === 'workflow.trigger.remove' ? {
         uiConfirmationForInput: removesWholeTriggerSet,
@@ -194,6 +198,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     ...(actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? {
       projectObservationInput: redactObservationInputPaths('hostedDeliverySelection',
         'observationOnly.hostedDataViewAlert', 'observationOnly.hostedDataViewDigest'),
+    } : actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? {
+      projectObservationInput: redactObservationInputPaths('privateGscEnrollment'),
     } : {}),
     ...(deletesRetainedContent || actionId === 'workflow.trigger.remove'
       ? { irreversible: true as const, confirmVerb: { key: 'common.delete', fallback: 'Delete' } } : {}),
@@ -202,16 +208,19 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       // A start preallocates its new Run's id: nothing exists to name yet, so it waits in Technical details.
       // Its saved revision only pins what was reviewed; the Workflow's name is the reading.
       ...(actionId === 'workflow.run.start' ? { technicalInputPaths: ['runId', 'source.revision'] } : {}),
-      ...((actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID) ? {
+      ...(isTriggerWrite ? {
         summary: (input: unknown) => {
           const request = readRecord(input);
+          if (isPrivateSearchConsoleEnrollmentInputV1(actionId, input)) {
+            return 'Approving allows the private Broker to sync the reviewed Search Console property on this schedule.';
+          }
           if (request.hostedDeliverySelection !== undefined) {
             return 'Approving allows Happier Cloud to deliver this Data View on the chosen schedule to the selected destination.';
           }
           return request.termsAcceptance === undefined ? null
             : 'Approving accepts the Happier Cloud Terms (https://docs.happier.dev/legal/terms) and allows this Automation to start machines on infrastructure Happier operates. Happier can run commands on those machines.';
         },
-        technicalInputPaths: ['termsAcceptance', 'hostedDeliverySelection'],
+        technicalInputPaths: ['termsAcceptance', 'hostedDeliverySelection', 'privateGscEnrollment'],
       } : {}),
       ...(actionId === 'workflow.definition.delete' || actionId === 'workflow.trigger.remove' ? {
         summary: (input: unknown) => actionId === 'workflow.trigger.remove'

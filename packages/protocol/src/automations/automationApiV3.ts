@@ -230,6 +230,7 @@ export const AutomationTriggerCreateRequestSchema = lazyZodSchema(() => z.strict
   managedGithubRepositoryId: z.optional(ManagedGithubRepositoryIdV1Schema),
   triggerId: AutomationTriggerIdSchema,
   trigger: AutomationTriggerDefinitionInputSchema,
+  intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
 }));
 export type AutomationTriggerCreateRequest = z.infer<
   typeof AutomationTriggerCreateRequestSchema
@@ -287,12 +288,22 @@ const AutomationCloudSocialTargetSchema = z.strictObject({
 }).check(z.refine(({ scheduledPostId, additionalScheduledPostIds }) => !additionalScheduledPostIds
   || new Set([scheduledPostId, ...additionalScheduledPostIds]).size === additionalScheduledPostIds.length + 1,
 'A scheduled post can appear only once in the admitted occurrence'));
+export const AutomationCloudGscCredentialSchema = z.strictObject({
+  resourceId: z.string().check(z.minLength(1)),
+  revision: z.number().check(z.int(), z.positive()),
+  issuer: z.optional(z.literal('private_broker')),
+});
 export const AutomationCloudGscTargetSchema = z.strictObject({
   siteId: z.string().check(z.minLength(1)),
   jobKind: z.literal('gsc_sync'),
   gscProperty: z.string().check(z.trim(), z.minLength(1)),
   connectedAccountId: z.string().check(z.minLength(1)),
-  secret: z.strictObject({ resourceId: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.positive()) }),
+  secret: AutomationCloudGscCredentialSchema,
+});
+export const AutomationCloudGscScheduleReviewSchema = z.strictObject({
+  siteId: AutomationCloudGscTargetSchema.shape.siteId,
+  property: AutomationCloudGscTargetSchema.shape.gscProperty,
+  issuer: z.enum(['home', 'private_broker']),
 });
 export const AutomationCloudSeoCrawlTargetSchema = lazyZodSchema(() => z.strictObject({
   siteId: z.string().check(z.minLength(1)),
@@ -770,6 +781,7 @@ export type AutomationArmingReadbackV1 = z.infer<typeof AutomationArmingReadback
  */
 export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeof z.extend<typeof AutomationDefinitionBaseSchema, {
     hostedDataViewDeliveryReview: z.ZodMiniOptional<typeof HostedDataViewDeliveryReviewV1Schema>;
+    cloudGscSchedule: z.ZodMiniOptional<typeof AutomationCloudGscScheduleReviewSchema>;
     arming: z.ZodMiniOptional<typeof AutomationArmingReadbackV1Schema>;
     triggers: z.ZodMiniArray<typeof AutomationTriggerDetailSchema>;
     managedGithubRepositoryHooks: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
@@ -798,6 +810,7 @@ export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeo
 }>>)['shape'], z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationDefinitionBaseSchema, {
   /** Present only on the opt-in exact Data View schedule review. */
   hostedDataViewDeliveryReview: z.optional(HostedDataViewDeliveryReviewV1Schema),
+  cloudGscSchedule: z.optional(AutomationCloudGscScheduleReviewSchema),
   /** Present when the saved template is armed; absent when it is not. */
   arming: z.optional(AutomationArmingReadbackV1Schema),
   triggers: z.array(AutomationTriggerDetailSchema),

@@ -132,7 +132,7 @@ export function createCliAccountLifecycleAction(params: Readonly<{
     try {
       await params.retireLocalSignIn(context.signal);
     } catch {
-      return { ok: true, result: { ...(erasure.data.status === 'deleted' ? { status: 'deleted_cleanup_pending' as const } : erasure.data),
+      return { ok: true, result: { ...(erasure.data.status === 'deleted' ? { ...erasure.data, status: 'deleted_cleanup_pending' as const } : erasure.data),
         ...(manualRevokeRequired ? { manualRevokeNotice: MANUAL_REVOKE_NOTICE } : {}) } };
     }
     return { ok: true, result: { ...erasure.data, ...(manualRevokeRequired ? { manualRevokeNotice: MANUAL_REVOKE_NOTICE } : {}) } };

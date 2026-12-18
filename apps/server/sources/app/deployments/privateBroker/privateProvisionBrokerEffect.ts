@@ -29,7 +29,7 @@ import {
     type PrivateProvisionBrokerOperationReceiptV1,
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { AcquireResultV1Schema, MANAGED_NATIVE_NO_MATCH_V1, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineProvisionerDestroyResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -410,7 +410,12 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
             } } }));
         if (native.kind === 'bound') await input.store.recordNativeProvisionResult(input.arm.operationId, native);
     }
-    if (native.kind === 'rejected') return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleaned' });
+    // This is the Broker's finite kill-on-timeout allocation. An empty, successful
+    // exact lookup only closes an unbound occurrence after its admitted expiry.
+    if (native.kind === 'rejected' || (cleanup && native.kind === 'unknown'
+        && native.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1 && Date.now() >= input.operation.expiresAt)) {
+        return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleaned' });
+    }
     if (native.kind !== 'bound' || !isJsonObject(native.resource.value)) throw new Error('Private broker native availability is unknown');
     const resource = native.resource.value;
     const inspect = provisioner.actions?.inspect;

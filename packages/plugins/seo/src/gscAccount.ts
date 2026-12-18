@@ -6,7 +6,7 @@ import type { ConnectedAccountRuntime, ConnectedAccountMutationContext,
     ConnectedAccountRuntimeConfiguration } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildOAuthAuthorizationCodeUrl, publicOAuthClientUnavailable } from '@happier-dev/plugin-sdk/connected-accounts';
 
-import { GSC_OAUTH_SCOPE, SEO_PLUGIN_ID } from './seoActionIds.js';
+import { GSC_OAUTH_AUTHORIZE_URL, GSC_OAUTH_SCOPE, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_SERVICE, GSC_TOKEN_ORIGIN } from './gscContract.js';
 
 export { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN, gscAccountRef } from './gscContract.js';
@@ -94,7 +94,7 @@ const runtime: ConnectedAccountRuntime = {
             const client = await context.configuration.getPublicOAuthClient?.({ signal });
             if (!client || !client.scopes.includes(GSC_OAUTH_SCOPE)) return publicOAuthClientUnavailable('Google', 'gsc_oauth_unavailable',
                 'This Home has no Google Search Console sign-in configured. Use a service account JSON key.');
-            const authorizationUrl = buildOAuthAuthorizationCodeUrl('https://accounts.google.com/o/oauth2/v2/auth', input, client, 'consent');
+            const authorizationUrl = buildOAuthAuthorizationCodeUrl(GSC_OAUTH_AUTHORIZE_URL, input, client, 'consent');
             if (!authorizationUrl) return { status: 'rejected', diagnostic: invalidCredentials };
             const url = new URL(authorizationUrl);
             url.searchParams.set('access_type', 'offline');

@@ -24,7 +24,7 @@ export function readPrivateRepairBrokerEnrollment(
 }
 
 export async function withdrawPrivateRepairBrokerAccount(accountId: string, env: NodeJS.ProcessEnv): Promise<boolean> {
-    if (!readPrivateRepairBrokerRelayToken(env)) return true;
+    if (!readPrivateRepairBrokerRelayToken(env)) return false;
     const homeId = await readCurrentServerIdentityId(env);
     if (!homeId) return false;
     const result = await submitPrivateBrokerRequest(MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,

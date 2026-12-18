@@ -120,7 +120,7 @@ it("retires and purges the 800-Session Usage cohort without a cursor fence or de
         const control = await erase(1, 0);
         const scale = await erase(800, 200);
         expect(control.response.statusCode).toBe(200);
-        expect(AccountErasureResponseV1Schema.parse(control.response.json())).toEqual({ status: "deleted" });
+        expect(AccountErasureResponseV1Schema.parse(control.response.json())).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         expect(control.sessionCursorFences).toBeGreaterThan(0);
         expect(scale.sessionCursorFences).toBe(control.sessionCursorFences);
         expect(scale.sessionDeletes).toBe(control.sessionDeletes);
@@ -139,7 +139,7 @@ it("retires and purges the 800-Session Usage cohort without a cursor fence or de
         expect(control.retirementProjectionWrites).toBeGreaterThan(0);
         expect(scale.retirementProjectionWrites).toBe(control.retirementProjectionWrites);
         expect(scale.response.statusCode).toBe(200);
-        expect(AccountErasureResponseV1Schema.parse(scale.response.json())).toEqual({ status: "deleted" });
+        expect(AccountErasureResponseV1Schema.parse(scale.response.json())).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         await expect(db.account.findUnique({ where: { id: scale.accountId } })).resolves.toBeNull();
         await expect(db.session.count({ where: { accountId: scale.accountId } })).resolves.toBe(0);
         await expect(db.sessionMessage.count({ where: { sessionId: { in: scale.sessionIds } } })).resolves.toBe(0);

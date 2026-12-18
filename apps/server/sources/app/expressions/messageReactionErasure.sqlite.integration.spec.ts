@@ -43,7 +43,7 @@ it('erases an Account’s reactions on foreign messages and every reaction on it
         { ...reaction, targetKind: 'discussion_message', targetId: ownedDiscussion.messages[0]!.id, actorId: survivor.id },
     ] });
 
-    await expect(deleteAccountForErasure({ accountId: erased.id })).resolves.toEqual({ status: 'deleted' });
+    await expect(deleteAccountForErasure({ accountId: erased.id })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
     const storedReactions = await db.messageReaction.findMany({
         where: { actorId: { in: [erased.id, survivor.id] } },
         select: { targetKind: true, targetId: true, actorId: true, equalityToken: true },

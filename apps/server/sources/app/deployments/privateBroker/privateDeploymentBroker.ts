@@ -30,6 +30,9 @@ import { DeploymentBrokerGrantCloseV1Schema, DeploymentBrokerGrantEffectV1Schema
     SignedDeploymentBrokerGrantMutationV1Schema, openDeploymentBrokerGrantCredentialV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { createPrivateDeploymentGrant, digestDeploymentBrokerGrantEffect, projectPrivateVercelGrantEffect } from './privateDeploymentGrant';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
+import { PrivateWebhookBrokerPinSchema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { registerPrivateWebhookBroker } from './privateWebhookBroker';
+import { createPrivateGscOAuth, type PrivateGscOAuthSettings } from './privateGscOAuth';
 import { registerPrivateBrokerDataViewRoutes } from './privateBrokerDataView';
 import { registerPrivateProvisionBrokerRoutes } from './privateProvisionBrokerRoutes';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
@@ -54,6 +57,7 @@ type WorkerBrokerSettings = Readonly<{
     submissionTokens: readonly Readonly<{ homeId: string; token: string }>[];
     key: PrivateBrokerPublicKeyV1 & Readonly<{ privateKey: Uint8Array }>;
     fetchProvider?: typeof fetch;
+    gscOAuth?: PrivateGscOAuthSettings;
     analyticsEnv?: NodeJS.ProcessEnv;
     databaseEnv?: NodeJS.ProcessEnv;
     repairEnv?: NodeJS.ProcessEnv;
@@ -68,6 +72,11 @@ const privateBrokerPinSchema = z.union([
     z.strictObject({
         ...brokerPinFields, target: z.union([PrivateBrokerTargetPinV1Schema, PrivateBrokerDataViewPinV1Schema]),
         accountRecoveryPublicKey: z.string(), enrollment: z.unknown(),
+    }),
+    z.strictObject({
+        ...brokerPinFields, target: PrivateWebhookBrokerPinSchema, webhookSigningPublicKey: z.string().check(z.refine(
+            key => decodeCanonicalBase64UrlFixedLength(key, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null,
+        )),
     }),
     z.strictObject({
         ...brokerPinFields, target: PrivateBrokerDataViewPinV1Schema, dataViewSigningPublicKey: z.string().check(z.refine(
@@ -86,6 +95,8 @@ export async function registerPrivateBrokerCredential(databaseUrl: string, raw: 
     let accountSigningPublicKey: string;
     if ('dataViewSigningPublicKey' in input) {
         accountSigningPublicKey = input.dataViewSigningPublicKey;
+    } else if ('webhookSigningPublicKey' in input) {
+        accountSigningPublicKey = input.webhookSigningPublicKey;
     } else {
         const proof = await verifyAccountPqCurrentBinding(input.enrollment, {
             homeId: binding.homeId, accountId: binding.accountId, ed25519Pk: input.accountRecoveryPublicKey,
@@ -111,7 +122,14 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     const authenticatedHomes = new WeakMap<FastifyRequest, string>();
     const store = await connectPrivateBrokerStore(settings.databaseUrl);
     const app = fastify({ logger: false });
-    app.addHook('onClose', () => store.close());
+    let gscOAuth: Awaited<ReturnType<typeof createPrivateGscOAuth>> | undefined;
+    app.addHook('onClose', async () => {
+        try {
+            await gscOAuth?.callback.close();
+        } finally {
+            await store.close();
+        }
+    });
     app.addHook('onRequest', (request, reply, done) => {
         const auth = request.headers.authorization;
         const submitted = auth?.startsWith('Bearer ') ? hash(auth.slice(7)) : null;
@@ -126,10 +144,18 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     app.setErrorHandler((_error, _request, reply) => reply.code(503).send(unavailable()));
     const authenticatedHome = (request: FastifyRequest) => authenticatedHomes.get(request);
     const grant = createPrivateDeploymentGrant(store, settings);
+    registerPrivateWebhookBroker(app, store, { ...settings, authenticatedHome });
     registerPrivateBrokerDataViewRoutes(app, store, { ...settings, authenticatedHome });
     try {
         const provisionStore = await connectPrivateProvisionBrokerStore(store.pool);
         registerPrivateProvisionBrokerRoutes(app, { ...settings, store: provisionStore, authenticatedHome });
+        if (settings.gscOAuth) {
+            gscOAuth = await createPrivateGscOAuth(store, {
+                ...settings.gscOAuth, brokerId: settings.brokerId, key: settings.key,
+                fetcher: settings.fetchProvider ?? fetch,
+            });
+            gscOAuth.registerEffects(app, authenticatedHome);
+        }
         if (settings.repairEnv) {
             await installPrivateRepairBrokerFamily(app, {
                 pool: store.pool, brokerId: settings.brokerId, env: settings.repairEnv, authenticatedHome,
@@ -331,5 +357,5 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             reply.raw.off('close', abort);
         }
     });
-    return { app, close: () => app.close() };
+    return { app, gscOAuth, close: () => app.close() };
 }

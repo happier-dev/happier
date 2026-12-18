@@ -237,7 +237,7 @@ describe("Account erasure ordering against Home ownership", () => {
                     ...disposition, expectedAllocation: "bound", expectedResource: resource, expectedRecovery: boundRecovery,
                 }] } });
             expect(completed.statusCode).toBe(200);
-            expect(completed.json()).toEqual({ status: "deleted" });
+            expect(completed.json()).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
             expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
             expect(await db.managedMachine.findUnique({ where: { id: managed.id } })).toBeNull();
             expect(await db.account.findUniqueOrThrow({ where: { id: ownerId }, select: { status: true, homeRole: true } }))
@@ -250,11 +250,28 @@ describe("Account erasure ordering against Home ownership", () => {
     });
 
     it.each([
-        { route: "home", failure: "deadline" }, { route: "self", failure: "deadline" },
-        { route: "home", failure: "unclassified" }, { route: "self", failure: "unclassified" },
-    ] as const)("reports committed retirement for every Phase C failure ($route / $failure), then resumes through Home administration", async ({ route, failure }) => {
+        { route: "home", failure: "deadline", environments: 0 },
+        { route: "self", failure: "deadline", environments: 0 },
+        { route: "home", failure: "unclassified", environments: 0 },
+        { route: "self", failure: "unclassified", environments: 0 },
+        { route: "self", failure: "unclassified", environments: 1 },
+    ] as const)("reports committed retirement after a Phase C failure ($route / $failure / $environments Environments), then resumes through Home administration", async ({ route, failure, environments }) => {
         const { accountId: ownerId } = await createAccountWithBlob({ homeRole: "owner" });
         const { accountId, path } = await createAccountWithBlob({ homeRole: "member" });
+        const environmentScope = { createdByAccountId: accountId };
+        if (environments === 1) {
+            const machine = await db.machine.create({ data: { id: `controller-${accountId}`, accountId, metadata: "{}" } });
+            const source = await db.projectSource.create({ data: {
+                ...environmentScope, owner: { kind: "account", accountId }, name: "Personal Source", audience: [], attachments: [],
+            } });
+            const content = await db.artifact.create({ data: { id: `environment-content-${accountId}`, accountId,
+                header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+            await db.deploymentEnvironment.create({ data: {
+                ...environmentScope, projectSourceId: source.id, controllerMachineId: machine.id,
+                protection: "nonProduction", purpose: "standard", deployerMode: "managers",
+                contentArtifactId: content.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+            } });
+        }
         const app = Fastify({ logger: false });
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -294,6 +311,7 @@ describe("Account erasure ordering against Home ownership", () => {
             expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } }))
                 .toEqual({ status: "disabled", tokenEpoch: 1 });
             expect(await db.uploadedFile.count({ where: { accountId } })).toBe(1);
+            expect(await db.deploymentEnvironment.count({ where: environmentScope })).toBe(environments);
             expect({ status: response.statusCode, body: response.json() }).toEqual({ status: 200, body: { status: "disabled_pending_completion" } });
             db.$transaction = transaction;
             duringBlobDeletion = null;
@@ -301,14 +319,20 @@ describe("Account erasure ordering against Home ownership", () => {
                 const resumed = await app.inject({ method: "POST", url: "/v1/home/accounts/delete",
                     headers: { authorization: `Bearer ${ownerToken}` }, payload: { accountId } });
                 expect(resumed.statusCode, attempt).toBe(200);
-                expect(resumed.json(), attempt).toEqual({ status: "deleted" });
+                expect(resumed.json(), attempt).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
             }
             expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+            expect(await db.deploymentEnvironment.count({ where: environmentScope })).toBe(0);
             expect(blobCalls).toEqual([{ path, accountStatusAtCall: "disabled" }, { path, accountStatusAtCall: "disabled" }]);
         } finally {
             db.$transaction = transaction;
             duringBlobDeletion = null;
             await app.close();
+            if (environments === 1) {
+                await db.deploymentEnvironment.deleteMany({ where: environmentScope });
+                await db.projectSource.deleteMany({ where: environmentScope });
+                await db.machine.deleteMany({ where: { accountId } });
+            }
         }
     });
 
@@ -420,7 +444,7 @@ describe("Account erasure ordering against Home ownership", () => {
         expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true } }))
             .toEqual({ status: "disabled" });
         failBlobDeletion = false;
-        await expect(erase()).resolves.toEqual({ status: "deleted" });
+        await expect(erase()).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         expect(blobCalls).toEqual([
             { path, accountStatusAtCall: "disabled" },
             { path, accountStatusAtCall: "disabled" },
@@ -453,7 +477,7 @@ describe("Account erasure ordering against Home ownership", () => {
         expect(retiredChange).toMatchObject({ hint: null, cursor: viewerSeqBefore + 1 });
         expect(await db.teamMembership.count({ where: { accountId } })).toBe(2);
         failBlobDeletion = false;
-        expect(await erase()).toEqual({ status: "deleted" });
+        expect(await erase()).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         const deletedChange = await change();
         expect(deletedChange?.cursor).toBe(retiredChange!.cursor + 1);
         expect(await db.teamMembership.count({ where: { accountId } })).toBe(0);
@@ -482,7 +506,7 @@ describe("Account erasure ordering against Home ownership", () => {
         const { accountId, path } = await createAccountWithBlob({ homeRole: "owner" });
         const pat = await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Before erasure") });
 
-        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
 
         // Ordering is the contract: the Account was already terminally
         // inactive when the object store was first called, so it could not
@@ -529,7 +553,7 @@ describe("Account erasure ordering against Home ownership", () => {
 
         try {
             await expect(deleteAccountForErasure({ accountId }))
-                .resolves.toEqual({ status: "deleted" });
+                .resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
             expect(await db.ephemeralRunnerActivation.count({ where: { creatorAccountId: accountId } }))
                 .toBe(0);
         } finally {
@@ -587,7 +611,7 @@ describe("Account erasure ordering against Home ownership", () => {
             .resolves.not.toBeNull();
 
         failPrivateBlobDeletion = false;
-        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         expect(privateBlobCalls).toEqual([objectKey, objectKey]);
         await expect(privateFiles.readPrivateFile(objectKey)).rejects.toMatchObject({ code: "ENOENT" });
     });
@@ -670,7 +694,7 @@ describe("Account erasure ordering against Home ownership", () => {
         await expect(deleteAccountForErasure({
             accountId,
             actor: { kind: "home_administration", actorAccountId: ownerId },
-        })).resolves.toEqual({ status: "deleted" });
+        })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
 
         expect(blobCalls).toEqual([{ path, accountStatusAtCall: "disabled" }]);
         expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
@@ -692,7 +716,7 @@ describe("Account erasure ordering against Home ownership", () => {
         await expect(deleteAccountForErasure({
             accountId,
             actor: { kind: "home_administration", actorAccountId: accountId },
-        })).resolves.toEqual({ status: "deleted" });
+        })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
 
         expect(blobCalls).toEqual([{ path, accountStatusAtCall: "disabled" }]);
         expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
@@ -715,7 +739,7 @@ describe("Account erasure ordering against Home ownership", () => {
         await expect(deleteAccountForErasure({
             accountId,
             actor: { kind: "home_administration", actorAccountId: ownerId },
-        })).resolves.toEqual({ status: "deleted" });
+        })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
 
         expect(blobCalls).toEqual([{ path, accountStatusAtCall: "disabled" }]);
         expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
@@ -737,7 +761,7 @@ describe("Account erasure ordering against Home ownership", () => {
             duringBlobDeletion = null;
             await db.account.update({ where: { id: ownerId }, data: { homeRole: "admin" } });
             await expect(deleteAccountForErasure({ accountId }))
-                .resolves.toEqual({ status: "deleted" });
+                .resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         };
 
         await expect(deleteAccountForErasure({
@@ -754,7 +778,7 @@ describe("Account erasure ordering against Home ownership", () => {
         // Phase A intentionally revokes this Account's own credentials. That
         // must not make the invocation it already admitted impossible to finish.
         await expect(deleteAccountForErasure({ accountId, actor: { kind: "self" } }))
-            .resolves.toEqual({ status: "deleted" });
+            .resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
         await expect(auth.verifyPat(pat.token)).resolves.toEqual({ ok: false, reason: "invalid_token" });
     });

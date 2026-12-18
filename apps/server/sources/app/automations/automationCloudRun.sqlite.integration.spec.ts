@@ -226,15 +226,21 @@ describe('Cloud Automation occurrence', () => {
             .resolves.toMatchObject({ accountId: pro.id });
     });
 
-    it('creates a Cloud GSC interval from the canonical writer with no Machine assignment', async () => {
+    it.each(['home', 'private_broker'] as const)('creates a %s Cloud GSC interval without a Machine and resumes private custody after pause', async issuer => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const siteId = randomUUID();
-        const secret = { resourceId: randomUUID(), revision: 1 };
+        const isPrivate = issuer === 'private_broker';
+        const secret = { resourceId: isPrivate ? `broker:${randomUUID()}` : randomUUID(), revision: 1,
+            ...(isPrivate ? { issuer } : {}) };
+        const cloudGrowth = { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+            connectedAccountId: 'gsc-one', secret } as const;
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const schedule = { kind: 'interval', scheduleExpr: null, timezone: null, everyMs: 86_400_000 } as const;
+        const startsAt = Date.now() + schedule.everyMs;
         await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
         const created = await inTx(tx => createAutomationInTx(tx, { accountId: account.id, input: {
             automationId: randomUUID(), name: 'Search Console daily', enabled: true, assignments: [],
-            cloudGrowth: { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
-                connectedAccountId: 'gsc-one', secret },
+            cloudGrowth,
             executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
                 workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
                     executionTarget: { kind: 'detached_run' }, inlineDefinition: WorkflowDefinitionV1Schema.parse({
@@ -242,14 +248,42 @@ describe('Cloud Automation occurrence', () => {
                             message: { kind: 'literal', value: 'Search Console' },
                         } }],
                     }) } } },
-            triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
-                kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null,
-                    timezone: null, everyMs: 86_400_000 },
-            } }],
+            triggers: [{ triggerId, ...(isPrivate ? { intervalStartsAt: startsAt } : {}),
+                trigger: { kind: 'schedule', enabled: true, schedule } }],
         } }));
         expect(await db.automation.findUniqueOrThrow({ where: { id: created.id }, select: {
             cloudGrowthTarget: true, assignments: { select: { machineId: true } },
         } })).toMatchObject({ cloudGrowthTarget: { siteId, secret }, assignments: [] });
+        if (!isPrivate) return;
+
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const url = `/v3/automations/${created.id}`;
+            const headers = { 'x-test-user-id': account.id };
+            const read = await app.inject({ method: 'GET', url, headers });
+            expect(read.statusCode, read.body).toBe(200);
+            const active = AutomationDefinitionDetailSchema.parse(read.json());
+            const reconcile = { name: active.name, description: active.description, assignments: [], removedTriggers: [] };
+            const pausedResponse = await app.inject({ method: 'PUT', url, headers, payload: {
+                ...reconcile, expectedTemplateVersion: active.templateVersion, enabled: false,
+                triggers: [{ kind: 'existing', triggerId, expectedRevision: active.triggers[0]!.revision, enabled: false }],
+            } });
+            expect(pausedResponse.statusCode, pausedResponse.body).toBe(200);
+            const paused = AutomationDefinitionDetailSchema.parse(pausedResponse.json());
+            expect(paused).toMatchObject({ enabled: false, cloudGscSchedule: { siteId, issuer },
+                triggers: [{ id: triggerId, enabled: false }] });
+            const resumedAt = startsAt + schedule.everyMs;
+            const resumeResponse = await app.inject({ method: 'PUT', url, headers, payload: {
+                ...reconcile, expectedTemplateVersion: paused.templateVersion, enabled: true, cloudGrowth,
+                triggers: [{ kind: 'existing', triggerId, expectedRevision: paused.triggers[0]!.revision,
+                    enabled: true, intervalStartsAt: resumedAt, trigger: { kind: 'schedule', advanceRevision: true, schedule } }],
+            } });
+            expect(resumeResponse.statusCode, resumeResponse.body).toBe(200);
+            const resumed = AutomationDefinitionDetailSchema.parse(resumeResponse.json());
+            expect(resumed).toMatchObject({ id: created.id, enabled: true, cloudGscSchedule: { siteId, issuer },
+                triggers: [{ id: triggerId, enabled: true, revision: paused.triggers[0]!.revision + 1 }] });
+            expect(await db.automationTrigger.findUnique({ where: { id: triggerId } }))
+                .toMatchObject({ nextRunAt: new Date(resumedAt) });
+        });
     });
 
     it('refuses a stale Cloud GSC occurrence when its saved target changes before claim', async () => {

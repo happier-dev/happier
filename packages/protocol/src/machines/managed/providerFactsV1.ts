@@ -212,6 +212,9 @@ export function projectMachineProvisionerGuestCommandFailure(
 /** The prepared launch input is unusable, and this invocation issued no acquisition effect. */
 export const MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 = 'prepared_input_unavailable';
 
+/** A successful native reconciliation found no exact match. Availability can still be unknown. */
+export const MANAGED_NATIVE_NO_MATCH_V1 = 'native_no_match';
+
 export const AcquireResultV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('bound'), resource: ManagedResourceV1Schema,
     /** This acquire accepted a native start; transient until the first exact Running observation. */

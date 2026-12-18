@@ -75,7 +75,7 @@ export function registerAccountErasureRoute(app: Fastify, deps: Readonly<{ fetch
             }
             if (result.status === "disabled_pending_completion") return await reply.send(result);
             app.disconnectAccountSockets(request.userId);
-            return await reply.send({ status: "deleted" });
+            return await reply.send(result.status === "deleted" ? result : { status: "deleted", unconfirmedExternalSteps: [] });
         },
     );
 }

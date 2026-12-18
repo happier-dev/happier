@@ -15,7 +15,9 @@ import {
     createMachineRepairBrokerPublicEnrollmentSigningInputV1,
     MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,
 } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
-import { finishHostedAccountErasure } from '@/app/account/erasure/hostedAccountErasureRegistry';
+import { finishHostedAccountErasure, makeInitialOutsideAccountErasure, readOutsideAccountErasure } from '@/app/account/erasure/hostedAccountErasureRegistry';
+import { pendingSelfErasurePrefix } from '@/app/account/erasure/accountErasureIntent';
+import { db } from '@/storage/db';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
@@ -144,14 +146,21 @@ describe('private repair broker family', () => {
                 });
                 try {
                     const inactiveRepairEnv = { ...homeEnv, HAPPIER_PRIVATE_REPAIR_BROKER_RELAY_TOKEN: 'malformed-relay-token' };
-                    await expect(finishHostedAccountErasure({ retiringEnvironments: [], accountId: scope.accountId, env: inactiveRepairEnv })).resolves.toBe(true);
+                    const initial = makeInitialOutsideAccountErasure([], inactiveRepairEnv);
+                    const key = pendingSelfErasurePrefix + scope.accountId;
+                    const marker = await db.simpleCache.create({ data: { key, value: JSON.stringify(initial) } });
+                    await expect(finishHostedAccountErasure({ accountId: scope.accountId, env: inactiveRepairEnv },
+                        marker, initial)).resolves.toEqual(['private_repair']);
                     expect(upstream).not.toHaveBeenCalled();
                     await expect(store.read(scope.bindingId)).resolves.toMatchObject({ withdrawn: false });
 
-                    for (let attempt = 0; attempt < 2; attempt++) {
-                        await expect(finishHostedAccountErasure({ retiringEnvironments: [], accountId: scope.accountId, env: homeEnv })).resolves.toBe(true);
-                    }
-                    expect(upstream).toHaveBeenCalledTimes(2);
+                    const retry = await db.simpleCache.findUniqueOrThrow({ where: { key } });
+                    const outside = readOutsideAccountErasure(retry.value);
+                    if (!outside) throw new Error('Expected the committed outside erasure marker');
+                    await expect(finishHostedAccountErasure({ accountId: scope.accountId, env: homeEnv },
+                        retry, outside)).resolves.toEqual([]);
+                    await expect(db.simpleCache.findUnique({ where: { key } })).resolves.toBeNull();
+                    expect(upstream).toHaveBeenCalledTimes(1);
                 } finally { upstream.mockRestore(); }
             } finally {
                 await home.close();

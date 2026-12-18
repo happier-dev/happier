@@ -4,12 +4,15 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { PluginWebhookActionHttpPathsV1, PluginWebhookPluginSurfaceActionHttpPathsV1, PluginWebhookActionInputSchemasV1, PluginWebhookActionOutputSchemasV1, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointReadResultV1Schema, isPluginWebhookPluginSurfaceActionIdV1, type PluginWebhookActionIdV1 } from '../../plugins/webhooks/endpointV1.js';
 
-import { PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '../../plugins/webhooks/endpointActionIdsV1.js';
+import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1, PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '../../plugins/webhooks/endpointActionIdsV1.js';
 import {
   PLUGIN_WEBHOOK_ACCOUNT_SAFE_STATUS_HTTP_PATH_V1, PluginWebhookAccountSafeStatusResultV1Schema,
   PluginWebhookAccountStatusRequestV1Schema,
 } from '../../plugins/webhooks/statusV1.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
+import { redactObservationInputPaths } from './observationRedaction.js';
+import { HOME_PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PrivateWebhookCredentialResultV1Schema,
+  SignedPrivateWebhookCredentialV1Schema } from '../../plugins/webhooks/privateWebhookBrokerV1.js';
 
 export const PLUGIN_WEBHOOK_STATUS_ACTION_SPECS = lazyActionSpecArray(() => [{
   ...homeDomainActionRow({
@@ -26,7 +29,30 @@ export const PLUGIN_WEBHOOK_STATUS_ACTION_SPECS = lazyActionSpecArray(() => [{
     outputSchema: PluginWebhookAccountSafeStatusResultV1Schema,
   }),
   bindings: { mcpToolName: PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1.replaceAll('.', '_') },
-}] as const);
+}, {
+  id: PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1,
+  title: 'Update private webhook credential',
+  description: 'Enroll, rotate or withdraw the signed credential for one webhook endpoint on its private Broker.',
+  approval: { result: 'required' },
+  approvalPolicy: { uiConfirmation: 'policy' },
+  executionPlacement: 'client',
+  requiredAuthority: 'present_user',
+  safety: 'danger',
+  sideEffectClass: 'danger',
+  placements: [],
+  surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false },
+  approvalInputCustody: 'live_only',
+  projectObservationInput: redactObservationInputPaths('request.envelope', 'signature'),
+  approvalPresentation: { technicalInputPaths: ['request.envelope', 'signature'] },
+  inputHints: { fields: [
+    { path: 'request.operation', title: 'Credential operation', widget: 'text' },
+    { path: 'request.endpointId', title: 'Webhook endpoint', widget: 'text' },
+    { path: 'request.endpointRevision', title: 'Endpoint revision', widget: 'number' },
+  ] },
+  inputSchema: SignedPrivateWebhookCredentialV1Schema,
+  outputSchema: PrivateWebhookCredentialResultV1Schema,
+  serverTransport: { method: 'POST', path: HOME_PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1 },
+}] as const satisfies readonly PreNormalizedActionSpec[]);
 
 // Observation is applied again on retained receipt reads. Derive from the
 // canonical unrefined result objects while accepting an already omitted URL.

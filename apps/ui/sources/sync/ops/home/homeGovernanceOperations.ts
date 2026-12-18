@@ -69,7 +69,7 @@ export { classifyHomeActionOutcome as classifyHomeGovernanceActionOutcome } from
  */
 
 export type HomeGovernanceMutationOutcome =
-    | Readonly<{ kind: 'succeeded' }>
+    | Readonly<{ kind: 'succeeded'; erasure?: Extract<HomeAccountDeleteResultV1, { status: 'deleted' }> }>
     /** The shared Action owner accepted the request for later approval, but has not mutated the Home. */
     | Readonly<{ kind: 'approval_pending'; artifactId: string }>
     /**
@@ -77,7 +77,7 @@ export type HomeGovernanceMutationOutcome =
      * success: the Account is now Retired and the deletion remains to be
      * completed by an authorized owner.
      */
-    | Readonly<{ kind: 'incomplete' }>
+    | Readonly<{ kind: 'incomplete'; erasure?: Extract<HomeAccountDeleteResultV1, { status: 'disabled_pending_completion' }> }>
     | Readonly<{ kind: 'failed'; failure: HomeDomainFailure }>;
 
 /**
@@ -223,7 +223,8 @@ export async function deleteHomeAccount(params: Readonly<{
         // deletion; incomplete is the only safe reading.
         return INCOMPLETE;
     }
-    return parsed.data.status === 'deleted' ? SUCCEEDED : INCOMPLETE;
+    const erasure = parsed.data;
+    return erasure.status === 'deleted' ? { kind: 'succeeded', erasure } : { kind: 'incomplete', erasure };
 }
 
 /**

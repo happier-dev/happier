@@ -2,7 +2,7 @@ import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlPageRows, transferPr
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
-import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { CRITICAL_NOTIFICATION } from './history.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscContract.js';
@@ -159,8 +159,37 @@ function createSearchClient(property: string, headers: Readonly<Record<string, s
     };
 }
 
-type SearchDecay = { kind: 'declined'; previousClicks: number; currentClicks: number; windowEnd: string }
-    | { kind: 'unavailable'; code: string };
+const closedSnapshot = { policy: 'closed' } as const;
+const snapshotNumber = defineProtocolNumber();
+const snapshotDay = defineProtocolString({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' });
+const snapshotRow = defineProtocolObject({
+    keys: defineProtocolArray(defineProtocolString(), { minItems: 1, maxItems: 1 }),
+    clicks: snapshotNumber,
+    impressions: snapshotNumber,
+    ctr: snapshotNumber,
+    position: snapshotNumber,
+}, closedSnapshot);
+const snapshotDecay = defineProtocolUnion([
+    defineProtocolObject({ kind: defineProtocolLiteral('declined'), previousClicks: snapshotNumber,
+        currentClicks: snapshotNumber, windowEnd: snapshotDay }, closedSnapshot),
+    defineProtocolObject({ kind: defineProtocolLiteral('unavailable'), code: text }, closedSnapshot),
+    defineProtocolLiteral(null),
+]);
+const snapshotRows = defineProtocolArray(snapshotRow);
+
+/** The one-dimensional finalized Search Console snapshot exchanged with the private hosted reader. */
+export const hostedGscSyncSnapshotSchema = defineProtocolObject({
+    daily: snapshotRows,
+    queries: snapshotRows,
+    pages: snapshotRows,
+    latestFinalDate: defineProtocolUnion([snapshotDay, defineProtocolLiteral(null)]),
+    windowStart: snapshotDay,
+    windowEnd: snapshotDay,
+    decay: snapshotDecay,
+}, closedSnapshot);
+
+type HostedGscSyncSnapshot = ReturnType<typeof hostedGscSyncSnapshotSchema.parse>;
+type SearchDecay = NonNullable<HostedGscSyncSnapshot['decay']>;
 
 function compareFinalClickWindows(rows: readonly SearchRow[], end: string) {
     const currentStart = offset(end, -27);
@@ -201,7 +230,8 @@ export function projectSearchDecayNotice(siteId: string, decay: SearchDecay | nu
     };
 }
 
-async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, latest: string | null, now: number, signal: AbortSignal) {
+async function fetchSearchRows(search: ReturnType<typeof createSearchClient>, latest: string | null, now: number,
+    signal: AbortSignal): Promise<HostedGscSyncSnapshot> {
     const endDate = californiaDate(now);
     const startDate = latest ? offset(latest, 1) : backfillStart(endDate);
     const daily = startDate <= endDate ? await search(['date'], { startDate, endDate }) : [];

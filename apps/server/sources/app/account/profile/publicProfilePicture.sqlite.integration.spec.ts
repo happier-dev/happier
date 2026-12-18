@@ -158,12 +158,12 @@ describe('reviewed public-profile picture custody', () => {
             duringStatus = (await db.account.findUnique({ where: { id: owner.id }, select: { status: true } }))?.status;
         } finally { release(); }
         const result = await preparing;
-        expect(erasure).toEqual({ status: 'failed', code: 'account_erasure_blob_delete_failed' });
+        expect(erasure).toEqual({ status: 'failed', code: 'account_erasure_upload_pending' });
         expect(duringStatus).toBe('active');
         if (!result.ok || !result.prepared.uploadId) throw new Error('Expected completed preparation');
         const row = await db.uploadedFile.findUniqueOrThrow({ where: { id: result.prepared.uploadId } });
         await inTx(tx => completePublicProfilePictureInTx(tx, result.prepared));
-        expect(await deleteAccountForErasure({ accountId: owner.id })).toEqual({ status: 'deleted' });
+        expect(await deleteAccountForErasure({ accountId: owner.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         await expect(files.readPrivateFile(row.path)).rejects.toThrow();
         expect(await db.account.findUnique({ where: { id: owner.id } })).toBeNull();
     });

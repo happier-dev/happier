@@ -332,7 +332,7 @@ describe("Account avatar upload and removal (SQLite integration)", () => {
             expect(await objectExists(avatarPath)).toBe(true);
 
             const erased = await deleteAccountForErasure({ accountId: account.id });
-            expect(erased).toEqual({ status: "deleted" });
+            expect(erased).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
             expect(await objectExists(avatarPath)).toBe(false);
             expect(await db.uploadedFile.count({ where: { accountId: account.id } })).toBe(0);
         });

@@ -4,6 +4,7 @@ import { HomeGovernanceErrorV1Schema, type HomeAccountDetailV1, type HomeRoleV1 
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 
+import { presentAccountErasureWarning } from '@/components/settings/account/presentAccountErasureWarning';
 import { confirmForCapturedAccount } from '@/components/settings/apiTokens/confirmForCapturedAccount';
 import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
 import { teamRoleLabel } from '@/components/settings/teams/teamLabels';
@@ -147,15 +148,16 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
             if (!outcome) return null;
             if (outcome.kind === 'succeeded') {
                 announceAccessibilityMessage(`${pendingActionLabel(action)}. ${t('common.success')}`);
+                const warning = outcome.erasure && presentAccountErasureWarning(outcome.erasure);
+                if (warning) await Modal.alertAsync(t('settingsAccount.deleteAccountDeletedTitle'), warning);
                 onChanged();
                 return outcome;
             }
             if (outcome.kind === 'incomplete') {
-                // Access is gone but cleanup is not finished. This is reported as
-                // a failure with a retry, never as a completed deletion.
+                const warning = outcome.erasure && presentAccountErasureWarning(outcome.erasure);
                 await Modal.alertAsync(
                     t('homeGovernance.deleteIncompleteTitle'),
-                    t('homeGovernance.deleteIncompleteBody'),
+                    [t('homeGovernance.deleteIncompleteBody'), warning].filter(Boolean).join('\n\n'),
                 );
                 onChanged();
                 return outcome;

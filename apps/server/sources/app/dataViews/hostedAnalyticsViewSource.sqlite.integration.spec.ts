@@ -358,7 +358,7 @@ describe('hosted analytics Data View source', () => {
                 expect.soft(deniedArm.statusCode, deniedArm.body).toBe(403);
                 expect.soft(deniedArm.json()).toEqual({ error: PRESENT_USER_REQUIRED_ERROR });
                 if (sourceOwner === 'Team') {
-                    expect(await deleteAccountForErasure({ accountId: creator.id })).toEqual({ status: 'deleted' });
+                    expect(await deleteAccountForErasure({ accountId: creator.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
                     expect(await db.account.findUnique({ where: { id: creator.id } })).toBeNull();
                 }
                 await runAutomationScheduleWorkerPass({ now: new Date() });

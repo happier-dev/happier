@@ -504,7 +504,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(retained).toMatchObject({ ok: true, value: { messages: [{ id, content: row.content }] } });
             expect(await db.discussionMessage.findUniqueOrThrow({ where: { id }, select: { publicReviewEmail: true } }))
                 .toEqual({ publicReviewEmail: stored });
-            await expect(deleteAccountForErasure({ accountId: ownerId })).resolves.toEqual({ status: 'deleted' });
+            await expect(deleteAccountForErasure({ accountId: ownerId })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
             expect(await db.discussion.findUnique({ where: { id: discussionId } })).toBeNull();
             expect(await db.discussionMessage.findUnique({ where: { id } })).toBeNull();
         });

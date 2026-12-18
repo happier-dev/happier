@@ -11,6 +11,8 @@ import {
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
+import { requiresPresentUserExecutionAuthorityForActionInputV1 } from './decisionAuthority.js';
+import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { prepareCanvasDiscussionMutationV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import { ApprovalProfileV1Schema } from './approvalProfiles.js';
 import { FILESYSTEM_ACTION_IDS } from './filesystemActionFamily.js';
@@ -186,6 +188,22 @@ function expectOwnUiReview(
   expect(decision.required, message).toBe(false);
   expect(decision.uiConfirmationRequired === true, message).toBe(confirmationRequired);
 }
+
+it('reviews only explicit private Search Console enrollment as a Workflow update requiring present-user authority', () => {
+  const actionId = WORKFLOW_TRIGGER_UPDATE_ACTION_ID;
+  const spec = getActionSpec(actionId);
+  const scope = { automationId: 'automation-test', triggerId: 'trigger-test', expectedRevision: 7 };
+  const enrollment = spec.inputSchema.parse({ ...scope, patch: { cloudGrowth: {
+    jobKind: 'gsc_sync', siteId: 'site-test', gscProperty: 'sc-domain:example.test', connectedAccountId: 'profile-test',
+    secret: { issuer: 'private_broker', resourceId: 'broker:test-gsc', revision: 1 },
+  } } });
+  const ordinary = spec.inputSchema.parse({ ...scope, patch: { enabled: false } });
+  const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, input: enrollment }), true);
+  expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, input: ordinary }), false);
+  expect(requiresPresentUserExecutionAuthorityForActionInputV1(spec, enrollment)).toBe(true);
+  expect(requiresPresentUserExecutionAuthorityForActionInputV1(spec, ordinary)).toBe(false);
+});
 
 it('asks before saving a deployment migration recovery policy and keeps a backup setting change direct', () => {
   const actionId = 'deployments.environments.update';

@@ -1,5 +1,5 @@
 import Fastify from "fastify";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { sealEncryptedDataKeyEnvelopeV1, ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { decodeBase64 } from "privacy-kit";
@@ -128,10 +128,69 @@ describe("authRoutes (Account erasure) (integration)", () => {
                 payload: { confirmation: "DELETE" },
             });
             expect({ status: response.statusCode, body: response.json() }).toEqual({
-                status: 200, body: { status: "deleted" },
+                status: 200, body: { status: "deleted", unconfirmedExternalSteps: [] },
             });
             expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull();
         } finally {
+            await app.close();
+        }
+    });
+
+    it('confirms physical erasure and names unconfirmed billing after a Polar refusal', async () => {
+        const account = await createE2eeAccount();
+        const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: 'account', authority: 'present_user' });
+        const app = createTestApp();
+        harness.resetEnv({ POLAR_ACCESS_TOKEN: 'polar_oat_erasure_test' });
+        const fetchProvider = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}, { status: 503 }));
+        try {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/auth/account/delete', headers: { authorization: `Bearer ${token}` },
+                payload: { confirmation: 'DELETE', storeCancellationAcknowledged: true },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ status: 'deleted', unconfirmedExternalSteps: ['billing'] });
+            expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull();
+        } finally {
+            fetchProvider.mockRestore();
+            await db.simpleCache.deleteMany({ where: { key: `account-erasure.self.v1:${account.id}` } });
+            await app.close();
+        }
+    });
+
+    it('keeps billing erasure pending when only the Polar webhook secret remains', async () => {
+        const { finishPendingAccountErasures } = await import('@/app/plugins/data/accountDataErase');
+        const account = await createE2eeAccount();
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: { replaces: { tokenEpoch: 0 } }, kind: 'account', authority: 'present_user',
+        });
+        const app = createTestApp();
+        const key = `account-erasure.self.v1:${account.id}`;
+        harness.resetEnv({ POLAR_ACCESS_TOKEN: undefined, POLAR_WEBHOOK_SECRET: 'polar_webhook_erasure_test' });
+        const fetchProvider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+            const url = new URL(input instanceof Request ? input.url : input.toString());
+            expect(url.pathname).toBe('/v1/subscriptions/');
+            expect(url.searchParams.get('metadata[reference_id]')).toBe(account.id);
+            return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
+        });
+        try {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/auth/account/delete', headers: { authorization: `Bearer ${token}` },
+                payload: { confirmation: 'DELETE', storeCancellationAcknowledged: true },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ status: 'deleted', unconfirmedExternalSteps: ['billing'] });
+            expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull();
+            await finishPendingAccountErasures();
+            expect(fetchProvider).not.toHaveBeenCalled();
+            const pending = await db.simpleCache.findUniqueOrThrow({ where: { key } });
+            expect(JSON.parse(pending.value)).toMatchObject({ pending: ['billing'] });
+            harness.resetEnv({ POLAR_ACCESS_TOKEN: 'polar_oat_erasure_test', POLAR_WEBHOOK_SECRET: 'polar_webhook_erasure_test' });
+            await finishPendingAccountErasures();
+            expect(fetchProvider).toHaveBeenCalledOnce();
+            await expect(db.simpleCache.findUnique({ where: { key } })).resolves.toBeNull();
+        } finally {
+            fetchProvider.mockRestore();
+            await db.simpleCache.deleteMany({ where: { key } });
             await app.close();
         }
     });
@@ -204,7 +263,7 @@ describe("authRoutes (Account erasure) (integration)", () => {
             lastReadSeq: 1,
         } });
 
-        await expect(deleteAccountForErasure({ accountId: author.id })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId: author.id })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         await expect.soft(db.sessionGrant.findUnique({ where: { principalKind: 'account', id: authored.id } })).resolves.toMatchObject({
             createdByAccountId: owner.id, accountId: recipient.id, accessLevel: "edit",
             canApprovePermissions: true, createdAt: authored.createdAt,
@@ -253,7 +312,7 @@ describe("authRoutes (Account erasure) (integration)", () => {
         } });
         await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date() } });
 
-        await expect(deleteAccountForErasure({ accountId: assignee.id })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId: assignee.id })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         await expect(db.session.findUnique({ where: { id: session.id } })).resolves.toMatchObject({ responsibleAccountId: null });
         await expect(db.accountChange.findFirst({ where: { accountId: owner.id, kind: "session", entityId: session.id } })).resolves.toMatchObject({
             hint: { responsibleAccountId: null },
@@ -302,7 +361,7 @@ describe("authRoutes (Account erasure) (integration)", () => {
                 payload: { confirmation: "DELETE" },
             });
             expect(deletedResponse.statusCode).toBe(200);
-            expect(deletedResponse.json()).toEqual({ status: "deleted" });
+            expect(deletedResponse.json()).toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
             await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toBeNull();
             await expect(db.machine.findUnique({ where: { id: "account-erasure-machine" } })).resolves.toBeNull();
         } finally {

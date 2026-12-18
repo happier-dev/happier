@@ -116,7 +116,7 @@ export type HostedAnalyticsEnvironmentScope = Readonly<{ projectSourceId: string
 
 /** Account retirement and Environment removal both consume admitted write custody before clearing a partition. */
 function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
-    const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
+    const { url, visitorSaltSecret } = readHostedAnalyticsIngestConfiguration(env);
     const store = url ? createClickHouseAnalyticsStore({ url }) : undefined;
     return async (partition: string, markerKey?: string): Promise<boolean> => {
         const inflightPrefix = hostedAnalyticsInFlightPrefix(partition);
@@ -126,7 +126,7 @@ function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
         if (store) {
             if (!await store.hasQuiescentInserts(submitted)) return false;
             await store.clear(partition);
-        } else if (submitted.length || requiresHappierCloudTerms(env)) {
+        } else if (submitted.length || visitorSaltSecret || requiresHappierCloudTerms(env)) {
             return false;
         }
         await inTx(async tx => {
@@ -145,26 +145,18 @@ function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
     };
 }
 
-export async function eraseHostedAnalyticsForEnvironments(
-    environments: readonly HostedAnalyticsEnvironmentScope[], env: NodeJS.ProcessEnv,
-): Promise<boolean> {
-    const erasePartition = createHostedAnalyticsPartitionEraser(env);
-    for (const { projectSourceId, id } of environments) {
-        if (!await erasePartition(hostedAnalyticsPartition(projectSourceId, id))) return false;
-    }
-    return true;
-}
-
 /** Record the exact partition with the Environment tombstone; ClickHouse is touched after commit. */
 export async function recordHostedAnalyticsEnvironmentErasureInTx(
     tx: Tx, environment: HostedAnalyticsEnvironmentScope, env: NodeJS.ProcessEnv,
 ): Promise<void> {
-    const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
-    if (!url && !requiresHappierCloudTerms(env)) return;
-    await tx.simpleCache.create({ data: {
-        key: `${environmentErasurePrefix}${environment.id}`,
-        value: hostedAnalyticsPartition(environment.projectSourceId, environment.id),
-    } });
+    const { url, visitorSaltSecret } = readHostedAnalyticsIngestConfiguration(env);
+    if (!url && !visitorSaltSecret && !requiresHappierCloudTerms(env)) return;
+    const key = `${environmentErasurePrefix}${environment.id}`;
+    await tx.simpleCache.upsert({
+        where: { key },
+        create: { key, value: hostedAnalyticsPartition(environment.projectSourceId, environment.id) },
+        update: {},
+    });
 }
 
 /** A committed tombstone closes admission; retries and the existing retention sweep finish the external delete. */

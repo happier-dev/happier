@@ -160,7 +160,7 @@ describe("W84 CLI Approvals, Actions & MCP P3 cost contracts", () => {
       managedResources: [],
       erasureBlocked: false,
     }));
-    app.post(ACCOUNT_ERASURE_HTTP_PATH_V1, async () => ({ status: "deleted" }));
+    app.post(ACCOUNT_ERASURE_HTTP_PATH_V1, async () => ({ status: "deleted", unconfirmedExternalSteps: [] }));
     const restore = installAxiosFastifyAdapter({ app, origin: "https://w84-home.test" });
     closers.push(async () => {
       restore();
@@ -199,7 +199,7 @@ describe("W84 CLI Approvals, Actions & MCP P3 cost contracts", () => {
       context,
     });
 
-    expect(result).toEqual({ ok: true, result: { status: "deleted" } });
+    expect(result).toEqual({ ok: true, result: { status: "deleted", unconfirmedExternalSteps: [] } });
     // BEFORE: sequential accounts (maxInFlight = 1). AFTER: concurrent accounts (maxInFlight = 6).
     expect(maxInFlight).toBe(6);
     // Inner machine short-circuit preserved: machine-2 never called after machine-1 confirms.

@@ -33,6 +33,15 @@ export function isPublicLinkCreationActionV1(actionId: string): boolean {
   return actionId === 'artifact.public_link.create' || actionId === 'session.public_link.create';
 }
 
+export function isPrivateSearchConsoleEnrollmentInputV1(actionId: string, input: unknown): boolean {
+  const request = readRecord(input);
+  const target = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID ? request.cloudGrowth
+    : actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? readRecord(request.patch).cloudGrowth
+    : undefined;
+  const growth = readRecord(target);
+  return growth.jobKind === 'gsc_sync' && readRecord(growth.secret).issuer === 'private_broker';
+}
+
 /**
  * Person-class Actions: scoped external credentials (API tokens, embeds) never
  * run them, and automation callers default to Ask. A host caller whose Ask the
@@ -55,6 +64,7 @@ export function requiresPresentUserExecutionAuthorityForActionInputV1(
     || isPublicLinkCreationActionV1(spec.id)
     || isLegacyWorkflowConversionInputV1(spec, input)
     || hasWorkflowTriggerArmingInputV1(spec.id, input)
+    || isPrivateSearchConsoleEnrollmentInputV1(spec.id, input)
     || ((spec.id === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1)
       && readRecord(input).termsAcceptance !== undefined)
     || isSessionMessageHumanReturnInputV1(spec, input)

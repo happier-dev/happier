@@ -21,6 +21,7 @@ import {
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
+import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -28,7 +29,7 @@ import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import { admitHostedPresetSandbox, enrollHostedPresetSandboxInTx } from './hostedPresetController';
-import { eraseHostedMachinesForAccount, listHostedManagedMachineIdsForAccountInTx } from './hostedMachineCleanup';
+import { listHostedManagedMachineIdsForAccountInTx } from './hostedMachineCleanup';
 import { storeOpaquePresetLaunch } from './managedRows';
 
 describe('Private hosted preset enrollment', () => {
@@ -187,13 +188,17 @@ describe('Private hosted preset enrollment', () => {
                     expect.objectContaining({ operation: 'managed.provision', managedId, operationId: arm.operationId }),
                     expect.objectContaining(exactCleanup),
                 ]);
-                await db.account.update({ where: { id: accountId }, data: { status: 'disabled' } });
-                await expect(eraseHostedMachinesForAccount(accountId, process.env)).resolves.toBe(false);
+                await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
+                    status: 'deleted', unconfirmedExternalSteps: ['cloud_machines'],
+                });
                 expect(readBrokerRequests().slice(workerRequests.length)).toEqual([expect.objectContaining(exactCleanup)]);
-                expect(await db.managedMachine.findUnique({ where: { id: managedId } })).not.toMatchObject({ allocation: 'confirmed-absent' });
+                await expect(db.managedMachine.findUnique({ where: { id: managedId } })).resolves.toBeNull();
                 cleanupConfirmed = true;
-                await expect(eraseHostedMachinesForAccount(accountId, process.env)).resolves.toBe(true);
-                expect(await db.managedMachine.findUnique({ where: { id: managedId } })).toMatchObject({ allocation: 'confirmed-absent' });
+                await finishPendingAccountErasures();
+                expect(readBrokerRequests().slice(workerRequests.length)).toEqual([
+                    expect.objectContaining(exactCleanup), expect.objectContaining(exactCleanup),
+                ]);
+                await expect(db.simpleCache.findUnique({ where: { key: `account-erasure.self.v1:${accountId}` } })).resolves.toBeNull();
                 return;
             }
             expect(workerErrors).toEqual([]);

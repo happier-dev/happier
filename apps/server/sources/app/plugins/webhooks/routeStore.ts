@@ -18,6 +18,7 @@ import {
     isPluginWebhookRoutingPolicyCompatibleV1,
     type PluginWebhookRoutingKindV1,
 } from "./routingKind";
+import { StoredPrivateWebhookBindingV1Schema, type PrivateWebhookBrokerReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { isPluginWebhookRouteVerifierKindV1, isPluginWebhookSignedVerifierKindV1 } from "./verifiers/catalog";
 
 export type ActivePluginWebhookRouteV1 = Readonly<{
@@ -26,6 +27,8 @@ export type ActivePluginWebhookRouteV1 = Readonly<{
     routingKind: PluginWebhookRoutingKindV1;
     policyVersion: 1;
     capabilityDelivery?: "handler" | "recordReceiptOnly";
+    /** Null denotes withdrawn or an unreadable registration. Omission denotes ordinary Home custody. */
+    privateCredential?: PrivateWebhookBrokerReferenceV1 | null;
 }>;
 
 export type ActivePluginWebhookEndpointV1 = Readonly<{
@@ -86,6 +89,7 @@ export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Pro
             enabled: true,
             revokedAt: true,
             accountEndpoint: { select: { handlerActionId: true } },
+            privateBrokerCredential: true,
         },
     });
     if (
@@ -98,9 +102,12 @@ export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Pro
     ) {
         return null;
     }
+    const stored = route.privateBrokerCredential === null ? null
+        : StoredPrivateWebhookBindingV1Schema.safeParse(route.privateBrokerCredential);
     return {
         routeId: route.id,
         verifierKind: route.verifierKind,
+        ...(stored === null ? {} : { privateCredential: stored.success && stored.data.active ? stored.data.reference : null }),
         routingKind: route.routingKind,
         policyVersion: 1,
         ...(route.verifierKind === "capabilityUrl_v1" ? {

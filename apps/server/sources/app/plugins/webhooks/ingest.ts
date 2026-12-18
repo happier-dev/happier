@@ -1,5 +1,9 @@
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, PrivateWebhookVerificationV1Schema,
+    PrivateWebhookVerificationResultV1Schema, type PrivateWebhookBrokerReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { PluginWebhookDeliveryContentV1Schema, PluginWebhookSelectedHeaderV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
 import { readAccountSealRecipientInTx, type AccountSealRecipient } from "@/app/encryption/accountRecipientEnvelopeReadiness";
@@ -56,6 +60,7 @@ export type PluginWebhookIngestDependenciesV1 = Readonly<{
         routeId: string;
         verifierKind: PluginWebhookVerifierV1['kind'];
         credentialVersionId?: string;
+        privateCredential?: PrivateWebhookBrokerReferenceV1;
         providerDeliveryId?: string;
         sep3415ReplayCursor?: string;
         deliveryIdentityDigest: string;
@@ -106,16 +111,20 @@ export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     route: ActivePluginWebhookRouteV1;
     providerDeliveryId: string;
     credentialVersionId?: string;
+    privateCredential?: PrivateWebhookBrokerReferenceV1;
     installation?: VerifiedBodyInstallationV1;
     sender?: VerifiedPluginWebhookSenderV1;
     telegramStatusNoticeChatId?: string;
 }>;
 
+type SignatureVerification = VerifiedPluginWebhookSignatureV1
+    | Extract<PluginWebhookIngestResultV1, { kind: "challenge" | "rejected" }> | null;
+
 export type PreparedPluginWebhookSignatureVerifierV1 = Readonly<{
     verifier: Readonly<{
         route: ActivePluginWebhookRouteV1;
         update(chunk: Uint8Array): void;
-        verify(rawBody: Uint8Array): VerifiedPluginWebhookSignatureV1 | Extract<PluginWebhookIngestResultV1, { kind: "challenge" }> | null;
+        verify(rawBody: Uint8Array): SignatureVerification | Promise<SignatureVerification>;
     }>;
 }>;
 
@@ -166,6 +175,26 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
         ? readSingleHeader(params.headers, signed.deliveryIdHeader)
         : undefined;
     const signatureHeader = readSingleHeader(params.headers, signed.signatureHeader);
+    if (route.privateCredential !== undefined) {
+        const binding = route.privateCredential;
+        if (!binding || route.verifierKind !== "github_hmac_sha256_v1" || route.routingKind !== "accountEndpoint" || binding.routeId !== route.routeId) {
+            return { kind: "rejected", statusCode: 401, code: "unauthorized" };
+        }
+        const signal = params.signal ?? AbortSignal.timeout(PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1);
+        let finalized = false;
+        return { kind: "ready", verifier: { route, update() {}, async verify(rawBody) {
+            if (finalized) return null;
+            finalized = true;
+            const parsed = PrivateWebhookVerificationV1Schema.safeParse({ ...binding, signature: signatureHeader,
+                rawBodyBase64: encodeBase64(rawBody, "base64") });
+            if (!parsed.success) return null;
+            const verified = await submitPrivateBrokerRequest(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, parsed.data,
+                PrivateWebhookVerificationResultV1Schema, signal);
+            if (verified.ok) return { route, providerDeliveryId: verified.occurrenceId, privateCredential: binding };
+            if (verified.errorCode === 'webhook_signature_refused') return null;
+            return { kind: "rejected", statusCode: 503, code: "unavailable" };
+        } } };
+    }
     if (signed.deliveryIdHeader && (!headerDeliveryId || !PROVIDER_DELIVERY_ID_PATTERN_V1.test(headerDeliveryId))) {
         return { kind: "rejected", statusCode: 401, code: "unauthorized" };
     }
@@ -316,6 +345,10 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
         }) : null;
         const selectedEventHeader = eventHeader?.success ? eventHeader.data : undefined;
         const eventType = selectedEventHeader?.value;
+        // Stored delivery metadata carries an opaque credential version. Protected admission uses the exact Broker binding below.
+        const storedCredentialVersionId = params.verification.privateCredential
+            ? createHash("sha256").update(createCanonicalJsonSigningInput(params.verification.privateCredential)).digest("base64url")
+            : credentialVersionId;
         const content = PluginWebhookDeliveryContentV1Schema.parse({
             v: 1,
             receivedAtMs: now.getTime(),
@@ -327,7 +360,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 verifier: route.verifierKind,
                 providerDeliveryId,
                 ...(eventType ? { eventType } : {}),
-                ...(credentialVersionId ? { credentialVersionId } : {}),
+                ...(storedCredentialVersionId ? { credentialVersionId: storedCredentialVersionId } : {}),
             },
         });
         const stored = await createPluginWebhookStoredEnvelopeV1({ recipient, content });
@@ -344,6 +377,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             routeId: route.routeId,
             verifierKind: route.verifierKind,
             ...(credentialVersionId ? { credentialVersionId } : {}),
+            ...(params.verification.privateCredential ? { privateCredential: params.verification.privateCredential } : {}),
             providerDeliveryId,
             ...(sep3415ReplayCursor === undefined ? {} : { sep3415ReplayCursor }),
             deliveryIdentityDigest: createPluginWebhookDeliveryIdentityDigestV1({
@@ -413,9 +447,9 @@ export async function ingestPluginWebhookV1(params: Readonly<{
     }
     if (prepared.kind !== "ready") return prepared;
     prepared.verifier.update(params.rawBody);
-    const verification = prepared.verifier.verify(params.rawBody);
+    const verification = await prepared.verifier.verify(params.rawBody);
     if (!verification) return { kind: "rejected", statusCode: 401, code: "unauthorized" };
-    if ('challenge' in verification) return verification;
+    if ('kind' in verification) return verification;
     return await admitVerifiedPluginWebhookV1({
         verification,
         rawBody: params.rawBody,

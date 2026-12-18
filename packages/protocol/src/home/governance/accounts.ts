@@ -1,6 +1,8 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
+import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
 import { AccountPlanQuotaV1Schema, PlanIntervalV1Schema } from '../../plans/accountPlanV1.js';
@@ -421,14 +423,34 @@ export const HomeAccountDeleteInputV1Schema = lazyZodSchema(() => (<T extends z.
 })));
 export type HomeAccountDeleteInputV1 = z.infer<typeof HomeAccountDeleteInputV1Schema>;
 
-/**
- * Account erasure reports committed retirement separately from confirmed
- * physical deletion. Both self-erasure and Home administration use this closed
- * union; pending completion never certifies that the Account data was deleted.
- */
+export const AccountErasureExternalStepV1Schema = lazyZodSchema(() => z.enum([
+  'billing', 'backup_vault', 'hosted_analytics', 'cloud_machines', 'private_repair',
+]));
+export type AccountErasureExternalStepV1 = z.infer<typeof AccountErasureExternalStepV1Schema>;
+
+export const AccountErasureUnconfirmedMachineV1Schema = lazyZodSchema(() => z.strictObject({
+  managedId: z.string().check(z.minLength(1)),
+  name: z.optional(z.string().check(z.minLength(1))),
+  provider: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
+  providerName: z.optional(z.string().check(z.minLength(1))),
+}));
+export type AccountErasureUnconfirmedMachineV1 = z.infer<typeof AccountErasureUnconfirmedMachineV1Schema>;
+
+export const AccountErasureDeletedV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('deleted'),
+  unconfirmedExternalSteps: z.array(AccountErasureExternalStepV1Schema),
+  unconfirmedMachines: z.optional(z.array(AccountErasureUnconfirmedMachineV1Schema)),
+}));
+
+export const AccountErasureDisabledPendingV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('disabled_pending_completion'),
+  unconfirmedMachines: z.optional(z.array(AccountErasureUnconfirmedMachineV1Schema)),
+}));
+
+/** Both self-erasure and Home administration distinguish retirement from physical deletion. */
 export const HomeAccountDeleteResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('deleted') }),
-  z.strictObject({ status: z.literal('disabled_pending_completion') }),
+  AccountErasureDeletedV1Schema,
+  AccountErasureDisabledPendingV1Schema,
 ]));
 
 export type HomeAccountDeleteResultV1 = z.infer<typeof HomeAccountDeleteResultV1Schema>;

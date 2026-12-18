@@ -693,13 +693,26 @@ the transaction outcome, check whether the credential can still read the
 profile before deciding how to recover.
 
 HTTP 200 with `status: "disabled_pending_completion"` means retirement
-committed and the server's retention worker will retry the admitted erasure.
-A profile read with the old credential confirms access withdrawal when it
-returns HTTP 401. Physical deletion is confirmed by `status: "deleted"`.
-The retired credential cannot poll for completion. An authorized Home
-administrator can check the Home account roster or retry through
-`home.accounts.delete`, which also returns `deleted` when the Account is
-already gone.
+committed and physical deletion from the Home is pending. A profile read
+with the old credential returns HTTP 401 after revocation. When present,
+`unconfirmedMachines` names cloud Machines that may still run and incur
+charges. The Home retries deletion for Machines it can access during the
+next cleanup. A cloud account owner can remove the Machine at the provider.
+
+`status: "deleted"` confirms that the Account and its content were deleted
+from the Home. `unconfirmedExternalSteps` lists outside actions the Home
+could not confirm. The retention sweep retries steps that still have a
+service with any of its settings still present. When all the service's
+settings have been removed, the Home reports the step as unconfirmed and
+drops its retry. The result can also
+include `unconfirmedMachines` for Machines the Home could not confirm
+deleted. When an administrator erases someone else's Account, the response
+contains only each affected Machine's ID. The Home does not keep a cloud
+sign-in to pursue those Machines.
+
+The retired credential cannot poll. An authorized Home administrator can
+check the Home account roster or retry through `home.accounts.delete`,
+which returns `deleted` when the Account is already gone.
 
 ### Key-challenge login (v2)
 

@@ -375,7 +375,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
                 // authorized owner asked for exactly that outcome. Socket
                 // disconnection already happened after the erasure's own
                 // terminal-disable commit, so this route adds no second wake.
-                return await reply.send({ status: "deleted" as const });
+                return await reply.send(result.status === "deleted" ? result : { status: "deleted", unconfirmedExternalSteps: [] });
             }
             const error = accountErasureFailureResponse(result, request.body.accountId === request.userId);
             return await reply.code(homeGovernanceErrorHttpStatusV1(result.code)).send(error);

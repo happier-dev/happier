@@ -185,7 +185,7 @@ describe('exact pack assets through the server API', () => {
                 expect(published.statusCode, published.body).toBe(201);
             }
             expect((await app.inject({ method: 'DELETE', url: `${listings}/${removed.slug}`, headers })).statusCode).toBe(200);
-            await expect(deleteAccountForErasure({ accountId: publisher.id })).resolves.toEqual({ status: 'deleted' });
+            await expect(deleteAccountForErasure({ accountId: publisher.id })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
 
             for (const publication of [removed, erased]) {
                 expectUnavailable(await app.inject(storeAsset(publication.slug, publication.version, 'wave')));
@@ -230,7 +230,7 @@ describe('exact pack assets through the server API', () => {
             expect(preRestrict.statusCode, preRestrict.body).toBe(200);
 
             // Erase the publisher's account: erasedPack becomes status='erased', preRestrictedPack stays status='restricted' with publisherAccountId=null
-            await expect(deleteAccountForErasure({ accountId: publisher.id })).resolves.toEqual({ status: 'deleted' });
+            await expect(deleteAccountForErasure({ accountId: publisher.id })).resolves.toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
 
             // Retained message bytes of erasedPack are still readable; Store read is 404
             expectUnavailable(await app.inject(storeAsset(erasedPack.slug, erasedPack.version, 'wave')));

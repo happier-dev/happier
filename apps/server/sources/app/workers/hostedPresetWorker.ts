@@ -15,8 +15,8 @@ import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/mach
 import { randomBytes } from 'node:crypto';
 import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
-import { cancelManagedCreation } from '@/app/machines/managed/managedRead';
-import { destroyHostedPresetMachine, openHostedPresetSnapshotForTeardown, settleActiveHostedSandboxLeaseForMachineInTx, type HostedArchiveDeleter } from '@/app/machines/managed/hostedMachineCleanup';
+import { destroyHostedPresetMachine, reconcileMayExistHostedPresetOrphan, settleActiveHostedSandboxLeaseForMachineInTx, type HostedArchiveDeleter } from '@/app/machines/managed/hostedMachineCleanup';
+import { readErasingAccounts } from '@/app/account/erasure/accountErasureIntent';
 import { readAccountsPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import {
     beginHostedSandboxLeaseInTx,
@@ -308,79 +308,6 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
     return input.effect === 'start' ? 'started' : 'stopped';
 }
 
-/** Reconcile an unresolved acquisition after its Run ends without acquiring again. */
-export async function reconcileMayExistHostedPresetOrphan(
-    row: StoredManagedMachine,
-    io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; now?: () => Date }>,
-): Promise<boolean> {
-    const ref = SharedSavedSecretRefV1Schema.safeParse(row.bootstrapCredentialRef);
-    const machine = projectManagedMachine(row);
-    if (!ref.success || ref.data.resourceRevision === undefined || !isManagedOpaquePresetMachineV1(machine)) return false;
-    const snapshot = await openHostedPresetSnapshotForTeardown(row);
-    if (!snapshot) return false;
-    const { parsed, recipients, opened } = snapshot;
-    const launch = opened.launch;
-    if (!launch || !isJsonObject(launch.choices)) return false;
-    const openedProvider = await openHostedProvider({
-        managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
-        pluginId: launch.provider.pluginId, localId: launch.provider.localId,
-        resourceId: ref.data.resourceId, resourceRevision: ref.data.resourceRevision,
-        ...(row.creationState === 'canceled' ? { orphanCleanup: true } : {}),
-        ifSupported: provisioner => provisioner.reconciliation?.action,
-    });
-    if (!openedProvider) return false;
-    const { target, provider, policy, credential, savedSecret } = openedProvider;
-    const { provisioner, invoke } = openManagedMachineProviderEffectHost({
-        plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
-        signal: io.signal, fetch: io.fetch, ...policy,
-        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
-    });
-    if (!provisioner.reconciliation?.action) return false;
-    const lookup = opened.nativeResult?.kind === 'pending'
-        ? { nativeOperation: opened.nativeResult.nativeOperationRef.value }
-        : { correlation: { managedId: row.id, requestId: row.admittedActionRequestId, launch: launch.choices } };
-    const result = AcquireResultV1Schema.parse(await invoke(provisioner.reconciliation.action, lookup));
-    if (result.kind === 'unknown') return false;
-    // For encrypted `may-exist` orphans, keep `allocation: 'may-exist'` until destroy is terminal so
-    // a transient destroy failure can re-reconcile from `launch.choices` without rewriting ciphertext.
-    if (parsed.t === 'encrypted' && result.kind === 'bound') {
-        return await destroyHostedPresetMachine(row, { ...io, reconciledNativeResult: result });
-    }
-    // For encrypted rows, preserve the existing stored ciphertext unchanged (copyDataKey is strictly read-only).
-    const presetContent = parsed.t === 'encrypted'
-        ? parsed
-        : (() => {
-            const normalizedOpened = { ...opened, launch: { ...launch, provider: {
-                pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
-            } } };
-            const reportContent = ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalizedOpened });
-            return prepareManagedOpaquePresetReportV1({
-                machine, content: reportContent, recipients, opened: normalizedOpened,
-                accountId: row.custodianAccountId, randomBytes, nativeResult: result,
-            })?.content;
-        })();
-    if (!presetContent) throw new ManagedMachineError('invalid_request');
-    const reported = await reportManagedAcquire({
-        homeId: row.homeId, requestId: row.admittedActionRequestId, managedId: row.id,
-        expectedIntentRevision: row.intentRevision, presetContent,
-        result: projectManagedOpaquePresetAcquireResultV1(result),
-    }, { expectedPresetContentDigest: digestManagedControllerPresetContentV1(parsed) });
-    if (result.kind === 'pending') return false;
-    if (result.kind === 'rejected') {
-        await cancelManagedCreation({
-            actorAccountId: row.custodianAccountId,
-            input: { homeId: row.homeId, managedId: row.id, expectedIntentRevision: reported.machine.intentRevision },
-        }, { admittedCreationRecovery: true });
-        await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-            managedMachineId: row.id, endedAt: (io.now ?? (() => new Date()))(), activeStatus: 'settled',
-        }));
-        return true;
-    }
-    const bound = await db.managedMachine.findUnique({ where: { id: row.id } });
-    if (!bound || bound.archivedAt !== null || bound.enrolledMachineId !== null) return true;
-    return await destroyHostedPresetMachine(bound, io);
-}
-
 /** Reap a bound or unresolved allocation whose admission has ended without enrolling a guest. */
 async function reapHostedPresetOrphans(input: Readonly<{
     homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch;
@@ -399,15 +326,17 @@ async function reapHostedPresetOrphans(input: Readonly<{
             orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
         });
         if (rows.length === 0) return retry;
+        const erasing = await readErasingAccounts(db, rows.map(row => row.custodianAccountId));
+        const eligible = rows.filter(row => !erasing.has(row.custodianAccountId));
         const runs: Array<{ id: string; accountId: string; state: string }> = [];
-        for (const chunk of portableQueryChunks({ values: rows.map(row => row.admittedActionRequestId), bindingsPerValue: 1 })) {
+        for (const chunk of portableQueryChunks({ values: eligible.map(row => row.admittedActionRequestId), bindingsPerValue: 1 })) {
             runs.push(...await db.automationRun.findMany({
                 where: { id: { in: [...chunk] } },
                 select: { id: true, accountId: true, state: true },
             }));
         }
         const ended = new Map(runs.filter(run => isTerminalAutomationRunState(run.state)).map(run => [run.id, run.accountId]));
-        await Promise.all(rows.map(async row => {
+        await Promise.all(eligible.map(async row => {
             if (input.signal.aborted || ended.get(row.admittedActionRequestId) !== row.custodianAccountId) return;
             try {
                 const reaped = row.allocation === 'may-exist' && !readManagedAdmissionState(row.admittedInput).privateProvisionBroker
@@ -477,12 +406,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
     let after: string | undefined;
     do {
         const page = await readHostedLifecyclePage(input.homeId, after, input.machineIds);
+        const erasing = await readErasingAccounts(db, page.map(row => row.custodianAccountId));
+        const eligible = page.filter(row => !erasing.has(row.custodianAccountId));
         const now = Date.now();
         const leaseNow = (input.now ?? (() => new Date()))().getTime();
         const fundedByRowId = new Map<string, boolean>();
         const leaseLookupIds: string[] = [];
         const fundedAccountIds: string[] = [];
-        for (const row of page) {
+        for (const row of eligible) {
             if (!row.enrolledMachine || readManagedAdmissionState(row.admittedInput)?.privateProvisionBroker) continue;
             const isFunded = isHappierCreditsHostedLaunch(row.launch);
             fundedByRowId.set(row.id, isFunded);
@@ -549,7 +480,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         const deleteIds: string[] = [];
         const readyCandidateRunIds: string[] = [];
         const interruptedRestoreRunIds: string[] = [];
-        for (const row of page) {
+        for (const row of eligible) {
             seen.add(row.id);
             if (!row.enrolledMachine || input.signal.aborted) continue;
             try {
