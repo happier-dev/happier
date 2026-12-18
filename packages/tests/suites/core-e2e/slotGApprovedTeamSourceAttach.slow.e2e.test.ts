@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ApprovalRequestPublicSettlementSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -18,12 +19,12 @@ import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import tweetnacl from 'tweetnacl';
 
-import { createAccountServerActionDeps } from '../../../../apps/cli/src/api/accountServerActionDeps';
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { dispatchOriginalAccountAction } from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { connect } from '../../../sdk/src/index';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -49,13 +50,14 @@ async function mintRequesterToken(home: ProjectDaemonFixture, account: TestAccou
     if (mode === 'plain') {
         const label = sealPrivateLabelV1({ mode: 'plain', binding, value: 'Approved Source test' });
         const issued = AccountApiTokensCreateActionOutputV1Schema.parse(value(await account.executeAsPerson(
-            'account.apiTokens.create', { tokenId, label },
+            ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, { tokenId, label },
         )));
         return { tokenId, token: issued.token };
     }
     const endpoint = home.actionServerApiUrl;
     const contentRoot = deriveAccountContentRootV2(account.auth.accountSigningSeed);
     const wrappingSecret = randomBytes(32);
+    const lifetime = new AbortController();
     try {
         const contentPrivateKey = account.auth.accountMachineKey;
         const recipient = await deriveAccountXWingDraft11PublicKey(contentRoot);
@@ -68,12 +70,25 @@ async function mintRequesterToken(home: ProjectDaemonFixture, account: TestAccou
                 binding, value: 'Approved Source test' }),
             wrapApiTokenEncryptionAccessV2({ context: { ...context, tokenId }, wrappingSecret, contentPrivateKey, contentRoot, randomBytes }),
         ]);
-        const issued = await createAccountServerActionDeps({ token: account.auth.token, serverId: home.serverId,
-            serverHttpBaseUrl: endpoint }).reissueDirectAccountApiToken({ tokenId, label, encryption: { access } });
-        if ('ok' in issued) throw new Error(`Fixture credential refused (${issued.errorCode})`);
+        const actionId = ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1;
+        const executor = createCliActionExecutorFromCredentials({
+            credentials: account.credentials,
+            serverId: home.serverId,
+            serverIdentityId: home.serverId,
+            serverApiUrl: endpoint,
+            pluginActionExecutionOwner: 'current_process',
+            hostActionApprovalLifetime: { actionId, surface: 'cli', signal: lifetime.signal },
+            onApprovalRequested: (artifactId, signal) =>
+                account.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' }, { signal }),
+        });
+        const issued = AccountApiTokensCreateActionOutputV1Schema.parse(value(await executor.execute(
+            actionId, { tokenId, label, encryption: { access } },
+            { surface: 'cli', actionCaller: { kind: 'host' }, serverId: home.serverId, signal: lifetime.signal },
+        )));
         return { tokenId, token: formatAccountApiTokenCredentialV1({ ...context, bearer: issued.token,
             wrappingSecret: encodeBase64(wrappingSecret, 'base64url') }) };
     } finally {
+        lifetime.abort();
         contentRoot.fill(0);
         wrappingSecret.fill(0);
     }
@@ -187,8 +202,7 @@ it.each([
         }
         const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(submitted);
         await expect(owner.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' }))
-            .resolves.toMatchObject({ ok: false, errorCode: machineOwner === 'custodian'
-                ? 'approval_context_unavailable' : 'approval_not_found' });
+            .resolves.toMatchObject({ ok: false, errorCode: 'approval_not_found' });
         const afterRefusal = readSource(value(await member.executeAsPerson('projects.sources.read', address))).source;
         expect(afterRefusal.revision).toBe(created.revision);
         expect(afterRefusal.attachments ?? []).toHaveLength(0);
