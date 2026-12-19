@@ -22,18 +22,10 @@ vi.mock('expo-router', async () => ({
     ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/', segments: [], router: { replace: navigation.replace } }).module,
     usePathname: () => navigation.pathname,
 }));
-// Keep the cockpit router live and let the native tab view render its selected route.
-vi.mock('expo-router/build/react-navigation/native/index', async importOriginal => {
-    const navigation = await importOriginal<typeof import('expo-router/build/react-navigation/native/index')>();
-    const boundary = (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock();
-    return { ...navigation, usePreventRemove: boundary.usePreventRemove, NavigationContainer: ({ theme, children, onStateChange }:
-        React.ComponentProps<typeof navigation.NavigationContainer>) => (
-        <navigation.BaseNavigationContainer theme={theme ?? navigation.DefaultTheme} onStateChange={onStateChange}>
-            {children}
-        </navigation.BaseNavigationContainer>
-    ) };
-});
-vi.mock('expo-router/build/react-navigation/bottom-tabs/index', () => ({
+// The cockpit uses standalone React Navigation. Keep its actual router and
+// descriptors, and only supply the platform tab view for the test renderer.
+vi.mock('@react-navigation/native', async () => await vi.importActual('@react-navigation/native'));
+vi.mock('@react-navigation/bottom-tabs', () => ({
     BottomTabView: ({ state, descriptors, navigation, tabBar }: Readonly<{
         state: { index: number; routes: readonly { key: string }[] };
         descriptors: Readonly<Record<string, { render: () => React.ReactNode }>>;
@@ -552,6 +544,8 @@ it.each(['/', '/settings', '/session/held-session'])(
             // Load the Session graph first: on a cold worker its transform alone outlasts the wait for the composer.
             await import('@/components/sessions/shell/SessionDestinationBody');
             await import('@/components/sessions/shell/SessionView');
+        } else if (!isHome) {
+            await Promise.all([import('@/app/(app)/settings/index'), import('@/app/(app)/settings/_layout')]);
         }
         // ExpoRoot supplies the module context in production. Keep the real
         // destination modules, including the Settings layout wrapping its leaf.
@@ -722,6 +716,7 @@ it.each(['/', '/settings', '/session/held-session'])(
                     invokeTestInstanceHandler(screen!.findByTestId(`split-canvas-content-slot-${probe.props.groupId}`), 'onLayout', layoutEvent);
                 });
             }
+            await act(async () => { await vi.dynamicImportSettled(); });
             await vi.waitFor(() => {
                 if (isHome) return;
                 const control = screen?.findByTestId(isSession ? 'session-composer-input' : 'settings-overview-notifications');

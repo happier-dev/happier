@@ -13,6 +13,8 @@ import { loginEmailPassword, type EmailPasswordLoginTarget } from '@/auth/passwo
 import {
     provisionEmailPasswordAccount,
 } from '@/auth/password/provisionEmailPasswordAccount';
+import { PROTECTED_DESTINATION_PARAM, readProtectedSignInDestinationParam } from '@/auth/routing/authRouting';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { HostedTermsConsent } from '@/components/account/auth/HostedTermsConsent';
@@ -163,6 +165,7 @@ export const EmailPasswordAuthPanel = React.memo(function EmailPasswordAuthPanel
 
 const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBody(props: EmailPasswordAuthPanelProps) {
     const router = useRouter();
+    const signInEntry = React.useContext(WizardAuthReturnRouteContext);
     const { theme } = useUnistyles();
     const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft(props.initialEmail ?? ''));
     const entryView = props.initialView ?? props.action;
@@ -580,11 +583,17 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
     // Outside the signed-out shell (no shell Back to route through), the step draws its own Back.
     const stepBack = subViewBack ?? props.onBack;
     const openRecoveryKey = () => {
+        const pending = signInEntry
+            ? readProtectedSignInDestinationParam(new URL(signInEntry.returnTo, 'https://internal.invalid').searchParams)
+            : '';
         // Leave the current auth surface so a modal cannot cover recovery.
         props.onBack?.();
         router.push({
             pathname: '/auth/password/recover',
-            params: { target: props.recoveryTarget },
+            params: {
+                target: props.recoveryTarget,
+                ...(pending ? { [PROTECTED_DESTINATION_PARAM]: pending } : {}),
+            },
         });
     };
     const stepPrimary = (testID: string, title: string, onPress: () => Promise<void> | void, iconName?: IconName | null) => (
@@ -854,14 +863,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
                     testID="email-password-use-recovery-key"
                     presentation="button"
                     title={t('settingsAccount.nativePassword.useRecoveryKey')}
-                    onPress={() => {
-                        // Leave the current auth surface so a modal cannot cover recovery.
-                        props.onBack?.();
-                        router.push({
-                            pathname: '/auth/password/recover',
-                            params: { target: props.recoveryTarget },
-                        });
-                    }}
+                    onPress={openRecoveryKey}
                 />
                 {stepBack ? <WelcomeActionCard
                     testID="email-password-forgot-back"

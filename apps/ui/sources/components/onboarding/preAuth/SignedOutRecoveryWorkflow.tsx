@@ -1,8 +1,12 @@
 import * as React from 'react';
+import type { Href } from 'expo-router';
+
 
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { FIRST_RUN_WORKFLOW_LAYER } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
+import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { WelcomeRoute } from './WelcomeHost';
 
 const LazyE2eePasswordRecoveryScreen = retryableLazy<React.ComponentProps<typeof import('@/components/account/auth/emailPassword/E2eePasswordRecoveryScreen')['E2eePasswordRecoveryScreen']>>(
@@ -19,7 +23,7 @@ export function SignedOutRecoveryWorkflow(props: Readonly<{
     pathname: string;
     homeTarget: string | null;
     signedIn: boolean;
-    navigation: Readonly<{ replace: (href: '/') => void }>;
+    navigation: Readonly<{ replace: (href: Href) => void }>;
 }>) {
     const [enteredSignedOutRecovery, setEnteredSignedOutRecovery] = React.useState(false);
     const [returning, setReturning] = React.useState(false);
@@ -38,15 +42,16 @@ export function SignedOutRecoveryWorkflow(props: Readonly<{
     }, [props.signedIn, recoveryRoute, welcomeHosted]);
 
     const navigation = props.navigation;
+    const returnTo = React.useContext(WizardAuthReturnRouteContext)?.returnTo;
     const returnToWelcome = React.useCallback(() => runStepMove({
         layer: FIRST_RUN_WORKFLOW_LAYER,
         kind: 'back',
         toWelcome: true,
         commit: () => {
             setReturning(true);
-            navigation.replace('/');
+            navigation.replace(returnTo ? admitInternalRouteHref(returnTo) : '/');
         },
-    }), [navigation]);
+    }), [navigation, returnTo]);
 
     const recovery = React.useMemo(() => recoveryHosted
         ? <LazyE2eePasswordRecoveryScreen homeTarget={props.homeTarget} returnToWelcome={returnToWelcome} /> : undefined,

@@ -807,6 +807,23 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(boundary.replace).toHaveBeenCalledWith('/');
         expect(boundary.preventRemove).toHaveBeenLastCalledWith(false);
     });
+    it('leaves the root-owned protected destination available after a phone QR signs in', async () => {
+        // The root gate supplied this entry to the embedded Welcome scanner.
+        const returnTo = '/?' + new URLSearchParams({
+            onboardingDestination: JSON.stringify(['/settings/account', targetHomeId, false, null]),
+        });
+        // Load the root return context after real App and browser preparation.
+        const { WizardAuthReturnRouteContext } = await import('@/components/onboarding/state/wizardResume');
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <WizardAuthReturnRouteContext.Provider value={{ returnTo, abandon: vi.fn() }}>
+                <RestoreScanComputerQrView entryIntent="enter_home" embedded />
+            </WizardAuthReturnRouteContext.Provider>
+        </AuthProvider>);
+        await scan(screen);
+        expect(profiles.getActiveServerSnapshot().serverId).toBe(profiles.resolveServerProfileScopeIdForIdentifier(targetHomeId));
+        expect(boundary.replace).not.toHaveBeenCalledWith('/');
+    });
+
     it('resumes the retained terminal approval after signing into its Home by phone QR', async () => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         await profiles.setActiveServerId(targetHomeId);

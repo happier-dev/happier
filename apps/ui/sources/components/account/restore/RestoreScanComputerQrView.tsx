@@ -7,6 +7,7 @@ import type { StyleProp, TextStyle, ViewStyle } from 'react-native';
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { useIsFocused, usePreventRemove } from 'expo-router/build/react-navigation/native/index';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -313,6 +314,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const router = useRouter();
+    const signInEntry = React.useContext(WizardAuthReturnRouteContext);
     const moveToRoute = useFirstRunRouteMove();
     const auth = useAuth();
     const isFocused = useIsFocused();
@@ -487,8 +489,9 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
 
     React.useEffect(() => {
         if (!shellNavigationRequested || navigationLocked) return;
+        if (signInEntry && shellNavigationRequested === 'opened') return;
         resolvePostAuthLanding({ replace: router.replace, resumePendingTerminal: shellNavigationRequested === 'opened' });
-    }, [navigationLocked, router, shellNavigationRequested]);
+    }, [navigationLocked, router, shellNavigationRequested, signInEntry]);
 
     /** Persist the enrollment result under the explicit target Home without touching focus. */
     const completeEnrollment = React.useCallback(async (

@@ -5,6 +5,7 @@ import type { StyleProp, ViewStyle } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
@@ -214,6 +215,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     useUnistyles();
     const styles = stylesheet;
     const router = useRouter();
+    const signInEntry = React.useContext(WizardAuthReturnRouteContext);
     const moveToRoute = useFirstRunRouteMove();
     const firstRun = useFirstRunWorkflowMotion();
     const auth = useAuth();
@@ -340,8 +342,9 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
             router.replace('/settings/account');
             return;
         }
+        if (signInEntry && shellNavigationRequested === 'opened') return;
         resolvePostAuthLanding({ replace: router.replace, resumePendingTerminal: shellNavigationRequested === 'opened' });
-    }, [claimOwnsNavigation, props.repairAccountId, router, shellNavigationRequested]);
+    }, [claimOwnsNavigation, props.repairAccountId, router, shellNavigationRequested, signInEntry]);
 
     React.useEffect(() => () => {
         openGenerationRef.current += 1;

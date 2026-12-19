@@ -1,6 +1,8 @@
 import * as React from 'react';
+import * as enrolledHomeOpening from '@/auth/pairing/openEnrolledHome';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import type { IModal } from '@/modal';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
@@ -98,9 +100,14 @@ function setPairingFeatures(connection: typeof descriptor) {
     tryWriteServerEnabledBitInPlace(features, 'auth.pairing.boundQrV2', true);
 }
 
-async function mount(props: Partial<React.ComponentProps<typeof RestoreQrView>> = {}) {
+async function mount(
+    props: Partial<React.ComponentProps<typeof RestoreQrView>> = {},
+    returnTo?: string,
+) {
     const screen = await renderScreen(<AuthProvider initialCredentials={null}>
-        <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profileId} {...props} />
+        <WizardAuthReturnRouteContext.Provider value={returnTo ? { returnTo, abandon: vi.fn() } : null}>
+            <RestoreQrView embedded entryIntent="enter_home" targetProfileId={profileId} {...props} />
+        </WizardAuthReturnRouteContext.Provider>
     </AuthProvider>);
     await vi.waitFor(() => expect(screen.findByTestId('restore-requester-qr')).not.toBeNull());
     link = readRenderedQrLink(screen) ?? '';
@@ -515,6 +522,23 @@ describe('RestoreQrView known-target requester QR', () => {
         expect(boundary.preventRemove).toHaveBeenLastCalledWith(false);
         expect(boundary.preventRemove.mock.invocationCallOrder.at(-1)!).toBeLessThan(boundary.replace.mock.invocationCallOrder[0]!);
     });
+    it('leaves the root-owned protected destination available after the approved QR signs in', async () => {
+        // RootLayoutRedirectGate provides this return entry when opening a protected page.
+        const returnTo = '/?' + new URLSearchParams({
+            onboardingDestination: JSON.stringify(['/settings/account', profiles.resolveServerProfileScopeIdForIdentifier(profileId), false, 'known-home-account']),
+        });
+        browser.reconfigureUrl('https://app.happier.dev' + returnTo);
+        boundary.replace.mockImplementationOnce((href: string) => browser.window.history.replaceState(null, '', href));
+        const openOwner = vi.spyOn(enrolledHomeOpening, 'openEnrolledHomeOrReturnToShell');
+        onTestFinished(() => { openOwner.mockRestore(); });
+        await mount({}, returnTo);
+        await act(async () => poll.resolve(await authorized()));
+        await vi.waitFor(() => expect(openOwner).toHaveBeenCalledOnce());
+        await act(async () => { expect(await openOwner.mock.results[0]!.value).toBe('opened'); });
+        await flushHookEffects();
+        expect(browser.window.location.pathname + browser.window.location.search).toBe(returnTo);
+    });
+
     it('retries the exact retained profile when opening enter_home is initially blocked', async () => {
         await mount();
         const setItem = browser.window.Storage.prototype.setItem;

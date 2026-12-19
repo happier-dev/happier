@@ -3,6 +3,7 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { SecretKeyEntryForm } from '@/components/account/restore/SecretKeyEntryForm';
 import { PairingLinkEntryForm } from '@/components/account/restore/PairingLinkEntryForm';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -61,6 +62,7 @@ export function AccountServiceContinuation(props: Readonly<{
         { view: 'key', direction: 'replace' });
     const recoveryView = recovery.view;
     const router = useRouter();
+    const signInEntry = React.useContext(WizardAuthReturnRouteContext);
     const auth = useAuth();
     const activeHome = useActiveServerSnapshot();
     const setRecoveryView = (view: RecoveryView) => {
@@ -194,9 +196,8 @@ export function AccountServiceContinuation(props: Readonly<{
         // The authorized focus transition retires its old Account binding.
         // Original input cancellation and actual unmount still withdraw interest.
         if (generation !== openHomeGenerationRef.current || props.input.signal?.aborted) return 'cancelled';
-        // An opened Home lands on the shell showing it. A declined retry
-        // ('returned_to_shell') keeps this card, so Open and Back stay available.
-        resolvePostAuthLanding({ replace: router.replace });
+        // Welcome's root gate applies its protected destination after the exact Home signs in.
+        if (!signInEntry) resolvePostAuthLanding({ replace: router.replace });
         return 'opened';
     };
     const scanOrPaste: SurfaceStateAction = { label: t('connect.scanExistingHomeQrTitle'), onPress: () => setRecoveryView('scan') };

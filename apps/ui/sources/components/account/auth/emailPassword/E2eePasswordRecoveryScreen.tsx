@@ -18,6 +18,8 @@ import { StepForm, stepFieldLabelStyle } from '@/components/onboarding/unauthShe
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
+import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -79,13 +81,14 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
 ) {
     const auth = useAuth();
     const router = useRouter();
+    const returnTo = React.useContext(WizardAuthReturnRouteContext)?.returnTo;
     const leaveRecovery = () => {
         if (router.canGoBack()) {
             router.back();
         } else if (!auth.isAuthenticated && props.returnToWelcome) {
             props.returnToWelcome();
         } else {
-            router.replace('/');
+            router.replace(returnTo ? admitInternalRouteHref(returnTo) : '/');
         }
     };
     // Acquiring the Home a recovery link names — observing it and proving its
@@ -116,7 +119,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
     ) : undefined;
     const destination = useExactHomeDestination({
         refreshAuth: auth.refreshFromActiveServer,
-        onFocused: React.useCallback(() => resolvePostAuthLanding({ replace: router.replace }), [router]),
+        onFocused: React.useCallback(() => resolvePostAuthLanding({ replace: router.replace, returnTo }), [returnTo, router]),
     });
     const [phase, setPhase] = React.useState<'key' | 'password'>('key');
     const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft());

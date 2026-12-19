@@ -4,6 +4,8 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AccountSecurityGetResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordMutationResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { E2eeAccountPasswordCredentialV1Schema, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { PROTECTED_DESTINATION_PARAM } from '@/auth/routing/authRouting';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
@@ -80,8 +82,17 @@ function answerPreparation(serverId: string, home: 'a' | 'b', respondAfter?: Pro
         }) }) };
     } });
 }
-function root(home: 'a' | 'b') { return <AuthProvider initialCredentials={null}><E2eePasswordRecoveryScreen homeTarget={`srv_home_${home}`} /></AuthProvider>; }
-async function mount(home: 'a' | 'b' = 'a') { screen = await renderScreen(root(home)); await waitForHomeGovernance(() => expect(screen?.findByTestId('restore-manual-secret-input')).not.toBeNull()); }
+function root(home: 'a' | 'b', returnTo?: string) {
+    return <AuthProvider initialCredentials={null}>
+        <WizardAuthReturnRouteContext.Provider value={returnTo ? { returnTo, abandon: vi.fn() } : null}>
+            <E2eePasswordRecoveryScreen homeTarget={`srv_home_${home}`} />
+        </WizardAuthReturnRouteContext.Provider>
+    </AuthProvider>;
+}
+async function mount(home: 'a' | 'b' = 'a', returnTo?: string) {
+    screen = await renderScreen(root(home, returnTo));
+    await waitForHomeGovernance(() => expect(screen?.findByTestId('restore-manual-secret-input')).not.toBeNull());
+}
 async function proveKey(backup = key) {
     await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText(backup); });
     await screen!.pressByTestIdAsync('restore-manual-submit');
@@ -194,6 +205,19 @@ it('replaces a password using the current tagged backup and original Account loc
     await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId }))
         .toMatchObject({ secret: key, recoveryLocator: encodedLocator, legacyContentKey: rotated.legacyContentKey }));
 });
+it('hands the protected sign-in entry back only after recovering the exact Home', async () => {
+    // The root gate read and admitted the pending destination from the recovery URL.
+    const returnTo = '/?' + new URLSearchParams({
+        [PROTECTED_DESTINATION_PARAM]: JSON.stringify(['/settings/account', 'srv_home_b', false, 'account-1']),
+    });
+    await mount('b', returnTo);
+    await proveKey();
+    expect(router.replace).not.toHaveBeenCalled();
+    await replacePassword();
+    await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith(returnTo));
+    expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeIdForIdentifier(homeBProfileId));
+});
+
 it('activates the exact recovered Home before showing its content, with another Home focused', async () => {
     await recoverOnHomeB(); await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
     expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeIdForIdentifier(homeBProfileId));

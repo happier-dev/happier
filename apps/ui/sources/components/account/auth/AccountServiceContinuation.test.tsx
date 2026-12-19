@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
@@ -506,7 +507,7 @@ describe('exact invoking-surface continuation', () => {
         expect(onBack).toHaveBeenCalledOnce();
     });
 
-    it('opens an enrolled Home through the canonical focus owner and lands on it', async ({ onTestFinished }) => {
+    it.each([false, true])('opens an enrolled Home with the root owning the landing: %s', async (rootOwnsLanding) => {
         // Home focus uses the browser's complete tab storage and event boundary.
         browserRuntime!.reconfigureUrl('https://app.happier.dev');
         const profile = await adoptHomeProfile({
@@ -524,12 +525,19 @@ describe('exact invoking-surface continuation', () => {
             intent: { kind: 'enroll' as const, homeServerIdentityId: fixture.home.homeServerIdentityId } };
         const onBack = vi.fn();
         const openOwner = vi.spyOn(enrolledHomeOpening, 'openEnrolledHomeOrReturnToShell');
-        onTestFinished(() => openOwner.mockRestore());
+        onTestFinished(() => { openOwner.mockRestore(); });
         routerHarness.replace?.mockClear();
         vi.mocked(Modal.alertAsync).mockClear();
-        screen = await renderScreen(<AccountServiceContinuation input={input}
-            result={{ kind: 'home_enrolled', homeServerIdentityId: fixture.home.homeServerIdentityId }}
-            onResult={() => {}} onBack={onBack} />);
+        // The protected entry was admitted and published by RootLayoutRedirectGate.
+        const returnTo = '/?' + new URLSearchParams({
+            onboardingDestination: JSON.stringify(['/settings/account', profile.id, false, null]),
+        });
+        screen = await renderScreen(<WizardAuthReturnRouteContext.Provider
+            value={rootOwnsLanding ? { returnTo, abandon: vi.fn() } : null}>
+            <AccountServiceContinuation input={input}
+                result={{ kind: 'home_enrolled', homeServerIdentityId: fixture.home.homeServerIdentityId }}
+                onResult={() => {}} onBack={onBack} />
+        </WizardAuthReturnRouteContext.Provider>);
 
         // Open is the card's primary; keeping the current focus is its quieter secondary.
         expect(actionTitle('account-service-continuation-home_enrolled-action')).toBe('Open Home B');
@@ -538,11 +546,10 @@ describe('exact invoking-surface continuation', () => {
         await vi.waitFor(() => expect(openOwner).toHaveBeenCalledTimes(1));
         await act(async () => { expect(await openOwner.mock.results[0]!.value).toBe('opened'); });
 
-        // The canonical owner focused the enrolled Home in this tab and landed on the shell.
-        await vi.waitFor(() => expect(routerHarness.replace).toHaveBeenCalledWith('/'));
         expect(getActiveServerSnapshot().serverId).toBe(resolveServerProfileScopeId(profile));
         expect(Modal.alertAsync).not.toHaveBeenCalledWith(fixture.home.label, expect.anything(), expect.anything());
-        expect(routerHarness.replace).toHaveBeenCalledWith('/');
+        if (rootOwnsLanding) expect(routerHarness.replace).not.toHaveBeenCalledWith('/');
+        else expect(routerHarness.replace).toHaveBeenCalledWith('/');
         expect(onBack).not.toHaveBeenCalled();
 
         await screen.pressByTestIdAsync('account-service-continuation-home_enrolled-secondary-action');
