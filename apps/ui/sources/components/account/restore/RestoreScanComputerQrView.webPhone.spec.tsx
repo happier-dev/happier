@@ -10,6 +10,7 @@ import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenRe
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingBackoff';
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -665,6 +666,48 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(http.register.mock.calls.map(([request]) => request.body.publicKey)).toEqual([expect.any(String), http.register.mock.calls[0]![0].body.publicKey]);
         expect(http.request.mock.calls[1]?.[0].body).toEqual(http.request.mock.calls[0]?.[0].body);
         expect(screen.getTextContent()).toContain('connect.homeAddedPreservedFocusBody');
+    });
+    it('stops retry timer wakes and requests while a scan tab is hidden, then resumes enrollment', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        const firstReply = hold();
+        http.register.mockImplementationOnce(() => firstReply.promise);
+        const screen = await mount();
+        const { completion } = await beginScan(screen);
+        expect(observed('/v2/auth/account/request')).toHaveLength(1);
+
+        const schedule = globalThis.setTimeout;
+        let retryWakes = 0;
+        const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) =>
+            schedule(() => {
+                if (delay === enrollmentPollingBackoffMs(1)) retryWakes += 1;
+                callback(...args);
+            }, delay));
+        function setVisibility(visibilityState: 'visible' | 'hidden') {
+            Object.defineProperty(browser.document, 'visibilityState', { configurable: true, value: visibilityState });
+            browser.document.dispatchEvent(new browser.window.Event('visibilitychange'));
+        }
+
+        try {
+            await act(async () => { firstReply.resolve(Response.json({}, { status: 503 })); });
+            expect(boundary.retried).toHaveBeenCalledOnce();
+            await act(async () => {
+                setVisibility('hidden');
+                await vi.advanceTimersByTimeAsync(2_000);
+            });
+            expect.soft(retryWakes, 'hidden retry timer wakes').toBe(0);
+            expect.soft(observed('/v2/auth/account/request'), 'requests while hidden').toHaveLength(1);
+
+            await act(async () => {
+                setVisibility('visible');
+                await vi.advanceTimersByTimeAsync(2_000);
+            });
+            await completion;
+            expect(http.register).toHaveBeenCalledTimes(2);
+            expect(screen.getTextContent()).toContain('connect.homeAddedPreservedFocusBody');
+        } finally {
+            timer.mockRestore();
+        }
     });
     it('retries a transient target feature request until the exact invite succeeds', async () => {
         vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0);

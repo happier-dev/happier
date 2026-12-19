@@ -17,7 +17,8 @@ import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1 } from '@happier-dev/protocol/acti
 import { generateAuthKeyPair, authQRStart } from '@/auth/flows/qrStart';
 import { NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE } from '@/sync/encryption/nativeCryptoWorker/types';
 import { PAIRING_CONTENT_RELINK_REQUIRED, PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { authQRWait } from '@/auth/flows/qrWait';
+import { authQRWait, waitForQrPollOrVisibilityChange } from '@/auth/flows/qrWait';
+import { isRuntimeActive, waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { openTerminalConnectApproval } from '@/auth/terminal/terminalConnectContinuation';
 import { useAuth } from '@/auth/context/AuthContext';
@@ -111,20 +112,17 @@ async function waitForEnrollmentRetry(params: Readonly<{
     failureCount: number;
     signal: AbortSignal;
 }>): Promise<boolean> {
-    const remainingMs = params.expiresAtMs - Date.now();
-    if (remainingMs <= 0 || params.signal.aborted) return false;
-    const delayMs = Math.min(enrollmentPollingBackoffMs(params.failureCount), remainingMs);
-    return await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => {
-            params.signal.removeEventListener('abort', handleAbort);
-            resolve(!params.signal.aborted && Date.now() < params.expiresAtMs);
-        }, delayMs);
-        const handleAbort = () => {
-            clearTimeout(timer);
-            resolve(false);
-        };
-        params.signal.addEventListener('abort', handleAbort, { once: true });
-    });
+    const retryAtMs = Math.min(Date.now() + enrollmentPollingBackoffMs(params.failureCount), params.expiresAtMs);
+    while (!params.signal.aborted && Date.now() < params.expiresAtMs) {
+        if (!isRuntimeActive()) {
+            await waitForRuntimeActive(params.signal);
+            continue;
+        }
+        const remainingMs = retryAtMs - Date.now();
+        if (remainingMs <= 0) return true;
+        await waitForQrPollOrVisibilityChange(true, remainingMs, params.signal);
+    }
+    return false;
 }
 
 /**
