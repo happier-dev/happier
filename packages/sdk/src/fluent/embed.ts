@@ -36,7 +36,11 @@ export type HappierEmbed = Readonly<{
 }>;
 
 type EmbedParams = Readonly<{
-  apiTokens: HappierApiTokens;
+  apiTokens: Pick<HappierApiTokens, 'self' | 'revokeChild'>;
+  createChildToken: (
+    input: Parameters<HappierApiTokens['createChild']>[0],
+    options?: Readonly<{ signal?: AbortSignal; accountEncryptionMode?: Awaited<ReturnType<HappierApiTokens['self']>>['accountEncryptionMode'] }>,
+  ) => ReturnType<HappierApiTokens['createChild']>;
   machineSessions: (machineId: string) => HappierMachineSessions;
   sessions: HappierSessions;
   readSession: (sessionId: string, signal?: AbortSignal) => Promise<unknown>;
@@ -145,10 +149,16 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
           targets: { sessions: [], machines: [grant.create.machineId] } };
       } else childGrant = await sessionChildGrant(grant, sessionId);
       // Attribution is checked atomically by the mint owner, before any content read.
-      const minted = await params.apiTokens.createChild({ label: sessionId === undefined ? 'Embed new chat' : 'Embed session',
-        expiresAt, grant: childGrant,
+      const childInput = {
+        label: sessionId === undefined ? 'Embed new chat' : 'Embed session',
+        expiresAt,
+        grant: childGrant,
         ...(input.requireCreatedBy === undefined ? {} : { requireCreatedByChildTokenId: input.requireCreatedBy }),
-      }, options);
+      };
+      const minted = await params.createChildToken(childInput, {
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+        accountEncryptionMode: accountMode,
+      });
       try {
       if (minted.apiToken.expiresAt === null) refuse('invalid_api_token_output');
       const credential = { token: minted.token, expiresAt: minted.apiToken.expiresAt, tokenId: minted.apiToken.tokenId };

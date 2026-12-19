@@ -358,8 +358,8 @@ describe('SDK embed helpers', () => {
         embedPublicKey: 'B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw',
         expiresInSeconds: 900, requireCreatedBy: TOKEN_ID })).rejects.toMatchObject({
         code: 'api_token_child_invalid', status: 400 });
-      // The mint owner reads the Account mode once more to seal the child's label.
-      expect(paths).toEqual(['/v1/auth/api-tokens/self', '/v1/auth/api-tokens/self', '/v1/auth/api-tokens/children/create']);
+      // The embed flow forwards its already-read Account mode to child creation without a second /self read.
+      expect(paths).toEqual(['/v1/auth/api-tokens/self', '/v1/auth/api-tokens/children/create']);
     } finally { await client.close(); }
   });
 

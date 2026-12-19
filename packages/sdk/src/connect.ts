@@ -811,35 +811,41 @@ function createClient(
   const invalidApiTokenOutput = () => new HappierTransportError('The Home returned an invalid API-token response.', {
     code: 'invalid_api_token_output',
   });
+  const createChildToken = async (
+    input: Parameters<HappierApiTokens['createChild']>[0],
+    options?: Readonly<{ signal?: AbortSignal; accountEncryptionMode?: AccountApiTokenSelfV1['accountEncryptionMode'] }>,
+  ): Promise<AccountApiTokensCreateActionOutputV1> => {
+    const [
+      { ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema },
+      { sealPrivateLabelV1 },
+      childCreateSchema,
+    ] = await Promise.all([
+      loadAccountApiTokens(),
+      loadPrivateLabelV1Module(),
+      getChildTokenCreateInputSchema(),
+    ]);
+    const parsedInput = childCreateSchema.parse(input) as Omit<AccountApiTokenChildCreateRequestV1, 'tokenId' | 'label'> & Readonly<{ label: string }>;
+    const tokenId = globalThis.crypto.randomUUID();
+    // The Home admits a label only in the Account's persisted mode. An E2EE
+    // label needs the Account's recipient census, which API-token credentials
+    // cannot read, so refuse before sending anything unsealed.
+    const accountEncryptionMode = options?.accountEncryptionMode ?? (await apiTokens.self(options)).accountEncryptionMode;
+    if (accountEncryptionMode !== 'plain') {
+      throw new HappierTransportError('This Account seals API-token labels end to end; an API token cannot seal one.', {
+        code: 'private_label_unavailable',
+      });
+    }
+    const label = sealPrivateLabelV1({ mode: 'plain', value: parsedInput.label,
+      binding: { entity: 'account_api_token', field: 'label', id: tokenId } });
+    const result = AccountApiTokensCreateActionOutputV1Schema.safeParse(await requestApiToken(
+      ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, 'POST', { ...parsedInput, label, tokenId }, options?.signal,
+    ));
+    if (!result.success || result.data.apiToken.tokenId !== tokenId) throw invalidApiTokenOutput();
+    return result.data;
+  };
   const apiTokens = Object.freeze({
     async createChild(input, options) {
-      const [
-        { ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema },
-        { sealPrivateLabelV1 },
-        childCreateSchema,
-      ] = await Promise.all([
-        loadAccountApiTokens(),
-        loadPrivateLabelV1Module(),
-        getChildTokenCreateInputSchema(),
-      ]);
-      const parsedInput = childCreateSchema.parse(input) as Omit<AccountApiTokenChildCreateRequestV1, 'tokenId' | 'label'> & Readonly<{ label: string }>;
-      const tokenId = globalThis.crypto.randomUUID();
-      // The Home admits a label only in the Account's persisted mode. An E2EE
-      // label needs the Account's recipient census, which API-token credentials
-      // cannot read, so refuse before sending anything unsealed.
-      const { accountEncryptionMode } = await apiTokens.self(options);
-      if (accountEncryptionMode !== 'plain') {
-        throw new HappierTransportError('This Account seals API-token labels end to end; an API token cannot seal one.', {
-          code: 'private_label_unavailable',
-        });
-      }
-      const label = sealPrivateLabelV1({ mode: 'plain', value: parsedInput.label,
-        binding: { entity: 'account_api_token', field: 'label', id: tokenId } });
-      const result = AccountApiTokensCreateActionOutputV1Schema.safeParse(await requestApiToken(
-        ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, 'POST', { ...parsedInput, label, tokenId }, options?.signal,
-      ));
-      if (!result.success || result.data.apiToken.tokenId !== tokenId) throw invalidApiTokenOutput();
-      return result.data;
+      return await createChildToken(input, options === undefined ? undefined : { signal: options.signal });
     },
     async revokeChild(tokenId, options) {
       const {
@@ -1639,6 +1645,7 @@ function createClient(
   const getEmbed = () => {
     embedInstancePromise ??= loadEmbedModule().then(({ createEmbed }) => createEmbed({
       apiTokens,
+      createChildToken,
       machineSessions: (machineId) => machine(machineId).sessions,
       sessions,
       requireSessionId,

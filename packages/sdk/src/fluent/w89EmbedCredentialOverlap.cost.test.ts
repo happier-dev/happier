@@ -32,16 +32,16 @@ it('revokes the minted child on Session refusal without requesting Account key m
           newChat: { enabled: false },
         },
       }),
-      createChild: async () => ({
-        token: 'hap_child_tok',
-        apiToken: { tokenId: 'tok-child', expiresAt: '2030-01-01T00:00:00.000Z' },
-      }),
       revokeChild: async (tokenId: string) => {
         events.push(`revoked ${tokenId}`);
         firstEffect.resolve('child revoked');
         return { revoked: true };
       },
     } as unknown as Parameters<typeof createEmbed>[0]['apiTokens'],
+    createChildToken: async () => ({
+      token: 'hap_child_tok',
+      apiToken: { tokenId: 'tok-child', expiresAt: '2030-01-01T00:00:00.000Z' },
+    }) as unknown as Awaited<ReturnType<Parameters<typeof createEmbed>[0]['createChildToken']>>,
     machineSessions: () => { throw new Error('unexpected'); },
     sessions: {} as Parameters<typeof createEmbed>[0]['sessions'],
     requireSessionId: (id) => id,

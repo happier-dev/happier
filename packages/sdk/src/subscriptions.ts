@@ -237,9 +237,13 @@ export function createTranscriptIterable(params: Readonly<{
       iteratorController.abort();
       await runner;
     });
-    const readSessionActive = async () => sessionIsActive(await params.execute(
-      'session.status.get', { sessionId: params.sessionId }, { signal },
-    ));
+    let knownActive: boolean | undefined;
+    const readSessionActive = async () => {
+      knownActive = sessionIsActive(await params.execute(
+        'session.status.get', { sessionId: params.sessionId }, { signal },
+      ));
+      return knownActive;
+    };
     runner = followTranscriptSourceWithFiniteActions<HappierTranscriptItem>({
       initialCursor: params.options?.cursor ?? 'tail',
       leaseId,
@@ -249,8 +253,10 @@ export function createTranscriptIterable(params: Readonly<{
         cursor,
         leaseId: activeLeaseId,
         // An already-inactive Session need not emit another notification.
-        // Keep terminal draining finite under the canonical lifecycle fact.
-        waitForChanges: !finalDrain && await readSessionActive(),
+        // Keep terminal draining finite under the canonical lifecycle fact,
+        // reusing the latest observed active state across active/drain pages
+        // and immediately after an empty-poll status refresh.
+        waitForChanges: !finalDrain && (knownActive ?? await readSessionActive()),
         ...(params.options?.maxBytes === undefined ? {} : { maxBytes: params.options.maxBytes }),
         ...(params.options?.maxItems === undefined ? {} : { maxItems: params.options.maxItems }),
         ...(params.options?.idleTtlMs === undefined ? {} : { idleTtlMs: params.options.idleTtlMs }),

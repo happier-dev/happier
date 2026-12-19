@@ -33,6 +33,35 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function awaitWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    signal.throwIfAborted();
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      void promise.catch(() => undefined);
+      try {
+        signal.throwIfAborted();
+      } catch (error) {
+        reject(error);
+      }
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export function readStructuredIssuePreview(value: unknown): string | null {
   const record = asRecord(value);
   const preview = typeof record?.sanitizedPreview === 'string' ? record.sanitizedPreview.trim() : '';
@@ -128,6 +157,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
 }>> {
   const finalAssistantSeq = params.turn?.transcriptAnchors?.finalAssistantMessageSeq;
   const readCommittedTurnText = params.turn?.status === 'completed' && typeof finalAssistantSeq !== 'number';
+  const endSeq = readCommittedTurnText ? undefined : params.turn?.transcriptAnchors?.endSeqInclusive;
   // The host can materialize a steer receipt after its incumbent turn closes.
   const firstSeq = typeof finalAssistantSeq === 'number'
     ? Math.min(Math.trunc(params.materializedSeq), finalAssistantSeq)
@@ -165,20 +195,47 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
 
   while (true) {
     params.signal?.throwIfAborted();
-    const rows = await params.transcript.readPage({ afterSeq, limit: ASSISTANT_TURN_SCAN_PAGE_LIMIT });
+    const rows = await awaitWithAbortSignal(
+      params.transcript.readPage({ afterSeq, limit: ASSISTANT_TURN_SCAN_PAGE_LIMIT }),
+      params.signal,
+    );
+    params.signal?.throwIfAborted();
     const orderedRows = [...rows].sort((a, b) => a.seq - b.seq);
     const matchedCurrentUserSeq = orderedRows.find((row) => row.localId === params.localId)?.seq;
     if (typeof matchedCurrentUserSeq === 'number' && matchedCurrentUserSeq >= 0) {
       currentUserSeq = matchedCurrentUserSeq;
     }
 
+    const eligibleRows: typeof orderedRows = [];
     for (const row of orderedRows) {
       if (row.seq <= currentUserSeq && row.seq !== finalAssistantSeq) {
         continue;
       }
-      const endSeq = readCommittedTurnText ? undefined : params.turn?.transcriptAnchors?.endSeqInclusive;
       if (typeof endSeq === 'number' && row.seq > endSeq) break;
-      const decrypted = await params.transcript.openContent(row.content);
+      if (!params.sidechainId && isSessionSidechainTranscriptRow(null, row.sidechainId)) continue;
+      eligibleRows.push(row);
+    }
+    // Host-anchored turns never return early mid-page; open all eligible rows concurrently
+    // while preserving chronological reduction order and AbortSignal cancellation.
+    const openedRows = params.turn
+      ? await awaitWithAbortSignal(
+          Promise.all(eligibleRows.map(async (row) => {
+            params.signal?.throwIfAborted();
+            return await params.transcript.openContent(row.content);
+          })),
+          params.signal,
+        )
+      : null;
+    params.signal?.throwIfAborted();
+
+    for (let index = 0; index < eligibleRows.length; index += 1) {
+      params.signal?.throwIfAborted();
+      const row = eligibleRows[index]!;
+      const decrypted = openedRows
+        ? openedRows[index]
+        : params.signal
+          ? await awaitWithAbortSignal(Promise.resolve().then(() => params.transcript.openContent(row.content)), params.signal)
+          : await params.transcript.openContent(row.content);
       if (!params.sidechainId && isSessionSidechainTranscriptRow(decrypted, row.sidechainId)) continue;
       const meta = asRecord(asRecord(decrypted)?.meta);
       // Retained terminal projections can predate their complete anchors.
@@ -234,7 +291,6 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       }
     }
 
-    const endSeq = readCommittedTurnText ? undefined : params.turn?.transcriptAnchors?.endSeqInclusive;
     if (orderedRows.length < ASSISTANT_TURN_SCAN_PAGE_LIMIT
       || (typeof endSeq === 'number' && (orderedRows.at(-1)?.seq ?? 0) >= endSeq)) {
       const usage = currentUsage();
@@ -264,10 +320,20 @@ export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Reado
   hostTurn?: SessionTurnV1;
   readTurns?: () => Promise<Readonly<{ turns: readonly SessionTurnV1[] }> | null>;
 }>): Promise<AssistantTurnOutcome> {
-  const projection: Readonly<{ turns: readonly SessionTurnV1[] }> | null = params.hostTurn ? { turns: [params.hostTurn] }
-    : await params.readTurns?.() ?? null;
-  const input = params.materializedContent
-    ? asRecord(await params.transcript.openContent(params.materializedContent)) : null;
+  params.signal?.throwIfAborted();
+  const materializedContent = params.materializedContent;
+  const [projection, input] = await awaitWithAbortSignal(
+    Promise.all([
+      params.hostTurn
+        ? Promise.resolve<Readonly<{ turns: readonly SessionTurnV1[] }> | null>({ turns: [params.hostTurn] })
+        : (async () => (await params.readTurns?.()) ?? null)(),
+      materializedContent !== undefined
+        ? (async () => asRecord(await params.transcript.openContent(materializedContent)))()
+        : Promise.resolve<Record<string, unknown> | null>(null),
+    ]),
+    params.signal,
+  );
+  params.signal?.throwIfAborted();
   const inputAuthority = readSessionInputAuthority(input?.meta, 'stored');
   const workflowInput = inputAuthority?.producer === 'workflow';
   const matchesWorkflowInput = (candidate: SessionTurnV1) => Boolean(candidate.workflowInvocation && deriveWorkflowSessionInputLocalIdV2({
