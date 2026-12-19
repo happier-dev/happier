@@ -50,6 +50,7 @@ import {
     type ReviewsCollectionView,
 } from './list/useReviewsCollectionView';
 import { reviewRowFact, ReviewRowFactText } from './list/reviewRowFact';
+import { reviewSubjectIcon } from './list/reviewSubjectLabel';
 import { ReviewsEmptyInvitation } from './habit/ReviewsEmptyInvitation';
 import { openSavedReviewImport } from './list/openSavedReviewImport';
 
@@ -77,6 +78,8 @@ const latestOpenReview = (items: readonly ReviewRow[]): ReviewRow | null => item
  */
 export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home' | 'column' | 'hub' }> = {}): React.ReactElement {
     const focused = useIsFocused();
+    const { theme } = useUnistyles();
+    const glyphColor = theme.colors.text.secondary;
     const presented = useLayoutPresentationActive();
     const { columnVisible } = useAppShellColumn();
     // Beside the Reviews column the column is the list and carries its saved views, filter, search and "+"; the page
@@ -180,7 +183,8 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
                 entityTitle={titleOf(item)} entityItem={scope ? { kind: 'artifact', scope, artifactId: item.reviewId } : null}>
                 {children}
             </WorkspaceDestinationRow>,
-            glyph: () => null, loadingGlyph: false, title: titleOf,
+            glyph: item => <Icon name={reviewSubjectIcon(item)} size={ICON_SIZE.sm} color={glyphColor} />,
+            title: titleOf,
             // A long title ellipsizes on its one line on every Reviews list; the row keeps its height (N3).
             titleTruncates: true,
             // Until its sealed title opens, the title's place holds the skeleton bar, never "Review" (U8 R8 L3).
@@ -193,7 +197,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
             age: ageOf,
             testID: item => `${surface === 'hub' ? 'reviews:home:row' : surface === 'column' ? 'reviews:column:row' : 'reviews:row'}:${item.reviewId}`,
         };
-    }, [narrowRows, reviewLabel, scope, surface, titles]);
+    }, [glyphColor, narrowRows, reviewLabel, scope, surface, titles]);
     const rowSecondaryActions = React.useMemo((): readonly ReviewRowSecondaryAction[] => {
         const actions: ReviewRowSecondaryAction[] = [
             ...view.spaces.filter(space => resolveReviewSpaceAddEligibility(space, view.activeSpace?.id ?? null) === 'allowed').map(space => ({

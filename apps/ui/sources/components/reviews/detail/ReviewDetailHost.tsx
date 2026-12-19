@@ -75,7 +75,7 @@ import { projectReviewActivity, type ReviewActivityEvent } from './reviewActivit
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useReviewNewRound } from './useReviewNewRound';
 import { projectReviewGlance } from './reviewGlance';
-import { reviewSubjectFact } from '../list/reviewSubjectLabel';
+import { reviewSubjectFact, reviewSubjectIcon } from '../list/reviewSubjectLabel';
 import { reviewStateLabel } from '../list/reviewStateLabel';
 import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { Item } from '@/components/ui/lists/Item';
@@ -981,6 +981,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
     <ReviewDetailView
       title={record.title || t('detailsSurface.review.title')}
+      subjectIcon={review ? reviewSubjectIcon(review, record.rounds.at(-1)?.comparisonCapture?.input.source) : undefined}
       meta={meta}
       primaryAction={primaryAction}
       headerSelection={{ store: selectionStore, present: keys => {

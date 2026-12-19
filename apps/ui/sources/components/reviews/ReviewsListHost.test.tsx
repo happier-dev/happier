@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { Icon } from '@/components/ui/icons/Icon';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Dimensions, Platform, StyleSheet } from 'react-native';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -245,7 +247,8 @@ describe('/reviews live host', () => {
         const serverUrl = `https://reviews-latest-${hasReviews}.example`;
         const serverId = await homes.addHome({ serverUrl, name: 'Reviews latest', accountId: 'alice', currentAccount: true });
         const row = (reviewId: string): ReviewListResponseV1['items'][number] => ({
-            reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
+            reviewId, projectSourceId: null, workflowId: null, subjectKind: reviewId === 'latest' ? 'pull_request' : 'comparison',
+            ...(reviewId === 'older' ? { sourceSessionId: 'review-session' } : {}), sourceKind: 'direct', state: 'completed',
             currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
             needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
                 pendingDecisions: false, canSubmitVerdict: false },
@@ -304,6 +307,12 @@ describe('/reviews live host', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:header')).not.toBeNull());
             expect(inRegion('test:page', 'review-detail:header')).toBe(true);
             expect(textIn(region('test:page'))).toContain('Exact latest');
+            expect(region('test:page').findAllByType(PageHeaderMarkIcon).map(mark => mark.props.name))
+                .toContain('git-pull-request');
+            for (const [id, glyph] of [['latest', 'git-pull-request'], ['older', 'chat-circle']]) {
+                const row = screen.findHostByTestId(`reviews:column:row:${id}`);
+                expect(row?.findAllByType(Icon).map(icon => icon.props.name)).toContain(glyph);
+            }
             expect(screen.findByTestId('reviews:none-open')).toBeNull();
             expect(opened).toEqual(['latest']);
             expect(homes.requests.filter(request => request.serverId === serverId && request.path === '/v1/artifacts/read')

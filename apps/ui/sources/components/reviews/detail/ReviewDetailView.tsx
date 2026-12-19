@@ -23,6 +23,7 @@ import {
   PageHeaderMenu,
   type PageHeaderMenuAction,
 } from '@/components/ui/layout/PageHeaderEntityParts';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -93,6 +94,7 @@ export type ReviewDetailTab = Readonly<{
 
 export type ReviewDetailViewProps = Readonly<{
   title: string;
+  subjectIcon?: IconName;
   /** The header's facts: what was reviewed, the round, when it started. */
   meta: readonly PageHeaderMetaFact[];
   /** The one primary for this view (Submit review when it is asked of you, else New round once settled). */
@@ -180,7 +182,7 @@ export function ReviewDetailView(
   return (
     <ItemList testID={props.testID ?? 'review-detail'} pageColumn="wide"
       onLayout={props.activeTab === 'changes' ? forwardChangesLayout : undefined}>
-      <ReviewDetailHeader title={props.title} meta={props.meta} primaryAction={props.primaryAction}
+      <ReviewDetailHeader title={props.title} subjectIcon={props.subjectIcon} meta={props.meta} primaryAction={props.primaryAction}
         menu={props.menu} selection={props.headerSelection} submitting={Boolean(props.submit)} pending={props.detailPending} />
       <PageContentColumn style={styles.column}>
         {props.glance || props.detailPending || showsQuality || props.notice ? (
@@ -247,6 +249,7 @@ const readNoSelection = () => noSelection;
 
 function ReviewDetailHeader(props: Readonly<{
   title: string;
+  subjectIcon: ReviewDetailViewProps['subjectIcon'];
   meta: ReviewDetailViewProps['meta'];
   primaryAction: ReviewDetailViewProps['primaryAction'];
   menu: ReviewDetailViewProps['menu'];
@@ -261,6 +264,7 @@ function ReviewDetailHeader(props: Readonly<{
   const primaryAction = selectedHeader ? selectedHeader.primaryAction : props.primaryAction;
   const menu = selectedHeader?.menu ?? props.menu;
   return <PageHeader title={props.title} meta={props.meta} reserveNarrowMetaLines={2}
+    leading={props.subjectIcon ? <PageHeaderMarkIcon name={props.subjectIcon} /> : undefined} markSpan="title"
     pagePrimaryAction={props.submitting ? undefined : primaryAction
       ?? (props.pending ? { title: t('reviewWalkthrough.detail.submitReview'), pending: true } : undefined)}
     menu={menu.length > 0 ? <PageHeaderMenu testID="review-detail:more" actions={menu} /> : undefined}

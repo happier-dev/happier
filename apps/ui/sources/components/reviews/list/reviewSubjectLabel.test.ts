@@ -1,6 +1,13 @@
 import { expect, it } from 'vitest';
 import { t } from '@/text';
-import { reviewSubjectFact } from './reviewSubjectLabel';
+import { reviewSubjectFact, reviewSubjectIcon } from './reviewSubjectLabel';
+
+it('keeps an unopened comparison generic and uses its exact kind when the record is available', () => {
+  const comparison = { subjectKind: 'comparison' } as const;
+  expect(reviewSubjectIcon(comparison)).toBe('git-diff');
+  expect(reviewSubjectIcon(comparison, { kind: 'branch', head: 'feature/retry', base: 'main' })).toBe('git-branch');
+  expect(reviewSubjectIcon(comparison, { kind: 'commit', commit: '04996b5' })).toBe('git-commit');
+});
 
 it('names a branch Review by its comparison, with the head sha short and the fact in mono (U8 R5 L1)', () => {
   expect(reviewSubjectFact('comparison', { kind: 'branch', head: `04996b5${'a'.repeat(33)}`, base: 'main' }))
