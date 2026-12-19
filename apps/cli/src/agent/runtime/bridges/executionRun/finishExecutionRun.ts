@@ -242,11 +242,12 @@ export async function finishExecutionRun(args: Readonly<{
       };
     } else {
       const message = terminalizationError instanceof Error ? terminalizationError.message : 'Execution failed';
+      const alreadyFailed = updated.status === 'failed';
       updated = {
         ...updated,
         status: 'failed',
-        summary: next.status === 'failed' ? updated.summary : message,
-        error: next.status === 'failed' && updated.error
+        summary: alreadyFailed ? updated.summary : message,
+        error: alreadyFailed && updated.error
           ? updated.error
           : projectExecutionRunError(terminalizationError, { runId: args.runId }),
       };

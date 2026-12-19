@@ -32,6 +32,7 @@ import {
 import { type ReviewCommentActionExecutor, createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
 import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { configuration } from '@/configuration';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -1635,9 +1636,13 @@ describe('canonical review Run comments', () => {
     });
   });
 
-  it.each(['attached retained turn', 'detached bounded completion'] as const)(
-    'reopens a failed reviewer while preserving saved findings after a partial publication on the %s',
-    async delivery => {
+  it.each([
+    { delivery: 'attached retained turn', attached: true, settlementFails: false },
+    { delivery: 'detached bounded completion', attached: false, settlementFails: false },
+    { delivery: 'detached bounded completion with a refused Review settlement', attached: false, settlementFails: true },
+  ])(
+    'preserves saved findings and the typed failure after a partial publication on the $delivery',
+    async ({ attached, settlementFails }) => {
     return runWithScmAccountScope('account', async () => {
     const boundary = createPlainAccountArtifactHttpBoundary();
     const createRecords = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
@@ -1651,7 +1656,10 @@ describe('canonical review Run comments', () => {
     const prepared = new Map<string, ReviewCommentPreparedRecordV1[]>();
     vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
       const path = new URL(url).pathname;
-      if (path === '/v1/artifacts' || path === '/v1/artifacts/partial-publication-review') return postArtifact(url, body, config);
+      if (path === `/v1/artifacts/${reviewRound.reviewId}` && settlementFails) {
+        return { status: 403, data: { error: 'Forbidden' } };
+      }
+      if (path === '/v1/artifacts' || path === `/v1/artifacts/${reviewRound.reviewId}`) return postArtifact(url, body, config);
       if (path !== '/v1/reviews/comments/mutations/prepareBatch' && path !== '/v1/reviews/comments/mutations/commitBatch') {
         throw new Error('Unexpected finding publication request: ' + path);
       }
@@ -1675,7 +1683,6 @@ describe('canonical review Run comments', () => {
           sensitiveEnvelope: record.sensitiveEnvelope })), replayed: false, failed: [] } };
       }) } };
     });
-    const attached = delivery === 'attached retained turn';
     const initial: ExecutionRunState = { ...run(), sessionId: attached ? 'session-1' : null,
       runClass: attached ? 'long_lived' : 'bounded', retentionPolicy: attached ? 'resumable' : 'ephemeral',
       intentInput: { reviewedFingerprint: 'launch-fingerprint', reviewReviewerId: 'claude', reviewRound, reviewRoundSettlement: 'execution' },
@@ -1691,13 +1698,15 @@ describe('canonical review Run comments', () => {
         controllers: new Map([[initial.runId, controller]]), runs, rawText: JSON.stringify(output),
         finishedAtMs: 2, parentProvider: 'claude', reviewComments, sendAcp: async () => {} });
     } else {
-      await finishExecutionRun({
-        runId: initial.runId, next: { status: 'succeeded', finishedAtMs: 2 }, toolResult: { output },
+      const completion = finishExecutionRun({
+        runId: initial.runId, next: { status: 'succeeded', finishedAtMs: 2, summary: output.summary }, toolResult: { output },
         structuredMeta: { kind: 'review_findings.v2', payload: { ...output,
           runRef: { runId: initial.runId, callId: initial.callId, backendId: 'claude' }, generatedAtMs: 2 } },
         runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
         enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites, reviewComments,
       });
+      if (settlementFails) await expect(completion).rejects.toMatchObject({ code: 'update_failed' });
+      else await completion;
     }
     expect(runs.get(initial.runId)).toMatchObject({
       status: attached ? 'running' : 'failed', error: { code: 'review_comment_materialization_failed' }, latestToolResult: {
@@ -1707,6 +1716,13 @@ describe('canonical review Run comments', () => {
         failureCause: { phase: 'review.comments.create', errorCode: 'review_comment_conflict', httpStatus: 409 } }],
     } });
 
+    if (settlementFails) {
+      expect((await readRetainedExecutionRunRecord(initial.runId))?.state).toMatchObject({
+        status: 'failed', summary: output.summary, error: { code: 'review_comment_materialization_failed' },
+        latestToolResult: { commentIds: ['comment-file-finding'], materialization: { kind: 'partial' } },
+      });
+      return;
+    }
     // A new reader opens the saved Artifact instead of using the writer's in-memory Run.
     expect((await createRecords().read(reviewRound.reviewId))?.rounds[0]).toMatchObject({
       state: 'failed',
