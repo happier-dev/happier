@@ -173,6 +173,35 @@ describe('SettingsPageSearch', () => {
         expect(screen.findAllByTestId('settings-page-search-toggle').length).toBeGreaterThan(0);
     });
 
+    // VOICE-VISUAL 12-19: live on a 390 phone the search toggle's hit area was 40 px wide, its trailing side taken by the
+    // launcher's target. Between the toggle's square and the launcher's there is room for both whole 44 px targets.
+    it('leaves the search toggle and the title-row Side Chat launcher each a whole touch target', async () => {
+        const { StyleSheet } = await import('react-native');
+        const { HAPPIER_ICON_BUTTON_SIZE, HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+        const { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE: target } = await import('@happier-dev/plugin-ui/environment');
+        const { SettingsPageSearch } = await import('./SettingsPageSearch');
+        const { SettingsShell } = await import('./SettingsShell');
+        const { SideChatLauncherReserveContext, SideChatInFlowLauncherContext, useSideChatTitleRowClaims } =
+            await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+        function LauncherHost() {
+            const claims = useSideChatTitleRowClaims(true);
+            return <SideChatLauncherReserveContext.Provider value={60}>
+                <SideChatInFlowLauncherContext.Provider value={{ ...claims, launcher: <View testID="test-side-chat-launcher" /> }}>
+                    <SettingsShell><SettingsPageSearch>{null}</SettingsPageSearch></SettingsShell>
+                </SideChatInFlowLauncherContext.Provider>
+            </SideChatLauncherReserveContext.Provider>;
+        }
+        const screen = await renderScreen(<LauncherHost />);
+        const slot = screen.findHostByTestId('settings-page-header-side-chat-reserve');
+        expect(slot).toBeTruthy();
+        let row = slot?.parent ?? null;
+        while (row && typeof StyleSheet.flatten(row.props.style)?.gap !== 'number') row = row.parent;
+        const rowGap = StyleSheet.flatten(row?.props.style)?.gap as number;
+        const freeSpace = rowGap + (StyleSheet.flatten(slot?.props.style)?.marginLeft as number);
+        // A finger's title-row control is drawn at the page control height; the launcher at the icon-button square.
+        expect(freeSpace).toBeGreaterThanOrEqual((target - HAPPIER_PAGE_METRICS.controlHeightPx) / 2 + (target - HAPPIER_ICON_BUTTON_SIZE) / 2);
+    });
+
     // Owner 11-10: Settings is a main screen, its search a magnifier on the title row, opening the field beneath.
     it('keeps the search field behind the title row\'s magnifier until it is opened, and closing it clears the query', async () => {
         const screen = await renderSearch();
