@@ -24,6 +24,7 @@ import {
   tryReadGithubPositiveDecimal,
 } from './githubProviderContracts.js';
 import { createGithubRequestHeaders } from './githubRequestHeaders.js';
+import { correlateGithubTransportError } from './githubResponseFailure.js';
 import { clearGithubConditionalReads } from './githubConditionalRead.js';
 
 export type GithubApiResponseV1 = Readonly<{
@@ -503,15 +504,21 @@ function createGithubApiClientWithAuthorization(
         ? context.services.http.prepareRead({ ...request, method: 'POST', intent: 'graphqlQuery' }, { signal: context.signal })
         : context.services.http.prepareRead({ ...request, method: 'GET', intent: 'get' }, { signal: context.signal });
     };
-    const prepared = safeRead ? await prepareExactRead() : null;
-    const response = await owner.request({ ...request, ...(input.readOnlyGraphql === undefined ? {} : { readOnlyGraphql: input.readOnlyGraphql }) }, {
-      signal: context.signal,
-      ...(prepared ? { disposeTransport: () => prepared.dispose() } : {}),
-      transport: (request, signal) => prepared ? prepared.request({ signal }) : context.services.http.request({
-        ...request,
-        redirect: request.redirect ?? 'error',
-      }, { signal }),
-    });
+    let response: GithubApiResponseV1;
+    try {
+      const prepared = safeRead ? await prepareExactRead() : null;
+      response = await owner.request({ ...request, ...(input.readOnlyGraphql === undefined ? {} : { readOnlyGraphql: input.readOnlyGraphql }) }, {
+        signal: context.signal,
+        ...(prepared ? { disposeTransport: () => prepared.dispose() } : {}),
+        transport: (request, signal) => prepared ? prepared.request({ signal }) : context.services.http.request({
+          ...request,
+          redirect: request.redirect ?? 'error',
+        }, { signal }),
+      });
+    } catch (error) {
+      context.signal.throwIfAborted();
+      throw correlateGithubTransportError(error, context.requestId);
+    }
     context.signal.throwIfAborted();
     return Object.freeze({
       status: response.status,
@@ -686,6 +693,7 @@ export function decodeGithubJsonResponse(response: GithubApiResponseV1): unknown
     throw new PluginError({
       code: 'github_api_response_invalid',
       message: 'GitHub returned an invalid JSON API response.',
+      ...(response.requestId === undefined ? {} : { details: { requestId: response.requestId } }),
     });
   }
 }

@@ -19,9 +19,10 @@ const HEAD_SHA = '9f2c1a7d4b6e08f3a5c9d2e1b0847af63d5c1e29';
 
 async function readChecks(
   respond: Parameters<typeof createStubGithubTransport>[0]['respond'],
+  requestId?: string,
 ) {
   const transport = createStubGithubTransport({ respond });
-  const client = await createTestGithubApiClient(transport);
+  const client = await createTestGithubApiClient({ ...transport, context: { ...transport.context, requestId } });
   const surface = await readGithubPullRequestChecks(
     { route: ROUTE, headSha: HEAD_SHA, repositoryId: '4210' },
     { client, now: fixedClock(1_000), signal: transport.context.signal },
@@ -350,6 +351,22 @@ describe('GitHub pull-request checks', () => {
     expect(surface.checkRunsFailure).toMatchObject({
       class: 'transient', code: 'github_server_error', omittedRowCount: 1,
     });
+  });
+
+  it('correlates later transport failures in both REST collections', async () => {
+    const requestId = 'checks-rest-invocation';
+    const { surface } = await readChecks(request => {
+      const url = new URL(request.url);
+      if (url.searchParams.get('page') === '2') throw new Error('Checks transport disconnected');
+      const body = url.pathname.endsWith('/check-runs')
+        ? githubCheckRunsResponse({ runs: [githubCheckRun({ id: 1, name: 'build', status: 'completed', conclusion: 'success' })] })
+        : githubCombinedStatusResponse({ state: 'success', statuses: [githubCommitStatus({ id: 2, context: 'legacy/ci', state: 'success' })] });
+      return { status: 200, body, headers: { link: `<${request.url}&page=2>; rel="next"` } };
+    }, requestId);
+
+    expect(surface.observations.map(row => row.name)).toEqual(['build', 'legacy/ci']);
+    expect(surface.checkRunsFailure).toMatchObject({ class: 'transient', code: 'github_request_failed', requestId });
+    expect(surface.commitStatusFailure).toMatchObject({ class: 'transient', code: 'github_request_failed', requestId });
   });
 
   it('keeps the surviving read visible when only one of the two reads fails', async () => {

@@ -285,13 +285,15 @@ describe('mounted GitHub Checks refresh', () => {
 
   async function mountChecks(pollInterval?: string) {
     const scope = createTriageEphemeralSharedScopeFixture();
-    let head = openingHead;
+    let head: string = openingHead;
     let inProgress = true;
     let rateLimited = false;
+    let failContinuation = false;
+    let overviewRequestId: string | undefined;
     let refuseNextHead = false;
     let body = 'Initial pull request description.';
     let foreground = true;
-    const transport = createStubGithubTransport({ respond: request => {
+    const transport = createStubGithubTransport({ respond: (request): StubHttpResponse | undefined => {
       const path = new URL(request.url).pathname;
       if (path.endsWith('/pulls/1284')) {
         if (head === nextHead && refuseNextHead) {
@@ -310,7 +312,7 @@ describe('mounted GitHub Checks refresh', () => {
       } };
       if (path.endsWith('/actions/runs/81/attempts/2/jobs')) return { status: 200, body: { total_count: 0, jobs: [] } };
       if (path !== '/graphql') return undefined;
-      const { query } = readRecordedJsonBody(request) as { query: string };
+      const { query, variables } = readRecordedJsonBody(request) as { query: string; variables: { cursor: string | null } };
       if (!query.includes('query Checks')) {
         const empty = { nodes: [], pageInfo: { hasPreviousPage: false, hasNextPage: false } };
         return { status: 200, body: { data: { repository: {
@@ -318,6 +320,7 @@ describe('mounted GitHub Checks refresh', () => {
           pullRequest: { comments: empty, reviewThreads: empty, reviews: empty, reviewRequests: empty },
         } } } };
       }
+      if (failContinuation && variables.cursor === 'next-checks') throw new Error('Checks transport disconnected');
       if (rateLimited) return { status: 429, headers: {
         'retry-after': '90', 'x-github-request-id': 'checks-429',
       }, body: { message: 'Rate limited' } };
@@ -334,7 +337,7 @@ describe('mounted GitHub Checks refresh', () => {
         databaseId: Number(GITHUB_FIXTURE_REPOSITORY_ID),
         pullRequest: { id: GITHUB_PULL_REQUEST_RESPONSE.node_id, headRefOid: head,
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: {
-            nodes: [node], pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [node], pageInfo: { hasNextPage: failContinuation, endCursor: failContinuation ? 'next-checks' : null },
           } } } }] },
         },
       } } } };
@@ -370,13 +373,14 @@ describe('mounted GitHub Checks refresh', () => {
         launchInput: launch('checks'),
         surfaceContext: createSurfaceContextFixture(),
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope }),
-        handlers: { watchResource: async () => ({}), executeAction: async ({ action, input, signal }) => {
+        handlers: { watchResource: async () => ({}), executeAction: async ({ action, input, requestId, signal }) => {
           if (typeof action === 'string') return invokeSourcePanelFixtureAction(scope, action, input, detail.context, signal);
           if (action.pluginId !== GITHUB_PLUGIN_ID || input === undefined) throw new Error('Expected a registered GitHub read');
           try {
-            return await plugin.invokeAction(action.localId, input, { surface: 'ui', signal });
+            return await plugin.invokeAction(action.localId, input, { surface: 'ui', requestId, signal });
           } finally {
             if (action.localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview) {
+              overviewRequestId = requestId;
               const complete = overviewSettled;
               overviewSettled = undefined;
               complete?.();
@@ -409,6 +413,8 @@ describe('mounted GitHub Checks refresh', () => {
         await act(async () => { await detail.updateLaunchInput(launch('checks')); });
         await act(async () => { await openedNewHead; });
       },
+      failNextChecksPage: () => { failContinuation = true; },
+      overviewRequestId: () => overviewRequestId,
       rateLimit: (limited: boolean) => { rateLimited = limited; },
       show: async (panel: 'checks' | 'activity' | 'overview') => act(async () => { await detail.updateLaunchInput(launch(panel)); }),
       setForeground: async (visible: boolean) => {
@@ -522,6 +528,26 @@ describe('mounted GitHub Checks refresh', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('shows the request ID when a later Checks page loses transport after metadata succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      const checks = await mountChecks();
+      const openingRequestId = checks.overviewRequestId();
+      checks.failNextChecksPage();
+      await advance(60_000);
+
+      expect(checks.readCounts()).toEqual({ overview: 2, checks: 3 });
+      await expect(checks.detail.getByText('First build')).resolves.toBeDefined();
+      const details = await checks.detail.getByRole('button', { name: 'Details' });
+      await act(async () => { await checks.detail.press(details); });
+      await expect(checks.detail.getByText('github_request_failed')).resolves.toBeDefined();
+      const failedRequestId = checks.overviewRequestId();
+      expect(failedRequestId).toEqual(expect.any(String));
+      expect(failedRequestId).not.toBe(openingRequestId);
+      await expect(checks.detail.getByText(failedRequestId!)).resolves.toBeDefined();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('keeps fresh PR content when only the same-head rollup is rate limited', async () => {
     vi.useFakeTimers();
     try {
@@ -594,15 +620,14 @@ describe('registered GitHub detail read dispatch', () => {
         }
         const pageInfo = { hasPreviousPage: false, hasNextPage: false };
         const empty = { nodes: [], pageInfo };
-        const pullRequest = query.includes('GithubFeedbackThreads') ? {
-          reviewThreads: { nodes: [{ id: 'PRRT_retained', isResolved: false, path: 'src/pump.ts', line: 42,
-            firstComment: { totalCount: 4, nodes: [{ id: 'PRRC_first', body: 'Keep the parent Feedback readable.', author: { login: 'reviewer' }, createdAt: '2026-08-09T13:00:00Z' }] },
-            comments: { nodes: [{ id: 'PRRC_latest', body: 'The latest reply remains readable.', author: { login: 'reviewer' }, createdAt: '2026-08-12T13:00:00Z' }],
-              pageInfo: { hasPreviousPage: true, startCursor: 'earlier-replies' } },
-          }], pageInfo },
-        } : query.includes('GithubFeedbackComments') ? { comments: empty }
-          : query.includes('GithubFeedbackReviews') ? { reviews: empty }
-            : query.includes('GithubFeedbackRequests') ? { reviewRequests: empty } : null;
+        const reviewThreads = { nodes: [{ id: 'PRRT_retained', isResolved: false, path: 'src/pump.ts', line: 42,
+          firstComment: { totalCount: 4, nodes: [{ id: 'PRRC_first', body: 'Keep the parent Feedback readable.', author: { login: 'reviewer' }, createdAt: '2026-08-09T13:00:00Z' }] },
+          comments: { nodes: [{ id: 'PRRC_latest', body: 'The latest reply remains readable.', author: { login: 'reviewer' }, createdAt: '2026-08-12T13:00:00Z' }],
+            pageInfo: { hasPreviousPage: true, startCursor: 'earlier-replies' } },
+        }], pageInfo };
+        const pullRequest = query.includes('GithubFeedbackAll') ? {
+          comments: empty, reviewThreads, reviews: empty, reviewRequests: empty, reviewDecision: null,
+        } : null;
         return pullRequest === null ? githubChecksBatchResponse(request)
           : { status: 200, body: { data: { repository: { databaseId: Number(GITHUB_FIXTURE_REPOSITORY_ID), pullRequest } } } };
       }
@@ -1626,7 +1651,7 @@ describe('registered GitHub detail read dispatch', () => {
     expect(producerResults).toHaveLength(1);
   });
 
-  it('hands every changed file to the shared review and reads one diff only when the review asks for it', async () => {
+  it('hands every changed file to the shared review and opens a carried diff without another provider read', async () => {
     const { detail, transport, release } = await mountRegisteredFiles({ review: true });
     await act(async () => {
       release({
@@ -1657,7 +1682,8 @@ describe('registered GitHub detail read dispatch', () => {
       await act(async () => {});
       expect(document.body.textContent).toContain('open-line');
     });
-    expect(filesReads(), 'one file asked for is one read').toBe(listed + 1);
+    expect(listed).toBe(1);
+    expect(filesReads()).toBe(listed);
   });
 
   it('refuses a mis-bound registered producer rather than presenting its result as files', async () => {
