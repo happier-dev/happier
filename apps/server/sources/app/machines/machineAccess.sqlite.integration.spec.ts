@@ -2329,12 +2329,16 @@ describe('Machine current access (real SQLite)', () => {
         expect(await db.machineKeyEnvelope.count({ where: { machineId: f.machine.id } })).toBe(0);
         for (const page of [...pages, healthy, all, sparseFirst, sparseLast, healthyTail, healthyTailLast]) {
             expect(page.audienceQueries).toBe(1);
-            expect(page.reads).toEqual([]);
+            // Batched account.findMany reads for PQ recipient bindings (census page + stored envelopes),
+            // bounded to at most 2 per page (never N+1) with zero machineKeyEnvelope model reads.
+            expect(page.reads.every(read => read === 'account.findMany')).toBe(true);
+            expect(page.reads.length).toBeLessThanOrEqual(2);
         }
         expect(firstCommit.actions).toEqual(['findMany', 'createMany']);
         expect(mixedCommit.actions).toEqual(['findMany', 'createMany', 'executeRaw']);
         expect(replay.actions).toEqual(['findMany', 'executeRaw']);
-        expect(committed.reads).toEqual(['account.findMany']);
+        // One batched account.findMany for recipient readiness + one for PQ recipient binding verification (never N+1).
+        expect(committed.reads).toEqual(['account.findMany', 'account.findMany']);
     });
 
     it('preserves mixed Team member compatibility and key recoverability while allowing grant level edits', async () => {

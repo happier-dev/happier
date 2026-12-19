@@ -65,7 +65,7 @@ describe('Lume managed provisioner', () => {
 
   it('retains typed route unavailability when the native start HTTP reply is lost', async () => {
     const { provider } = setup([Response.json({ version: '0.6.1' }), Response.json([{ name: 'home' }]),
-      Response.json({ name: resource.vmName, image: 'macos:26' }), Response.json(details), Response.json(details),
+      Response.json({ name: resource.vmName, image: 'macos:26' }), Response.json(details),
       new Error('private transport detail')]);
     const acquired = await provider.acquire(launch, managedId);
     expect(acquired).toMatchObject({ kind: 'pending', nativeCause: { localCause: 'native_route_unavailable' } });
@@ -76,7 +76,7 @@ describe('Lume managed provisioner', () => {
       privateCarrier: { kind: 'lume-default-password', guestOs: 'linux', user: 'linux-owner' } } };
     const { provider, requests } = setup([Response.json({ version: '0.6.1' }), Response.json([{ name: 'home' }]),
       Response.json({ name: resource.vmName, image: 'linux:prepared' }), Response.json(details),
-      Response.json(details), Response.json({}, { status: 202 })]);
+      Response.json({}, { status: 202 })]);
     expect(await provider.acquire(selected, managedId)).toMatchObject({ kind: 'bound', resource: { value: {
       ...resource, privateCarrier: selected.image.privateCarrier } } });
     expect(JSON.parse(String(requests.find(request => request.url.pathname === '/lume/pull')?.init?.body)))
@@ -195,7 +195,7 @@ describe('Lume managed provisioner', () => {
   it('binds completed creation without claiming daemon online or native running from run acceptance', async () => {
     const { provider } = setup([Response.json({ version: '0.6.1' }), Response.json([{ name: 'home' }]),
       Response.json({ name: resource.vmName, image: 'macos:26' }), Response.json(details),
-      Response.json(details), Response.json({}, { status: 202 })]);
+      Response.json({}, { status: 202 })]);
     expect(await provider.acquire(launch, managedId)).toEqual({ kind: 'bound', startPending: true, resource: { origin: 'created',
       contributionRef: { pluginId: 'happier.machine.lume', localId: 'lume' }, schemaVersion: 1, value: resource } });
   });
@@ -215,12 +215,13 @@ describe('Lume managed provisioner', () => {
     expect(requests.some(({ url }) => url.pathname === '/lume/pull')).toBe(false);
   });
 
-  it.each(['disk-growth', 'unchanged'])('keeps the exact acquired resource recoverable and does not boot when readback differs after %s configuration', async mode => {
+  it.each(['disk-growth', 'oversized-disk'])('keeps the exact acquired resource recoverable and does not boot when readback differs after %s configuration', async mode => {
     const { provider, requests } = setup([Response.json({ version: '0.6.1' }), Response.json([{ name: 'home' }]),
       Response.json({ name: resource.vmName, image: 'macos:26' }),
-      ...(mode === 'disk-growth' ? [Response.json({ ...details, diskSize: { ...details.diskSize, total: 64 * 1024 ** 3 } }), Response.json({})]
-        : [Response.json(details)]),
-      Response.json({ ...details, cpuCount: launch.cpu + 1 })]);
+      ...(mode === 'disk-growth'
+        ? [Response.json({ ...details, diskSize: { ...details.diskSize, total: 64 * 1024 ** 3 } }), Response.json({}),
+          Response.json({ ...details, cpuCount: launch.cpu + 1 })]
+        : [Response.json({ ...details, diskSize: { ...details.diskSize, total: launch.diskBytes + 1024 ** 3 } })])]);
     expect(await provider.acquire(launch, managedId)).toMatchObject({ kind: 'pending', nativeOperationRef: { value: resource } });
     expect(requests.some(({ url }) => url.pathname.endsWith('/run'))).toBe(false);
   });

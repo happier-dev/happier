@@ -91,6 +91,7 @@
     "bin",
     "assets/android/scrcpy-server",
     "assets/android/scrcpy-server/**",
+    "assets/ios/producer",
     "assets/ios/producer/**",
     "native/simulator/accessibility/**",
     "assets/ios/accessibility/**",
