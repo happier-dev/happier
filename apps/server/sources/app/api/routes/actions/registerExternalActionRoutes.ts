@@ -1188,8 +1188,9 @@ export function registerExternalActionRoutes(
                         undefined, undefined, undefined, undefined,
                         projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'daemon_upgrade_required' }));
                 }
-                const sessionSpawnInstallation = isScopedStartAction && machine?.installationId
-                    && machine.installationXWingPublicKey ? {
+                // Ordinary Review starts use the existing requester dispatch without a Start recipient.
+                const sessionSpawnInstallation = (actionId.data === 'session.spawn_new' || restrictedReviewStartCodec)
+                    && machine?.installationId && machine.installationXWingPublicKey ? {
                         installationId: machine.installationId,
                         installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
                         installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),

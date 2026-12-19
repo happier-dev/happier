@@ -21,6 +21,7 @@ import {
   DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1,
   DATABASE_CAPTURE_STATUS_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { auth } from '@/app/auth/auth';
@@ -139,6 +140,37 @@ describe('Home relay Machine admission refusal cause', () => {
       },
     });
   }
+
+  it("mints a readable detached Review authorization on the requester's own Machine", async () => {
+    const { custodian, machine } = await fixture();
+    const installation = await createXWingDraft11Recipient(crypto.getRandomValues(new Uint8Array(32)));
+    await db.machine.update({ where: { id: machine.id }, data: { installationXWingPublicKey: Buffer.from(installation.publicKey) } });
+    const token = await auth.createToken(custodian.id, undefined, { signIn: { none: 'readiness' },
+      kind: 'account', authority: 'present_user' });
+    const actionId = 'review.start';
+    const target = { kind: 'machine', machineId: machine.id };
+    const requestId = crypto.randomUUID();
+    await withApp(async app => {
+      const response = await app.inject({
+        method: 'POST',
+        url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+        headers: { authorization: `Bearer ${token}` },
+        payload: { v: 1, machineId: machine.id, envelope: { v: 1, requestId, target,
+          input: { target: { kind: 'detached' }, cwd: '/home/shared/repo', scope: 'repository',
+            reviewers: [{ kind: 'engine', engineId: 'claude' }] },
+        } },
+      });
+      expect(response.statusCode).toBe(200);
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(response.json());
+      expect(authorization.success ? [] : authorization.error.issues.map(({ code, path }) => ({ code, path }))).toEqual([]);
+      if (authorization.success) {
+        expect(authorization.data.binding).toMatchObject({
+          actionId, requestId, target, accountId: custodian.id, custodianAccountId: custodian.id,
+          installationId: machine.installationId,
+        });
+      }
+    });
+  });
 
   it('keeps an inaccessible Machine indistinguishable from a missing one', async () => {
     const { machine, token } = await fixture();
