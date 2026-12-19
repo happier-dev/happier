@@ -215,7 +215,8 @@ function askQuestion(params: Readonly<{
   };
   return new Promise<string>((resolve, reject) => {
     let settled = false;
-    const finish = (settle: () => void): void => {
+    let questionShown = false;
+    const finish = (settle: () => void, aborted = false): void => {
       if (settled) return;
       settled = true;
       stopAnimation();
@@ -224,7 +225,9 @@ function askQuestion(params: Readonly<{
       params.rl.removeListener('close', onAbort);
       params.rl.removeListener('line', onAnswer);
       restoreOutput();
-      if (params.secret) {
+      // An answer's echo ends its line. A secret has no echo, and an aborted
+      // prompt has no answer, so end the line here before later output follows.
+      if (params.secret || (aborted && questionShown)) {
         params.output.write('\n');
       }
       settle();
@@ -232,7 +235,7 @@ function askQuestion(params: Readonly<{
     const onAbort = (): void => {
       const error = new Error('Terminal prompt aborted');
       error.name = 'AbortError';
-      finish(() => reject(error));
+      finish(() => reject(error), true);
     };
     const onAnswer = (value: string): void => {
       const answer = value === '' && animation?.answerOnEmpty ? animation.answerOnEmpty() : value;
@@ -253,6 +256,7 @@ function askQuestion(params: Readonly<{
     params.signal?.addEventListener('abort', onAbort, { once: true });
     if (animation) startAnimation(animation, onAbort);
     try {
+      questionShown = true;
       params.rl.question(params.secret ? '' : params.prompt, onAnswer);
     } catch (error) {
       finish(() => reject(error));
