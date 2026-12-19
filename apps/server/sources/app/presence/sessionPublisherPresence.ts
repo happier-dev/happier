@@ -689,14 +689,21 @@ async function closeSessionPublisherBindingInTx(
     });
 }
 
-type InstalledMachinePublisherScope = Readonly<{ homeId: string; machineId: string; deleted?: true }>;
+export type InstalledMachinePublisherScope = Readonly<{ homeId: string; machineId: string; deleted?: true }>;
+export type InstalledMachinePublisher = Readonly<{
+    binding: SessionInputMachineTargetV1;
+    publisherGeneration: bigint;
+}>;
 
-async function readInstalledMachinePublishersInTx(tx: Tx, scope: InstalledMachinePublisherScope) {
+async function readInstalledMachinePublishersInTx(
+    tx: Tx,
+    scope: InstalledMachinePublisherScope,
+): Promise<readonly InstalledMachinePublisher[]> {
     const machine = await tx.machine.findUnique({ where: { id: scope.machineId },
         select: { accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true } });
     if (!machine?.installationId || (!scope.deleted && (machine.revokedAt || machine.replacedByMachineId))) return [];
     const select = { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, publisherGeneration: true } as const;
-    const publishers: { binding: SessionInputMachineTargetV1; publisherGeneration: bigint }[] = [];
+    const publishers: InstalledMachinePublisher[] = [];
     const collect = (sessions: Awaited<ReturnType<typeof read>>): void => {
         for (const session of sessions) {
             const target = scope.deleted ? readRetainedCommittedSessionInputMachineTarget(session)
@@ -727,12 +734,21 @@ function machineTerminalPublicationAudience(sessionIds: readonly string[], delet
         : { readAdditionalAccountIdsInTx: (tx: Tx) => readSessionProviderBrokerCustodianAccountIdsInTx(tx, sessionIds) };
 }
 
-/** Include the stopped guest's Session audience in the containing publication admission. */
-export async function readInstalledMachinePublisherAccountIdsInTx(tx: Tx, scope: InstalledMachinePublisherScope): Promise<readonly string[]> {
+/** Resolve both the exact installed publishers and their containing publication audience in one read. */
+export async function readInstalledMachinePublisherAudienceInTx(
+    tx: Tx,
+    scope: InstalledMachinePublisherScope,
+): Promise<Readonly<{ publishers: readonly InstalledMachinePublisher[]; accountIds: readonly string[] }>> {
     const publishers = await readInstalledMachinePublishersInTx(tx, scope);
     const sessionIds = publishers.map(({ binding }) => binding.sessionId);
-    return sessionIds.length === 0 ? [] : (await readSessionAccountCursorAudienceInTx(tx, sessionIds, [],
+    const accountIds = sessionIds.length === 0 ? [] : (await readSessionAccountCursorAudienceInTx(tx, sessionIds, [],
         machineTerminalPublicationAudience(sessionIds, scope.deleted))).accountIds;
+    return { publishers, accountIds };
+}
+
+/** Include the stopped guest's Session audience in the containing publication admission. */
+export async function readInstalledMachinePublisherAccountIdsInTx(tx: Tx, scope: InstalledMachinePublisherScope): Promise<readonly string[]> {
+    return (await readInstalledMachinePublisherAudienceInTx(tx, scope)).accountIds;
 }
 
 /** Read the same exact installed-publisher identities before native terminal reporting enters its write transaction. */
@@ -744,8 +760,9 @@ export async function readInstalledMachinePublisherSessionIdsInTx(tx: Tx, scope:
 export async function closeInstalledMachinePublishersInTx(tx: Tx, scope: InstalledMachinePublisherScope & Readonly<{
     requestId: string;
     presetPoolSelectionsBySession?: ReadonlyMap<string, SessionLifecyclePoolSelections>;
+    publishers?: readonly InstalledMachinePublisher[];
 }>): Promise<void> {
-    const publishers = await readInstalledMachinePublishersInTx(tx, scope);
+    const publishers = scope.publishers ?? await readInstalledMachinePublishersInTx(tx, scope);
     if (publishers.length === 0) return;
     const sessionIds = publishers.map(({ binding }) => binding.sessionId);
     await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], machineTerminalPublicationAudience(sessionIds, scope.deleted));

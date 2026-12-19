@@ -1,3 +1,12 @@
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import { connectedAccountCatalogSourceNeedsCleanupV1, loadConnectedAccountCatalogV1, type ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
     CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1, CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
@@ -27,7 +36,20 @@ import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protoco
 
 export type ConnectedAccountCatalogAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
 export type ConnectedAccountCatalogMutationResponseV1 = ReturnType<typeof ConnectedAccountCatalogRowMutationResponseV1Schema.parse>;
+const CONNECTED_ACCOUNT_CATALOG_CACHE_NAMESPACE = 'connected-account-catalog-v1';
 const rowReads = createScopedResolutionSingleFlight<ReturnType<typeof ConnectedAccountCatalogRowReadResponseV1Schema.parse>>();
+
+function resolveConnectedAccountCatalogConditionalScope(context: ConnectedAccountCatalogAccountContext) {
+    return resolveHttpConditionalScope({
+        namespace: CONNECTED_ACCOUNT_CATALOG_CACHE_NAMESPACE,
+        token: context.credentials.token,
+        credentials: context.credentials,
+        accountId: context.accountId,
+        serverId: context.serverId,
+        endpointUrl: context.endpointUrl,
+        request: context.readTransport ?? context.request,
+    });
+}
 import { ConnectedAccountCatalogOperationError } from './connectedAccountCatalogOperationError';
 export { ConnectedAccountCatalogOperationError };
 export function requireUpdatedConnectedAccountCatalogMutation(result: ConnectedAccountCatalogMutationResponseV1): asserts result is Extract<ConnectedAccountCatalogMutationResponseV1, { status: 'updated' }> {
@@ -58,21 +80,80 @@ export async function readConnectedAccountCatalogRowInContext(context: Connected
         context.assertCurrent();
         throwIfAborted(signal);
         const path = `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`;
-        const consume = async (response: Response) => {
-            if (!response.ok) throw new ConnectedAccountCatalogOperationError(response.status === 401 ? 'unauthorized'
-                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
-            return ConnectedAccountCatalogRowReadResponseV1Schema.parse(await response.json());
+        const scope = resolveConnectedAccountCatalogConditionalScope(context);
+        const cacheKey = buildHttpConditionalCacheKey(scope, path);
+        type RowResponse = ReturnType<typeof ConnectedAccountCatalogRowReadResponseV1Schema.parse>;
+        const runRequest = async (
+            sharedSignal: AbortSignal | undefined,
+            canWriteCache: () => boolean,
+            send: (init: RequestInit, consume: (response: Response) => Promise<RowResponse>) => Promise<RowResponse>,
+        ): Promise<RowResponse> => {
+            const cached = readConditionalHttpCache<RowResponse>(cacheKey);
+            const consume = async (response: Response): Promise<RowResponse> => {
+                if (response.status === 304) {
+                    if (cached) {
+                        const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                        if (canWriteCache() && nextEtag !== cached.etag) {
+                            writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                        }
+                        return cached.value;
+                    }
+                    deleteConditionalHttpCacheEntry(cacheKey);
+                    throw new ConnectedAccountCatalogOperationError('unreachable');
+                }
+                if (!response.ok) {
+                    if (response.status === 401 || response.status === 403) {
+                        invalidateConditionalHttpCacheForScope(scope);
+                    } else if (canWriteCache() && response.status === 404) {
+                        writeConditionalHttpCache(scope, cacheKey, null);
+                    }
+                    throw new ConnectedAccountCatalogOperationError(response.status === 401 ? 'unauthorized'
+                        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+                }
+                const next = ConnectedAccountCatalogRowReadResponseV1Schema.parse(await response.json());
+                if (canWriteCache()) {
+                    const etag = response.headers?.get?.('etag')?.trim();
+                    writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: next } : null);
+                }
+                return next;
+            };
+            const init: RequestInit = {
+                method: 'GET',
+                ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+                signal: sharedSignal,
+            };
+            return await send(init, consume);
         };
         const transport = context.readTransport;
-        let parsed: ReturnType<typeof ConnectedAccountCatalogRowReadResponseV1Schema.parse>;
+        const fresh = options?.fresh ?? true;
+        let parsed: RowResponse;
         if (transport) {
             const snapshotKey = transport.key;
-            parsed = await rowReads.run(JSON.stringify([snapshotKey, key]), sharedSignal => transport.read(path,
-                { method: 'GET', signal: sharedSignal }, { retry: 'none' }, consume), {
-                scope: transport.scope ?? snapshotKey, signal, fresh: options?.fresh ?? true,
+            parsed = await rowReads.run(JSON.stringify([snapshotKey, key]), sharedSignal => (
+                runCoalescedConditionalHttpRequest(
+                    cacheKey,
+                    (coalescedSignal, isRequestCurrent) => runRequest(
+                        coalescedSignal,
+                        isRequestCurrent,
+                        (init, consume) => transport.read(path, init, { retry: 'none' }, consume),
+                    ),
+                    sharedSignal,
+                    { fresh },
+                )
+            ), {
+                scope: transport.scope ?? snapshotKey, signal, fresh,
             });
         } else {
-            parsed = await consume(await context.request(path, { method: 'GET', signal }, { retry: 'none' }));
+            parsed = await runCoalescedConditionalHttpRequest(
+                cacheKey,
+                (sharedSignal, isRequestCurrent) => runRequest(
+                    sharedSignal,
+                    isRequestCurrent,
+                    async (init, consume) => consume(await context.request(path, init, { retry: 'none' })),
+                ),
+                signal,
+                { fresh },
+            );
         }
         throwIfAborted(signal);
         context.assertCurrent();
@@ -290,6 +371,8 @@ export function prepareConnectedAccountCatalogMutationInContext(context: Connect
 export async function writeConnectedAccountCatalogRecordInContext(context: ConnectedAccountCatalogAccountContext,
     input: ConnectedAccountCatalogRecordWriteInput, signal?: AbortSignal): Promise<ConnectedAccountCatalogMutationResponseV1> {
     const mutation = await prepareConnectedAccountCatalogMutationInContext(context, input, signal);
+    const cacheScope = resolveConnectedAccountCatalogConditionalScope(context);
+    invalidateConditionalHttpCacheForScope(cacheScope);
     try {
         let response: Response;
         try {
@@ -308,6 +391,7 @@ export async function writeConnectedAccountCatalogRecordInContext(context: Conne
         }
         return parsed.data;
     } finally {
+        invalidateConditionalHttpCacheForScope(cacheScope);
         // Unknown write outcomes can have committed. Do not let later reads
         // borrow a pre-write row before the captured Home receives its wake.
         if (context.readTransport) rowReads.invalidate(context.readTransport.scope ?? context.readTransport.key);

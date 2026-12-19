@@ -1,4 +1,13 @@
 import type { AuthCredentials } from "@/auth/storage/tokenStorage";
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from "@/sync/api/httpConditionalCache";
 import { serverFetch, type ServerFetch } from "@/sync/http/client";
 import { AccountPetCreateResponseV1Schema, AccountPetDeleteResponseV1Schema, AccountPetAssetReadResponseV1Schema,
     PetAssetMediaTypeV1Schema, type AccountPetCreateRequestV1,
@@ -25,7 +34,23 @@ export type AccountPetCreateResult =
     | Readonly<{ ok: true; pet: AccountPetLibraryEntryV1; reused?: true }>
     | Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
 
+const ACCOUNT_PETS_CACHE_NAMESPACE = 'account-pets-v1';
+const ACCOUNT_PETS_ROUTE = '/v1/account/pets';
 const UNAVAILABLE = { ok: false, errorCode: 'custom_pet_sync_unavailable', error: 'custom_pet_sync_unavailable' } as const;
+
+function resolveAccountPetsConditionalScope(
+    credentials: AuthCredentials,
+    options: Readonly<{ request?: object; serverId?: string; serverUrl?: string }> = {},
+) {
+    return resolveHttpConditionalScope({
+        namespace: ACCOUNT_PETS_CACHE_NAMESPACE,
+        token: credentials.token,
+        credentials,
+        ...(options.serverId ? { serverId: options.serverId } : {}),
+        ...(options.serverUrl ? { endpointUrl: options.serverUrl } : {}),
+        ...(options.request ? { request: options.request } : {}),
+    });
+}
 
 export async function listAccountPets(
     credentials: AuthCredentials,
@@ -34,7 +59,7 @@ export async function listAccountPets(
     const request = options.request ?? serverFetch;
     const admission = await resolveAccountPetReadAdmission(credentials, options);
     if (admission.status === 'unavailable') return UNAVAILABLE;
-    return readOpenedAccountPets(credentials, admission.account, request, options.signal);
+    return readOpenedAccountPets(credentials, admission.account, request, options.signal, options);
 }
 
 async function readOpenedAccountPets(
@@ -42,19 +67,54 @@ async function readOpenedAccountPets(
     account: AccountScopedStorageContext,
     request: ServerFetch,
     signal?: AbortSignal,
+    scopeOptions: Readonly<{ serverId?: string; serverUrl?: string }> = {},
 ): Promise<OpenedAccountPetsListResponse> {
-    const response = await request("/v1/account/pets", {
-        headers: {
-            Authorization: `Bearer ${credentials.token}`,
-        },
-        signal,
-    }, { includeAuth: false, retry: "none" });
+    const scope = resolveAccountPetsConditionalScope(credentials, {
+        request,
+        serverId: scopeOptions.serverId,
+        serverUrl: scopeOptions.serverUrl,
+    });
+    const cacheKey = buildHttpConditionalCacheKey(scope, ACCOUNT_PETS_ROUTE);
+    const parsed = await runCoalescedConditionalHttpRequest(cacheKey, async (sharedSignal, isCurrent) => {
+        const cached = readConditionalHttpCache<AccountPetsListResponse>(cacheKey);
+        const response = await request(ACCOUNT_PETS_ROUTE, {
+            headers: {
+                Authorization: `Bearer ${credentials.token}`,
+                ...(cached ? { 'If-None-Match': cached.etag } : {}),
+            },
+            signal: sharedSignal,
+        }, { includeAuth: false, retry: "none" });
 
-    const raw = await response.json();
-    const parsed = AccountPetsListResponseSchema.parse(raw);
-    if (!response.ok && parsed.ok) {
-        throw new Error(`Account pets request failed: ${response.status}`);
-    }
+        if (response.status === 304) {
+            if (cached) {
+                const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                if (isCurrent() && nextEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                }
+                return cached.value;
+            }
+            deleteConditionalHttpCacheEntry(cacheKey);
+            throw new Error('Account pets request failed: 304');
+        }
+        if (!response.ok) {
+            if (response.status === 401 || response.status === 403) {
+                invalidateConditionalHttpCacheForScope(scope);
+            } else if (isCurrent() && response.status === 404) {
+                writeConditionalHttpCache(scope, cacheKey, null);
+            }
+        }
+
+        const raw = await response.json();
+        const nextParsed = AccountPetsListResponseSchema.parse(raw);
+        if (!response.ok && nextParsed.ok) {
+            throw new Error(`Account pets request failed: ${response.status}`);
+        }
+        if (response.ok && nextParsed.ok && isCurrent()) {
+            const etag = response.headers?.get?.('etag')?.trim();
+            writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: nextParsed } : null);
+        }
+        return nextParsed;
+    }, signal);
     if (!parsed.ok) return parsed;
     // A mode mismatch or an entry that fails to open settles missing, so faces keep their seeded fallback.
     const reader = createAccountPetLibraryReaderV1(account, account.readPredecessorHistory);
@@ -82,7 +142,7 @@ export async function createAccountPet(credentials: AuthCredentials, input: Acco
         if (!validated.ok) return { ok: false, errorCode: validated.errorCode, error: validated.error, details: { reason: validated.reason } };
         // Registry imports already looked up the origin before acquiring package bytes.
         if (validated.request.origin.kind !== 'registry') {
-            const library = await readOpenedAccountPets(credentials, admission.account, options.request, options.signal);
+            const library = await readOpenedAccountPets(credentials, admission.account, options.request, options.signal, options);
             options.signal?.throwIfAborted();
             if (!library.ok) return library;
             const existing = findMatchingAccountPetV1(library.pets, { kind: 'digest', digest: validated.packageDigest });
@@ -92,10 +152,17 @@ export async function createAccountPet(credentials: AuthCredentials, input: Acco
         if (!sealed.ok) return { ok: false, errorCode: sealed.errorCode, error: sealed.error, details: { reason: sealed.reason } };
         body = sealed.request;
     }
-    const response = await options.request('/v1/account/pets', {
-        method: 'POST', headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body), signal: options.signal,
-    }, { includeAuth: false, retry: 'none' });
+    const cacheScope = resolveAccountPetsConditionalScope(credentials, options);
+    invalidateConditionalHttpCacheForScope(cacheScope);
+    let response: Response;
+    try {
+        response = await options.request('/v1/account/pets', {
+            method: 'POST', headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body), signal: options.signal,
+        }, { includeAuth: false, retry: 'none' });
+    } finally {
+        invalidateConditionalHttpCacheForScope(cacheScope);
+    }
     const result = AccountPetCreateResponseV1Schema.parse(await response.json());
     if (!result.ok) return result;
     const reader = createAccountPetLibraryReaderV1(admission.account, admission.account.readPredecessorHistory);
@@ -144,9 +211,16 @@ export async function readAccountPetSpritesheet(credentials: AuthCredentials, ac
 }
 
 export async function deleteAccountPet(credentials: AuthCredentials, accountPetId: string,
-    options: Readonly<{ request: ServerFetch; signal?: AbortSignal }>) {
-    const response = await options.request(`/v1/account/pets/${encodeURIComponent(accountPetId)}`, {
-        method: 'DELETE', headers: { Authorization: `Bearer ${credentials.token}` }, signal: options.signal,
-    }, { includeAuth: false, retry: 'none' });
+    options: Readonly<{ request: ServerFetch; signal?: AbortSignal; serverId?: string; serverUrl?: string }>) {
+    const cacheScope = resolveAccountPetsConditionalScope(credentials, options);
+    invalidateConditionalHttpCacheForScope(cacheScope);
+    let response: Response;
+    try {
+        response = await options.request(`/v1/account/pets/${encodeURIComponent(accountPetId)}`, {
+            method: 'DELETE', headers: { Authorization: `Bearer ${credentials.token}` }, signal: options.signal,
+        }, { includeAuth: false, retry: 'none' });
+    } finally {
+        invalidateConditionalHttpCacheForScope(cacheScope);
+    }
     return AccountPetDeleteResponseV1Schema.parse(await response.json());
 }

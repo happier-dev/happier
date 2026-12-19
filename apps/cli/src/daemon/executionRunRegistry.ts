@@ -17,7 +17,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readRetryableSavedReviewWorkCwd } from '@/agent/runtime/bridges/executionRun/reviewSavedWork';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { readOrCreateDeviceLocalSecretStorage } from './deviceLocalSecretStorage';
+import { readOrCreateDeviceLocalSecretStorage, type DeviceLocalSecretStorage } from './deviceLocalSecretStorage';
 import { resolveReleaseRingScopedBasename } from '../cli/runtime/publicReleaseChannel';
 import {
   ensureProtectedLocalStateDirectory,
@@ -318,19 +318,31 @@ function serializeRetainedStateWrite<T>(runId: string, write: () => Promise<T>):
   return next;
 }
 
-export async function readRetainedExecutionRunRecord(runId: string): Promise<RetainedExecutionRunRecord | null> {
-  const storage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
+async function readRetainedExecutionRunRecordWithStorage(
+  runId: string,
+  getStorage: () => Promise<DeviceLocalSecretStorage>,
+): Promise<RetainedExecutionRunRecord | null> {
   const path = retainedStatePath(runId);
+  let ciphertext: string;
   try {
-    const record = createStoredReadSchema(RetainedExecutionRunRecordSchema).parse(storage.openJson({
-      purpose: 'execution_run_state', ciphertext: await readProtectedLocalStateFile(path),
-    }));
-    if (record.state.runId !== runId) throw new Error('Retained execution state identity mismatch');
-    return record;
+    ciphertext = await readProtectedLocalStateFile(path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
     throw error;
   }
+  const storage = await getStorage();
+  const record = createStoredReadSchema(RetainedExecutionRunRecordSchema).parse(storage.openJson({
+    purpose: 'execution_run_state', ciphertext,
+  }));
+  if (record.state.runId !== runId) throw new Error('Retained execution state identity mismatch');
+  return record;
+}
+
+export async function readRetainedExecutionRunRecord(runId: string): Promise<RetainedExecutionRunRecord | null> {
+  return await readRetainedExecutionRunRecordWithStorage(
+    runId,
+    () => readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile }),
+  );
 }
 
 /** Follow can expose a terminal occurrence once its selected parent report is readable or has been accepted. */
@@ -401,26 +413,31 @@ function notifyRetainedExecutionRunFollowChanged(record: RetainedExecutionRunRec
     .catch(error => logger.debug('[executionRunRegistry] Follow occurrence remains in retained Run custody', error));
 }
 
-async function publishRetainedExecutionRunTerminal(record: RetainedExecutionRunRecord, update?: RetainedExecutionRunWorkerUpdate): Promise<void> {
+async function publishRetainedExecutionRunTerminal(
+  record: RetainedExecutionRunRecord,
+  update?: RetainedExecutionRunWorkerUpdate,
+  storage?: DeviceLocalSecretStorage,
+): Promise<void> {
   await retainTerminalRunTranscriptMapping(record.state);
   if (update) {
-    await retainExecutionRunWorkerUpdate({ ...update,
+    await retainExecutionRunWorkerUpdateInternal({ ...update,
       ...(record.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: record.requesterWorkAttributionV1 } : {}),
-    });
+    }, storage);
   }
   notifyRetainedExecutionRunFollowChanged(record, true);
 }
 
 async function writeRetainedExecutionRunRecord(record: RetainedExecutionRunRecord, attentionChanged = false,
-  outputChanged = false, terminalChanged = false, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate): Promise<void> {
-  const storage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
-  await writeProtectedLocalStateFileAtomic(retainedStatePath(record.state.runId), storage.sealJson({
+  outputChanged = false, terminalChanged = false, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate,
+  storage?: DeviceLocalSecretStorage): Promise<void> {
+  const resolvedStorage = storage ?? await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
+  await writeProtectedLocalStateFileAtomic(retainedStatePath(record.state.runId), resolvedStorage.sealJson({
     purpose: 'execution_run_state', value: RetainedExecutionRunRecordSchema.parse(record),
   }), { authority: 'owned' });
   notifyExecutionRunLiveWorkChanged();
   // Keep the recovery marker durable before publishing the report. Follow sees
   // the terminal occurrence only after report custody is available to the parent.
-  if (terminalChanged) await publishRetainedExecutionRunTerminal(record, terminalWorkerUpdate);
+  if (terminalChanged) await publishRetainedExecutionRunTerminal(record, terminalWorkerUpdate, resolvedStorage);
   else if (attentionChanged || outputChanged) notifyRetainedExecutionRunFollowChanged(record, attentionChanged);
 }
 
@@ -489,6 +506,7 @@ async function readRetainedExecutionRunProjections<T>(input: Readonly<{
   onUnavailable?: () => void;
   entries?: readonly string[];
   dirStat?: BigIntStats | null;
+  getStorage?: () => Promise<DeviceLocalSecretStorage>;
   project(record: RetainedExecutionRunRecord): T;
   projections?: Map<string, RetainedExecutionRunProjection<T>>;
 }>): Promise<readonly T[]> {
@@ -515,8 +533,8 @@ async function readRetainedExecutionRunProjections<T>(input: Readonly<{
     input.dirStat !== undefined ? Promise.resolve(input.dirStat) : lstat(dir, { bigint: true }).catch(() => null),
   ]);
   const keyIdentity = input.projections && keyStat ? retainedEntryStatIdentity(keyStat) : undefined;
-  let storagePromise: Promise<Awaited<ReturnType<typeof readOrCreateDeviceLocalSecretStorage>>> | undefined;
-  const getStorage = () => (storagePromise ??= readOrCreateDeviceLocalSecretStorage({ path: keyPath }));
+  let storagePromise: Promise<DeviceLocalSecretStorage> | undefined;
+  const getStorage = input.getStorage ?? (() => (storagePromise ??= readOrCreateDeviceLocalSecretStorage({ path: keyPath })));
   const records = new Map<string, T>();
   for (const entry of entries) {
     const path = join(dir, entry);
@@ -616,30 +634,71 @@ type RetainedExecutionRunReconciliation = Readonly<{
   onReconciled?: (record: RetainedExecutionRunRecord) => void;
 }>;
 
-/** Existing daemon process supervision feeds the lifecycle owner; transport loss never does. */
-export async function reconcileRetainedExecutionRunRecords(
+function retainedRecordNeedsReconciliation(record: RetainedExecutionRunRecord): boolean {
+  return record.state.status === 'running' || Boolean(record.terminalEventId);
+}
+
+async function reconcileRetainedExecutionRunRecordsInternal(
   params: RetainedExecutionRunReconciliation,
   onUnavailable?: () => void,
+  options?: Readonly<{
+    entries?: readonly string[];
+    dirStat?: BigIntStats | null;
+    getStorage?: () => Promise<DeviceLocalSecretStorage>;
+    onDirectoryMutated?: () => void;
+  }>,
 ): Promise<readonly RetainedExecutionRunRecord[]> {
-  const records = await readRetainedExecutionRunRecords(onUnavailable);
+  let storagePromise: Promise<DeviceLocalSecretStorage> | undefined;
+  const getStorage = options?.getStorage ?? (() => (storagePromise ??= readOrCreateDeviceLocalSecretStorage({
+    path: configuration.deviceLocalSecretKeyFile,
+  })));
+  const records = await readRetainedExecutionRunProjections({
+    onUnavailable,
+    entries: options?.entries,
+    dirStat: options?.dirStat,
+    getStorage,
+    project: record => record,
+  });
   const reconciled: RetainedExecutionRunRecord[] = [];
   for (const observed of records) {
-    const record = await reconcileRetainedExecutionRunRecord(observed.state.runId, params, onUnavailable);
+    if (!params.onReconciled && !retainedRecordNeedsReconciliation(observed)) {
+      reconciled.push(observed);
+      continue;
+    }
+    const record = await reconcileRetainedExecutionRunRecordInternal(
+      observed.state.runId,
+      params,
+      onUnavailable,
+      getStorage,
+      options?.onDirectoryMutated,
+    );
     if (record && record !== 'unavailable') reconciled.push(record);
   }
   return reconciled;
 }
 
-export async function reconcileRetainedExecutionRunRecord(
+/** Existing daemon process supervision feeds the lifecycle owner; transport loss never does. */
+export async function reconcileRetainedExecutionRunRecords(
+  params: RetainedExecutionRunReconciliation,
+  onUnavailable?: () => void,
+): Promise<readonly RetainedExecutionRunRecord[]> {
+  return await reconcileRetainedExecutionRunRecordsInternal(params, onUnavailable);
+}
+
+async function reconcileRetainedExecutionRunRecordInternal(
   runId: string,
   params: RetainedExecutionRunReconciliation,
   onUnavailable?: () => void,
+  getStorage: () => Promise<DeviceLocalSecretStorage> = () => readOrCreateDeviceLocalSecretStorage({
+    path: configuration.deviceLocalSecretKeyFile,
+  }),
+  onDirectoryMutated?: () => void,
 ): Promise<RetainedExecutionRunRecord | null | 'unavailable'> {
   return await serializeRetainedStateWrite(runId, async () => {
     // A checkpoint or acceptance ACK may have advanced the last observed state.
     let record: RetainedExecutionRunRecord | null;
     try {
-      record = await readRetainedExecutionRunRecord(runId);
+      record = await readRetainedExecutionRunRecordWithStorage(runId, getStorage);
     } catch {
       const path = retainedStatePath(runId);
       onUnavailable?.();
@@ -662,7 +721,7 @@ export async function reconcileRetainedExecutionRunRecord(
         const { terminalEventId, ...settled } = lost;
         const update = terminalEventId ? composeExecutionRunWorkerUpdate(lost.state, terminalEventId) : null;
         next = update ? lost : settled;
-        await writeRetainedExecutionRunRecord(next, false, false, true, update ?? undefined);
+        await writeRetainedExecutionRunRecord(next, false, false, true, update ?? undefined, await getStorage());
         const run = next.state;
         const { resolvedSelection } = projectExecutionRunPublicState(run);
         await writeExecutionRunMarker({
@@ -675,6 +734,7 @@ export async function reconcileRetainedExecutionRunRecord(
           ...(resolvedSelection ? { resolvedSelection } : {}),
           updatedAtMs: params.nowMs, finishedAtMs: params.nowMs, errorCode: 'execution_run_host_lost',
         });
+        onDirectoryMutated?.();
       }
     }
     if (next === record && record.terminalEventId) {
@@ -682,11 +742,12 @@ export async function reconcileRetainedExecutionRunRecord(
       if (!update) {
         const { terminalEventId: _notSelected, ...settled } = record;
         next = settled;
-        await writeRetainedExecutionRunRecord(next, false, false, true);
+        await writeRetainedExecutionRunRecord(next, false, false, true, undefined, await getStorage());
       } else if (!await retainedExecutionRunWorkerUpdateExists(update.update.workerId, update.localId)) {
         // Existing custody, even if unreadable, owns the report. Recovery only
         // fills the interruption before initial publication.
-        await publishRetainedExecutionRunTerminal(record, update);
+        await publishRetainedExecutionRunTerminal(record, update, await getStorage());
+        onDirectoryMutated?.();
       }
     }
     // Install local projections under the existing per-Run serialization so
@@ -694,6 +755,14 @@ export async function reconcileRetainedExecutionRunRecord(
     params.onReconciled?.(next);
     return next;
   });
+}
+
+export async function reconcileRetainedExecutionRunRecord(
+  runId: string,
+  params: RetainedExecutionRunReconciliation,
+  onUnavailable?: () => void,
+): Promise<RetainedExecutionRunRecord | null | 'unavailable'> {
+  return await reconcileRetainedExecutionRunRecordInternal(runId, params, onUnavailable);
 }
 
 const ExecutionRunMarkerSchema = DaemonExecutionRunMarkerSchema;
@@ -746,17 +815,19 @@ async function listWorkerUpdateEntries(): Promise<readonly string[]> {
   }
 }
 
-/** Each terminal observation has immutable custody independent of the public run marker. */
-export async function retainExecutionRunWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
+async function retainExecutionRunWorkerUpdateInternal(
+  input: RetainedExecutionRunWorkerUpdate,
+  storage?: DeviceLocalSecretStorage,
+): Promise<void> {
   const payload = RetainedWorkerUpdateSchema.parse(input);
   if (payload.update.workerKind !== 'execution_run') throw new Error('Expected an execution-run worker update');
-  const storage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
+  const resolvedStorage = storage ?? await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
   const path = retainedExecutionRunWorkerUpdatePath(payload.update.workerId, payload.localId);
-  const published = await publishProtectedLocalStateFileIfAbsent(path, storage.sealJson({
+  const published = await publishProtectedLocalStateFileIfAbsent(path, resolvedStorage.sealJson({
     purpose: 'execution_run_worker_update', value: payload,
   }), { authority: 'owned' });
   if (!published) {
-    const retained = createStoredReadSchema(RetainedWorkerUpdateSchema).safeParse(storage.openJson({
+    const retained = createStoredReadSchema(RetainedWorkerUpdateSchema).safeParse(resolvedStorage.openJson({
       purpose: 'execution_run_worker_update', ciphertext: await readProtectedLocalStateFile(path),
     }));
     if (!retained.success || JSON.stringify(retained.data) !== JSON.stringify(payload)) {
@@ -766,10 +837,19 @@ export async function retainExecutionRunWorkerUpdate(input: RetainedExecutionRun
   if (published) notifyExecutionRunLiveWorkChanged();
 }
 
-export async function readPendingExecutionRunWorkerUpdates(
+/** Each terminal observation has immutable custody independent of the public run marker. */
+export async function retainExecutionRunWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
+  await retainExecutionRunWorkerUpdateInternal(input);
+}
+
+async function readPendingExecutionRunWorkerUpdatesInternal(
   onUnavailable?: () => void,
   admittedUpdates: Iterable<RetainedExecutionRunWorkerUpdate> = [],
-  options?: Readonly<{ entries?: readonly string[]; dirStat?: BigIntStats | null }>,
+  options?: Readonly<{
+    entries?: readonly string[];
+    dirStat?: BigIntStats | null;
+    getStorage?: () => Promise<DeviceLocalSecretStorage>;
+  }>,
 ): Promise<readonly RetainedExecutionRunWorkerUpdate[]> {
   const dir = resolveExecutionRunMarkerDir();
   const entries = options?.entries !== undefined
@@ -789,8 +869,8 @@ export async function readPendingExecutionRunWorkerUpdates(
     lstat(keyPath, { bigint: true }).catch(() => null),
     options?.dirStat !== undefined ? Promise.resolve(options.dirStat) : lstat(dir, { bigint: true }).catch(() => null),
   ]));
-  let storagePromise: Promise<Awaited<ReturnType<typeof readOrCreateDeviceLocalSecretStorage>>> | undefined;
-  const getStorage = () => (storagePromise ??= readOrCreateDeviceLocalSecretStorage({ path: keyPath }));
+  let storagePromise: Promise<DeviceLocalSecretStorage> | undefined;
+  const getStorage = options?.getStorage ?? (() => (storagePromise ??= readOrCreateDeviceLocalSecretStorage({ path: keyPath })));
   const result = new Map<string, RetainedExecutionRunWorkerUpdate>();
   for (const entry of entries) {
     const path = join(dir, entry);
@@ -833,6 +913,14 @@ export async function readPendingExecutionRunWorkerUpdates(
     }
   }
   return [...result.values()];
+}
+
+export async function readPendingExecutionRunWorkerUpdates(
+  onUnavailable?: () => void,
+  admittedUpdates: Iterable<RetainedExecutionRunWorkerUpdate> = [],
+  options?: Readonly<{ entries?: readonly string[]; dirStat?: BigIntStats | null }>,
+): Promise<readonly RetainedExecutionRunWorkerUpdate[]> {
+  return await readPendingExecutionRunWorkerUpdatesInternal(onUnavailable, admittedUpdates, options);
 }
 
 /** Provider-acceptance ACK removes only the exact terminal observation it accepted. */
@@ -992,13 +1080,39 @@ async function unlinkExecutionRunMarkerIfPresent(path: string): Promise<void> {
   catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error; }
 }
 
-async function removeExecutionRunMarkerFiles(runId: string): Promise<void> {
+async function removeExecutionRunMarkerFiles(
+  runId: string,
+  options?: Readonly<{ entrySet: ReadonlySet<string>; tmpMarkerEntries: readonly string[] }>,
+): Promise<void> {
   const dir = resolveExecutionRunMarkerDir();
   await unlinkExecutionRunMarkerIfPresent(resolveExecutionRunMarkerPath(runId));
+  const currentEntry = `run-${digestEntryIdentity([runId])}.json`;
+  const predecessorEntry = `run-${runId}.json`;
+  if (options) {
+    const candidates: string[] = [];
+    if (predecessorEntry !== currentEntry && options.entrySet.has(predecessorEntry)) {
+      candidates.push(predecessorEntry);
+    }
+    for (const entry of options.tmpMarkerEntries) {
+      if (entry.startsWith(`${currentEntry}.tmp-`) || entry.startsWith(`${predecessorEntry}.tmp-`)) {
+        candidates.push(entry);
+      }
+    }
+    if (candidates.length === 0) return;
+    await Promise.all(
+      candidates.map(async (entry) => {
+        const path = join(dir, entry);
+        if (!entry.startsWith(`${currentEntry}.tmp-`)) {
+          const marker = await readExecutionRunMarkerFile(path);
+          if (marker?.runId !== runId) return;
+        }
+        await unlinkExecutionRunMarkerIfPresent(path);
+      }),
+    );
+    return;
+  }
   try {
     const entries = await readdir(dir);
-    const currentEntry = `run-${digestEntryIdentity([runId])}.json`;
-    const predecessorEntry = `run-${runId}.json`;
     await Promise.all(
       entries
         .filter((entry) => entry === currentEntry || entry.startsWith(`${currentEntry}.tmp-`)
@@ -1285,19 +1399,68 @@ export async function gcExecutionRunMarkers(params: Readonly<{
   isPidAlive: (pid: number) => boolean | Promise<boolean>;
   isPidSafeHappyProcess: (pid: number) => boolean | Promise<boolean>;
 }>): Promise<{ removedRunIds: string[] }> {
+  await Promise.all(retainedStateWrites.values());
+  const dir = resolveExecutionRunMarkerDir();
+  let entries: readonly string[];
+  try {
+    entries = await readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      pruneUnavailableRetainedEntries('state-', []);
+      pruneUnavailableRetainedEntries('worker-update-', []);
+      return { removedRunIds: [] };
+    }
+    throw error;
+  }
+  if (!entries.length) {
+    pruneUnavailableRetainedEntries('state-', []);
+    pruneUnavailableRetainedEntries('worker-update-', []);
+    return { removedRunIds: [] };
+  }
+  let dirStat = await lstat(dir, { bigint: true }).catch(() => null);
+  let storagePromise: Promise<DeviceLocalSecretStorage> | undefined;
+  const getStorage = () => (storagePromise ??= readOrCreateDeviceLocalSecretStorage({
+    path: configuration.deviceLocalSecretKeyFile,
+  }));
+
   let retainedStateUnavailable = false;
   const markStateUnavailable = () => { retainedStateUnavailable = true; };
+  let directoryMutated = false;
   const retainedRecords = params.expiredEphemeralRunsOnly
-    ? await readRetainedExecutionRunRecords(markStateUnavailable)
-    : await reconcileRetainedExecutionRunRecords(params, markStateUnavailable);
+    ? await readRetainedExecutionRunProjections({
+      onUnavailable: markStateUnavailable,
+      entries,
+      dirStat,
+      getStorage,
+      project: record => record,
+    })
+    : await reconcileRetainedExecutionRunRecordsInternal(params, markStateUnavailable, {
+      entries,
+      dirStat,
+      getStorage,
+      onDirectoryMutated: () => { directoryMutated = true; },
+    });
   // A skipped record is not evidence that its Run/home custody can be collected.
   if (retainedStateUnavailable) return { removedRunIds: [] };
+
+  if (directoryMutated) {
+    entries = await readdir(dir).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return [] as string[];
+      throw error;
+    });
+    dirStat = await lstat(dir, { bigint: true }).catch(() => null);
+  }
+
   let markerUnavailable = false;
-  const markers = await listExecutionRunMarkersRaw(() => { markerUnavailable = true; });
+  const markers = await listExecutionRunMarkersRaw(() => { markerUnavailable = true; }, { entries, dirStat });
   // A visibility-only sweep has no exit observation to establish custody.
   if (params.expiredEphemeralRunsOnly && markerUnavailable) return { removedRunIds: [] };
   let pendingCustodyUnavailable = false;
-  const pending = await readPendingExecutionRunWorkerUpdates(() => { pendingCustodyUnavailable = true; });
+  const pending = await readPendingExecutionRunWorkerUpdatesInternal(
+    () => { pendingCustodyUnavailable = true; },
+    [],
+    { entries, dirStat, getStorage },
+  );
   // A sealed payload owns its identity; an unreadable observation cannot prove
   // which Run is safe to collect. Preserve custody until it can be opened.
   if (pendingCustodyUnavailable) return { removedRunIds: [] };
@@ -1305,7 +1468,26 @@ export async function gcExecutionRunMarkers(params: Readonly<{
   for (const record of retainedRecords) {
     if (record.terminalEventId) pendingRunIds.add(record.state.runId);
   }
+  const markersWithCleanupReceipt = new Set<string>();
+  for (const marker of markers) {
+    if (marker.executionRunConnectedServicesCleanupReceiptV1) {
+      markersWithCleanupReceipt.add(marker.runId);
+    }
+  }
+  const entrySet = new Set(entries);
+  const tmpMarkerEntries = entries.filter(entry => entry.startsWith('run-') && entry.includes('.json.tmp-'));
   const removedRunIds: string[] = [];
+  let liveWorkChanged = false;
+
+  const removeMarker = async (runId: string): Promise<void> => {
+    try {
+      await removeExecutionRunMarkerFiles(runId, { entrySet, tmpMarkerEntries });
+    } catch (error) {
+      logger.debug('[executionRunRegistry] Failed to remove execution run marker', error);
+    }
+    removedRunIds.push(runId);
+    liveWorkChanged = true;
+  };
 
   for (const marker of markers) {
     // Pending parent delivery is retained terminal state, independent of process liveness or visibility TTL.
@@ -1318,8 +1500,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
     }
     if (isTerminal && typeof marker.finishedAtMs === 'number') {
       if (params.nowMs - marker.finishedAtMs > params.terminalTtlMs) {
-        await removeExecutionRunMarker(marker.runId);
-        removedRunIds.push(marker.runId);
+        await removeMarker(marker.runId);
         continue;
       }
       // A settled lifecycle outcome is no longer governed by process liveness.
@@ -1328,15 +1509,13 @@ export async function gcExecutionRunMarkers(params: Readonly<{
 
     const alive = await params.isPidAlive(marker.pid);
     if (!alive) {
-      await removeExecutionRunMarker(marker.runId);
-      removedRunIds.push(marker.runId);
+      await removeMarker(marker.runId);
       continue;
     }
 
     const safe = await params.isPidSafeHappyProcess(marker.pid);
     if (!safe) {
-      await removeExecutionRunMarker(marker.runId);
-      removedRunIds.push(marker.runId);
+      await removeMarker(marker.runId);
       continue;
     }
   }
@@ -1346,19 +1525,21 @@ export async function gcExecutionRunMarkers(params: Readonly<{
     if (run.retentionPolicy !== 'ephemeral' || run.status === 'running'
       || run.finishedAtMs === undefined || params.nowMs - run.finishedAtMs <= params.terminalTtlMs
       || pendingRunIds.has(run.runId)
-      || markers.some((marker) => marker.runId === run.runId && marker.executionRunConnectedServicesCleanupReceiptV1)) continue;
+      || markersWithCleanupReceipt.has(run.runId)) continue;
     await serializeRetainedStateWrite(run.runId, async () => {
-      const current = await readRetainedExecutionRunRecord(run.runId);
+      const current = await readRetainedExecutionRunRecordWithStorage(run.runId, getStorage);
       if (!current?.terminalEventId && current?.state.retentionPolicy === 'ephemeral'
         && current.state.status === run.status && current.state.finishedAtMs === run.finishedAtMs) {
         await removeProtectedLocalStateFile(retainedStatePath(run.runId));
         for (const listener of retainedRunExpiryListeners) {
           try { listener(current.state); } catch { /* An observer cannot interrupt retention. */ }
         }
-        notifyExecutionRunLiveWorkChanged();
+        liveWorkChanged = true;
       }
     });
   }
+
+  if (liveWorkChanged) notifyExecutionRunLiveWorkChanged();
 
   return { removedRunIds };
 }

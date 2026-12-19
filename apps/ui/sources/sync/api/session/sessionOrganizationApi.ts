@@ -1,5 +1,14 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+    type ResolvedHttpConditionalScope,
+} from '@/sync/api/httpConditionalCache';
 import { serverFetch } from '@/sync/http/client';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
 import { HappyError } from '@/utils/errors/errors';
@@ -12,7 +21,22 @@ import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/proto
 import { SetSessionAppearanceRequestSchema, SetSessionAppearanceResponseSchema, type SetSessionAppearanceRequest, type SetSessionAppearanceResponse } from '@happier-dev/protocol/sessions/organization/appearances';
 
 const SESSION_ORGANIZATION_ROUTE = '/v2/session-organization';
-const sessionOrganizationSnapshotReads = createScopedResolutionSingleFlight<Readonly<{ response: SessionOrganizationSnapshotResponse; observed: boolean }>>();
+const SESSION_ORGANIZATION_CACHE_NAMESPACE = 'session-organization-v2';
+
+function resolveSessionOrganizationConditionalScope(params: Readonly<{
+    credentials: AuthCredentials;
+    serverUrl?: string;
+    requestAtEndpoint?: object;
+}>): ResolvedHttpConditionalScope {
+    const endpointUrl = normalizeServerUrl(params.serverUrl);
+    return resolveHttpConditionalScope({
+        namespace: SESSION_ORGANIZATION_CACHE_NAMESPACE,
+        token: params.credentials.token,
+        credentials: params.credentials,
+        ...(endpointUrl ? { endpointUrl } : {}),
+        ...(params.requestAtEndpoint ? { request: params.requestAtEndpoint } : {}),
+    });
+}
 
 function normalizeServerUrl(serverUrl: string | null | undefined): string {
     return String(serverUrl ?? '').trim().replace(/\/+$/, '');
@@ -109,19 +133,32 @@ async function fetchSessionOrganizationRoute(params: Readonly<{
     path: string;
     init: RequestInit;
 }>): Promise<Response> {
-    if (params.requestAtEndpoint) {
-        return await params.requestAtEndpoint(params.path, params.init);
+    const dispatch = async (): Promise<Response> => {
+        if (params.requestAtEndpoint) {
+            return await params.requestAtEndpoint(params.path, params.init);
+        }
+        const serverUrl = normalizeServerUrl(params.serverUrl);
+        if (serverUrl) {
+            return runtimeFetchWithServerReachability({
+                serverUrl,
+                token: params.credentials.token,
+                url: buildServerScopedPath(serverUrl, params.path),
+                init: params.init,
+            });
+        }
+        return serverFetch(params.path, params.init, { includeAuth: false });
+    };
+    const method = (params.init.method ?? 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+        const scope = resolveSessionOrganizationConditionalScope(params);
+        invalidateConditionalHttpCacheForScope(scope);
+        try {
+            return await dispatch();
+        } finally {
+            invalidateConditionalHttpCacheForScope(scope);
+        }
     }
-    const serverUrl = normalizeServerUrl(params.serverUrl);
-    if (serverUrl) {
-        return runtimeFetchWithServerReachability({
-            serverUrl,
-            token: params.credentials.token,
-            url: buildServerScopedPath(serverUrl, params.path),
-            init: params.init,
-        });
-    }
-    return serverFetch(params.path, params.init, { includeAuth: false });
+    return await dispatch();
 }
 
 function appendBooleanParam(params: URLSearchParams, key: string, value: boolean | undefined): void {
@@ -170,31 +207,60 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
     onSnapshotReceived?: () => void;
 }>): Promise<SessionOrganizationSnapshotResponse> {
     const path = `${SESSION_ORGANIZATION_ROUTE}${buildSessionOrganizationSnapshotQuery(params.request)}`;
-    const execute = async (): Promise<Readonly<{ response: SessionOrganizationSnapshotResponse; observed: boolean }>> => {
+    const scope = resolveSessionOrganizationConditionalScope(params);
+    const cacheKey = buildHttpConditionalCacheKey(scope, path);
+    const execute = async (
+        isCurrent: () => boolean,
+    ): Promise<Readonly<{ response: SessionOrganizationSnapshotResponse; observed: boolean }>> => {
+        const cached = readConditionalHttpCache<SessionOrganizationSnapshotResponse>(cacheKey);
         const response = await fetchSessionOrganizationRoute({
             credentials: params.credentials,
             serverUrl: params.serverUrl,
             requestAtEndpoint: params.requestAtEndpoint,
             path,
-            init: { headers: authHeaders(params.credentials) },
+            init: {
+                headers: {
+                    ...authHeaders(params.credentials),
+                    ...(cached ? { 'If-None-Match': cached.etag } : {}),
+                },
+            },
         });
+        if (response.status === 304) {
+            if (cached) {
+                const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                if (isCurrent() && nextEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                }
+                return { response: cached.value, observed: true };
+            }
+            deleteConditionalHttpCacheEntry(cacheKey);
+            throw new HappyError('Failed to fetch session organization snapshot', false);
+        }
         const raw = await readJsonBody(response);
         if (!response.ok) {
+            if (response.status === 401 || response.status === 403) {
+                invalidateConditionalHttpCacheForScope(scope);
+            } else if (isCurrent() && response.status === 404) {
+                writeConditionalHttpCache(scope, cacheKey, null);
+            }
             if (looksLikeMissingSessionOrganizationRoute(response.status, raw)) {
                 return { response: emptySessionOrganizationSnapshotResponse(), observed: false };
             }
             throw new HappyError(readErrorMessage(raw, 'Failed to fetch session organization snapshot'), false);
         }
         const parsed = parseJsonBody(raw, SessionOrganizationSnapshotResponseSchema, 'Failed to fetch session organization snapshot');
+        const etag = response.headers?.get?.('etag')?.trim();
+        if (isCurrent()) {
+            writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
+        }
         return { response: parsed, observed: true };
     };
-    const settled = params.requestAtEndpoint
-        ? await execute()
-        : await sessionOrganizationSnapshotReads.run(
-            JSON.stringify(['session-org-snapshot-v1', normalizeServerUrl(params.serverUrl), params.credentials.token, path]),
-            () => execute(),
-            { scope: normalizeServerUrl(params.serverUrl) || 'active' },
-        );
+    const settled = await runCoalescedConditionalHttpRequest(
+        cacheKey,
+        (_sharedSignal, isCurrent) => execute(isCurrent),
+        undefined,
+        params.requestAtEndpoint ? { fresh: true } : undefined,
+    );
     if (settled.observed) params.onSnapshotReceived?.();
     return settled.response;
 }
@@ -353,28 +419,61 @@ export async function fetchSessionFolderAssignmentsForSessions(params: Readonly<
 }>): Promise<SessionFolderAssignmentListResponse> {
     if (params.sessionIds.length === 0) return { assignments: [] };
     const assignments: SessionFolderAssignmentListResponse['assignments'] = [];
+    const scope = resolveSessionOrganizationConditionalScope(params);
     for (let index = 0; index < params.sessionIds.length; index += SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS) {
         const chunk = params.sessionIds.slice(index, index + SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS);
-        const response = await fetchSessionOrganizationRoute({
-            credentials: params.credentials,
-            serverUrl: params.serverUrl,
-            path: `${SESSION_ORGANIZATION_ROUTE}${buildSessionOrganizationSnapshotQuery({
-                includeFolders: false,
-                includeTags: false,
-                includeLabels: false,
-                assignmentSessionIds: chunk,
-            })}`,
-            init: { headers: authHeaders(params.credentials) },
-        });
-        const raw = await readJsonBody(response);
-        if (!response.ok) {
-            if (looksLikeMissingSessionOrganizationRoute(response.status, raw)) {
-                return { assignments: [] };
+        const path = `${SESSION_ORGANIZATION_ROUTE}${buildSessionOrganizationSnapshotQuery({
+            includeFolders: false,
+            includeTags: false,
+            includeLabels: false,
+            assignmentSessionIds: chunk,
+        })}`;
+        const cacheKey = buildHttpConditionalCacheKey(scope, path);
+        const chunkResult = await runCoalescedConditionalHttpRequest(cacheKey, async (_sharedSignal, isCurrent) => {
+            const cached = readConditionalHttpCache<SessionOrganizationSnapshotResponse>(cacheKey);
+            const response = await fetchSessionOrganizationRoute({
+                credentials: params.credentials,
+                serverUrl: params.serverUrl,
+                path,
+                init: {
+                    headers: {
+                        ...authHeaders(params.credentials),
+                        ...(cached ? { 'If-None-Match': cached.etag } : {}),
+                    },
+                },
+            });
+            if (response.status === 304) {
+                if (cached) {
+                    const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                    if (isCurrent() && nextEtag !== cached.etag) {
+                        writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                    }
+                    return { missing: false as const, parsed: cached.value };
+                }
+                deleteConditionalHttpCacheEntry(cacheKey);
+                throw new HappyError('Failed to fetch session organization snapshot', false);
             }
-            throw new HappyError(readErrorMessage(raw, 'Failed to fetch session organization snapshot'), false);
-        }
-        const parsed = parseJsonBody(raw, SessionOrganizationSnapshotResponseSchema, 'Failed to fetch session organization snapshot');
-        assignments.push(...parsed.snapshot.folderAssignments);
+            const raw = await readJsonBody(response);
+            if (!response.ok) {
+                if (response.status === 401 || response.status === 403) {
+                    invalidateConditionalHttpCacheForScope(scope);
+                } else if (isCurrent() && response.status === 404) {
+                    writeConditionalHttpCache(scope, cacheKey, null);
+                }
+                if (looksLikeMissingSessionOrganizationRoute(response.status, raw)) {
+                    return { missing: true as const };
+                }
+                throw new HappyError(readErrorMessage(raw, 'Failed to fetch session organization snapshot'), false);
+            }
+            const parsed = parseJsonBody(raw, SessionOrganizationSnapshotResponseSchema, 'Failed to fetch session organization snapshot');
+            const etag = response.headers?.get?.('etag')?.trim();
+            if (isCurrent()) {
+                writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
+            }
+            return { missing: false as const, parsed };
+        });
+        if (chunkResult.missing) return { assignments: [] };
+        assignments.push(...chunkResult.parsed.snapshot.folderAssignments);
     }
     return SessionFolderAssignmentListResponseSchema.parse({ assignments });
 }

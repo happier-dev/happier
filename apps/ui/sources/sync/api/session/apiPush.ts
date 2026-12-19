@@ -1,5 +1,14 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    invalidateConditionalHttpCacheForScope,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import { backoff } from '@/utils/timing/time';
 import { HappyError } from '@/utils/errors/errors';
 import { createServerFetchForActiveServer, serverFetch } from '@/sync/http/client';
@@ -7,6 +16,26 @@ import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/
 import { z } from 'zod/mini';
 import { PushTokenSchema, PushTokenRegisterResponseSchema, PushTokensResponseSchema, PushTokensRemoteAlertProjectionV2Schema, type PushTokensRemoteAlertProjectionV2 } from '@happier-dev/protocol/push/pushTokenRegistration';
 import type { DeviceRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
+
+const PUSH_TOKENS_CACHE_NAMESPACE = 'push-tokens-v1';
+
+function resolvePushTokensConditionalScope(params: Readonly<{
+    credentials: AuthCredentials;
+    serverId?: string;
+    endpointUrl?: string;
+    request?: object;
+}>) {
+    const endpointUrl = (params.endpointUrl ?? '').trim().replace(/\/+$/, '');
+    const serverId = (params.serverId ?? '').trim();
+    return resolveHttpConditionalScope({
+        namespace: PUSH_TOKENS_CACHE_NAMESPACE,
+        token: params.credentials.token,
+        credentials: params.credentials,
+        ...(serverId ? { serverId } : {}),
+        ...(endpointUrl ? { endpointUrl } : {}),
+        ...(params.request ? { request: params.request } : {}),
+    });
+}
 
 export async function registerPushToken(
     credentials: AuthCredentials,
@@ -41,14 +70,26 @@ export async function registerPushToken(
             })
             : (p: string, init: RequestInit) => focusedRequest!(p, init, { includeAuth: false });
 
-        const response = await doFetch(path, {
-            method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${effectiveCredentials.token}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ token, ...(CLIENT_SERVER_URL ? { clientServerUrl: CLIENT_SERVER_URL } : {}), ...(opts.remoteAlerts === undefined ? {} : { remoteAlerts: opts.remoteAlerts }) }),
+        const cacheScope = resolvePushTokensConditionalScope({
+            credentials: effectiveCredentials,
+            serverId: opts.serverId,
+            endpointUrl: API_ENDPOINT,
+            request: focusedRequest ?? undefined,
         });
+        invalidateConditionalHttpCacheForScope(cacheScope);
+        let response: Response;
+        try {
+            response = await doFetch(path, {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Bearer ${effectiveCredentials.token}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ token, ...(CLIENT_SERVER_URL ? { clientServerUrl: CLIENT_SERVER_URL } : {}), ...(opts.remoteAlerts === undefined ? {} : { remoteAlerts: opts.remoteAlerts }) }),
+            });
+        } finally {
+            invalidateConditionalHttpCacheForScope(cacheScope);
+        }
 
         if (!response.ok) {
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
@@ -106,20 +147,62 @@ const PushTokenDeleteResponseSchema = z.object({
 
 export type PushToken = z.infer<typeof PushTokenSchema>;
 
+type PushTokenRegistrationProjection = Readonly<{
+    tokens: readonly PushToken[];
+    remoteAlerts: PushTokensRemoteAlertProjectionV2 | null;
+}>;
+
 export async function fetchPushTokenRegistrationProjection(
     credentials: AuthCredentials,
     request: (path: string, init?: RequestInit) => Promise<Response>,
-): Promise<Readonly<{ tokens: readonly PushToken[]; remoteAlerts: PushTokensRemoteAlertProjectionV2 | null }>> {
-    const response = await request('/v1/push-tokens?projectionVersion=2', {
-        method: 'GET', headers: { Authorization: `Bearer ${credentials.token}` },
+): Promise<PushTokenRegistrationProjection> {
+    const path = '/v1/push-tokens?projectionVersion=2';
+    const scope = resolvePushTokensConditionalScope({ credentials, request });
+    const cacheKey = buildHttpConditionalCacheKey(scope, path);
+    return await runCoalescedConditionalHttpRequest(cacheKey, async (_sharedSignal, isCurrent) => {
+        const cached = readConditionalHttpCache<PushTokenRegistrationProjection>(cacheKey);
+        const response = await request(path, {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${credentials.token}`,
+                ...(cached ? { 'If-None-Match': cached.etag } : {}),
+            },
+        });
+        if (response.status === 304) {
+            if (cached) {
+                const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                if (isCurrent() && nextEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                }
+                return cached.value;
+            }
+            deleteConditionalHttpCacheEntry(cacheKey);
+            throw new Error('Failed to confirm push registration: 304');
+        }
+        if (!response.ok) {
+            if (response.status === 401 || response.status === 403) {
+                invalidateConditionalHttpCacheForScope(scope);
+            } else if (isCurrent() && response.status === 404) {
+                writeConditionalHttpCache(scope, cacheKey, null);
+            }
+            throw new Error(`Failed to confirm push registration: ${response.status}`);
+        }
+        const body: unknown = await response.json().catch(() => null);
+        const remoteAlerts = PushTokensRemoteAlertProjectionV2Schema.safeParse(body);
+        let result: PushTokenRegistrationProjection;
+        if (remoteAlerts.success) {
+            result = { tokens: remoteAlerts.data.tokens, remoteAlerts: remoteAlerts.data };
+        } else {
+            const ordinary = PushTokensResponseSchema.safeParse(body);
+            if (!ordinary.success) throw new Error('Failed to parse push registration projection');
+            result = { tokens: ordinary.data.tokens, remoteAlerts: null };
+        }
+        if (isCurrent()) {
+            const etag = response.headers?.get?.('etag')?.trim();
+            writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: result } : null);
+        }
+        return result;
     });
-    if (!response.ok) throw new Error(`Failed to confirm push registration: ${response.status}`);
-    const body: unknown = await response.json().catch(() => null);
-    const remoteAlerts = PushTokensRemoteAlertProjectionV2Schema.safeParse(body);
-    if (remoteAlerts.success) return { tokens: remoteAlerts.data.tokens, remoteAlerts: remoteAlerts.data };
-    const ordinary = PushTokensResponseSchema.safeParse(body);
-    if (!ordinary.success) throw new Error('Failed to parse push registration projection');
-    return { tokens: ordinary.data.tokens, remoteAlerts: null };
 }
 
 export async function fetchPushTokensRemoteAlertProjection(
@@ -144,27 +227,61 @@ export async function fetchPushTokens(
         })
         : (p: string, init: RequestInit) => serverFetch(p, init, { includeAuth: false }));
 
-    const response = await doFetch(path, {
-        method: 'GET',
-        headers: {
-            'Authorization': `Bearer ${credentials.token}`,
-            'Content-Type': 'application/json',
-        },
+    const scope = resolvePushTokensConditionalScope({
+        credentials,
+        endpointUrl: API_ENDPOINT,
+        request: opts.request,
+    });
+    const cacheKey = buildHttpConditionalCacheKey(scope, path);
+    const tokens = await runCoalescedConditionalHttpRequest(cacheKey, async (_sharedSignal, isCurrent) => {
+        const cached = readConditionalHttpCache<readonly PushToken[]>(cacheKey);
+        const response = await doFetch(path, {
+            method: 'GET',
+            headers: {
+                'Authorization': `Bearer ${credentials.token}`,
+                'Content-Type': 'application/json',
+                ...(cached ? { 'If-None-Match': cached.etag } : {}),
+            },
+        });
+
+        if (response.status === 304) {
+            if (cached) {
+                const nextEtag = response.headers?.get?.('etag')?.trim() || cached.etag;
+                if (isCurrent() && nextEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: nextEtag, value: cached.value });
+                }
+                return cached.value;
+            }
+            deleteConditionalHttpCacheEntry(cacheKey);
+            throw new Error('Failed to load push tokens: 304');
+        }
+
+        if (!response.ok) {
+            if (response.status === 401 || response.status === 403) {
+                invalidateConditionalHttpCacheForScope(scope);
+            } else if (isCurrent() && response.status === 404) {
+                writeConditionalHttpCache(scope, cacheKey, null);
+            }
+            if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+                throw new HappyError('Failed to load push tokens', false);
+            }
+            throw new Error(`Failed to load push tokens: ${response.status}`);
+        }
+
+        const parsed = PushTokensResponseSchema.safeParse(await response.json());
+        if (!parsed.success) {
+            throw new Error('Failed to parse push tokens response');
+        }
+
+        if (isCurrent()) {
+            const etag = response.headers?.get?.('etag')?.trim();
+            writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed.data.tokens } : null);
+        }
+
+        return parsed.data.tokens;
     });
 
-    if (!response.ok) {
-        if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-            throw new HappyError('Failed to load push tokens', false);
-        }
-        throw new Error(`Failed to load push tokens: ${response.status}`);
-    }
-
-    const parsed = PushTokensResponseSchema.safeParse(await response.json());
-    if (!parsed.success) {
-        throw new Error('Failed to parse push tokens response');
-    }
-
-    return parsed.data.tokens;
+    return [...tokens];
 }
 
 export async function deletePushToken(
@@ -190,12 +307,23 @@ export async function deletePushToken(
         })
         : (p: string, init: RequestInit) => serverFetch(p, init, { includeAuth: false }));
 
-    const response = await doFetch(path, {
-        method: 'DELETE',
-        headers: {
-            'Authorization': `Bearer ${credentials.token}`,
-        },
+    const cacheScope = resolvePushTokensConditionalScope({
+        credentials,
+        endpointUrl: API_ENDPOINT,
+        request: opts.request,
     });
+    invalidateConditionalHttpCacheForScope(cacheScope);
+    let response: Response;
+    try {
+        response = await doFetch(path, {
+            method: 'DELETE',
+            headers: {
+                'Authorization': `Bearer ${credentials.token}`,
+            },
+        });
+    } finally {
+        invalidateConditionalHttpCacheForScope(cacheScope);
+    }
 
     if (!response.ok) {
         if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {

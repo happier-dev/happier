@@ -18,6 +18,8 @@ import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/au
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type Fastify } from "../../types";
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import { failUninitializedWorkflowRunForPrivateRefusal, getWorkflowRun, readAutomationLastRunAtById } from '@/app/workflows/workflowRunService';
 import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { loadAutomationScheduleOccurrences } from '@/app/automations/automationScheduleOccurrenceProjection';
@@ -352,7 +354,59 @@ export function registerAutomationV3Routes(
             return reply.code(400).send({ error: automationDefinitionValidationMessage(error) });
         }
     };
+    const createAutomationEntityTagOnSend = (
+        namespace: string,
+        extraVaryHeaders: readonly string[] = [],
+    ) => createScopedHttpEntityTagOnSend({
+        varyHeaders: ['Authorization', ...extraVaryHeaders],
+        resolveScopeKey: (request) => {
+            const authRequest = request as {
+                url?: string;
+                userId?: string;
+                authTokenKind?: string;
+                authAuthority?: string;
+                authMachineId?: string | null;
+                apiTokenPrincipal?: { principalId?: string; credentialId?: string };
+                sessionRuntimePrincipal?: { sessionId?: string; machineId?: string };
+            };
+            if (!authRequest.userId) return null;
+            return JSON.stringify([
+                namespace,
+                authRequest.url ?? null,
+                authRequest.userId,
+                authRequest.authTokenKind ?? null,
+                authRequest.authAuthority ?? null,
+                authRequest.authMachineId ?? null,
+                authRequest.apiTokenPrincipal?.principalId ?? null,
+                authRequest.apiTokenPrincipal?.credentialId ?? null,
+                authRequest.sessionRuntimePrincipal?.sessionId ?? null,
+                authRequest.sessionRuntimePrincipal?.machineId ?? null,
+            ]);
+        },
+    });
+    const automationListEntityTagOnSend = createAutomationEntityTagOnSend('automations-list:v3');
+    const automationSettingsEntityTagOnSend = createAutomationEntityTagOnSend('automations-settings:v3');
+    const automationHostedEscrowEntityTagOnSend = createAutomationEntityTagOnSend('automations-hosted-escrow:v3');
+    const automationWorkerAssignmentsEntityTagOnSend = createAutomationEntityTagOnSend(
+        'automations-worker-assignments:v3',
+        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1],
+    );
+    const automationWorkerRunLifecycleEntityTagOnSend = createAutomationEntityTagOnSend(
+        'automations-worker-run-lifecycle:v3',
+        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1],
+    );
+    const automationTriggerRecipientContextEntityTagOnSend = createAutomationEntityTagOnSend(
+        'automations-trigger-recipient-context:v3',
+    );
+    const automationDetailEntityTagOnSend = createAutomationEntityTagOnSend('automations-detail:v3');
+    const automationRunsListEntityTagOnSend = createAutomationEntityTagOnSend('automations-runs-list:v3');
+    const automationRunsByAutomationEntityTagOnSend = createAutomationEntityTagOnSend(
+        'automations-runs-by-automation:v3',
+    );
+    const automationRunDetailEntityTagOnSend = createAutomationEntityTagOnSend('automations-run-detail:v3');
+
     app.get("/v3/automations", {
+        onSend: automationListEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: { querystring: AutomationDefinitionListRequestSchema },
     }, async (request, reply) => readDefinitions(request.userId, request.query, reply,
@@ -371,6 +425,7 @@ export function registerAutomationV3Routes(
     }, async request => previewPreferredAutomationSlot(request.body));
 
     app.get("/v3/automations/settings", {
+        onSend: automationSettingsEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
     }, async (request, reply) => {
         const settings = await getAutomationSettings({ accountId: request.userId });
@@ -391,6 +446,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/settings/hosted-escrow", {
+        onSend: automationHostedEscrowEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
     }, async request => getAutomationHostedEscrowSetting(request.userId));
 
@@ -912,6 +968,7 @@ export function registerAutomationV3Routes(
     }
 
     app.get("/v3/automations/worker/assignments", {
+        onSend: automationWorkerAssignmentsEntityTagOnSend,
         preHandler: app.authenticate,
         schema: {
             querystring: z.object({
@@ -989,6 +1046,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/worker/run-lifecycle", {
+        onSend: automationWorkerRunLifecycleEntityTagOnSend,
         preHandler: app.authenticate,
         schema: { querystring: z.object({ machineId: z.string().check(z.trim(), z.minLength(1)) }) },
     }, async (request, reply) => {
@@ -1344,6 +1402,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/:id/trigger-recipient-context", {
+        onSend: automationTriggerRecipientContextEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             params: z.object({ id: z.string() }),
@@ -1360,6 +1419,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/:id", {
+        onSend: automationDetailEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: { params: z.object({ id: z.string() }), querystring: z.object({ dataViewReview: z.optional(z.literal('1')) }) },
     }, async (request, reply) => {
@@ -1395,6 +1455,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/runs", {
+        onSend: automationRunsListEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             querystring: z.strictObject({
@@ -1415,6 +1476,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/:id/runs", {
+        onSend: automationRunsByAutomationEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             params: z.object({ id: z.string() }),
@@ -1446,6 +1508,7 @@ export function registerAutomationV3Routes(
     });
 
     app.get("/v3/automations/:id/runs/:runId", {
+        onSend: automationRunDetailEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
             params: z.object({ id: z.string(), runId: z.string() }),

@@ -359,12 +359,10 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
             group.push(comment);
             groups.set(key, group);
         }
-        const failed: ReviewCommentBulkTransitionResult['failed'][number][] = [];
-        let bulkActionId: string | undefined;
-        for (const group of groups.values()) {
+        const settled = await Promise.allSettled([...groups.values()].map(async (group) => {
             const first = group[0];
-            if (!first) continue;
-            const response = await actions.bulkTransition({
+            if (!first) return null;
+            return await actions.bulkTransition({
                 reviewId: first.reviewId, projectId: first.projectId, workspace: first.workspace,
                 commentIds: group.map((comment) => comment.id),
                 expectedState: first.state,
@@ -373,11 +371,29 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
                 reason: t('files.reviewComments.durable.bulkTransitionReason'),
                 clientMutationId: createReviewCommentClientMutationId('bulk-transition'),
             }) as ReviewCommentBulkTransitionResponseV1;
-            upsertUpdatedComments(response.updated);
+        }));
+        const updatedComments: ReviewCommentV1[] = [];
+        const failed: ReviewCommentBulkTransitionResult['failed'][number][] = [];
+        let bulkActionId: string | undefined;
+        let firstError: unknown = null;
+        let hasError = false;
+        for (const entry of settled) {
+            if (entry.status === 'rejected') {
+                if (!hasError) {
+                    hasError = true;
+                    firstError = entry.reason;
+                }
+                continue;
+            }
+            const response = entry.value;
+            if (!response) continue;
+            updatedComments.push(...response.updated);
             bulkActionId = response.bulkActionId;
             failed.push(...response.failed.map((failure) => ({ commentId: failure.commentId, errorCode: failure.errorCode })));
         }
+        if (updatedComments.length > 0) upsertUpdatedComments(updatedComments);
         if (bulkActionId) setBulkTransitionResult({ bulkActionId, failed });
+        if (hasError) throw firstError;
     }, [actions, upsertUpdatedComments]);
     const runMutation = React.useCallback(async function runMutation(operation: () => Promise<void | CommentMutationProblem>, commentId: string | null = null) {
         setMutationFailure(null);
