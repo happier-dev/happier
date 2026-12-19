@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# Worker-side implementation. The controller streams this program over SSH.
+set -euo pipefail
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+seat_slice=happier-qa.slice
+seat_unit() {
+  local role=metro
+  if [[ $2 == home ]]; then role=server; fi
+  printf 'app-seat-%s-%s.service\n' "$1" "$role"
+}
+
+require_owner() {
+  local recorded_owner
+  [[ -f "$1/owner" ]] && { IFS= read -r recorded_owner < "$1/owner"; } &&
+    [[ $recorded_owner == "$2" ]] || fail 'Seat does not belong to this lane'
+}
+
+prepare_slice() {
+  local state=$1 dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" file tmp cgroup cap
+  file="$dir/$seat_slice"
+  mkdir -p "$dir"
+  (
+    flock 7
+    if [[ ! -f "$file" ]]; then
+      tmp=$(mktemp "$dir/.$seat_slice.XXXXXX")
+      printf '[Unit]\nDescription=Disposable Happier QA seats\n[Slice]\nMemoryHigh=24G\nMemoryMax=32G\n' > "$tmp"
+      mv "$tmp" "$file"
+      systemctl --user daemon-reload
+    fi
+    systemctl --user start "$seat_slice"
+    cgroup=$(systemctl --user show "$seat_slice" -p ControlGroup --value)
+    [[ -n "$cgroup" ]] && read -r cap < "/sys/fs/cgroup$cgroup/memory.max" &&
+      [[ $cap =~ ^[0-9]+$ && $cap -le 34359738368 ]] || fail "$seat_slice has no effective seat memory cap"
+  ) 7>"$state/slice.lock"
+}
+
+prepare() {
+  local state="$1/app-seats" owner=$2 mode=$3 label=$4 revision=$5 seat="$1/app-seats/$4"
+  umask 077
+  mkdir -p "$state"
+  prepare_slice "$state"
+  (
+    flock 7
+    if ! git -C "$state/source.git" rev-parse --is-bare-repository >/dev/null 2>&1; then
+      git init --quiet --bare "$state/source.git"
+    fi
+  ) 7>"$state/source-init.lock"
+  mkdir "$seat"
+  printf '%s\n%s\n' "$owner" "$mode" > "$seat/owner"
+  if ! git -C "$state/source.git" cat-file -e "$revision^{commit}" 2>/dev/null; then
+    if ! git -C "$state/source.git" rev-parse --verify --quiet refs/app-seats/base; then printf 'public\n'; fi
+  fi
+}
+
+fetch_base() {
+  local repo="$1/app-seats/source.git" base=$2
+  (
+    flock 7
+    if ! git -C "$repo" cat-file -e "$base^{commit}" 2>/dev/null; then
+      GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+        git -C "$repo" -c credential.helper= fetch --no-tags --depth=1 \
+        https://github.com/happier-dev/happier.git "$base:refs/app-seats/bases/$base"
+    fi
+  ) 7>"$repo/app-seat-shallow.lock"
+}
+
+list_seats() {
+  local state="$1/app-seats" owner=$2 metadata label recorded mode unit status entry age
+  for metadata in "$state"/*/owner; do
+    [[ -f "$metadata" ]] || continue
+    { read -r recorded && read -r mode; } < "$metadata" || continue
+    [[ $recorded == "$owner" && ( $mode == app || $mode == home ) ]] || continue
+    label=${metadata%/owner}; label=${label##*/}
+    unit=$(seat_unit "$label" "$mode")
+    status=$(systemctl --user is-active "$unit" || true)
+    entry=$(journalctl --user -u "$unit" -n 1 -o short-unix --no-pager -q | head -n 1)
+    age=unknown
+    if [[ $entry =~ ^([0-9]+)\. ]]; then age="$(( $(date +%s) - BASH_REMATCH[1] ))s"; fi
+    printf '%s\t%s\t%s\t%s\n' "$label" "$mode" "${status:-unknown}" "$age"
+  done
+}
+
+stop_seat() {
+  local state="$1/app-seats" owner=$2 label=$3 mode unit port backend config
+  local seat="$state/$label"
+  require_owner "$seat" "$owner"
+  mode=$(sed -n '2p' "$seat/owner")
+  unit=$(seat_unit "$label" "$mode")
+  (
+    flock 8
+    touch "$seat/stopped"
+    if systemctl --user is-active --quiet "app-seat-$label-install.service"; then
+      systemctl --user stop "app-seat-$label-install.service"
+    fi
+    if systemctl --user is-active --quiet "$unit"; then systemctl --user stop "$unit"; fi
+  ) 8>"$seat/operation.lock"
+  if [[ -f "$seat/ports" ]]; then
+    read -r port backend < "$seat/ports"
+    (
+      flock 9
+      config=$(sudo -n tailscale serve status --json)
+      if node -e '
+        const [config, port, backend] = process.argv.slice(1);
+        const rules = Object.entries(JSON.parse(config)?.Web ?? {}).filter(([key]) => key.endsWith(":" + port));
+        process.exit(rules.length === 1 && Object.keys(rules[0][1].Handlers ?? {}).length === 1 &&
+          rules[0][1].Handlers["/"]?.Proxy === "http://127.0.0.1:" + backend ? 0 : 1);
+      ' "$config" "$port" "$backend"; then
+        sudo -n tailscale serve --bg "--https=$port" off >&2
+      fi
+    ) 9>"$state/port-$port.lock"
+  fi
+  printf 'Stopped %s\n' "$label"
+}
+
+launch() {
+  local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5 peer_origin=$6 reuse_label=$7 home_wait=$8 dns=$9
+  local home_ui=${10}
+  shift 10
+  local seat="$target_home/app-seats/$label" checkout="$target_home/app-seats/$label/checkout"
+  local repo="$target_home/app-seats/source.git" stack="app-seat-$label"
+  local unit
+  unit=$(seat_unit "$label" "$mode")
+  local https_port metro_port cgroup pid found response
+  local report="$seat/install.log" status_route warning=none port_selected=false
+
+  if [[ $reuse_label == - ]]; then reuse_label=; fi
+  require_owner "$seat" "$owner"
+  prepare_slice "$target_home/app-seats"
+  [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
+  umask 077
+  export PATH="$target_home/cache/pnpm-toolchain/bin:$PATH"
+  export HAPPIER_STACK_STORAGE_DIR="$target_home/stack-state"
+  if [[ -f "$seat/source.bundle" ]]; then
+    git -C "$repo" -c gc.auto=0 fetch --no-tags "$seat/source.bundle" "refs/heads/seat:refs/app-seats/revisions/$revision"
+    rm "$seat/source.bundle"
+  fi
+  if [[ -n "$reuse_label" ]]; then
+    checkout="$target_home/app-seats/$reuse_label/checkout"
+    [[ -d "$checkout/node_modules/.pnpm" && $(git -C "$checkout" rev-parse HEAD) == "$revision" ]] ||
+      fail "Seat $reuse_label has no installed checkout at $revision"
+    warning="reused $reuse_label (see $target_home/app-seats/$reuse_label/install.log)"
+  else
+    git -C "$repo" worktree add --detach "$checkout" "$revision" >&2
+  fi
+  cd "$checkout"
+  local pinned_pnpm
+  pinned_pnpm=$(node -p "require('./package.json').packageManager.match(/^pnpm@([^+]+)\\+/)[1]")
+  if [[ $(cd / && pnpm --version) != "$pinned_pnpm" ]]; then
+    export npm_config_prefix="$seat/pnpm"
+    export PATH="$npm_config_prefix/bin:$PATH"
+    node scripts/ci/setup-pnpm.mjs >&2
+  fi
+
+  local install_filter='@happier-dev/app...'
+  local -a install_flags=()
+  if [[ $mode == home ]]; then
+    install_filter='@happier-dev/server...'
+    install_flags=(--ignore-scripts)
+  fi
+  [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
+  if [[ -n "$reuse_label" ]]; then
+    printf 'Using checkout and dependencies from %s\n' "$reuse_label" >&2
+  elif systemd-run --user --slice="$seat_slice" --unit="app-seat-$label-install" --wait --pipe --collect \
+      -p "WorkingDirectory=$checkout" --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv=CI=1 \
+      --setenv=HAPPIER_INSTALL_SCOPE=agents,cli-common,connection-supervisor,model-packs,peer-mediation,plugin-sdk,protocol,release-runtime,session-core,transfers \
+      pnpm --filter "$install_filter" --filter '@happier-dev/stack...' install --frozen-lockfile "${install_flags[@]}" \
+      2>&1 | tee "$report" >&2; then
+    :
+  else
+    local install_exit=$?
+    [[ $mode == app ]] || fail "Home install failed (exit $install_exit). See $report."
+    [[ -d node_modules/.pnpm ]] &&
+      node -e "for (const name of ['expo', 'react-native', 'react-dom']) require.resolve(name, { paths: ['./apps/ui'] })" &&
+      grep -Eq 'ELIFECYCLE|ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL|ERR_PNPM_EXECUTOR_LIFECYCLE_SCRIPT_FAILED' "$report" &&
+      ! grep -Eq 'ERR_PNPM_(FETCH|NO_MATCHING_VERSION|LOCKFILE|OUTDATED_LOCKFILE)|ENOSPC' "$report" ||
+      fail "Install failed before a usable App dependency tree was established (exit $install_exit). See $report."
+    warning="postinstall exit $install_exit ($report)"
+    printf 'Warning: %s\n' "$warning" >&2
+  fi
+
+  # PDFJS-GEN-DRIFT-1218: Stack preparation can regenerate this tracked output
+  # after the scoped install, so apply the exception before starting Stack.
+  local pdf_bundle=apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts
+  if [[ $mode == app && -z "$reuse_label" ]] && git ls-files --error-unmatch -- "$pdf_bundle" >/dev/null 2>&1; then
+    git update-index --assume-unchanged -- "$pdf_bundle"
+  fi
+  [[ $(git rev-parse HEAD) == "$revision" && -z $(git status --porcelain) ]] ||
+    fail "App checkout must be clean at $revision"
+
+  # Hold the selected pair until Metro has bound and Serve has claimed HTTPS.
+  # Each lane can prepare independently and only contends for a candidate pair.
+  local serve_config
+  # The pair range is only an ingress namespace; each candidate is checked for a
+  # listener and an existing Serve claim, so a wider range cannot collide.
+  for https_port in {9480..9599}; do
+    metro_port=$((https_port + 10000))
+    exec 9>"$target_home/app-seats/port-$https_port.lock"
+    flock -n 9 || continue
+    [[ -z $(ss -ltnH "( sport = :$https_port or sport = :$metro_port )") ]] || continue
+    serve_config=$(sudo -n tailscale serve status --json)
+    if node -e 'const c = JSON.parse(process.argv[1]); process.exit(c?.TCP?.[process.argv[2]] ? 0 : 1)' "$serve_config" "$https_port"; then
+      continue
+    fi
+    port_selected=true
+    break
+  done
+  "$port_selected" || fail "No free seat port pair on $dns"
+
+  local hstack="$checkout/apps/stack/bin/hstack.mjs"
+  local url="https://$dns:$https_port"
+  local -a service_args
+  exec 8>"$seat/operation.lock"
+  flock 8
+  [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
+  printf '%s %s\n' "$https_port" "$metro_port" > "$seat/ports"
+  if [[ $mode == home ]]; then
+    hstack="$checkout/apps/stack/scripts/repo_local.mjs"
+    node packages/protocol/scripts/generate-embedded-feature-policies.mjs >&2
+    node "$hstack" stack new "$stack" --repo="$checkout" --server=happier-server-light --db-provider=sqlite \
+      "--port=$metro_port" --no-copy-auth --non-interactive >&2
+    node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=source \
+      "HAPPIER_PUBLIC_SERVER_URL=$url" "HAPPIER_WEBAPP_URL=${peer_origin/#self/$url}" "$@" >&2
+    service_args=(--loopback "--server-public-url=$url")
+    if [[ $home_ui == false ]]; then service_args+=(--no-ui); fi
+    status_route="http://127.0.0.1:$metro_port/health"
+  else
+    node "$hstack" stack new "$stack" --repo="$checkout" --server=happier-server-light --db-provider=sqlite --no-copy-auth --non-interactive >&2
+    node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=source \
+      "HAPPIER_STACK_EXPO_PINNED_REVISION=$revision" "HAPPIER_STACK_EXPO_DEV_PORT=$metro_port" HAPPIER_STACK_EXPO_HOST=localhost >&2
+    if [[ $home_wait != default ]]; then
+      node "$hstack" stack env "$stack" set "HAPPIER_STACK_SERVER_READY_TIMEOUT_MS=$home_wait" >&2
+    fi
+    service_args=(--no-server "--server-url=$peer_origin")
+    status_route="http://127.0.0.1:$metro_port/status"
+  fi
+  systemd-run --user --slice="$seat_slice" --unit="$unit" -p KillMode=control-group -p "WorkingDirectory=$checkout" \
+    --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="HAPPIER_STACK_STORAGE_DIR=$HAPPIER_STACK_STORAGE_DIR" \
+    "$(command -v node)" "$hstack" stack dev "$stack" "${service_args[@]}" \
+    --no-daemon --no-dev-targets --no-browser --no-watch >&2
+  flock -u 8
+  printf 'Waiting for %s on port %s\n' "$unit" "$metro_port" >&2
+  while :; do
+    systemctl --user is-active --quiet "$unit" ||
+      fail "$unit exited. On $dns run journalctl --user -u $unit -n 100 --no-pager."
+    if response=$(curl -fsS --max-time 2 "$status_route" 2>/dev/null); then
+      if [[ $mode == home || $response == packager-status:running ]]; then break; fi
+    fi
+    sleep 2
+  done
+  cgroup=$(systemctl --user show "$unit" --property=ControlGroup --value)
+  found=false
+  while read -r pid; do
+    [[ -n "$pid" ]] || continue
+    [[ -n "$cgroup" ]] && awk -F: -v unit="$cgroup" '$3 == unit || index($3, unit "/") == 1 { found = 1 } END { exit !found }' "/proc/$pid/cgroup" ||
+      fail "Listener PID $pid on port $metro_port is outside $unit"
+    found=true
+  done < <(ss -ltnpH "sport = :$metro_port" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u)
+  "$found" || fail "No listener PID identified on seat port $metro_port"
+
+  flock 8
+  [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
+  sudo -n tailscale serve --bg "--https=$https_port" "http://127.0.0.1:$metro_port" >&2
+  printf '%s\n%s\n%s\n' "$url" "$metro_port" "$warning"
+}
+
+case "$1" in
+  prepare) shift; prepare "$@" ;;
+  fetch-base) shift; fetch_base "$@" ;;
+  start) shift; launch "$@" ;;
+  list) shift; list_seats "$@" ;;
+  stop) shift; stop_seat "$@" ;;
+  store-bundle)
+    shift
+    require_owner "$1/app-seats/$3" "$2"
+    umask 077
+    cat > "$1/app-seats/$3/source.bundle"
+    ;;
+  *) fail 'Unknown seat operation' ;;
+esac

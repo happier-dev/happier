@@ -79,36 +79,46 @@ logs. Registered built-runtime publication remains supported.
 
 Do not create a dedicated stack merely because testing or QA involves stack services. When a human explicitly requests a dedicated, isolated, stable, controlled, snapshot-backed, or manual-restart QA stack, invoke `.agents/skills/happier-controlled-stack-qa`; that skill owns creation, session-wide reuse of one remembered stack, runtime selection, reload boundaries, borrowed Expo, and teardown. Additional or replacement stacks require an explicit human request.
 
-For an authorized exact-revision App-only seat on nl4, run from the controller checkout:
+Launch exact-revision disposable QA seats from the controller checkout. Use the
+lane name as the owner and a fresh label per seat.
 
 ```bash
+bash apps/stack/scripts/qa/app-seat.sh home --owner=<lane> <home-label> <full-commit-sha> <https-app-origin>
 HAPPIER_QA_APP_WITNESS='<literal from the App source>' \
-  bash apps/stack/scripts/qa/app-seat.sh <fresh-label> <full-commit-sha> <https-home-origin>
+  bash apps/stack/scripts/qa/app-seat.sh app --owner=<lane> <app-label> <full-commit-sha> <https-home-origin>
+bash apps/stack/scripts/qa/app-seat.sh list --owner=<lane>
+bash apps/stack/scripts/qa/app-seat.sh stop --owner=<lane> --target=<target> <label>
 ```
 
-Provide the lane's browser-reachable Home origin. The launcher uses the
-nl4 dev-target SSH configuration and its seeded App Git store. It transfers
-missing revisions as Git bundles from a public common ancestor, including
-unpublished commits present in the controller checkout. It installs the App
-and Stack workspace dependency closure, then runs the usual web Stack with
-`--no-server --no-daemon`. READY prints the tailnet App URL, local Metro port,
-commit and bundle size and time. Set the optional witness to a literal that
-the requested App revision serves. A postinstall build failure with linked
-App dependencies is reported beside the served-bundle check.
-For another Home on the same revision, set
-`HAPPIER_QA_APP_REUSE_LABEL=<your-ready-seat>` to share that seat's checkout
-and installation. Each label has its own Metro unit and HTTPS route.
+Placement chooses the eligible nl3 or nl1 worker with the most available memory.
+It checks nl4 only when neither worker is eligible. Use `--target=<target>` to
+pin a seat to a registered native Linux worker or to restrict listing to that
+worker. For a combined Home and web seat, use `home --with-ui` and the peer origin
+`self`. Pass `--home-env=HAPPIER_FEATURE_NAME=VALUE` for each lane fixture setting.
+
+The worker seeds its exact-revision Git store on first use and accepts Git
+bundles for unpublished revisions in the controller checkout. App seats start
+the usual web Stack with `--no-server --no-daemon` and verify the HTTPS bundle
+against the peer origin and optional witness. A linked App dependency tree may
+still be usable after a postinstall error. The launcher reports that error
+alongside the result of the served-bundle check. For another Home on the same
+App revision, set `HAPPIER_QA_APP_REUSE_LABEL=<your-ready-seat>` to use that
+seat's checkout and installation. Each label owns its own service and route.
+
+The worker limits its disposable seat installers, Metro and Home server units
+together in `happier-qa.slice` with `MemoryHigh=24G` and `MemoryMax=32G`.
+List reports time since the most recent service journal entry or `unknown`.
+Stop checks the recorded lane and removes the seat's own route and units.
+It retains the checkout and install log for diagnosis. On the returned target,
+use `journalctl --user -u app-seat-<label>-metro.service -n 100 --no-pager` for App
+or the corresponding `app-seat-<label>-server.service` for Home. Existing seats
+launched before owner metadata was recorded still need their lane to verify
+the original unit and HTTPS route before stopping it.
+
 If Home is starting independently, set the Stack's existing
 `HAPPIER_STACK_SERVER_READY_TIMEOUT_MS` to the remaining QA window. The
-bundle check resolves as soon as the App is served. Stack still exits at
+App bundle check resolves as soon as the App is served. Stack still exits at
 its deadline if Home never becomes ready.
-
-On nl4, inspect `journalctl --user -u app-seat-<label>-metro.service --invocation=0`
-or the seat's `install.log` under `~/.happier/dev-targets/nl4/app-seats/<label>`.
-To retire your seat, verify its HTTPS route in `sudo -n tailscale serve status`,
-then run `sudo -n tailscale serve --bg --https=<seat-https-port> off` and
-`systemctl --user stop app-seat-<label>-metro.service`. Use a fresh label for
-another revision.
 
 When a human has already authorized or named a stack, use that exact stack for the session rather than creating a replacement because its identity was forgotten.
 
