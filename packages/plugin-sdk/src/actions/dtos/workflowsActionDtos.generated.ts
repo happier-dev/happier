@@ -710,8 +710,8 @@ export type WorkflowsActionInputById = {
         actionApproval?: 'ask' | 'automatic' | undefined;
         display?: ActionDtoShape_54a00f4925a8002f;
         approvalProfileId?: null | string | undefined;
-        executionTarget?: ActionDtoShape_00862a2afd61ff5b;
         inputs?: Record<string, unknown> | undefined;
+        executionTarget?: ActionDtoShape_00862a2afd61ff5b;
         privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
         privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
         visibleTeamId?: null | string | undefined;
@@ -804,8 +804,8 @@ export type WorkflowsActionInputById = {
             onComplete?: ActionDtoShape_14ebf96cff2efd0c;
             display?: ActionDtoShape_54a00f4925a8002f;
             approvalProfileId?: null | string | undefined;
-            executionTarget?: ActionDtoShape_00862a2afd61ff5b;
             inputs?: Record<string, unknown> | undefined;
+            executionTarget?: ActionDtoShape_00862a2afd61ff5b;
             privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
             privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
             visibleTeamId?: null | string | undefined;
