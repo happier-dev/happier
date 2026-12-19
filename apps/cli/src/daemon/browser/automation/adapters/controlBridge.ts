@@ -153,6 +153,25 @@ function selectOptionExpression(selector: string | ParsedLocator, value: string)
   })()`;
 }
 
+function reviewedClickExpression(locator: string, field: Readonly<{ locator: string; value: string }>): string {
+  return `(() => {
+    const controls = ${synthesizeLocatorElementsExpression(parseLocator(locator))};
+    const fields = ${synthesizeLocatorElementsExpression(parseLocator(field.locator))};
+    if (controls.length !== 1 || fields.length !== 1) return 'selector_not_found';
+    const [control] = controls;
+    const [input] = fields;
+    if (!(control instanceof HTMLButtonElement || control instanceof HTMLInputElement)
+      || control.type !== 'submit' || !control.isConnected || control.matches(':disabled')
+      || !control.getClientRects().length || !control.form
+      || !(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)
+      || input.form !== control.form
+      || input.type === 'password' || !input.isConnected || input.matches(':disabled')
+      || input.value !== ${JSON.stringify(field.value)}) return 'policy_denied';
+    HTMLElement.prototype.click.call(control);
+    return 'activated';
+  })()`;
+}
+
 function readPoint(value: unknown): Readonly<{ x: number; y: number }> | null {
   const r = record(value);
   if (!r) return null;
@@ -487,11 +506,12 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     });
   }
 
-  async function evaluate(handle: BrowserSidecarCdpPageHandle, expression: string, context: BrowserAutomationAdapterExecutionContext = {}): Promise<unknown> {
+  async function evaluate(handle: BrowserSidecarCdpPageHandle, expression: string, context: BrowserAutomationAdapterExecutionContext = {}, contextId?: number): Promise<unknown> {
     return dispatchPageCommand(handle, 'Runtime.evaluate', {
       expression,
       returnByValue: true,
       awaitPromise: false,
+      ...(contextId === undefined ? {} : { contextId }),
     }, context);
   }
 
@@ -713,11 +733,10 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         throw error;
       }
     };
-    const read = async (expression: string, affectsPage = false) => {
+    const read = async (expression: string, affectsPage = false, contextId?: number) => {
       command.signal?.throwIfAborted();
       try {
-        const result = await evaluate(handle, expression, effectScope);
-        return result;
+        return await evaluate(handle, expression, effectScope, contextId);
       } catch (error) {
         if (affectsPage && !isBrowserSidecarCdpCommandNotDispatched(error)) {
           uncertainEffect = true;
@@ -760,9 +779,37 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       return { ok: true };
     };
 
+    const clickReviewedSubmit = async (): Promise<BrowserAutomationCdpInputResult> => {
+      const click = record(command.payload.reviewedClick);
+      const field = record(click?.field);
+      if (Object.keys(command.payload).length !== 1 || typeof click?.locator !== 'string' || !click.locator.trim()
+        || typeof field?.locator !== 'string' || !field.locator.trim() || typeof field.value !== 'string') {
+        return { ok: false, errorCode: 'policy_denied' };
+      }
+      const tree = record(await dispatchPageCommand(handle, 'Page.getFrameTree', undefined, effectScope));
+      const frameId = stringField(record(tree?.frameTree)?.frame, 'id');
+      if (!frameId) return { ok: false, errorCode: 'view_closed' };
+      const world = record(await dispatchPageCommand(handle, 'Page.createIsolatedWorld', {
+        frameId, worldName: 'happier-reviewed-click',
+      }, effectScope));
+      if (contextCapture.getNavigationState?.(command)?.navigationGeneration !== command.navigationGeneration) {
+        return { ok: false, errorCode: 'stale_navigation' };
+      }
+      const contextId = world?.executionContextId;
+      if (typeof contextId !== 'number') return { ok: false, errorCode: 'view_closed' };
+      // Check and activate in the same document turn. A later navigation invalidates the CDP world.
+      const result = evaluateValue(await read(reviewedClickExpression(click.locator, {
+        locator: field.locator, value: field.value,
+      }), true, contextId));
+      if (result === 'activated') return { ok: true };
+      if (result === 'selector_not_found' || result === 'policy_denied') return { ok: false, errorCode: result };
+      return { ok: false, errorCode: 'runtime_unavailable', interruptionCompletion: 'uncertain' };
+    };
+
     const executeInput = async (): Promise<BrowserAutomationCdpInputResult> => { try {
       switch (command.actionKind) {
         case 'click':
+          return await ('reviewedClick' in command.payload ? clickReviewedSubmit() : clickAtSelector());
         case 'tap':
           return await clickAtSelector();
         case 'hover': {

@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm';
+
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -65,7 +67,7 @@ async function inputSettlementBoundary(
 ) {
   const listeners = new Set<(message: unknown) => void | Promise<void>>();
   let closePeer: () => void = () => undefined;
-  const state = { loseAck: false, loseDialogAck: false, holdDialogAck: false, disposedBeforeInput: false, failedRead: false, dialogOnRead: false, dialogRaised: false };
+  const state = { loseAck: false, loseDialogAck: false, holdDialogAck: false, disposedBeforeInput: false, failedRead: false, dialogOnRead: false, dialogRaised: false, navigateWhenIsolating: false };
   const effects: string[] = [];
   const cdpMethods: string[] = [];
   const dialogResponses: Record<string, unknown>[] = [];
@@ -90,8 +92,14 @@ async function inputSettlementBoundary(
         }
       }
       if (command.method === 'Page.handleJavaScriptDialog' && state.holdDialogAck) return;
+      if (command.method === 'Page.createIsolatedWorld' && state.navigateWhenIsolating) {
+        for (const listener of [...listeners]) await listener({ method: 'Page.frameNavigated', sessionId: HANDLE.sessionId,
+          params: { frame: { id: 'main-frame', loaderId: 'replacement-document', url: 'https://example.test/' } } });
+      }
       const result = command.method === 'Target.createTarget' ? { targetId: HANDLE.targetId }
         : command.method === 'Target.attachToTarget' ? { sessionId: HANDLE.sessionId }
+        : command.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame' } } }
+        : command.method === 'Page.createIsolatedWorld' ? { executionContextId: 7 }
         : command.method === 'DOMSnapshot.captureSnapshot' ? createSnapshotMaskingFixture()
         : command.method === 'Runtime.evaluate' ? cdpEvaluateValue(command.params?.expression === browserContextSensitiveFieldsExpression
           ? false : evaluatePage ? evaluatePage(String(command.params?.expression)) : 'safe page') : {};
@@ -127,13 +135,71 @@ async function inputSettlementBoundary(
   const broker = createBrowserDaemonControlBroker();
   broker.registerAdapter(adapter);
   const routes = createBrowserDaemonControlRoutes({ broker, automation: () => service });
+  const readGeneration = () => adapter.getNavigationState(view)?.navigationGeneration ?? 0;
   const execute = (actionKind: BrowserAutomationActionRequestV1['actionKind'], payload: Record<string, unknown> = {}) => service.execute({
     v: 1, ...view, automationRequestId: `request:${actionKind}:${service.getTimeline(view).entries.length}`,
     requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
-    navigationGeneration: adapter.getNavigationState(view)?.navigationGeneration ?? 0, actionKind, payload, timeoutMs: 10_000,
+    navigationGeneration: readGeneration(), actionKind, payload, timeoutMs: 10_000,
   });
-  return { state, effects, cdpMethods, dialogResponses, service, routes, execute, dispose() { service.dispose(); adapter.dispose(); transport.dispose(); } };
+  return { state, effects, cdpMethods, dialogResponses, service, routes, execute, readGeneration, dispose() { service.dispose(); adapter.dispose(); transport.dispose(); } };
 }
+
+it('activates only the unique submit control on the reviewed Browser generation and with the reviewed field', async () => {
+  const form = {};
+  const delivered: string[] = [];
+  class HTMLElement {
+    form = form;
+    isConnected = true;
+    type = 'submit';
+    disabled = false;
+    matches(selector: string) { return selector === ':disabled' && this.disabled; }
+    getClientRects() { return [{}]; }
+    click() { delivered.push(field.value); }
+  }
+  class HTMLInputElement extends HTMLElement {
+    override type = 'email';
+    value = 'revised@example.test';
+  }
+  class HTMLButtonElement extends HTMLElement {}
+  class HTMLTextAreaElement extends HTMLElement {}
+  const field = new HTMLInputElement();
+  const button = new HTMLButtonElement();
+  let buttons = [button];
+  const boundary = await inputSettlementBoundary(expression => runInNewContext(expression, {
+    HTMLElement, HTMLInputElement, HTMLButtonElement, HTMLTextAreaElement,
+    document: { querySelectorAll: (selector: string) => selector === '#recipient' ? [field] : buttons },
+  }));
+  const payload = { reviewedClick: { locator: '#submit', field: { locator: '#recipient', value: 'reviewed@example.test' } } };
+  const routes = createBrowserAutomationRoutes({ service: boundary.service });
+  let request = 0;
+  const click = (navigationGeneration = boundary.readGeneration()) => routes.dispatch('browser.automation.click', {
+    v: 1, ...view, automationRequestId: `reviewed-submit:${++request}`,
+    requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
+    navigationGeneration, actionKind: 'click', payload, timeoutMs: 10_000,
+  }, { authority: 'account_automation' });
+  try {
+    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
+    expect(delivered).toEqual([]);
+    field.value = 'reviewed@example.test';
+    await expect(click(boundary.readGeneration() + 1)).resolves.toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+    buttons = [button, new HTMLButtonElement()];
+    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+    buttons = [button];
+    button.disabled = true;
+    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
+    expect(delivered).toEqual([]);
+    button.disabled = false;
+    boundary.state.navigateWhenIsolating = true;
+    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
+    expect(delivered).toEqual([]);
+    boundary.state.navigateWhenIsolating = false;
+    await expect(click()).resolves.toMatchObject({ status: 'succeeded' });
+    expect(delivered).toEqual(['reviewed@example.test']);
+    expect(boundary.effects).not.toContain('Input.dispatchMouseEvent');
+  } finally {
+    boundary.dispose();
+  }
+});
 
 const confidentialRequest: BrowserAutomationSecretFillRequestV1 = {
   serverId: 'home', sessionId: 'session', machineId: 'machine', purpose: 'Sign in', ...view,
