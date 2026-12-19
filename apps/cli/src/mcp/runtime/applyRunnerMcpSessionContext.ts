@@ -12,6 +12,7 @@ import type { bindHappierSessionTasks } from '@/agent/runtime/registry/engineReg
 type WorkspaceWritesPolicyPreparation = (workspaceWrites: 'allow' | 'deny', context: import('@happier-dev/protocol').ActionExecutorContext) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string }>>;
 
 export type RunnerMcpSessionContextAccessors = Readonly<{
+  sessionWakeControl?: import('@happier-dev/protocol').ActionExecutorDeps['sessionWakeControl'];
   publishHappierSessionTasks?: ReturnType<typeof bindHappierSessionTasks>;
   readCodingPromptBehavior?: () => import('@happier-dev/protocol/prompts/codingPromptBehaviorV1').CodingPromptBehaviorV1 | null;
   getSessionRoleContext?: () => import('@/session/roles/sessionRoleContext').SessionRoleContext;
@@ -38,6 +39,7 @@ export type RunnerMcpSessionContextAccessors = Readonly<{
 }>;
 
 export type RunnerMcpSessionWithContext<TSession> = TSession & {
+  sessionWakeControl?: RunnerMcpSessionContextAccessors['sessionWakeControl'];
   publishHappierSessionTasks?: RunnerMcpSessionContextAccessors['publishHappierSessionTasks'];
   readCodingPromptBehavior?: RunnerMcpSessionContextAccessors['readCodingPromptBehavior'];
   getSessionRoleContext?: RunnerMcpSessionContextAccessors['getSessionRoleContext'];
@@ -69,6 +71,7 @@ export function applyRunnerMcpSessionContext<TSession extends object>(
   accessors: RunnerMcpSessionContextAccessors,
 ): RunnerMcpSessionWithContext<TSession> {
   const target = session as RunnerMcpSessionWithContext<TSession>;
+  if (accessors.sessionWakeControl) target.sessionWakeControl = accessors.sessionWakeControl;
   if (accessors.publishHappierSessionTasks) target.publishHappierSessionTasks = accessors.publishHappierSessionTasks;
   if (accessors.readCodingPromptBehavior) target.readCodingPromptBehavior = accessors.readCodingPromptBehavior;
   if (accessors.getSessionRoleContext) target.getSessionRoleContext = accessors.getSessionRoleContext;

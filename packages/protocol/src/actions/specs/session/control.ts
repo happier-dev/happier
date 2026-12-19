@@ -34,8 +34,44 @@ export const SessionTurnCancelInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionTargetV1Schema,
 }));
 
+export const SessionWakeScheduleInputV1Schema = lazyZodSchema(() => {
+  const reason = z.optional(z.string().check(z.trim(), z.minLength(1)));
+  return z.union([
+    z.strictObject({ at: z.iso.datetime({ offset: true }), reason }),
+    z.strictObject({ inMinutes: z.number().check(z.positive()), reason }),
+  ]);
+});
+export const SessionWakeCancelInputV1Schema = lazyZodSchema(() => z.strictObject({ wakeId: z.string().check(z.minLength(1)) }));
+export const SessionScheduledWakeV1Schema = lazyZodSchema(() => z.strictObject({ wakeId: z.string().check(z.minLength(1)),
+  scheduledAt: z.iso.datetime(), reason: z.optional(z.string().check(z.minLength(1))) }));
+export type SessionScheduledWakeV1 = z.infer<typeof SessionScheduledWakeV1Schema>;
+
+function createSessionWakeActionSpecs() {
+  const common = {
+    executionPlacement: 'session', agentMachineReach: 'outside', requiredAuthority: 'account_automation',
+    approval: { result: 'none' }, safety: 'safe', placements: [],
+    originalExecution: { daemonIngressSurfaces: [] },
+    surfaces: { ui: false, cli: false, agent: true, mcp: true, rpc: false, voice: false, api: false },
+  } as const;
+  return [
+    { ...common, id: 'session.wake.schedule', title: 'Schedule a wake', sideEffectClass: 'write',
+      description: 'Wake this Session after a delay in minutes or at an absolute time. A busy Session takes the wake when it next becomes idle.',
+      bindings: { mcpToolName: 'session_wake_schedule' },
+      inputSchema: SessionWakeScheduleInputV1Schema, outputSchema: SessionScheduledWakeV1Schema },
+    { ...common, id: 'session.wake.list', title: 'List scheduled wakes', sideEffectClass: 'read',
+      description: 'List the pending wakes for this Session.', bindings: { mcpToolName: 'session_wake_list' },
+      inputSchema: lazyZodSchema(() => z.strictObject({})),
+      outputSchema: lazyZodSchema(() => z.strictObject({ wakes: z.array(SessionScheduledWakeV1Schema) })) },
+    { ...common, id: 'session.wake.cancel', title: 'Cancel a scheduled wake', sideEffectClass: 'write',
+      description: 'Cancel a pending wake by its ID.', bindings: { mcpToolName: 'session_wake_cancel' },
+      inputSchema: SessionWakeCancelInputV1Schema,
+      outputSchema: lazyZodSchema(() => z.strictObject({ cancelled: z.boolean() })) },
+  ] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
 function createSessionLifetimeControlActionSpecs() {
   return Object.freeze([
+  ...createSessionWakeActionSpecs(),
   {
     id: 'session.compact', executionPlacement: 'session', approval: { result: 'none' },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,

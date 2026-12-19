@@ -83,6 +83,12 @@ For a resumable inactive Happier session, the composer stays available even whil
 
 Queued Follow updates appear as grouped source notices (with a **needs you** update taking precedence, while blocked or failed updates stay separate). Quiet Follow context waits for the next real input rather than being consumed merely by resuming an idle session.
 
+### Scheduled Agent wakes
+
+In 0.3 development builds, ask the Agent in a hosted Session to wake up in a number of minutes or at a specific time. You can also ask it to list or cancel scheduled wakes. If the Agent is busy when a wake comes due, it receives the reminder after its current turn. Reminders that become due together appear in one Pending message.
+
+The hosting machine keeps scheduled wakes across runner restarts. A wake that becomes due while the Session is stopped waits for you to resume it on the same machine. After the reminder appears in Pending, use the queue controls to remove it before it runs.
+
 ### Session reactions
 
 When a Home enables Session reactions, someone who can send messages can react to an earlier message and the Agent receives the reaction with the quoted message. A busy Agent receives it through Pending after its current turn. Someone with view-only access can react on the transcript without sending an input to the Agent.

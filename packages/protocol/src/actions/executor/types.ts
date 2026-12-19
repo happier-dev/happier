@@ -2932,6 +2932,13 @@ export type ActionExecutorDeps = Readonly<{
     | { reply: SessionMessageExplicitReplyV1; reviewDecision?: never }
     | { reviewDecision: Extract<SessionMessageReplyAccountMutationV1, { kind: 'discussion_review' | 'discussion_publication' }>; reply?: never }
   )>) => Promise<unknown>;
+  sessionWakeControl?: (args: Readonly<{
+    actionId: import('../actionIds.js').SessionWakeActionIdV1;
+    sessionId: string;
+    input: import('../actionSpecs.js').AdmittedActionInputById[import('../actionIds.js').SessionWakeActionIdV1];
+    requestId?: string;
+    signal?: AbortSignal;
+  }>) => Promise<unknown>;
   sessionExchangeControl?: (args: Readonly<{
     context: ActionExecutorContext;
     sessionId: string;

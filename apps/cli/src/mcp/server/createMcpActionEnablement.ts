@@ -5,6 +5,8 @@ import type { ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/proto
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 
 import { agentHasNativeTaskWorkStateSource } from '@/agent/prompting/coding/providerPromptBehaviorRegistry';
+
+import type { HappyMcpSessionClient } from '../startHappyServer';
 import {
   createMcpActionEnablementCoreWithServerFeatureAvailability,
   type CreateMcpActionEnablementWithServerFeatureAvailabilityParams,
@@ -39,4 +41,11 @@ export function createMcpActionEnablementWithServerFeatureAvailability(
     ...params,
     hasNativeTaskWorkStateSource: agentHasNativeTaskWorkStateSource,
   });
+}
+
+export function isSessionWakeControlAvailable(client: HappyMcpSessionClient): boolean {
+  if (!client.sessionWakeControl) return false;
+  const caller = client.getAgentStartRunCaller?.();
+  return !(caller && 'callingRunId' in caller)
+    && !client.getSessionActionConfirmationBinding?.()?.run;
 }

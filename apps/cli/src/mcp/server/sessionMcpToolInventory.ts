@@ -11,7 +11,7 @@ import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { createSessionActionSettingsView, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { createMcpActionEnablementWithServerFeatureAvailability, resolveMcpVoiceActionTransport } from './createMcpActionEnablement';
+import { createMcpActionEnablementWithServerFeatureAvailability, isSessionWakeControlAvailable, resolveMcpVoiceActionTransport } from './createMcpActionEnablement';
 import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from './projectComputeToolExposure';
 import { prepareHappierMcpToolInventory } from './registerHappierMcpBuiltInTools';
 import { readCliFeatureBuildPolicyInputs } from '@/features/featureBuildPolicy';
@@ -236,6 +236,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
             sessionMemoryEnabled: surface === 'voice' ? undefined : readSessionMemoryEnabledV1(metadata),
             happierToolsEnabled: params.happierToolsEnabled ?? isSessionHappierToolsEnabled(metadata),
             sessionToolsBootstrap: params.readSessionToolsBootstrap?.(),
+            sessionWakeAvailable: isSessionWakeControlAvailable(params.client),
             sessionMachineId: location?.machineId ?? null,
             sessionRootPath: location?.path ?? null,
             sessionWorkspace,
@@ -256,6 +257,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
             || previous.sessionMemoryEnabled !== inputs.sessionMemoryEnabled
             || previous.happierToolsEnabled !== inputs.happierToolsEnabled
             || previous.sessionToolsBootstrap !== inputs.sessionToolsBootstrap
+            || previous.sessionWakeAvailable !== inputs.sessionWakeAvailable
             || previous.sessionMachineId !== inputs.sessionMachineId
             || previous.sessionRootPath !== inputs.sessionRootPath
             || !areStringArraysEqual(previous.requiredDirectActionIds, inputs.requiredDirectActionIds)
@@ -318,6 +320,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
                 sessionToolsBootstrap: inputs.sessionToolsBootstrap,
                 readAgentId: () => inputs.agentId,
                 readSessionMemoryEnabled: () => inputs.sessionMemoryEnabled,
+                readSessionWakeAvailable: () => inputs.sessionWakeAvailable,
                 readServerFeaturesSnapshot: () => inputs.serverFeatures,
                 env,
             });

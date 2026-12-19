@@ -81,6 +81,7 @@ import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvi
 import {
   createMcpActionEnablementWithServerFeatureAvailability,
   resolveMcpVoiceActionTransport,
+  isSessionWakeControlAvailable,
   createMcpActionSettingsProvider,
 } from '@/mcp/server/createMcpActionEnablement';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
@@ -383,6 +384,7 @@ function createHappierMcpToolRuntime(
     sessionToolsBootstrap,
     readAgentId: () => resolveLiveClientAgentId(client),
     readSessionMemoryEnabled: () => readSessionMemoryEnabledV1(client.getMetadataSnapshot?.()),
+    readSessionWakeAvailable: () => isSessionWakeControlAvailable(client),
     readServerFeaturesSnapshot: () => client.getServerFeaturesSnapshot?.(),
   });
   const cryptoContext = resolveSessionMetadataCryptoFromCredentials(sessionCredentials);
@@ -669,6 +671,7 @@ function createHappierMcpToolRuntime(
             && client.getActiveTurnPermissionWitness?.()?.turnId === witness.turnId,
         } : null);
       },
+      ...(client.sessionWakeControl ? { sessionWakeControl: client.sessionWakeControl } : {}),
       ...(publishHappierSessionTasks ? {
         sessionTasksSet: async (input, options) => {
           try {

@@ -1073,6 +1073,14 @@ without an evidence identity retain their existing unique-text matching behavior
 
 ## Live runner wake-up recovery (development)
 
+A hosted Session can schedule a wake from its Agent tools. The shared Session
+runner arms the earliest deadline while waiting for input. It offers due wakes
+as one Pending message when the Session is idle. Stop still holds the Session
+until it resumes. The hosting machine seals the pending schedules and the
+claimed batch together, so a restart can offer the same Pending identity again
+if the previous admission was ambiguous. Cancel removes a scheduled wake before
+it enters a batch. Once claimed, Pending owns message delivery and recovery.
+
 Pending counts and versions come from the server's projection. A materialization
 acknowledgement without that projection retains the last server state; it does
 not decrement counts or increment versions. The existing projection owner also

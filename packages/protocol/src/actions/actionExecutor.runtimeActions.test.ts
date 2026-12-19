@@ -67,6 +67,45 @@ describe('createActionExecutor (runtime-unification actions)', () => {
     expect(effects).toEqual(rows.map(([actionId]) => actionId));
   });
 
+  it('schedules and cancels a wake only for the admitted calling conversation', async () => {
+    const wake = { wakeId: 'wake-1', scheduledAt: '2027-01-02T03:04:05.000Z', reason: 'Read the completed check' };
+    const hostSchedules = new Map<string, typeof wake>();
+    // The executing Session host is the custody boundary. Action parsing and admission stay real.
+    const executor = createActionExecutor(createDeps({
+      sessionWakeControl: async ({ actionId, sessionId, input }) => {
+        const key = `${sessionId}:${wake.wakeId}`;
+        if (actionId === 'session.wake.schedule') {
+          hostSchedules.set(key, wake);
+          return wake;
+        }
+        if (actionId === 'session.wake.cancel') {
+          const cancelled = 'wakeId' in input && input.wakeId === wake.wakeId && hostSchedules.delete(key);
+          return { cancelled };
+        }
+        return { wakes: hostSchedules.has(key) ? [wake] : [] };
+      },
+    }));
+    const agent = {
+      surface: 'agent', authority: 'account_automation', defaultSessionId: 'calling-session',
+      actionCaller: { kind: 'session', sessionId: 'calling-session', starterDepth: 0, turnDepth: 0 },
+    } as const;
+    await expect(executor.execute('session.wake.schedule', { at: wake.scheduledAt, reason: wake.reason }, agent))
+      .resolves.toMatchObject({ ok: true, result: wake });
+    await expect(executor.execute('session.wake.schedule', {
+      at: wake.scheduledAt, reason: wake.reason, sessionId: 'different-session',
+    }, agent)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    await expect(executor.execute('session.wake.list', {}, agent))
+      .resolves.toMatchObject({ ok: true, result: { wakes: [wake] } });
+    await expect(executor.execute('session.wake.cancel', { wakeId: wake.wakeId }, agent))
+      .resolves.toMatchObject({ ok: true, result: { cancelled: true } });
+    await expect(executor.execute('session.wake.list', {}, agent))
+      .resolves.toMatchObject({ ok: true, result: { wakes: [] } });
+    await expect(executor.execute('session.wake.schedule', { inMinutes: 3 }, agent))
+      .resolves.toMatchObject({ ok: true, result: wake });
+    await expect(executor.execute('session.wake.list', {}, { ...agent, runtimeRunId: 'sibling-run' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+  });
+
   it('retains an exchange occurrence revision instead of preparing a fresh grant on replay', async () => {
     let currentRevision = 'session-message-row-revision:v1:0';
     const prepare = vi.fn(async () => currentRevision);

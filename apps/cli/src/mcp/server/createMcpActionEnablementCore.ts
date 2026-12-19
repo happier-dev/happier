@@ -4,7 +4,7 @@ import { type ActionEnablementDecision, type ActionEnablementReader, isActionEna
 import type { AccountSettings, ActionId, ActionSurfaces } from '@happier-dev/protocol';
 import { findVoiceExecutionActionSpec, type VoiceActionTransport } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { SESSION_TASKS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_TASKS_SET_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { resolveCliFeatureDecisionEnvironment } from '@/features/featureDecisionInputs';
@@ -62,6 +62,8 @@ export function createMcpActionEnablement(params: Readonly<{
     });
 }
 
+const sessionWakeActionIds: ReadonlySet<ActionId> = new Set(SESSION_WAKE_ACTION_IDS_V1);
+
 export type CreateMcpActionEnablementWithServerFeatureAvailabilityParams = Readonly<{
   actionSettingsProvider: RuntimeActionSettingsProvider;
   surface: keyof ActionSurfaces;
@@ -70,6 +72,7 @@ export type CreateMcpActionEnablementWithServerFeatureAvailabilityParams = Reado
   authorityScope?: 'account' | 'session';
   /** Supplied only by a bound Session host; evaluated again for each call. */
   readSessionMemoryEnabled?: () => boolean;
+  readSessionWakeAvailable?: () => boolean;
   readAgentId?: () => string | null | undefined;
   sessionToolsBootstrap?: boolean;
   readServerFeaturesSnapshot: () => CliServerFeaturesSnapshot | undefined;
@@ -99,6 +102,7 @@ export function createMcpActionEnablementCoreWithServerFeatureAvailability(
     // A Voice Run's host Session is its carrier. The App owns the working Session's Memory choice.
     if (params.surface !== 'voice' && !isActionEnabledWithSessionMemory(id, params.readSessionMemoryEnabled?.())) return { enabled: false };
     if (!isEnabledByPolicy(id)) return { enabled: false };
+    if (sessionWakeActionIds.has(id)) return { enabled: params.readSessionWakeAvailable?.() === true };
     if (isSessionToolsBootstrapAction(id)) return { enabled: params.sessionToolsBootstrap === true };
     if (
       id === SESSION_TASKS_SET_ACTION_ID_V1

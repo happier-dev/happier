@@ -169,6 +169,8 @@ import type { ResolvedAgentContribution } from '@/plugins/projection/registry/ty
 import { publishRunnerSkillNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
+import { createScheduledSessionWakes } from '@/agent/runtime/session/contextOnly/scheduledSessionWakes';
+import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createAdmittedSkillReader } from '@/prompts/skills/runtime/createAdmittedSkillReader';
 import { bindHappierSessionTasks } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
@@ -1447,7 +1449,8 @@ async function runHostedSessionRuntime(
     session = newSession;
     workerUpdatePublication?.bind(newSession);
     const admittedSkillReader = previousSession?.sessionId === newSession.sessionId ? previousMcp?.readAdmittedSkill : undefined;
-    if (roleContext || previousMcp?.readCodingPromptBehavior || admittedSkillReader) applyRunnerMcpSessionContext(newSession, {
+    if (roleContext || previousMcp?.readCodingPromptBehavior || admittedSkillReader || previousMcp?.sessionWakeControl) applyRunnerMcpSessionContext(newSession, {
+      ...(previousMcp?.sessionWakeControl ? { sessionWakeControl: previousMcp.sessionWakeControl } : {}),
       ...(roleContext ? { getSessionRoleContext: roleContext } : {}),
       ...(admittedSkillReader ? { readAdmittedSkill: admittedSkillReader } : {}),
       ...(previousMcp?.readCodingPromptBehavior ? { readCodingPromptBehavior: previousMcp.readCodingPromptBehavior } : {}),
@@ -2026,6 +2029,35 @@ async function runHostedSessionRuntime(
       ? runtimeOpts.accountSettingsContext?.scopeKey ?? resolveAccountSettingsScopeKey(runtimeAuthority.accountCredentials)
       : null,
     lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+  };
+  const scheduledWakeAccountId = readAccountIdFromToken(runtimeAuthority.sessionCredentials.token);
+  let scheduledWakeOwner: { sessionId: string; wakes: ReturnType<typeof createScheduledSessionWakes> } | undefined;
+  const readScheduledWakes = () => {
+    if (!scheduledWakeAccountId) return undefined;
+    const sessionId = currentLifecycleSession.sessionId;
+    if (scheduledWakeOwner?.sessionId !== sessionId) {
+      scheduledWakeOwner = { sessionId, wakes: createScheduledSessionWakes({
+        homeDir: configuration.happyHomeDir, deviceKeyFile: configuration.deviceLocalSecretKeyFile,
+        // Use the startup routing anchor, which is available before the socket reports Home features.
+        home: sessionOpenContext.home.serverUrl,
+        accountId: scheduledWakeAccountId, sessionId,
+        connection: {
+          readEpoch: () => currentLifecycleSession.getEphemeralStreamConnectionEpoch(),
+          subscribe: (listener) => currentLifecycleSession.subscribeToSessionConnectionState((state) => {
+            if (state.phase === 'online') listener();
+          }),
+        },
+        onError: (cause) => logger.warn('[SESSION] Scheduled wake delivery unavailable', {
+          sessionId, cause: typeof cause === 'string' ? cause : cause instanceof Error ? cause.name : 'unknown',
+        }),
+      }) };
+    }
+    return scheduledWakeOwner.wakes;
+  };
+  const sessionWakeControl: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['sessionWakeControl']> = async (input) => {
+    const wakes = readScheduledWakes();
+    if (!wakes || startupRegistrationLifetime.signal.aborted) return { ok: false, errorCode: 'not_authenticated' };
+    return await wakes.control(input);
   };
   const isSessionOpenAccountCurrent = () => sessionOpenContext.scopeKey !== null
     && getActiveAccountSettingsSnapshot()?.scopeKey === sessionOpenContext.scopeKey
@@ -2711,7 +2743,9 @@ async function runHostedSessionRuntime(
       signal.addEventListener('abort', abort, { once: true });
       if (signal.aborted) abort();
       try {
+        const scheduledWakes = startupInputRefusal ? undefined : readScheduledWakes();
         return await Promise.race([
+          ...(scheduledWakes ? [scheduledWakes.waitForDue(controller.signal)] : []),
           // Retain a change between passes until taken; a refused host has no context to take.
           sessionFollowWake.waitForChange(startupInputRefusal
             ? sessionFollowWake.readGeneration() : observedSessionFollowWakeGeneration, controller.signal),
@@ -2726,6 +2760,13 @@ async function runHostedSessionRuntime(
     },
     takeContextOnlyInput: async (signal) => {
       if (startupInputRefusal) return null;
+      const target = session;
+      await readScheduledWakes()?.flushDue((input) => {
+        if (target !== session || signal.aborted) return Promise.resolve({ status: 'held', localId: input.localId, code: 'session_input_target_unavailable' });
+        return target.enqueueSessionUserMessageWithDisposition({ ...input,
+          requestedAction: { v: 1, kind: 'enqueue' }, inputAdmission: buildTrustedHostSessionInputAdmissionV1(null),
+        });
+      }, signal);
       const source = await readWorkflowInputPort()?.take(signal)
         ?? await currentLifecycleSession.takeExecutionRunWorkerUpdate?.(signal);
       if (signal.aborted) return null;
@@ -3147,6 +3188,7 @@ async function runHostedSessionRuntime(
     const skillSessionId = currentLifecycleSession.sessionId;
     const readAdmittedFacts = readProtectedAdmittedFacts();
     const runnerMcpSession = applyRunnerMcpSessionContext(currentLifecycleSession, {
+      ...(scheduledWakeAccountId ? { sessionWakeControl } : {}),
       ...(agentToolsDelivery !== 'unsupported' ? { publishHappierSessionTasks: makeSessionTaskPublisher(session) } : {}),
       getSessionRoleContext: () => sessionRoleContext,
       readCodingPromptBehavior: () => resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.() ?? null,

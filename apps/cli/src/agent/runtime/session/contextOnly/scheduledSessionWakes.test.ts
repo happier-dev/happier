@@ -1,0 +1,148 @@
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { createScheduledSessionWakes } from './scheduledSessionWakes';
+
+let homeDir: string;
+beforeEach(async () => { homeDir = await mkdtemp(join(tmpdir(), 'happier-scheduled-wakes-')); });
+afterEach(async () => {
+  vi.useRealTimers();
+  await rm(homeDir, { recursive: true, force: true });
+});
+
+function testConnection() {
+  let epoch = 0;
+  const listeners = new Set<() => void>();
+  return {
+    readEpoch: () => epoch,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    reconnect: () => {
+      epoch++;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+function openWakes(sessionId = 'calling-session', connection = testConnection()) {
+  return createScheduledSessionWakes({ homeDir, deviceKeyFile: join(homeDir, 'device-key.json'),
+    home: 'testing-home', accountId: 'owner-account', sessionId, connection, onError: vi.fn() });
+}
+
+it('keeps the same due batch and exact Session across a restart after ambiguous admission', async () => {
+  vi.setSystemTime(new Date('2027-01-02T03:04:05.000Z'));
+  const sessionId = 'calling-session';
+  const first = openWakes();
+  await first.control({ actionId: 'session.wake.schedule', sessionId, requestId: 'one', input: { inMinutes: 1, reason: 'One' } });
+  await first.control({ actionId: 'session.wake.schedule', sessionId, requestId: 'two', input: { at: '2027-01-02T04:05:05+01:00', reason: 'Two' } });
+  await first.control({ actionId: 'session.wake.schedule', sessionId, requestId: 'cancel-me', input: { inMinutes: 1 } });
+  await expect(first.control({ actionId: 'session.wake.cancel', sessionId, input: { wakeId: 'cancel-me' } }))
+    .resolves.toEqual({ cancelled: true });
+  await expect(openWakes('sibling-session').control({ actionId: 'session.wake.list', sessionId: 'sibling-session', input: {} }))
+    .resolves.toEqual({ wakes: [] });
+
+  const signal = new AbortController().signal;
+  const attempted: Array<{ localId: string; text: string }> = [];
+  const accept = async (input: typeof attempted[number]) => {
+    attempted.push(input);
+    if (attempted.length === 1) throw new Error('Connection lost after the durable admission');
+    return { status: 'alreadyAccepted' as const, localId: input.localId };
+  };
+  await first.flushDue(accept, signal);
+  expect(attempted).toEqual([]);
+  vi.setSystemTime(new Date('2027-01-02T03:05:05.000Z'));
+  await expect(first.waitForDue(signal)).resolves.toBe(true);
+  await first.flushDue(accept, signal);
+
+  const restarted = openWakes();
+  await expect(restarted.waitForDue(signal)).resolves.toBe(true);
+  await restarted.flushDue(accept, signal);
+  expect(attempted).toEqual([expect.objectContaining({ text: expect.stringContaining('One') }), attempted[0]]);
+  expect(attempted[0]?.text).toContain('Two');
+  expect(attempted[0]?.text).not.toContain('cancel-me');
+  await expect(restarted.control({ actionId: 'session.wake.list', sessionId, input: {} })).resolves.toEqual({ wakes: [] });
+  await restarted.flushDue(accept, signal);
+  expect(attempted).toHaveLength(2);
+});
+
+it('arms the idle deadline and waits for cancellation instead of waking for an edited schedule', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(new Date('2027-01-02T03:04:05.000Z'));
+  const sessionId = 'calling-session';
+  const wakes = openWakes();
+  await wakes.control({ actionId: 'session.wake.schedule', sessionId, requestId: 'wake', input: { inMinutes: 1 } });
+  const cancelled = new AbortController();
+  const becameDue = vi.fn();
+  const first = wakes.waitForDue(cancelled.signal).then(result => { if (result) becameDue(); });
+  await wakes.control({ actionId: 'session.wake.cancel', sessionId, input: { wakeId: 'wake' } });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(becameDue).not.toHaveBeenCalled();
+  cancelled.abort();
+  await first;
+
+  await wakes.control({ actionId: 'session.wake.schedule', sessionId, input: { inMinutes: 1 } });
+  const next = wakes.waitForDue(new AbortController().signal);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await expect(next).resolves.toBe(true);
+});
+
+
+it('reoffers a due wake with the same identity when the Session reconnects', async () => {
+  vi.setSystemTime(new Date('2027-01-02T03:04:05.000Z'));
+  const sessionId = 'calling-session';
+  const connection = testConnection();
+  const wakes = openWakes(sessionId, connection);
+  await wakes.control({ actionId: 'session.wake.schedule', sessionId, input: { inMinutes: 1 } });
+  vi.setSystemTime(new Date('2027-01-02T03:05:05.000Z'));
+  const signal = new AbortController().signal;
+  const admit = vi.fn(async (input: { localId: string; text: string }) => ({ status: 'accepted' as const, localId: input.localId }));
+  admit.mockRejectedValueOnce(new Error('Home is disconnected'));
+  await wakes.flushDue(admit, signal);
+  const due = vi.fn();
+  const waiting = wakes.waitForDue(signal).then(value => { due(value); });
+  await Promise.resolve();
+  expect(due).not.toHaveBeenCalled();
+  connection.reconnect();
+  await waiting;
+  expect(due).toHaveBeenCalledWith(true);
+  await wakes.flushDue(admit, signal);
+  expect(admit.mock.calls).toEqual([admit.mock.calls[0], admit.mock.calls[0]]);
+  await expect(wakes.control({ actionId: 'session.wake.list', sessionId, input: {} })).resolves.toEqual({ wakes: [] });
+});
+
+it('parks after a due batch cannot be persisted and recovers its wake on restart', async () => {
+  vi.setSystemTime(new Date('2027-01-02T03:04:05.000Z'));
+  const sessionId = 'calling-session';
+  const wakes = openWakes();
+  await wakes.control({ actionId: 'session.wake.schedule', sessionId, input: { inMinutes: 1 } });
+  vi.setSystemTime(new Date('2027-01-02T03:05:05.000Z'));
+  const controller = new AbortController();
+  await expect(wakes.waitForDue(controller.signal)).resolves.toBe(true);
+
+  const schedules = join(homeDir, 'scheduled-session-wakes');
+  const saved = join(homeDir, 'retained-schedules');
+  await rename(schedules, saved);
+  await writeFile(schedules, 'blocks creation of a schedule file');
+  const admit = vi.fn(async (input: { localId: string; text: string }) => ({ status: 'accepted' as const, localId: input.localId }));
+  await wakes.flushDue(admit, controller.signal);
+  expect(admit).not.toHaveBeenCalled();
+
+  const fired = vi.fn();
+  const parking = wakes.waitForDue(controller.signal).then(result => { if (result) fired(); });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  controller.abort();
+  await parking;
+  expect(fired).not.toHaveBeenCalled();
+
+  await rm(schedules);
+  await rename(saved, schedules);
+  const restarted = openWakes();
+  const restartedSignal = new AbortController().signal;
+  await expect(restarted.waitForDue(restartedSignal)).resolves.toBe(true);
+  await restarted.flushDue(admit, restartedSignal);
+  expect(admit).toHaveBeenCalledTimes(1);
+});

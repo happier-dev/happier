@@ -211,6 +211,9 @@ export function isWorkflowSessionContentReadActionIdV1(actionId: string): boolea
 }
 export const SESSION_STATUS_CLEAR_ACTION_ID_V1 = 'session.status.clear' as const;
 export const SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 = 'session.status.set_progress' as const;
+export const SESSION_WAKE_ACTION_IDS_V1 = ['session.wake.schedule', 'session.wake.list', 'session.wake.cancel'] as const;
+export type SessionWakeActionIdV1 = typeof SESSION_WAKE_ACTION_IDS_V1[number];
+
 export const SESSION_TASKS_SET_ACTION_ID_V1 = 'session.tasks.set' as const;
 export const EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1 = 'sessions.external.candidates.list' as const;
 export const EXTERNAL_SESSION_LINK_ENSURE_ACTION_ID_V1 = 'sessions.external.link.ensure' as const;
@@ -938,6 +941,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.skill_catalog.list',
     'session.history.get',
     'session.wait.idle',
+    ...SESSION_WAKE_ACTION_IDS_V1,
     'session.presentation.apply',
   ],
   session_organization_resources: [
