@@ -1302,6 +1302,9 @@ const overlayLocale = /^([a-z]{2,3}(?:-[A-Za-z0-9]+)*)\.json$/u;
 
 const standaloneProductProjections = [
   { ...SERVER_SCHEMA_SYNC, args: ['--quiet'] },
+  { entry: 'packages/plugins/pi/scripts/generateNativeProviderAuthEnv.mjs', args: [],
+    outputs: ['packages/plugins/pi/src/agent/auth/nativeProviderAuthEnv.generated.ts'],
+    inputs: ['packages/plugins/pi/package.json'], capture: ['pnpm-lock.yaml'] },
   { entry: sdkActionsEntry, args: ['--write'], outputs: [sdkActionsOutput], requiresFeaturePolicies: true,
     inputs: ['packages/protocol/src/actions'], capture: ['packages/sdk', 'scripts/workspaces/workspaceBundleLock.mjs'] },
   { entry: artifactViewersEntry, args: [], outputs: artifactViewersOutputs,
