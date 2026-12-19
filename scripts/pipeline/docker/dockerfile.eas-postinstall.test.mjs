@@ -170,6 +170,18 @@ test("the webapp builder supplies the artifact viewer compiler and its bundled d
     "artifact viewer discovery requires the CLI's bundled plugin declarations");
 });
 
+test("the webapp builder prepares the source plugin inventory and locale inputs before Expo export", () => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const exportIndex = builder.indexOf("exec expo export");
+  assert.ok(exportIndex >= 0, "the webapp builder must export the app");
+  const preparation = builder.slice(0, exportIndex);
+  assert.match(preparation, /^    apps\/stack\/scripts\/build\/build_source_web_ui\.mjs \\$/m,
+    "the isolated builder needs the source input compiler to produce Metro's inventory and locale maps");
+  assert.match(preparation, /^ENV HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY=\/repo\//m);
+  assert.match(preparation, /inventoryPath.*\$HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY/);
+});
+
 test("server images share the production dependency closure and retain their declared runtime workspaces", async () => {
   const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
   const deps = extractStageSection(raw, "FROM ${NODE_DEBIAN_IMAGE} AS deps-debian");

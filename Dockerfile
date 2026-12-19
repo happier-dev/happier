@@ -173,6 +173,12 @@ RUN pnpm --filter @happier-dev/app run postinstall:real
 COPY apps/cli/src ./apps/cli/src
 COPY apps/cli/assets/bundled-plugin-manifests ./apps/cli/assets/bundled-plugin-manifests
 RUN node apps/ui/scripts/prepareUiBrowserBundles.mjs
+# Use the finite source UI compiler to generate Metro's inventory and locale maps.
+COPY apps/server/scripts/prismaInstallLayout.mjs ./apps/server/scripts/prismaInstallLayout.mjs
+ENV HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY=/repo/apps/ui/.expo/hstack/docker-source-inputs/inputs/inventory.js
+RUN node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs \
+    apps/stack/scripts/build/build_source_web_ui.mjs \
+    "{\"repoDir\":\"/repo\",\"outputDir\":\"/repo/apps/ui/.expo/hstack/docker-source-inputs\",\"inventoryPath\":\"$HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY\"}"
 RUN rm -rf apps/ui/dist
 RUN pnpm --filter @happier-dev/app exec expo export --platform web --output-dir dist --max-workers 1
 RUN node apps/ui/tools/voice/webVadAssets.cjs apps/ui/dist
