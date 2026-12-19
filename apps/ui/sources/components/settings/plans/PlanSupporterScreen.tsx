@@ -674,6 +674,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     onSupporter={supporterOffer && canPurchaseSupporterOffer(supporterOffer) && !isMember && !isSupporter ? () => openSupporterSheet(null) : null}
                     extraServerPrice={extraServerPrice}
                     companyPass={companyPass}
+                    voicePacks={offers?.voicePacks}
                     backupVault={accountBilling ? offers?.backupVault : undefined}
                     backupVaultReplacement={accountBilling ? data.backupVaultReplacement : undefined}
                     onBackupVault={(offerId) => {

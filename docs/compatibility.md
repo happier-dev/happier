@@ -768,6 +768,11 @@ when the monthly conversation quota blocks a new lease. The Voice status card
 uses the balance's `resetsAt` for recovery copy and retains its existing balance
 copy with Homes that omit the optional cause.
 
+The detailed Account Plan can also publish the Account’s purchasable Voice Pack
+offers. An empty list means no offer is available. If an older Home omits the
+field, the Plans screen still reads the balance for its Voice Pack row. The Voice
+sheet reads the full balance on both Home versions.
+
 Billing reconciliation records overdue payment separately from renewal and
 retention grace. Scheduled cancellation keeps monthly Voice through the paid
 period. Retention grace ends the included Voice minutes and leaves prepaid Pack

@@ -15,6 +15,7 @@ import { hasCustomerReferralPrice } from "@/app/billing/customerReferralEligibil
 import { isActiveSupporterRecord } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
 import type { Tx } from "@/storage/inTx";
+import { resolveHostedVoicePackOffers } from "@/app/voice/hostedVoiceQuota";
 import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
 
 import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
@@ -40,6 +41,49 @@ function withoutStoreSupporter({ storeOfferingId: _offering, ...offer }: Support
     return offer;
 }
 
+function hasConfiguredAlwaysOnOffer(table: ReturnType<typeof resolveLimitTable>): boolean {
+    return table.ok && (table.plans.size === 0 || Boolean(table.config?.alwaysOn));
+}
+
+function readPlanDisplayCapacityInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    table: ReturnType<typeof resolveLimitTable>;
+    resolved: NonNullable<Awaited<ReturnType<typeof readAccountPlanEntitlementInTx>>>['resolved'];
+    showPlans: boolean;
+}>) {
+    const { accountId, table, resolved, showPlans } = input;
+    const showIncludedMonitors = showPlans && (resolved.limits.includedServerMonitors ?? 0) > 0;
+    return table.ok && (hasConfiguredAlwaysOnOffer(table) || showIncludedMonitors)
+        ? readAlwaysOnCapacityInTx(tx, accountId, table, resolved) : null;
+}
+
+type PlanQuotaInput = Readonly<{ accountId: string; env: NodeJS.ProcessEnv; now: Date }>;
+type PlanQuotaFacts = Readonly<{
+    table: ReturnType<typeof resolveLimitTable>;
+    entitlement: NonNullable<Awaited<ReturnType<typeof readAccountPlanEntitlementInTx>>>;
+    alwaysOnCapacity: Awaited<ReturnType<typeof readAlwaysOnCapacityInTx>> | null;
+    vaultGenerationStart?: string | null;
+}>;
+
+/** Resolve only the inputs consumed by the Account quota response. */
+export async function readAccountPlanQuotaInTx(tx: Tx, input: PlanQuotaInput, loaded?: PlanQuotaFacts) {
+    const { accountId, env, now } = input;
+    const table = loaded?.table ?? resolveLimitTable(env);
+    if (!table.ok) return null;
+    const entitlement = loaded?.entitlement ?? await readAccountPlanEntitlementInTx(tx, accountId, table, now, {
+        includeVoiceBilling: true,
+    });
+    if (!entitlement) return null;
+    const capacity = loaded ? loaded.alwaysOnCapacity : await readPlanDisplayCapacityInTx(tx, {
+        accountId, table, resolved: entitlement.resolved, showPlans: true,
+    });
+    return await readAccountQuotaSnapshotInTx(tx, { accountId, env, now,
+        vaultGenerationStart: loaded?.vaultGenerationStart,
+        entitlement: resolveHostedAccountLimits(table, entitlement, table.config?.alwaysOn ? capacity : null),
+        ...(capacity && { extraAlwaysOnServers: capacity.managedServers.addOnUnits }),
+    });
+}
+
 /**
  * Builds `GET /v1/account/plan` for one Account. Offers follow the display bits:
  * plan offers only with `plans`, the Supporter offer only with
@@ -54,8 +98,10 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
 }>): Promise<AccountPlanResponseV1 | null> {
     const now = params.now ?? new Date();
     const table = resolveLimitTable(params.env);
+    const includeQuota = params.includeQuota === true && params.bits.plans;
+    const includeVoiceOffers = params.bits.plans && params.bits.hostedVoice && table.ok;
     const [entitlement, pinnedSessions, record, contributor] = await Promise.all([
-        readAccountPlanEntitlementInTx(tx, params.accountId, table, now, { includeVoiceBilling: params.includeQuota === true && params.bits.plans }),
+        readAccountPlanEntitlementInTx(tx, params.accountId, table, now, { includeVoiceBilling: includeQuota || includeVoiceOffers }),
         countAccountPinsInTx(tx, params.accountId),
         tx.supporterRecord.findUnique({
             where: { accountId: params.accountId },
@@ -76,16 +122,14 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const teamSeatPrice = selectHostedTeamSeatPrice(config?.teams, Boolean(polar?.webhookSecret));
     const vault = params.bits.plans ? readBackupVaultCheckoutCatalog(params.env) : null;
     const vaultConfig = vault?.ok ? vault.config : null;
-    const includeQuota = params.includeQuota === true && params.bits.plans;
-    const hasAlwaysOnOffer = table.ok && (table.plans.size === 0 || Boolean(table.config?.alwaysOn));
-    const showAlwaysOnOffer = hasAlwaysOnOffer && (table.plans.size === 0 || params.bits.plans);
+    const showAlwaysOnOffer = hasConfiguredAlwaysOnOffer(table) && (table.plans.size === 0 || params.bits.plans);
     const showIncludedMonitors = params.bits.plans && (resolved.limits.includedServerMonitors ?? 0) > 0;
     // Both usage and the offer consume the active enrollment projection.
     const [artifactUsage, alwaysOnCapacity, enrolledMachines, managedServerCount, serverMonitors, vaultGenerationStart] =
         await Promise.all([
             resolved.limits.artifactStorageBytes === null
                 ? null : readArtifactStorageUsageInTx(tx, params.accountId, { env: params.env, entitlement }),
-            table.ok && (hasAlwaysOnOffer || showIncludedMonitors) ? readAlwaysOnCapacityInTx(tx, params.accountId, table, resolved) : null,
+            readPlanDisplayCapacityInTx(tx, { accountId: params.accountId, table, resolved, showPlans: params.bits.plans }),
             showAlwaysOnOffer ? readAccountManagedServerEnrollmentsInTx(tx, params.accountId) : undefined,
             !showAlwaysOnOffer && params.bits.plans && table.ok && table.plans.size > 0
                 ? countAccountManagedServersInTx(tx, params.accountId) : undefined,
@@ -95,10 +139,9 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const managedServers = enrolledMachines?.length ?? managedServerCount;
     const [backupVaultReplacement, quota, availability, planCandidates] = await Promise.all([
         vaultConfig ? readBackupVaultReplacementInTx(tx, params.accountId, vaultConfig, vaultGenerationStart) : undefined,
-        includeQuota ? readAccountQuotaSnapshotInTx(tx, { accountId: params.accountId, env: params.env, now, vaultGenerationStart,
-            ...(table.ok && { entitlement: resolveHostedAccountLimits(table, entitlement,
-                table.config?.alwaysOn ? alwaysOnCapacity : null) }),
-            ...(alwaysOnCapacity && { extraAlwaysOnServers: alwaysOnCapacity.managedServers.addOnUnits }) }) : null,
+        includeQuota ? readAccountPlanQuotaInTx(tx, { accountId: params.accountId, env: params.env, now }, {
+            table, entitlement, alwaysOnCapacity, vaultGenerationStart,
+        }) : null,
         params.bits.plans ? readSubscriberOffersInTx(tx, config, now, params.accountId) : null,
         params.bits.plans && !team && account.planSource === "polar" && resolved.plan
             ? readProviderPlanCandidatesInTx(tx, params.accountId, now, {
@@ -126,6 +169,9 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const customerReferralsAvailable = params.bits.plans && billingReference === 'account' && Boolean(polar)
         && hasCustomerReferralPrice(config);
 
+    const voicePacks = includeVoiceOffers && table.ok
+        ? resolveHostedVoicePackOffers(params.env, resolveHostedAccountLimits(table, entitlement, null)).packOffers
+        : [];
     const response: AccountPlanResponseV1 = {
         plan: resolved.plan
             ? {
@@ -162,6 +208,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         ...(backupVaultReplacement && { backupVaultReplacement }),
         offers: {
             deploymentCredentialCustody: readDeploymentCredentialCustody(),
+            voicePacks,
             baseLimits: params.bits.plans && table.ok ? table.base : null,
             graceDays: table.ok ? table.graceDays : 0,
             plans,

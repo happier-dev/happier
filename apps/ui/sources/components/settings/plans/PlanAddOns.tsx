@@ -10,6 +10,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { supportsHappierVoicePackCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { t } from '@/text';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { useHappierVoiceMinutes } from '@/voice/minutes/happierVoiceMinutes';
@@ -43,6 +44,7 @@ export function PlanAddOns(props: Readonly<{
     /** One more managed server, formatted with its unit; null where the Home sells none or this app shows no web prices. */
     extraServerPrice: string | null;
     companyPass: CompanyPassOffer | null;
+    voicePacks?: NonNullable<AccountPlanResponseV1['offers']>['voicePacks'];
     backupVault?: NonNullable<AccountPlanResponseV1['offers']>['backupVault'];
     backupVaultReplacement?: AccountPlanResponseV1['backupVaultReplacement'];
     onBackupVault: (offerId: string) => void;
@@ -50,8 +52,10 @@ export function PlanAddOns(props: Readonly<{
     const router = useRouter();
     const web = Platform.OS === 'web';
     const presented = useLayoutPresentationActive();
-    const voiceMinutes = useHappierVoiceMinutes(web && presented);
-    const voicePack = voiceMinutes?.packOffers[0];
+    const voiceMinutes = useHappierVoiceMinutes(web && presented && props.voicePacks === undefined);
+    const voicePack = props.voicePacks === undefined
+        ? voiceMinutes?.canPurchaseTopUp ? voiceMinutes.packOffers[0] : undefined
+        : web && supportsHappierVoicePackCheckout() ? props.voicePacks[0] : undefined;
     const replacement = props.backupVaultReplacement;
     const vaultNotice = replacement?.renewed
         ? t('planSurface.vaultRenewedNotice')
@@ -68,7 +72,7 @@ export function PlanAddOns(props: Readonly<{
             onPress: props.supporterIncluded ? null : props.onSupporter,
         },
         { id: 'server', icon: 'hard-drives', title: t('planSurface.addOnServerTitle'), subtitle: t('planSurface.addOnServerBody'), ...(props.extraServerPrice ? { detail: props.extraServerPrice } : {}), onPress: () => router.push(SETTINGS_ROUTES.deployments) },
-        ...(voiceMinutes?.canPurchaseTopUp ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), ...(voicePack ? { detail: formatMinorAmount(voicePack.amountMinor, voicePack.currency) } : {}), onPress: () => showHappierVoiceMinutesSheet() }] : []),
+        ...(voicePack ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), detail: formatMinorAmount(voicePack.amountMinor, voicePack.currency), onPress: () => showHappierVoiceMinutesSheet() }] : []),
         ...(web ? [{
             id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'),
             subtitle: vaultNotice ?? t('planSurface.addOnVaultBody'), wrapSubtitle: vaultNotice !== null,

@@ -90,7 +90,7 @@ export function isHostedVoiceConversationStopCause(value: unknown): value is Hos
 }
 
 const seconds = z.number().check(z.int(), z.minimum(0));
-const hostedVoicePackOfferSchema = z.object({
+export const hostedVoicePackOfferSchema = z.object({
     minutes: z.int().check(z.positive()),
     amountMinor: z.int().check(z.positive()),
     currency: z.string().check(z.regex(/^[A-Z]{3}$/)),

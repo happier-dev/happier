@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { AccountPlanResponseV1Schema, type AccountPlanResponseV1 } from '@happier-dev/protocol';
 import { expect, it } from 'vitest';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
 import { hostedVoiceBridgeTestEnv } from '@/app/api/routes/voice/hostedVoiceBridge.testkit';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -20,6 +21,14 @@ it('publishes the Home’s available Voice allowance and preserves recorded usag
         Object.assign(process.env, hostedVoiceBridgeTestEnv, {
             HAPPIER_PLANS__CONFIG: 'cloud',
             HAPPIER_FEATURE_VOICE__ENABLED: 'true',
+            POLAR_ACCESS_TOKEN: 'fixture',
+            POLAR_WEBHOOK_SECRET: 'fixture',
+            HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ v: 1, packs: [{
+                minutes: HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.voicePack.minutes,
+                amountMinor: HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.voicePack.amountMinor,
+                currency: HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.voicePack.currency,
+                polarProductId: randomUUID(),
+            }] }),
         });
         const account = await db.account.create({ data: {
             publicKey: randomUUID(), plan: 'plus', planSource: 'manual',
@@ -44,7 +53,10 @@ it('publishes the Home’s available Voice allowance and preserves recorded usag
         };
 
         const available = await readPlan(true);
+        const { minutes, amountMinor, currency } = HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.voicePack;
+        expect(available.offers).toMatchObject({ voicePacks: [{ minutes, amountMinor, currency: currency.toUpperCase() }] });
         const unavailable = await readPlan(false);
+        expect(unavailable.offers).toMatchObject({ voicePacks: [] });
         const offer = (plan: typeof available) => plan.offers?.plans.find((item) => item.id === 'plus');
         const meter = (plan: typeof available) => plan.quota?.meters.find((item) => item.metric === 'voice_seconds');
         expect(available.limits.voiceMinutesPerMonth).toBeGreaterThan(0);

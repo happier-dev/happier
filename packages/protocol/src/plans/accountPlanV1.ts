@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { hostedVoiceBalanceSchema, voicePackExpirySchema } from '../voice/hostedVoice.js';
+import { hostedVoiceBalanceSchema, hostedVoicePackOfferSchema, voicePackExpirySchema } from '../voice/hostedVoice.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { SupporterCodeStatusV1Schema, SupporterKindV1Schema } from './supporterV1.js';
 
@@ -642,6 +642,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     alwaysOn: z.optional(AlwaysOnOfferV1Schema),
     /** Deployment credential custody on this Home. Older Homes omit this offer fact. */
     deploymentCredentialCustody: z.optional(DeploymentCredentialCustodyV1Schema),
+    /** Purchasable Packs for this Account. An empty list means no offer; older Homes omit it. */
+    voicePacks: z.optional(z.array(hostedVoicePackOfferSchema)),
     backupVault: z.optional(z.array(z.object({
       offerId: z.string().check(z.minLength(1)),
       storageBytes: z.int().check(z.positive()),
@@ -653,6 +655,16 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   })),
 }));
 export type AccountPlanResponseV1 = z.infer<typeof AccountPlanResponseV1Schema>;
+
+/** Keep measured Voice usage and purchased grants when the hosted allowance is disabled. */
+export function withoutHostedVoiceQuotaAllowance(quota: AccountPlanQuotaV1): AccountPlanQuotaV1 {
+  return {
+    ...quota,
+    meters: quota.meters.map((meter) => meter.metric === 'voice_seconds'
+      ? { ...meter, baseLimit: 0, limit: meter.granted, remaining: Math.max(0, meter.granted - meter.used) }
+      : meter),
+  };
+}
 
 /** Remove the hosted Voice allowance while retaining measured usage and purchased grants. */
 export function withoutHostedVoiceAllowance(plan: AccountPlanResponseV1): AccountPlanResponseV1 {
@@ -668,17 +680,11 @@ export function withoutHostedVoiceAllowance(plan: AccountPlanResponseV1): Accoun
   return {
     ...plan,
     limits: withoutVoice(plan.limits),
-    ...(plan.quota ? {
-      quota: {
-        ...plan.quota,
-        meters: plan.quota.meters.map((meter) => meter.metric === 'voice_seconds'
-          ? { ...meter, baseLimit: 0, limit: meter.granted, remaining: Math.max(0, meter.granted - meter.used) }
-          : meter),
-      },
-    } : {}),
+    ...(plan.quota && { quota: withoutHostedVoiceQuotaAllowance(plan.quota) }),
     ...(plan.offers ? {
       offers: {
         ...plan.offers,
+        ...(plan.offers.voicePacks !== undefined && { voicePacks: [] }),
         baseLimits: plan.offers.baseLimits ? withoutVoice(plan.offers.baseLimits) : null,
         plans: plan.offers.plans.map((offer) => ({ ...offer, limits: withoutVoice(offer.limits) })),
       },

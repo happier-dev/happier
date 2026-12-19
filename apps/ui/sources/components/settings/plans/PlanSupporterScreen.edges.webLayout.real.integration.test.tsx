@@ -14,6 +14,7 @@ import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntim
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { invalidateAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { t } from '@/text';
+import { getStorage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
@@ -121,6 +122,59 @@ it('reads the plan for an unfocused visible pane and stops refreshing when it be
     expect(planReads()).toBe(1);
   } finally {
     await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it.each([
+  { name: 'projected offers', projected: true, localVoiceEnabled: true },
+  { name: 'a legacy Home', projected: false, localVoiceEnabled: true },
+  { name: 'projected offers with Voice switched off', projected: true, localVoiceEnabled: false },
+])('uses the correct Voice Pack availability over two Plans opens with $name', async ({ projected, localVoiceEnabled }) => {
+  const serverId = await homes.addHome({
+    name: 'Happier Cloud', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId: 'account-voice',
+    accountEncryptionMode: 'plain', currentAccount: true, plansEnabled: true, paidPlansEnabled: true,
+    hostedVoiceEnabled: true,
+  });
+  binding = await activateStorageAccountScope({ serverId, accountId: 'account-voice' });
+  // The balance transport uses the applied Home URL. The storage helper seeds a placeholder URL.
+  publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+  const voicePacks = [{ minutes: 200, amountMinor: 1200, currency: 'USD' }];
+  homes.answer(serverId, 'GET /v1/account/plan', { body: {
+    ...plan, offers: { ...plan.offers, ...(projected && { voicePacks }) },
+  } });
+  homes.answer(serverId, 'GET /v1/voice/balance', { body: {
+    remainingSeconds: 120, monthlyIncludedSeconds: 120, packRemainingSeconds: 0,
+    resetsAt: '2027-01-01T00:00:00Z', planId: null, canPurchaseTopUp: true, packOffers: voicePacks, status: 'ready',
+  } });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const storage = getStorage();
+  const { featureToggles } = storage.getState().settings;
+  const packRow = () => host.querySelector('[data-testid="plan-add-on-voice"]');
+  try {
+    storage.getState().applySettingsLocal({ featureToggles: { ...featureToggles, voice: localVoiceEnabled } });
+    for (let open = 0; open < 2; open++) {
+      await act(async () => root.render(<PlanSupporterScreen plans supporter />));
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(host.querySelector('[data-testid="plan-ladder"]')).not.toBeNull();
+      }, { timeout: 60_000, interval: 50 });
+      if (localVoiceEnabled) {
+        await vi.waitFor(() => expect(packRow()?.textContent).toContain('$12'), { timeout: 60_000, interval: 50 });
+      } else {
+        expect(packRow()).toBeNull();
+      }
+      if (!projected) {
+        await vi.waitFor(() => expect(homes.requestsFor('/v1/voice/balance')).toHaveLength(open + 1), { timeout: 60_000, interval: 50 });
+      }
+      await act(async () => root.render(null));
+      expect(homes.requestsFor('/v1/voice/balance')).toHaveLength(projected ? 0 : open + 1);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    storage.getState().applySettingsLocal({ featureToggles });
     host.remove();
   }
 });
