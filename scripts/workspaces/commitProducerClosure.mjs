@@ -762,7 +762,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     visit(source);
   };
   // Findings keyed per missing name, so an inherited break never masks a new one in the same import.
-  const findings = (roots, { localOnly = false, changed = new Set(), checkUncommitted = false, reverse } = {}) => {
+  const findings = (roots, { localOnly = false, changed = new Set(), checkUncommitted = false, generatedModuleTables, reverse } = {}) => {
     const found = new Map();
     prefetch(roots);
     const memberPlans = [];
@@ -775,6 +775,9 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       if (!parsed) return [file, []];
       const { source, imports } = parsed;
       const resolved = [];
+      // A verified module table has no authored producer bindings or member
+      // uses. Still resolve every edge and check exports on both revisions.
+      const table = generatedModuleTables?.has(file);
       const additionalProbes = [];
       for (const { specifier, names } of imports) {
         if (reverse) {
@@ -796,12 +799,13 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
           }
           // Declaration-only exports still need the compiler and generated outputs.
           if (!match || !hasSource(match.declaration)) {
-            if (checkUncommitted) additionalProbes.push({ specifier, names });
+            if (checkUncommitted && !table) additionalProbes.push({ specifier, names });
             continue;
           }
         }
         resolved.push({ specifier, names, target: resolveImport(file, specifier) });
       }
+      if (table) return [file, resolved];
       if (checkUncommitted) {
         try {
           const diagnostic = source.parseDiagnostics[0];
@@ -901,10 +905,10 @@ export function rootsDependingOnSources({ roots, changed, view, follow = () => t
 }
 
 /** Check packet sources and importers of exports the packet removes from the resulting tree. */
-export function commitLocalImportClosure({ repo, base, tree, observe, roots, checkUncommitted = true,
+export function commitLocalImportClosure({ repo, base, tree, observe, roots, generatedModuleTables, checkUncommitted = true,
   readView = createRevisionViewReader(repo, { trackedOnly: true, observe }) }) {
   const paths = commitChangedPaths({ repo, base, tree });
-  const faults = localImportFaults({ repo, base, tree, readView, paths, roots, checkUncommitted });
+  const faults = localImportFaults({ repo, base, tree, readView, paths, roots, generatedModuleTables, checkUncommitted });
   const sources = paths.filter(({ status, path }) => status !== 'A' && COMMIT_SOURCE_PATH.test(path));
   if (sources.length) {
     const warned = new Set();
@@ -977,11 +981,11 @@ function removeInheritedFindings(findings, before, options) {
   for (const key of before.findings([...consumers], options).keys()) findings.delete(key);
 }
 
-function localImportFaults({ repo, base, tree, readView, paths = commitChangedPaths({ repo, base, tree }), roots, checkUncommitted = false }) {
+function localImportFaults({ repo, base, tree, readView, paths = commitChangedPaths({ repo, base, tree }), roots, generatedModuleTables, checkUncommitted = false }) {
   const packetRoots = paths
     .filter(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path)).map(({ path }) => path);
   roots ??= packetRoots;
-  const options = { localOnly: true, changed: new Set(packetRoots), checkUncommitted };
+  const options = { localOnly: true, changed: new Set(packetRoots), generatedModuleTables, checkUncommitted };
   const keys = roots.length ? readView(tree).findings(roots, options) : new Map();
   if (keys.size) removeInheritedFindings(keys, readView(base), options);
   return { roots, options, keys };

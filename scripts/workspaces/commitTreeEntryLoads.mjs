@@ -1729,12 +1729,16 @@ export async function renderRegisteredProductOutputs(options, previous) {
   }
   const inputs = dto || protocolExports ? generatedOutputInputs(git, tree, { dto, protocolExports }) : [];
   const productFamilies = { dto, protocolExports, previousDto: previous?.dto, inputs };
-  const entries = dto || protocolExports ? await renderSelectedGeneratedOutputs({ ...options, productFamilies }) : [];
-  const verified = path => (dto && isActionDtoOutput(path)) || (protocolExports && isHostModuleProjection(path));
+  const entries = dto || protocolExports ? await renderSelectedGeneratedOutputs({ ...options, productFamilies }) ?? [] : [];
+  // These tables forward whole modules. Only the renderer can identify the
+  // verified set, including both supplied tables and newly rendered ones.
+  const generatedModuleTables = new Set(protocolExports
+    ? [...paths, ...entries.map(([path]) => path)].filter(isHostModuleProjection) : []);
+  const verified = path => (dto && isActionDtoOutput(path)) || generatedModuleTables.has(path);
   // Retain a DTO delta only when it was produced from the unmodified Protocol tree.
   const retainedDto = dto && protocolExports && entries.every(([path]) => isActionDtoOutput(path))
     ? { tree, entries } : undefined;
-  return { entries: entries ?? [], verified, dto: retainedDto, inputs, tree, protocolOnly, installed: productFamilies.installed };
+  return { entries, verified, generatedModuleTables, dto: retainedDto, inputs, tree, protocolOnly, installed: productFamilies.installed };
 }
 
 export async function renderRollingGeneratedOutputs({ catalogOnly, onFailure, onIsolation, ...options }) {

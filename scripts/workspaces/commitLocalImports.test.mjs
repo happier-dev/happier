@@ -135,6 +135,28 @@ test('three consumers share the dirty producer probe behind a wide star barrel',
     'read the barrel and its leaves in batches before probing members');
 });
 
+test('verified loader tables check module existence without depending on dirty module bodies', async t => {
+  const { repo, write, commit } = await fixture(t);
+  await write(presets, 'export const value = {};');
+  const base = commit('apps/ui');
+  await write(hook, [
+    'export const loaders = Object.freeze({',
+    "  preset: () => import('./machinePresetsResource.js'),",
+    "  absent: () => require('./absent.js'),",
+    '});',
+  ].join('\n'));
+  const tree = commit(hook);
+  await write(presets, 'export const value = { added: true, freeze: 1 };');
+  const observe = { files: new Set(), missingDirectories: new Set(), workingSources: new Map(), reverseTerms: new Set() };
+  const result = commitLocalImportClosure({ repo, base, tree, observe, generatedModuleTables: new Set([hook]) });
+  assert.deepEqual(result.findings, [`missing module: ${hook} -> ./absent.js`]);
+  assert.equal(observe.workingSources.has(presets), false);
+
+  await write(hook, "import { value } from './machinePresetsResource.js'; export const used = value.added;");
+  const authored = commitLocalImportClosure({ repo, base, tree: commit(hook) });
+  assert.deepEqual(authored.findings, [`uncommitted producer member: ${hook} uses added from ${presets}`]);
+});
+
 test('wide dirty member probes fit one revision at a time and retain every stranded consumer', async t => {
   const { repo, write, commit } = await fixture(t);
   const dir = 'apps/ui/sources';

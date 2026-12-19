@@ -786,6 +786,7 @@ test('an SDK edit still renders Protocol exports without running the unrelated A
   const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
   await publishDependencyRefreshMarker({ installDir: repo, identity: 'initial' });
   const previous = await renderRegisteredProductOutputs(options);
+  assert.deepEqual(previous.generatedModuleTables, new Set([output]));
   const { entries, inputs } = previous;
   assert.deepEqual(entries, [[output, { mode: '100644', content: Buffer.from('projected').toString('base64') }]]);
   // A new parent can force the bundled renderer to run again without changing the host projection.

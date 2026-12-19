@@ -118,7 +118,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 }
 
 export async function runCommitGate({ repo, base, tree, syntaxBase = base, env = process.env, phase = 'commit',
-  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, importFindings, git = gitIn(repo) }) {
+  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, importFindings, generatedModuleTables, git = gitIn(repo) }) {
   const paths = commitChangedPaths({ repo, base, tree, git });
   const failedImports = replay?.failedImports;
   if (replay) delete replay.failedImports;
@@ -165,7 +165,7 @@ export async function runCommitGate({ repo, base, tree, syntaxBase = base, env =
         observe = replay && { files: sourcePaths, missingDirectories: new Set(),
           reverseTerms: new Set(), workingSources: new Map() };
         const started = performance.now();
-        ({ findings } = commitLocalImportClosure({ repo, base, tree, observe }));
+        ({ findings } = commitLocalImportClosure({ repo, base, tree, observe, generatedModuleTables }));
         onCheck?.('local import closure', Math.round(performance.now() - started));
       }
       if (findings.length && !importFindings) {
@@ -665,6 +665,7 @@ async function finalizeAdmittedCommit({
       runtime.staleProducts.map(path => `${path}: prepared copy differs from the owning renderer`)) };
     const importFindings = rollingGeneratedOutputs ? [] : undefined;
     const replayGate = await runCommitGate({ repo, base: head, tree, syntaxBase, env: process.env, replay, intervening, importFindings, git,
+      generatedModuleTables: runtime?.projections.generatedModuleTables,
       onCheck: (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
         candidate, head, tree, check, elapsedMs,
       }) });
