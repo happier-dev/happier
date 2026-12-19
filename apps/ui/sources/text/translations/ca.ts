@@ -736,6 +736,8 @@ export const ca: TranslationStructure = {
         checkAgain: 'Torna-ho a comprovar',
         cancel: 'Cancel·la',
         pendingLine: 'Acaba-ho al navegador. Aquesta pàgina s’actualitza quan estigui fet.',
+        storePendingLine: 'Gràcies. Estem confirmant la teva compra amb la botiga. El teu número de supporter apareixerà aquí d’aquí a un moment.',
+        thanksNumberPending: 'El teu número de supporter apareixerà al teu passi quan la botiga confirmi la compra.',
         packTitle: 'El teu paquet de Col·laborador',
         perkNumber: 'Un número de col·laborador permanent',
         perkNumberBody: 'Teu per sempre, mai assignat a ningú més.',

@@ -562,6 +562,8 @@ export const fr: TranslationStructure = {
         checkAgain: 'Vérifier à nouveau',
         cancel: 'Annuler',
         pendingLine: 'Termine dans ton navigateur. Cette page se met à jour une fois que c’est fait.',
+        storePendingLine: 'Merci. Nous confirmons votre achat auprès de la boutique. Votre numéro de supporter apparaîtra ici dans un instant.',
+        thanksNumberPending: 'Votre numéro de supporter apparaîtra sur votre pass dès que la boutique aura confirmé votre achat.',
         packTitle: 'Ton pack Soutien',
         perkNumber: 'Un numéro de soutien permanent',
         perkNumberBody: 'À toi pour de bon, jamais attribué à quelqu’un d’autre.',

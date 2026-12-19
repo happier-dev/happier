@@ -744,6 +744,8 @@ export const it: TranslationStructure = {
         checkAgain: 'Controlla di nuovo',
         cancel: 'Annulla',
         pendingLine: 'Completa nel browser. Questa pagina si aggiorna quando hai finito.',
+        storePendingLine: 'Grazie. Stiamo confermando il tuo acquisto con lo store. Il tuo numero di supporter apparirà qui tra un momento.',
+        thanksNumberPending: 'Il tuo numero di supporter apparirà sul tuo pass quando lo store avrà confermato l’acquisto.',
         packTitle: 'Il tuo pacchetto Sostenitore',
         perkNumber: 'Un numero di sostenitore permanente',
         perkNumberBody: 'Tuo per sempre, mai assegnato a nessun altro.',

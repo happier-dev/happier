@@ -441,7 +441,7 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                             {/* The plan leads the column by name, with where it stands right under it. */}
                             <View style={styles.planHeading} testID="plan-member-name">
                                 <Text style={styles.planName} accessibilityRole="header">
-                                    {t('planSurface.planHeading', { plan: data.plan.name })}
+                                    {t('planSurface.planHeading', { plan: data.plan.name.replace(/^Happier\s+/i, '') })}
                                 </Text>
                                 {data.plan.endsAt !== null ? (
                                     <Text style={styles.planStatus}>

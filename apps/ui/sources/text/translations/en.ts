@@ -598,6 +598,8 @@ export const en = {
         checkAgain: 'Check again',
         cancel: 'Cancel',
         pendingLine: 'Finish in your browser. This page updates when it’s done.',
+        storePendingLine: 'Thank you. We’re confirming your purchase with the store. Your supporter number appears here in a moment.',
+        thanksNumberPending: 'Your supporter number appears on your pass once the store confirms your purchase.',
         packTitle: 'Your Supporter pack',
         perkNumber: 'A permanent supporter number',
         perkNumberBody: 'Yours for good, never given to anyone else.',

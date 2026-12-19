@@ -33,6 +33,8 @@ type Interval = 'monthly' | 'once';
 /** Side by side needs the full 700 pt dialog: a 210 pt pass and perks that each fit one line. */
 const WIDE_SHEET_MIN_WINDOW_PX = 740;
 type Step = 'choose' | 'pending' | 'thanks';
+/** When the sheet asks again by itself after a store purchase, counted from the purchase. */
+const STORE_CONFIRM_RETRY_MS = [2_000, 5_000, 10_000, 20_000] as const;
 
 export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
     offer: SupporterOfferV1;
@@ -114,6 +116,21 @@ export function OfferSheet(props: OfferSheetProps) {
         if (purchaseStarted && joined && step !== 'thanks') setStep('thanks');
     }, [joined, purchaseStarted, step]);
 
+    // A store purchase is already paid when the sheet reaches "pending": nothing is left to finish
+    // in a browser. The sheet asks the server again by itself while the store confirms it.
+    const storePending = step === 'pending' && !hosted;
+    React.useEffect(() => {
+        if (!storePending || joined) return;
+        let current = true;
+        const timers = STORE_CONFIRM_RETRY_MS.map((delay) => setTimeout(() => {
+            if (current) void checkPurchaseAgain().catch(() => {});
+        }, delay));
+        return () => {
+            current = false;
+            timers.forEach(clearTimeout);
+        };
+    }, [joined, storePending]);
+
     const amountMinor = resolveAmountMinor(choice);
     const belowMinimum = amountMinor !== null && amountMinor < offer.minimumMinor;
     const checkoutUrl = offer.checkoutUrls?.[interval] ?? null;
@@ -165,18 +182,19 @@ export function OfferSheet(props: OfferSheetProps) {
     const celebrating = step === 'thanks' && supporter?.number != null;
     const chrome = React.useMemo(() => (celebrating ? null : {
         kind: 'card' as const,
-        title: step === 'thanks' ? t('planSurface.thanksTitle') : t('planSurface.sheetTitle'),
+        title: step === 'thanks' || storePending ? t('planSurface.thanksTitle') : t('planSurface.sheetTitle'),
         // Choosing leads with the blank pass and its line in the body, as the lab draws it.
         // Choosing carries its own headline beside the pass, so the bar gives way to a floating close;
         // the title still names the dialog for assistive tech.
         header: step === 'choose' ? 'floatingClose' as const : 'bar' as const,
         subtitle: step === 'choose' ? undefined
+            : storePending ? t('planSurface.storePendingLine')
             : step === 'pending' ? t('planSurface.pendingLine')
             : supporter?.number != null ? t('planSurface.thanksBody', { number: formatSupporterNumber(supporter.number) }) : undefined,
         testID: 'supporter-offer-sheet',
         bodyScroll: 'auto' as const,
         dimensions: { width: 700, maxHeightRatio: 0.9, size: 'dialog' as const },
-    }), [celebrating, step, supporter?.number]);
+    }), [celebrating, step, storePending, supporter?.number]);
     useModalCardChrome(props.setChrome, chrome);
 
     if (celebrating) {
@@ -198,7 +216,12 @@ export function OfferSheet(props: OfferSheetProps) {
                 {error ? <Text style={styles.error}>{error}</Text> : null}
                 <View style={styles.actions}>
                     <RoundButton title={t('planSurface.checkAgain')} size="normal" loading={busy} action={checkAgain} testID="supporter-check-again" />
-                    <RoundButton title={t('planSurface.cancel')} size="normal" display="inverted" onPress={() => setStep('choose')} />
+                    {storePending ? (
+                        // Paid already: going back to the amounts would invite a second purchase.
+                        <RoundButton title={t('planSurface.done')} size="normal" display="inverted" onPress={props.onClose} testID="supporter-pending-done" />
+                    ) : (
+                        <RoundButton title={t('planSurface.cancel')} size="normal" display="inverted" onPress={() => setStep('choose')} />
+                    )}
                 </View>
             </View>
         );

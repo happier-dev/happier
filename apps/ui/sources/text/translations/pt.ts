@@ -795,6 +795,8 @@ export const pt: TranslationStructure = {
         checkAgain: 'Verificar de novo',
         cancel: 'Cancelar',
         pendingLine: 'Conclua no navegador. Esta página atualiza quando terminar.',
+        storePendingLine: 'Obrigado. Estamos confirmando sua compra com a loja. Seu número de supporter aparecerá aqui em instantes.',
+        thanksNumberPending: 'Seu número de supporter aparecerá no seu passe quando a loja confirmar sua compra.',
         packTitle: 'Seu pacote de Apoiador',
         perkNumber: 'Um número de apoiador permanente',
         perkNumberBody: 'Seu para sempre, nunca dado a mais ninguém.',

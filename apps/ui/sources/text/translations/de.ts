@@ -562,6 +562,8 @@ export const de: TranslationStructure = {
         checkAgain: 'Erneut prüfen',
         cancel: 'Abbrechen',
         pendingLine: 'Schließe den Vorgang in deinem Browser ab. Diese Seite aktualisiert sich, sobald er erledigt ist.',
+        storePendingLine: 'Danke. Wir bestätigen deinen Kauf beim Store. Deine Supporter-Nummer erscheint hier in einem Moment.',
+        thanksNumberPending: 'Deine Supporter-Nummer erscheint auf deinem Pass, sobald der Store deinen Kauf bestätigt hat.',
         packTitle: 'Dein Unterstützer-Paket',
         perkNumber: 'Eine dauerhafte Unterstützernummer',
         perkNumberBody: 'Für immer deine, nie an jemand anderen vergeben.',

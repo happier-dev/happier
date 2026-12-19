@@ -345,6 +345,11 @@ export function SupporterThanks(props: Readonly<{
             {...(tiltEnabled ? { onPointerMove, onPointerLeave } : {})}
         >
             <GlassSurface style={StyleSheet.absoluteFill} blurIntensity={95}>{null}</GlassSurface>
+            {/* Native glass does not frost deeply enough to hide the page behind (Liquid Glass ignores
+                the blur strength), so the stage carries its own near-opaque fill there. */}
+            {Platform.OS === 'web' ? null : (
+                <View testID="supporter-thanks-fill" pointerEvents="none" style={[StyleSheet.absoluteFill, styles.nativeFill]} />
+            )}
             <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" pointerEvents="none">
                 <Defs>
                     <RadialGradient id="supporter-thanks-vignette" cx="50%" cy="46%" r="75%">
@@ -414,17 +419,20 @@ export function SupporterThanks(props: Readonly<{
 
                 <Animated.View style={[styles.controlsBlock, controlsStyle]}>
                     <View style={styles.pills}>
-                        <GlassSurface blurIntensity={60} style={[styles.pill, pillEdge]}>
-                            <RingMark />
-                            <Text style={styles.pillLabel} numberOfLines={1}>{t('planSurface.ringTitle')}</Text>
-                            <Switch
-                                testID="supporter-thanks-ring"
-                                value={props.ring}
-                                accessibilityLabel={t('planSurface.ringTitle')}
-                                accessibilityHint={t('planSurface.thanksRingHint')}
-                                onValueChange={props.onRingChange}
-                            />
-                        </GlassSurface>
+                        {/* The ring belongs to a numbered supporter; until the number arrives there is nothing to switch. */}
+                        {props.identity ? (
+                            <GlassSurface blurIntensity={60} style={[styles.pill, pillEdge]}>
+                                <RingMark />
+                                <Text style={styles.pillLabel} numberOfLines={1}>{t('planSurface.ringTitle')}</Text>
+                                <Switch
+                                    testID="supporter-thanks-ring"
+                                    value={props.ring}
+                                    accessibilityLabel={t('planSurface.ringTitle')}
+                                    accessibilityHint={t('planSurface.thanksRingHint')}
+                                    onValueChange={props.onRingChange}
+                                />
+                            </GlassSurface>
+                        ) : null}
                         {appIconAvailable && props.onOpenAppIcon ? (
                             <Pressable
                                 testID="supporter-thanks-app-icon"
@@ -440,7 +448,9 @@ export function SupporterThanks(props: Readonly<{
                             </Pressable>
                         ) : null}
                     </View>
-                    <Text style={styles.ringHint}>{t('planSurface.thanksRingHint')}</Text>
+                    <Text style={styles.ringHint} testID="supporter-thanks-hint">
+                        {props.identity ? t('planSurface.thanksRingHint') : t('planSurface.thanksNumberPending')}
+                    </Text>
                     {props.error ? <Text style={styles.error} testID="supporter-offer-error">{props.error}</Text> : null}
                     <RoundButton
                         title={t('planSurface.done')}
@@ -479,14 +489,17 @@ export function SupporterThanksForAccount(props: Readonly<{
     const supporter = useAccountPlanValue(selectSupporter);
     const ring = useAccountPlanValue(selectRing);
     const [error, setError] = React.useState<string | null>(null);
+    const number = supporter?.active ? supporter.number : null;
+    const numbered = number !== null && number !== undefined;
+    // The server only accepts the ring for a numbered supporter, and a store purchase can be
+    // confirmed a moment after this opens: the one write waits for the number.
     const ringWritten = React.useRef(false);
     React.useEffect(() => {
-        if (ringWritten.current) return;
+        if (!numbered || ringWritten.current) return;
         ringWritten.current = true;
         void putSupporterRing(true).catch(() => setError(t('planSurface.ringFailed')));
-    }, []);
+    }, [numbered]);
 
-    const number = supporter?.active ? supporter.number : null;
     const since = supporter?.since ?? null;
     const identity = React.useMemo(
         () => (number === null || number === undefined ? null : { number, name: props.profileName, sinceMs: since }),
@@ -526,6 +539,10 @@ export function showSupporterThanks(params: Readonly<{ editionLabel: string; pro
 const stylesheet = StyleSheet.create((theme) => ({
     stage: {
         overflow: 'hidden',
+    },
+    nativeFill: {
+        backgroundColor: theme.colors.surface.base,
+        opacity: 0.96,
     },
     column: {
         flex: 1,

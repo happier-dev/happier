@@ -728,6 +728,8 @@ export const ja: TranslationStructure = {
         checkAgain: 'もう一度確認',
         cancel: 'キャンセル',
         pendingLine: 'ブラウザで手続きを完了してください。完了するとこのページが更新されます。',
+        storePendingLine: 'ありがとうございます。ストアで購入を確認しています。サポーター番号はまもなくここに表示されます。',
+        thanksNumberPending: 'ストアが購入を確認すると、サポーター番号がパスに表示されます。',
         packTitle: 'あなたのサポーターパック',
         perkNumber: '永久のサポーター番号',
         perkNumberBody: 'ずっとあなただけのもので、ほかの誰にも割り当てられません。',
