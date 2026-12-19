@@ -684,6 +684,31 @@ test('firstOpen.05 ship journey | My work and Sessions', async ({ page, browser 
     });
 });
 
+test('firstOpen.waveC.legacy | an older Account code opens the current recovery for each sign-in state', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const oldLink = '/account?accountConnectKey=retired-test-code';
+    const recovery = page.getByTestId('legacy-account-create-new-qr');
+
+    await test.step('the signed-out recovery opens the current Restore flow', async () => {
+        await openApp(page, oldLink);
+        await expect(recovery).toBeVisible({ timeout: 60_000 });
+        await recovery.click();
+        await expect(page.getByTestId('restore-route-content')).toBeVisible({ timeout: 60_000 });
+    });
+
+    await openApp(page);
+    await waitForWelcomeMethods(page);
+    await page.getByTestId('welcome-primary-start').click();
+    await expectHome(page);
+    await test.step('the signed-in recovery opens Add Phone', async () => {
+        await openApp(page, oldLink);
+        await expect(recovery).toBeVisible({ timeout: 60_000 });
+        await recovery.click();
+        await expect(page.getByTestId('add-phone-panel')).toBeVisible({ timeout: 60_000 });
+        await expect(page).toHaveURL(url => url.pathname === '/settings/add-phone');
+    });
+});
+
 test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and phone to the same Home', async ({ page, browser }, testInfo) => {
     test.setTimeout(420_000);
     const serverUrl = server?.baseUrl ?? new URL(uiBaseUrl).searchParams.get('server');
