@@ -5693,6 +5693,21 @@ test('the UI e2e Playwright wrapper leaves artifact preparation to its runtime o
   assert.notEqual(other.heavyClass, viaScript.heavyClass);
 });
 
+test('exact Playwright worker selection keeps the browser admission class in the native launcher', () => {
+  const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const cwd = 'packages/tests';
+  const command = ['pnpm', 'run', 'test:ui:e2e', 'suites/ui-e2e/expressions.gifConsent.e2ee.spec.ts', '--workers=1'];
+  const exact = commandPolicy.resolveExactTreeRunnerPlacement(command, { repoRoot, cwd, env: {} });
+  const envelope = ['./apps/stack/bin/hstack-exec', '--heavyweight-admission', `--class=${exact.resourceClass}`,
+    `--required-tools=${exact.requiredTools}`, `--identity-cwd=${cwd}`, '--projects=.', '--identity-arg=pnpm', '--', 'true'];
+  const artifact = fileURLToPath(new URL('./native_command_policy.sh', import.meta.url));
+  const native = spawnSync('/bin/sh', ['-c',
+    '. "$1"; repo_root=$2; invoked_cwd=$2; shift 2; resolve_native_command_policy "$@" || exit $?; printf "%s:%s" "$policy_heavyClass" "$(heavyweight_memory_floor_kib "$policy_heavyClass")"',
+    'policy', artifact, repoRoot, ...envelope], { encoding: 'utf8' });
+  assert.equal(native.status, 0, native.stderr);
+  assert.equal(native.stdout, `playwright-ui:${commandPolicy.resolveHeavyweightMemoryFloorKiB('playwright-ui')}`);
+});
+
 test('Playwright journeys without source registration prepare the linked checkout’s workspace packages', async t => {
   const { root: repoRoot } = await createTempFixture(t, { prefix: 'historical-playwright-' });
   const cwd = join(repoRoot, 'packages/tests');
