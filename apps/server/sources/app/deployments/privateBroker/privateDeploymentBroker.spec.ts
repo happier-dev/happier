@@ -177,3 +177,127 @@ describe('isolated worker Vercel inspection', () => {
         }
     });
 });
+
+it('retains a settled deployment when its acknowledgement is lost during a compatible Broker drain', async () => {
+    const { createPrivateDeploymentBroker, registerPrivateBrokerCredential } = await import('./privateDeploymentBroker');
+    const { sealPrivateBrokerCredentialV1 } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
+    const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+    const key = { keyId: 'broker-drain-test-key', publicKey, privateKey };
+    const submissionToken = randomBytes(32).toString('base64url');
+    const binding = {
+        brokerId: 'private-broker', homeId: `srv_${randomBytes(16).toString('hex')}`, accountId: randomUUID(),
+        tenantId: 'tenant', projectId: 'project', resourceId: 'broker:drain-credential', resourceRevision: 1,
+    };
+    const target = {
+        projectSourceId: 'source', sourceRevision: 1, providerAccountId: 'team_exact', providerProjectId: 'prj_exact',
+        repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/backend' },
+        providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feature/preview' } },
+    } as const;
+    const account = await createBrokerTestAccount({ homeId: binding.homeId, accountId: binding.accountId });
+    const storage = await createBrokerTestDatabase();
+    const reachedDeploy = deferredSignal();
+    const releaseDeploy = deferredSignal();
+    const closeStarted = deferredSignal();
+    const responseDropped = deferredSignal();
+    const writes: string[] = [];
+    const fetchProvider: typeof fetch = async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (init?.method === 'POST') {
+            const id = `dpl_${writes.length + 1}`;
+            writes.push(id);
+            if (writes.length === 1) {
+                reachedDeploy.resolve();
+                await releaseDeploy.promise;
+            }
+            return Response.json({ id, projectId: target.providerProjectId, readyState: 'QUEUED' });
+        }
+        if (path === '/v7/deployments') return Response.json({ deployments: [{ uid: 'dpl_production', target: 'production' }] });
+        if (path.startsWith('/v1/integrations')) {
+            return Response.json({ repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'backend' }] });
+        }
+        expect(path).toBe('/v9/projects/prj_exact');
+        return Response.json({ id: 'prj_exact', accountId: 'team_exact', name: 'backend',
+            link: { type: 'github', org: 'example', repo: 'backend', repoId: 123, productionBranch: 'main' } });
+    };
+    const settings = { databaseUrl: storage.url, brokerId: binding.brokerId, submissionTokens: [{ homeId: binding.homeId,
+        token: submissionToken }], key, fetchProvider };
+    const headers = { authorization: `Bearer ${submissionToken}`, 'content-type': 'application/json' };
+    let closePrimary: (() => Promise<void>) | undefined;
+    let closeReplacement: (() => Promise<void>) | undefined;
+    try {
+        const proofLifetimeMs = 60_000;
+        await registerPrivateBrokerCredential(storage.url, {
+            binding, target, enrollment: account.enrollment, accountRecoveryPublicKey: account.enrollment.binding.ed25519Pk, proofLifetimeMs,
+        });
+        const primary = await createPrivateDeploymentBroker(settings);
+        closePrimary = primary.close;
+        primary.app.addHook('preClose', async () => { closeStarted.resolve(); });
+        primary.app.addHook('onSend', async (request, reply, payload) => {
+            if (request.url === DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 && reply.statusCode === 200) {
+                // Let the real handler settle before simulating a lost HTTP response at the transport boundary.
+                reply.hijack();
+                reply.raw.destroy();
+                responseDropped.resolve();
+            }
+            return payload;
+        });
+        const firstAddress = await primary.app.listen({ host: '127.0.0.1', port: 0 });
+        const issuedAt = Date.now();
+        const signedScope = { ...binding, ...target, issuedAt, expiresAt: issuedAt + proofLifetimeMs };
+        const envelope = await sealPrivateBrokerCredentialV1(key, binding, 'synthetic-provider-token', randomBytes);
+        const credential = await account.sign({ ...signedScope, operation: 'enroll', envelope });
+        const enrollment = await fetch(firstAddress + '/v1/private/deployments/credential',
+            { method: 'POST', headers, body: JSON.stringify(credential) });
+        expect(enrollment.status).toBe(200);
+        await enrollment.arrayBuffer();
+
+        const effect = { ...signedScope, operation: 'vercel.deploy', operationId: randomUUID(),
+            environmentId: 'environment', targetLinkId: 'link', expectedTargetLinkRevision: 1, branch: 'feature/preview' } as const;
+        const proof = await account.signEffect(effect);
+        const submit = (address: string, input: typeof proof) => fetch(address + DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1,
+            { method: 'POST', headers, body: JSON.stringify(input) });
+        const first = submit(firstAddress, proof).then(
+            async response => ({ kind: 'received' as const, status: response.status, body: await response.json() }),
+            (error: unknown) => ({ kind: 'lost' as const, error }),
+        );
+        try {
+            await Promise.race([reachedDeploy.promise, first.then(outcome => {
+                if (outcome.kind === 'lost') throw outcome.error;
+                throw new Error(`Deployment settled before Vercel (${outcome.status}): ${JSON.stringify(outcome.body)}`);
+            })]);
+            const drained = primary.close();
+            closePrimary = () => drained;
+            await closeStarted.promise;
+            releaseDeploy.resolve();
+            expect(await first).toMatchObject({ kind: 'lost', error: expect.any(TypeError) });
+            await responseDropped.promise;
+            await drained;
+            closePrimary = undefined;
+        } finally {
+            releaseDeploy.resolve();
+        }
+
+        const replacement = await createPrivateDeploymentBroker(settings);
+        closeReplacement = replacement.close;
+        const secondAddress = await replacement.app.listen({ host: '127.0.0.1', port: 0 });
+        const replay = await submit(secondAddress, proof);
+        expect(replay.status).toBe(200);
+        const retained = await replay.json();
+        expect(retained).toMatchObject({ ok: true, result: { providerDeploymentId: 'dpl_1' } });
+        expect(writes).toEqual(['dpl_1']);
+
+        const newEffect = { ...effect, operationId: randomUUID() };
+        const fresh = await submit(secondAddress, await account.signEffect(newEffect));
+        expect(fresh.status).toBe(200);
+        expect(await fresh.json()).toMatchObject({ ok: true, result: { providerDeploymentId: 'dpl_2' } });
+        expect(writes).toEqual(['dpl_1', 'dpl_2']);
+        await replacement.close();
+        closeReplacement = undefined;
+        const settled = await storage.database.query('SELECT result FROM broker_operation WHERE operation_id = $1', [effect.operationId]);
+        expect(settled.rows).toEqual([{ result: retained }]);
+    } finally {
+        await closeReplacement?.();
+        await closePrimary?.();
+        await storage.close();
+    }
+});
