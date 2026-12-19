@@ -224,7 +224,7 @@ export function createWorkflowAutomationHttpBoundary(): {
                         if (row.kind === 'new') return createWorkflowAutomationTriggerDetailFixture(id, row);
                         if (!saved) throw new Error('Automation fixture missing retained trigger');
                         if (row.trigger?.kind === 'pluginEvent' || row.trigger?.kind === 'sessionLifecycle') return createWorkflowAutomationTriggerDetailFixture(id, {
-                            kind: 'new', triggerId: row.triggerId, trigger: { ...row.trigger, enabled: row.enabled ?? saved.enabled },
+                            triggerId: row.triggerId, trigger: { ...row.trigger, enabled: row.enabled ?? saved.enabled },
                         }, saved.revision + 1);
                         if (saved.kind === 'pluginEvent' && row.trigger === undefined
                             && row.enabled !== undefined && row.enabled !== saved.enabled) {

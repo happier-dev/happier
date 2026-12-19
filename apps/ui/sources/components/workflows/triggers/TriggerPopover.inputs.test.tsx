@@ -144,7 +144,7 @@ describe('Run a workflow trigger inputs', () => {
         automations.rows.set(automationId, {
             ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, definition }),
             triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, {
-                kind: 'new', triggerId, trigger: { kind: 'sessionLifecycle', enabled: true, subject,
+                triggerId, trigger: { kind: 'sessionLifecycle', enabled: true, subject,
                     events: ['userActionRequired'], policy: { kind: 'everyMatch' },
                     ...(restoredFilter === undefined ? {} : { filter: restoredFilter }) },
             })],

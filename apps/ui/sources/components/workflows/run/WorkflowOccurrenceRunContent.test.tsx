@@ -1898,15 +1898,17 @@ describe('canonical Run page occurrence target', () => {
         // summary owns the outcome. The immutable cause says nothing about a later human answer.
         const row = { ...run({ state: 'running', cause, triggerId, errorCode: null }), workflowRunState: 'running' as const };
         const workflowRun = await seedWorkflowSummary({ ...row, workflowRunState: state, errorCode: 'workflow_step_timeout' }, 2);
+        const { machineId } = workflowRun;
+        if (machineId === null) throw new Error('Expected the interrupted Run fixture to have an execution Machine');
         const definition = createWorkflowDefinitionFixture({ defaults: {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
         }, blocks: [{ kind: 'step', id: 'classify-attention',
             document: { text: 'Classify this attention request.', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
         const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
             effects: { resolveTargetAvailability: async () => true },
-            context: { source: { kind: 'automation', automationId: row.automationId }, inputs: {}, machineId: workflowRun.machineId,
+            context: { source: { kind: 'automation', automationId: row.automationId }, inputs: {}, machineId,
                 executionTarget: { kind: 'session' },
-                workspaceTarget: { project: { machineId: workflowRun.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
                 actionCaller: { kind: 'automationRun', runId: row.id, automationId: row.automationId, cause },
                 authorization: { principal: { kind: 'host' } } },
         });
