@@ -4951,6 +4951,10 @@ takes a verified safety backup, and runs transactional replacement on that same
 database. If the safety backup fails, Confirm reports the typed failure before
 replacement. Pause applications that write to the database before confirming.
 The managed provider's writers are outside the controller's lifecycle.
+The native import replaces objects listed in the archive. After a successful
+import, Confirm returns `recoveryRequired` with `restore_snapshot_incomplete`
+because objects created after the snapshot can still be present. Inspect the
+linked database and use the retained safety backup if recovery is needed.
 
 Preparation selects `source: {kind: 'repository', snapshotId, backupOperationId?,
 origin?}` or an opaque `source: {kind: 'upload', transferId}`, observes the
@@ -5030,8 +5034,9 @@ PostgreSQL integrity uses the engine's `pg_amcheck` default corruption checks
 when the amcheck extension is already installed. An own-server custom archive
 restore into a destination that already uses amcheck installs amcheck on the fresh
 staging database using the native administration connection before importing.
-PostgreSQL imports the archive under the restricted staging role and skips archive
-comments to preserve the admin-owned extension. Its supported object scope
+PostgreSQL imports the archive under the restricted staging role and skips only
+the comment on the administrator-owned amcheck extension. Comments on application
+objects restore from the archive. The integrity check's supported object scope
 is documented by [PostgreSQL](https://www.postgresql.org/docs/15/app-pgamcheck.html).
 An absent extension returns `kind: restored`, `verified: false`, and
 `integrity: { kind: unavailable, reason: amcheck_extension_missing,

@@ -404,7 +404,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         }
     }
     else if (argv[0] === 'createdb') { state.names.push(argv.at(-1)); save(); }
-    else if (argv[0] === 'pg_restore') {
+    else if (argv[0] === 'pg_restore' || (argv[0] === 'sh' && argv[3] === 'happier-postgres-stage')) {
         let bytes = 0;
         const chunks = [];
         // Custom archives are self-delimiting: pg_restore can finish before

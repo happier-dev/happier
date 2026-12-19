@@ -366,9 +366,11 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 operationAcceptance: { actionId: 'deployments.backups.restore', operationId: 'op-confirm-1', accept() {} },
             });
             expect(confirmed).toMatchObject({
-                kind: 'restored', verified: true, nextAction: 'none',
-                evidence: { safetyBackup: { manifests: [{ snapshot: { snapshotId: safetySnapshotId } }] } },
+                kind: 'recoveryRequired', verified: false, nextAction: 'inspectManagedDatabase',
+                evidence: { code: 'restore_snapshot_incomplete',
+                    safetyBackup: { manifests: [{ snapshot: { snapshotId: safetySnapshotId } }] } },
             });
+            expect(confirmed).not.toMatchObject({ steps: expect.arrayContaining([{ id: 'health', status: 'completed' }]) });
             expect(storedDumps.get(safetySnapshotId)).toEqual(latePayload);
             expect(databasePayload).toEqual(dumpPayload);
             expect(JSON.stringify(confirmed)).not.toContain(SECRET_PASS);

@@ -714,8 +714,10 @@ PostgreSQL connection for the link before running a backup or restore.
    points for this link.
 3. Choose a restore point and check the backup. Pause applications that write
    to the named database before choosing **Replace data**. Happier takes a
-   safety backup before replacing data. Check the restored data in PostgreSQL
-   after the operation settles, then resume writes.
+   safety backup before replacing data. The import replaces objects in the
+   archive and can leave objects created after the backup. Happier reports that
+   the snapshot restore is incomplete. Check the database against the snapshot
+   before resuming writes.
 
 If the Environment's controller changes, save the backup settings again before
 retrying. This gives the new controller access to the saved repository

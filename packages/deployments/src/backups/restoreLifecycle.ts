@@ -103,7 +103,7 @@ export type DeploymentRestoreConfirmInputV1 = RestoreCapture & Readonly<{
     runProtectedStage<T>(effect: () => Promise<T>): Promise<T>;
 }>;
 type RestoreFailureCode = 'backup_required' | 'backup_failed' | 'backup_integrity_failed' | 'restore_failed'
-    | 'stale_input' | 'cancelled' | 'outcome_unknown' | 'unsupported_action' | 'service_admission_unavailable';
+    | 'restore_snapshot_incomplete' | 'stale_input' | 'cancelled' | 'outcome_unknown' | 'unsupported_action' | 'service_admission_unavailable';
 type RestoreNotActivatedNextAction = 'none' | 'checkServiceHealth' | 'retryFreshDatabaseRestore';
 export type DeploymentRestoreResultV1 = Readonly<{
     source: DeploymentBackupManifestV1 | DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreDestinationV1;
@@ -116,7 +116,7 @@ export type DeploymentRestoreResultV1 = Readonly<{
         integrity: DeploymentRestoreIntegrityUnavailableV1 }>
     | Readonly<{ kind: 'notActivated'; verified: false; nextAction: RestoreNotActivatedNextAction }>
     | Readonly<{ kind: 'rolledBack' | 'outcome_unknown' | 'recoveryRequired'; verified: false;
-        nextAction: 'none' | 'inspectStagingDatabase' | 'observeDatabaseNames' | 'restoreRecoveryDatabase' | 'checkServiceHealth'
+        nextAction: 'none' | 'inspectManagedDatabase' | 'inspectStagingDatabase' | 'observeDatabaseNames' | 'restoreRecoveryDatabase' | 'checkServiceHealth'
             | 'inspectStagingVolume' | 'restorePreviousVolume' }>);
 
 function refuse(code: RestoreFailureCode): never { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); }
@@ -198,6 +198,20 @@ function literal(value: string) { return `'${value.replaceAll("'", "''")}'`; }
 function service(destination: DeploymentRestoreDatabaseDestinationV1, argv: readonly string[]): DeploymentRestoreNativeRequestV1 {
     return { kind: 'service', service: destination.service, mode: 'exec', argv };
 }
+
+// pg_restore needs to read the custom archive twice to select TOC entries.
+// The staging login can write application comments, but only the owner can
+// comment on the administrator-installed amcheck extension.
+const restorePostgresArchiveWithAmcheck = String.raw`set -eu
+umask 077
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch" || :' EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$scratch/archive"
+pg_restore --list "$scratch/archive" > "$scratch/contents"
+sed '/^[0-9][0-9]*; 0 0 COMMENT - EXTENSION amcheck[[:blank:]]*$/d' "$scratch/contents" > "$scratch/restore"
+pg_restore --use-list="$scratch/restore" "$@" -- "$scratch/archive"`;
+
 /** libpq conninfo selects one literal database, including names with spaces or quotes. */
 export function formatPostgresDatabaseConninfo(database: string): string {
     const escaped = database.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
@@ -425,8 +439,10 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                         || restored.producer.bytes !== source.totalBytesProcessed) refuse('backup_integrity_failed');
                 });
                 steps.record('start', 'skipped');
-                steps.record('health', 'completed');
-                return result('restored', 'none');
+                // In-place pg_restore cleans only objects named in the archive.
+                // The verified stream and successful import cannot establish snapshot state.
+                steps.record('health', 'skipped');
+                return result('recoveryRequired', 'inspectManagedDatabase', 'restore_snapshot_incomplete');
             } catch (error) {
                 steps.failRunning();
                 return restoreAttempted
@@ -702,13 +718,14 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                     `SELECT current_user = ${literal(role)} AND ${postgresqlBoundedLoginAuthoritySql} FROM pg_catalog.pg_roles WHERE rolname = current_user`],
                 environmentOverrides, sensitiveValues: [password] }));
             if (authority.stdout.trim() !== 't' || authority.stdoutTruncated) refuse('unsupported_action');
-            const consumer = { mode: 'exec' as const, service: destination.service, environmentOverrides,
-                argv: [input.sourceFormat === 'postgresSql' ? 'psql' : 'pg_restore', `--username=${role}`,
-                    ...(input.sourceFormat === 'postgresSql' ? ['-X', '-v', 'ON_ERROR_STOP=1', '--single-transaction']
-                        // Preserve the admin-owned extension across the cleanup and comment passes.
-                        : ['--no-owner', '--no-acl', ...(preinstalledAmcheck ? ['--no-comments'] : ['--clean', '--if-exists']),
-                            '--exit-on-error', '--single-transaction']),
-                    `--dbname=${destination.stagingDatabase}`] };
+            const connectionArgs = [`--username=${role}`, `--dbname=${destination.stagingDatabase}`];
+            const archiveArgs = ['--no-owner', '--no-acl', '--exit-on-error', '--single-transaction', ...connectionArgs];
+            const argv = input.sourceFormat === 'postgresSql'
+                ? ['psql', '-X', '-v', 'ON_ERROR_STOP=1', '--single-transaction', ...connectionArgs]
+                : preinstalledAmcheck
+                    ? ['sh', '-c', restorePostgresArchiveWithAmcheck, 'happier-postgres-stage', ...archiveArgs]
+                    : ['pg_restore', '--clean', '--if-exists', ...archiveArgs];
+            const consumer = { mode: 'exec' as const, service: destination.service, environmentOverrides, argv };
             const imported = await execute(input.source.kind === 'upload'
                 ? { kind: 'restoreUpload', source: input.source, consumer }
                 : { kind: 'restoreStream', producer: buildResticRequestV1({ environmentId: input.source.environmentId,

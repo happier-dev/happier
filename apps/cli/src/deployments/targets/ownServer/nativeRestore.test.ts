@@ -797,7 +797,7 @@ describe('native restore adapter', () => {
                         const integrityProbes = events.filter(row => row.argv?.[0] === 'psql'
                             && row.argv.at(-1) === "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'amcheck')");
                         expect(integrityProbes.map(row => row.argv.find((arg: string) => arg.startsWith('--dbname='))))
-                            .toEqual(["--dbname=dbname='live\\\\db\\'=literal'", "--dbname=dbname='restore-stage'",
+                            .toEqual(["--dbname=dbname='restore-stage'",
                                 "--dbname=dbname='live\\\\db\\'=literal'"]);
                     }
                     expect(events.some(row => row.argv?.includes('--install-missing'))).toBe(false);
