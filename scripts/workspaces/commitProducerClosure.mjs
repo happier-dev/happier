@@ -592,14 +592,11 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     return { file: source.fileName, files, dirty, probes, found, options: optionsFor(source.fileName) };
   };
 
-  const compileMemberProbes = (plans, overlays, namespaced) => {
+  const compileMemberProbes = (plans, overlay, share) => {
     const options = { ...plans[0].options, noResolve: true, noLib: true, types: [], strict: true };
     const roots = new Map();
-    const fileName = (file, view) => namespaced ? resolve(repo, `.gate-member-view-${view}`, file) : resolve(repo, file);
-    for (const [view, overlay] of overlays.entries()) {
-      for (const plan of plans) for (const file of plan.files) {
-        roots.set(fileName(file, view), { file, view, text: overlay.get(file) ?? read(file) });
-      }
+    for (const plan of plans) for (const file of plan.files) {
+      roots.set(resolve(repo, file), { file, text: overlay?.get(file) ?? read(file) });
     }
     const consumers = new Map(plans.map(plan => [plan.file, plan]));
     let sharedScopeChanged = false;
@@ -614,7 +611,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       const source = sourceFile(name, entry.text, true);
       // Script globals, ambient modules, and explicit references require the
       // original per-consumer scope. Invalidate the combined program before use.
-      if (namespaced && (!ts.isExternalModule(source) || source.referencedFiles.length
+      if (share && (!ts.isExternalModule(source) || source.referencedFiles.length
         || source.typeReferenceDirectives.length || source.libReferenceDirectives.length || containsAmbientModule(source))) sharedScopeChanged = true;
       return source;
     };
@@ -623,9 +620,9 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       if (!entry) return undefined;
       const target = resolveImport(entry.file, specifier);
       if (target.kind !== 'file') return undefined;
-      const resolvedFileName = fileName(target.path, entry.view);
+      const resolvedFileName = resolve(repo, target.path);
       if (!roots.has(resolvedFileName)) return undefined;
-      if (namespaced && consumers.has(target.path)) {
+      if (share && consumers.has(target.path)) {
         const consumer = consumers.get(entry.file);
         if (!consumer?.files.has(target.path)) sharedScopeChanged = true;
       }
@@ -635,7 +632,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     if (sharedScopeChanged) return;
     const checker = program.getTypeChecker();
     return {
-      visit(plan, view, probes, visit) {
+      visit(plan, probes, visit) {
         const walk = node => {
           const key = probeKey(node);
           const name = probes.get(key);
@@ -649,27 +646,38 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
           }
           ts.forEachChild(node, walk);
         };
-        walk(program.getSourceFile(fileName(plan.file, view)));
+        walk(program.getSourceFile(resolve(repo, plan.file)));
       },
       originalFile: name => roots.get(name)?.file,
     };
   };
 
-  const findStrandedMembers = (plans, share) => {
-    const dirty = plans[0].dirty;
-    const committed = compileMemberProbes(plans, share ? [new Map(), dirty] : [new Map()], share);
-    if (!committed) return false;
-    let working = share ? committed : undefined;
-    const findings = [];
+  const findMissingMembers = (plans, share) => {
+    const committed = compileMemberProbes(plans, undefined, share);
+    if (!committed) return;
+    const missingPlans = new Map();
     for (const plan of plans) {
       const missing = new Map();
-      committed.visit(plan, 0, plan.probes, (key, type, member) => {
+      committed.visit(plan, plan.probes, (key, type, member) => {
         if (type && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !member
           && matchesDirtyMemberDemand(plan.probes.get(key), plan.dirty)) missing.set(key, plan.probes.get(key));
       });
-      if (!missing.size) continue;
-      working ??= compileMemberProbes(plans, [dirty], false);
-      working.visit(plan, share ? 1 : 0, missing, (key, _type, member) => {
+      if (missing.size) missingPlans.set(plan, missing);
+    }
+    return missingPlans;
+  };
+
+  const findStrandedMembers = (plans, share) => {
+    // Return only missing member keys so the committed compiler graph can be
+    // collected before constructing the dirty graph for those consumers.
+    const missingPlans = findMissingMembers(plans, share);
+    if (!missingPlans) return false;
+    if (!missingPlans.size) return true;
+    const working = compileMemberProbes([...missingPlans.keys()], plans[0].dirty, share);
+    if (!working) return false;
+    const findings = [];
+    for (const [plan, missing] of missingPlans) {
+      working.visit(plan, missing, (key, _type, member) => {
         const producer = member?.declarations?.map(node => working.originalFile(node.getSourceFile().fileName))
           .find(file => plan.dirty.has(file));
         if (!producer) return;

@@ -129,10 +129,40 @@ test('three consumers share the dirty producer probe behind a wide star barrel',
   const { findings, programs, programMs, totalMs } = JSON.parse(result.stdout);
   assert.deepEqual(findings, consumers.sort().map(file => `uncommitted producer member: ${file} uses added from apps/ui/sources/leaf23.ts`));
   t.diagnostic(`three changed consumers: ${programs} compiler programs, ${Math.round(programMs)} ms construction, ${Math.round(totalMs)} ms total`);
-  assert.equal(programs, 1);
+  assert.equal(programs, 2, 'both revision probes share one program across consumers');
   const calls = await readFile(trace, 'utf8');
   assert.equal((calls.match(/built-in: git cat-file blob /gu) ?? []).length, 0,
     'read the barrel and its leaves in batches before probing members');
+});
+
+test('wide dirty member probes fit one revision at a time and retain every stranded consumer', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const dir = 'apps/ui/sources';
+  const leaves = Array.from({ length: 28 }, (_, i) => `./memberLeaf${i}.js`);
+  const producer = i => [
+    `export const value${i} = {`,
+    ...Array.from({ length: 540 }, (_, row) => `  row${row}: { text: 'row${row}', index: ${row}, enabled: true },`),
+    '};',
+  ].join('\n');
+  await Promise.all(leaves.map((leaf, i) => write(`${dir}/${leaf.slice(2, -3)}.ts`, producer(i))));
+  await write(`${dir}/barrel.ts`, leaves.map(leaf => `export * from '${leaf}';`).join('\n'));
+  const base = commit('apps/ui');
+  const consumers = [hook, presets, query];
+  await Promise.all(consumers.map(file => write(file, [
+    `import { ${leaves.map((_, i) => `value${i}`).join(', ')} } from './barrel.js';`,
+    'export const used = [value0.added, value1.row539.text];',
+  ].join('\n'))));
+  const tree = commit(...consumers);
+  const dirtyLeaf = `${dir}/memberLeaf0.ts`;
+  await write(dirtyLeaf, producer(0).replace('};', '  added: true,\n};'));
+
+  const owner = new URL('./commitProducerClosure.mjs', import.meta.url).href;
+  const script = `import { commitLocalImportClosure } from ${JSON.stringify(owner)};
+    console.log(JSON.stringify(commitLocalImportClosure(${JSON.stringify({ repo, base, tree })}).findings));`;
+  const result = spawnSync(process.execPath, ['--max-old-space-size=96', '--input-type=module', '-e', script],
+    { cwd: repo, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), consumers.sort().map(file => `uncommitted producer member: ${file} uses added from ${dirtyLeaf}`));
 });
 
 test('repeated binding and member demand scans each dirty producer once and retains every stranded consumer', async t => {
