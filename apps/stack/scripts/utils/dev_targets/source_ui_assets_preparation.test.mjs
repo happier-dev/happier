@@ -307,12 +307,15 @@ test('focused Node configs use authored translations while retaining generated U
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, contents);
   };
-  t.mock.property(process, 'env', { ...process.env, HAPPIER_UI_POSTINSTALL_TASKS: '["prepare-atmosphere-renderers"]',
-    HAPPIER_UI_VENDOR_WEB_ASSETS: '0', HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY: '0' });
+  t.mock.property(process, 'env', { ...process.env, HAPPIER_UI_POSTINSTALL_TASKS: '["prepare-atmosphere-renderers","vendor-password-kdf-worker"]',
+    HAPPIER_UI_VENDOR_WEB_ASSETS: '1', HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY: '0' });
   put(fixture.path('package.json'), '{"private":true,"type":"module"}');
   put(join(ui, 'package.json'), '{"name":"@fixture/ui","type":"module"}');
   symlinkSync(fileURLToPath(new URL('../../../../../node_modules', import.meta.url)), join(ui, 'node_modules'), 'dir');
   writeGlyphFace(ui);
+  put(join(ui, 'sources/auth/password/passwordKdf.worker.ts'), 'globalThis.workerMarker = 1;');
+  put(join(ui, 'sources/components/atmosphere/atmosphere.worker.ts'), 'globalThis.workerMarker = 2;');
+  const publicWorker = join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.passwordKdfWorker);
   put(join(ui, 'scripts/prepareSourceUiAssets.mjs'),
     `export * from ${JSON.stringify(new URL('../../../../ui/scripts/prepareSourceUiAssets.mjs', import.meta.url).href)};`);
   const cli = 'apps/cli';
@@ -339,6 +342,7 @@ test('focused Node configs use authored translations while retaining generated U
   ]) {
     await prepare(component, args);
     assert.equal(existsSync(map), false);
+    if (component === cli) assert.equal(existsSync(publicWorker), false, 'CLI Node tests do not serve public workers');
     assert.match(readFileSync(join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorklet), 'utf8'), /createAtmosphereWorkletCore/);
     assert.match(readFileSync(join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.shiki), 'utf8'), /SHIKI_LANGUAGE_ASSETS/);
   }
@@ -352,6 +356,8 @@ test('focused Node configs use authored translations while retaining generated U
     await prepare(component, args);
     const bundle = join(dirname(map), /require\("([^"\n]+)"\)/u.exec(readFileSync(map, 'utf8'))[1]);
     assert.match(readFileSync(bundle, 'utf8'), /bonjour/);
+    assert.match(readFileSync(publicWorker, 'utf8'), /workerMarker=1/);
+    unlinkSync(publicWorker);
     unlinkSync(map);
   }
 });

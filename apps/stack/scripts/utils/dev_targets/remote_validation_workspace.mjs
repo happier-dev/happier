@@ -161,7 +161,10 @@ export async function prepareRemoteValidationWorkspace({
     if (componentLoadsUiSource(repoDir, normalizedComponentPath)) {
       const authored = focusedTest && usesAuthoredTranslations(repoDir, normalizedComponentPath, vitestConfig);
       await prepareUiSourceAssets({ repoDir, env, signal, focusedTest, pairedUiAssets,
-        includeLocaleBundles: !authored, uiAssetPreparation });
+        includeLocaleBundles: !authored,
+        // Direct CLI Node suites import UI modules but never serve the public worker URLs.
+        uiAssetPreparation: uiAssetPreparation ?? (authored && normalizedComponentPath === 'apps/cli' ? 'source-modules' : undefined),
+      });
     }
     if (normalizedComponentPath === 'apps/server') {
       await prepareServerSourceAssets({ repoDir, executionPlacement, focusedTest, env, signal });
