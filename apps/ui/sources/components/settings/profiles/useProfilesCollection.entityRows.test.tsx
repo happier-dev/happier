@@ -299,6 +299,33 @@ describe('Profile editor entity writer', () => {
         applyProfileCatalogSnapshot(homeScope, { ...snapshot.catalog, records: [{ record, revision }] }, true);
     }
 
+    it('shares one cold profile inventory read between built-in detail and its duplicate draft', async () => {
+        const { useProfilesCollection } = await import('./useProfilesCollection');
+        admitBuiltinBindingRow();
+        resetProfileCatalogSnapshotsForTests();
+        const inventoryRead = vi.fn();
+        beforeProfileRead = inventoryRead;
+        const detail = await renderHook(() => {
+            const collection = useProfilesCollection();
+            const editor = useLaunchProfileEditorDraft({ enabled: true, cloneFrom: record.id, saveAsBuiltin: true });
+            return { profile: collection.resolveProfile(record.id), draft: editor.draft };
+        });
+        try {
+            await vi.waitFor(() => {
+                expect(detail.getCurrent().profile).toMatchObject({ id: record.id, profileRecordRevision: revision });
+                expect(detail.getCurrent().draft.status).not.toBe('loading');
+                expect(getProfileCatalogSnapshot(homeScope)?.cleanup).toEqual({ status: 'complete' });
+            });
+            expect(inventoryRead).toHaveBeenCalledTimes(1);
+            expect(settingsWrites).not.toHaveBeenCalled();
+            const duplicate = await renderHook(() => useLaunchProfileEditorDraft({ enabled: true, cloneFrom: record.id }));
+            try {
+                expect(duplicate.getCurrent().draft.status).not.toBe('loading');
+                expect(inventoryRead).toHaveBeenCalledTimes(1);
+            } finally { await duplicate.unmount(); }
+        } finally { await detail.unmount(); }
+    });
+
     it('keeps an already selectable Profile visible in the collection during a catalog refresh', async () => {
         const { useProfilesCollection } = await import('./useProfilesCollection');
         const hook = await renderHook(useProfilesCollection);

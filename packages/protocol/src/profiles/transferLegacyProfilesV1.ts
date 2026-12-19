@@ -66,14 +66,6 @@ export async function cleanupTransferredProfileSourcesV1(input: ProfileTransferS
   input.assertCurrent();
   if (input.signal?.aborted) return pending('cancelled');
   if (input.control.record.phase !== 'active') return pending('authority-not-confirmed');
-  let catalog: ProfileCatalogSnapshotV1;
-  try { catalog = await input.reloadCatalog(); }
-  catch { input.assertCurrent(); return pending(input.signal?.aborted ? 'cancelled' : 'authority-not-confirmed'); }
-  input.assertCurrent();
-  if (input.signal?.aborted) return pending('cancelled');
-  if (catalog.status !== 'ready' || catalog.control?.record.phase !== 'active' || catalog.control.revision !== input.control.revision) {
-    return pending('authority-not-confirmed');
-  }
   let source: Awaited<ReturnType<ProfileTransferSourceCleanupInputV1['readSource']>>;
   try { source = await input.readSource(); }
   catch { input.assertCurrent(); return pending(input.signal?.aborted ? 'cancelled' : 'source-unavailable'); }
@@ -82,6 +74,15 @@ export async function cleanupTransferredProfileSourcesV1(input: ProfileTransferS
   const ids = listTransferredProfileIdsV1(input.control.record);
   const raw = removeTransferredProfileSourcesV1(source.raw, ids);
   if (JSON.stringify(raw) === JSON.stringify(source.raw)) return { status: 'complete' };
+  // Only a cleanup that would write needs a fresh destination census.
+  let catalog: ProfileCatalogSnapshotV1;
+  try { catalog = await input.reloadCatalog(); }
+  catch { input.assertCurrent(); return pending(input.signal?.aborted ? 'cancelled' : 'authority-not-confirmed'); }
+  input.assertCurrent();
+  if (input.signal?.aborted) return pending('cancelled');
+  if (catalog.status !== 'ready' || catalog.control?.record.phase !== 'active' || catalog.control.revision !== input.control.revision) {
+    return pending('authority-not-confirmed');
+  }
   let response: Awaited<ReturnType<ProfileTransferSourceCleanupInputV1['replaceSource']>>;
   try { response = await input.replaceSource({ raw, expectedVersion: source.version, expectedProfileTransferRevision: input.control.revision }); }
   catch { input.assertCurrent(); return pending(input.signal?.aborted ? 'cancelled' : 'source-unavailable'); }
