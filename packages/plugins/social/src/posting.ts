@@ -15,7 +15,8 @@ import { openNativeProvider, publishThread, validateParts } from './providers.js
 import { nativeProviders } from './providerRegistry.js';
 import { postingAccountProfile, replyPage } from './providerProtocol.js';
 import { contributedDescriptors, openContributedProvider } from './contributedProviders.js';
-import { asObject, refusal, type Adapter, type Replies } from './providers/contract.js';
+import { asObject, refusal, type Adapter, type Replies, type Transport } from './providers/contract.js';
+import { readBlueskyPostMetrics } from './providers/bluesky.js';
 import { composeAccount, exactComposeAccount, type PublishComposeInput } from './composePublication.js';
 
 type DraftPart = StoredPart;
@@ -262,11 +263,24 @@ async function siteVisits(
     }
 }
 
+/** The caller carries an admitted Social account. A public read uses no publication credential. */
+export async function readAdmittedPublicPostMetrics(account: QualifiedConnectedAccountRef, postId: string, transport: Transport) {
+    if (account.service.pluginId !== SOCIAL_PLUGIN_ID || account.service.localId !== 'bluesky') return { status: 'unsupported' } as const;
+    return { status: 'available', ...await readBlueskyPostMetrics(postId, account.accountId, transport) } as const;
+}
+
 export async function publishedMetrics(
     input: ProviderOperand & { postId: string; scheduledPostId?: string; telemetry?: TelemetrySource }, context: PluginInvocationContext,
 ): Promise<PublishedMetrics> {
     const account = await selectedAccount(context, input);
-    const [adapter, visits] = await Promise.all([provider(context, account), siteVisits(input, context, account)]);
-    if (!adapter.readPostMetrics) return { status: 'unsupported' as const, siteVisits: visits };
-    return { status: 'available' as const, ...await adapter.readPostMetrics(input.postId), siteVisits: visits };
+    const readProviderMetrics = async () => {
+        const result = await readAdmittedPublicPostMetrics(account, input.postId, { http: context.services.http, signal: context.signal });
+        if (result.status === 'available') return result;
+        const adapter = await provider(context, account);
+        return adapter.readPostMetrics
+            ? { status: 'available' as const, ...await adapter.readPostMetrics(input.postId) }
+            : result;
+    };
+    const [metrics, visits] = await Promise.all([readProviderMetrics(), siteVisits(input, context, account)]);
+    return { ...metrics, siteVisits: visits };
 }

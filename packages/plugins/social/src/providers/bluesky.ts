@@ -6,10 +6,32 @@ import { publication, asObject, field, json, jsonBody, list, refusal, request, t
 import { xrpc, type BlueskySession } from './blueskySession.js';
 
 export const BSKY_VIDEO_SERVICE = 'https://video.bsky.app';
-function postUrl(uri: string) {
+function postAddress(uri: string) {
     const match = /^at:\/\/([^/]+)\/app\.bsky\.feed\.post\/([^/]+)$/u.exec(uri);
     if (!match) throw refusal('invalid_input');
-    return 'https://bsky.app/profile/' + encodeURIComponent(match[1]!) + '/post/' + encodeURIComponent(match[2]!);
+    return { author: match[1]!, key: match[2]! };
+}
+
+function postUrl(uri: string) {
+    const { author, key } = postAddress(uri);
+    return 'https://bsky.app/profile/' + encodeURIComponent(author) + '/post/' + encodeURIComponent(key);
+}
+
+export async function readBlueskyPostMetrics(postId: string, accountId: string, transport: Transport) {
+    if (postAddress(postId).author !== accountId) throw refusal('invalid_input');
+    const data = jsonBody(await request(transport, {
+        url: xrpc('https://public.api.bsky.app', 'app.bsky.feed.getPosts', { uris: postId }),
+    }));
+    const post = list(data.posts).find(candidate => candidate.uri === postId);
+    if (!post) throw refusal('provider_unavailable');
+    const counts: Record<string, number> = {};
+    for (const [label, value] of Object.entries({
+        likes: post.likeCount, replies: post.replyCount, reposts: post.repostCount, quotes: post.quoteCount,
+    })) {
+        if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) counts[label] = value;
+    }
+    if (Object.keys(counts).length === 0) throw refusal('provider_unavailable');
+    return { asOf: Date.now(), counts };
 }
 
 function linkFacets(text: string) {

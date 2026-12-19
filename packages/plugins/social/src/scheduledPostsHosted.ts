@@ -39,4 +39,5 @@ export function prepareHostedSocialParts(parts: readonly HostedSocialPart[], opt
     }));
 }
 
-export { creatorWorkflows, readWeeklyLearningDocument, SOCIAL_WEEKLY_LEARNING } from './workflows.js';
+export { creatorWorkflows, readProviderFeedback, readWeeklyLearningDocument, SOCIAL_WEEKLY_LEARNING } from './workflows.js';
+export { readAdmittedPublicPostMetrics } from './posting.js';

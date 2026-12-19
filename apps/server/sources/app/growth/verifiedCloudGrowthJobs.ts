@@ -72,7 +72,10 @@ export async function executeCloudGrowthLearning(input: Readonly<{
     const store = createHostedGrowthStore(requesterAccountId);
     signal.throwIfAborted();
     if (kind === 'social') {
-        const { readWeeklyLearningDocument } = await import('@happier-dev/plugins-social/scheduled-posts');
+        const { readAdmittedPublicPostMetrics, readProviderFeedback, readWeeklyLearningDocument } =
+            await import('@happier-dev/plugins-social/scheduled-posts');
+        const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
+        const http = createFetchPluginHttpRuntime(globalThis.fetch);
         const document = await readWeeklyLearningDocument({ campaign: target.campaign }, {
             invokedAtMs, signal,
             async readPage(cursor) {
@@ -80,8 +83,9 @@ export async function executeCloudGrowthLearning(input: Readonly<{
                 return { rows: page.rows.filter(row => row.value.teamId == null
                     && (target.siteId === null || target.siteId === row.value.siteId)), nextCursor: page.nextAfterId ?? null };
             },
-            // Publish credentials authorize publication. A hosted review has no separate metrics grant.
-            async readMetrics() { return []; },
+            readMetrics: (account, postId) => readProviderFeedback(
+                () => readAdmittedPublicPostMetrics(account, postId, { http, signal }), signal,
+            ),
         });
         if (!('posts' in document)) throw new Error('Retained Social evidence unexpectedly requested approval');
         return { accepted, blockId, document, result: { posts: document.posts } };

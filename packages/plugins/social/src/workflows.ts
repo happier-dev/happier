@@ -130,13 +130,9 @@ export async function queueEvergreen(request: ReturnType<typeof evergreenInput.p
     return evergreenUnavailable;
 }
 
-async function feedbackMetrics(account: QualifiedConnectedAccountRef, postId: string, context: PluginInvocationContext) {
-    const { signal, services } = context;
-    const accountInput = account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
+export async function readProviderFeedback(readMetrics: () => Promise<unknown>, signal: AbortSignal) {
     try {
-        const result = asObject(await services.actions.execute({ pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.metrics }, {
-            [accountInput]: account, postId,
-        }, { signal }));
+        const result = asObject(await readMetrics());
         if (result.status !== 'available') return [];
         return Object.entries(asObject(result.counts)).flatMap(([name, count]) => typeof count === 'number' ? [`${name} ${count}`] : []);
     } catch (error) {
@@ -144,6 +140,14 @@ async function feedbackMetrics(account: QualifiedConnectedAccountRef, postId: st
         if (!isPluginError(error)) throw error;
         return [];
     }
+}
+
+function feedbackMetrics(account: QualifiedConnectedAccountRef, postId: string, context: PluginInvocationContext) {
+    const { signal, services } = context;
+    const accountInput = account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
+    return readProviderFeedback(() => services.actions.execute({ pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.metrics }, {
+        [accountInput]: account, postId,
+    }, { signal }), signal);
 }
 
 const WEEKLY_LEARNING_METRICS_CONCURRENCY = 6;

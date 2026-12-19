@@ -416,6 +416,70 @@ describe('Growth worker SQLite execution', () => {
         const workflow = formatWorkflowDefinitionRefV1({
             kind: 'plugin', contribution: { pluginId: template.pluginId, localId: template.localId },
         });
+        // Use the ordinary publisher to produce two Accounts' distinct retained receipts.
+        // The due learning run may use only the requester's publication.
+        const hasProviderEvidence = template.mode === 'plain' && !template.needsSite;
+        const metricsReads: Array<{ post: string | null; authorization: string | null }> = [];
+        if (hasProviderEvidence) {
+            await db.machine.create({ data: { id: randomUUID(), accountId: other.id, metadata: '{}' } });
+            vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+                const url = new URL(input instanceof Request ? input.url : input);
+                if (url.pathname === '/xrpc/com.atproto.repo.createRecord') {
+                    const { repo } = JSON.parse(String(init?.body));
+                    return Response.json({ uri: `at://${repo}/app.bsky.feed.post/3laaaaaaaaaaa`, cid: 'fixture-cid' });
+                }
+                if (url.hostname === 'public.api.bsky.app' && url.pathname === '/xrpc/app.bsky.feed.getPosts') {
+                    const post = url.searchParams.get('uris');
+                    metricsReads.push({ post, authorization: new Headers(init?.headers).get('authorization') });
+                    return Response.json({ posts: [{ uri: post, likeCount: 17, replyCount: 0 }] });
+                }
+                throw new Error('Unexpected provider request');
+            });
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(now.getTime() - 60 * 3_600_000);
+            try {
+                for (const [publisher, did] of [[owner, 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'],
+                    [other, 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb']] as const) {
+                    const { store, siteId } = await cloudSite(publisher.id);
+                    const postId = randomUUID();
+                    const resourceId = randomUUID();
+                    const storedContent = encodeSensitiveContentForAtRestStorage({
+                        contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                        content: { t: 'plain', v: { v: 1, name: 'Social publication', kind: 'token',
+                            value: JSON.stringify({ serviceUrl: 'https://bsky.social', session: {
+                                did, handle: 'fixture.bsky.social', accessJwt: 'fixture-access', refreshJwt: 'fixture-refresh',
+                            } }),
+                            hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_bluesky_publish' }] } },
+                        contentSchema: SavedSecretResourceStoredContentV1Schema,
+                    });
+                    await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: publisher.id,
+                        displayName: 'Social publication', kind: 'token', encryptionMode: 'plain', revision: 1,
+                        storedContent } });
+                    const due = new Date(Date.now() - 1_000);
+                    const automation = await db.automation.create({ data: {
+                        accountId: publisher.id, name: 'Publish retained evidence', templateCiphertext: 'opaque-social-definition',
+                        templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: postId,
+                        triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                            scheduledAt: due, nextRunAt: due } },
+                    } });
+                    expect(await store.createScheduledSocialPost({ id: postId, siteId,
+                        account: { service: { pluginId: 'happier.social', localId: 'bluesky' }, accountId: did },
+                        parts: [{ text: 'Publication for the feedback window' }], scheduledAt: due.getTime(),
+                        automationId: automation.id, outcome: null, cloudCredential: { resourceId, revision: 1 },
+                    })).toMatchObject({ ok: true });
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({
+                        failed: false, progressed: true,
+                    });
+                    const published = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id } });
+                    expect(await waitSeoRun(published.id)).toMatchObject({ state: 'succeeded' });
+                    expect((await store.readScheduledSocialPost(postId))?.value.outcome).toMatchObject({
+                        status: 'published',
+                    });
+                }
+            } finally {
+                vi.useRealTimers();
+            }
+        }
         if (site) {
             const origin = 'https://synthetic.example';
             const observedAt = now.getTime() - 21 * 86_400_000;
@@ -500,7 +564,9 @@ describe('Growth worker SQLite execution', () => {
             const cancelled = await create(true);
             expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
             await runAutomationScheduleWorkerPass({ now });
-            expect(await db.automationRun.count({ where: { accountId: owner.id } })).toBe(0);
+            expect(await db.automationRun.count({ where: {
+                automationId: { in: [enabled, disabled, cancelled] },
+            } })).toBe(0);
             vi.useFakeTimers({ toFake: ['Date'] });
             vi.setSystemTime(scheduledAt + 1);
             let run;
@@ -598,6 +664,17 @@ describe('Growth worker SQLite execution', () => {
             expect(await openBody(body)).toMatchObject({
                 body: expect.stringContaining(site ? 'synthetic-release' : 'Weekly Social takeaways'),
             });
+            if (hasProviderEvidence) {
+                expect(await openBody(body)).toMatchObject({ body: expect.stringContaining('likes 17') });
+                expect(await openBody(body)).toMatchObject({ body: expect.stringContaining('replies 0') });
+                expect(await openBody(body)).not.toMatchObject({
+                    body: expect.stringContaining('did%3Aplc%3Abbbbbbbbbbbbbbbbbbbbbbbb'),
+                });
+                expect(metricsReads).toEqual([{
+                    post: 'at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/app.bsky.feed.post/3laaaaaaaaaaa', authorization: null,
+                }]);
+                expect(result).toMatchObject({ posts: 1 });
+            }
             if (site) {
                 const saved = await openBody(body);
                 expect(saved).toMatchObject({ body: expect.stringContaining('Lab vitals LCP 2000 → 1600') });
