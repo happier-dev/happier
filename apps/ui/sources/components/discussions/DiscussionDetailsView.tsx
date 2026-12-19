@@ -860,7 +860,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const anchorAddresses = React.useMemo(() => anchorSessionId ? [{ serverId: props.scope.serverId, sessionId: anchorSessionId }] : [], [anchorSessionId, props.scope.serverId]);
     const anchorTitle = useSessionDisplayNameProjections(anchorAddresses, readVisibleAnchorTitle)[0] ?? null;
     const anchorPending = props.active && (!props.source || props.source.contentPending);
-    const anchorDocId = discussion?.anchor?.kind === 'doc' ? discussion.anchor.doc.ref.artifactId : null;
+    // A doc passage and a Design canvas both hang off one Artifact, named and opened the same way.
+    const anchorDocId = discussion?.anchor?.kind === 'doc' ? discussion.anchor.doc.ref.artifactId
+        : discussion?.anchor?.kind === 'canvas' ? discussion.anchor.canvas.ref.artifactId : null;
     const anchorDocIds = React.useMemo(() => anchorDocId ? [anchorDocId] : [], [anchorDocId]);
     const anchorDocTitle = useArtifactTitleProjections(props.scope, anchorDocIds, props.active)[0] ?? null;
     const embeddedItemThread = props.composerPresentation?.panelPresentation === 'document';
@@ -902,11 +904,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     router.push(href as Href);
                 } };
         }
-        if (anchor.kind === 'doc') {
+        if (anchor.kind === 'doc' || anchor.kind === 'canvas') {
+            const artifactId = anchor.kind === 'doc' ? anchor.doc.ref.artifactId : anchor.canvas.ref.artifactId;
             const name = anchorDocTitle || t('artifacts.browser.kindOne.document');
             return { key: 'anchor', text: name, icon: 'file-text', testID: 'session-discussion-anchor',
                 accessibilityLabel: t('session.collaboration.discussion.openAnchor', { name }),
-                onPress: () => router.push(artifactViewRoute(anchor.doc.ref.artifactId) as Href) };
+                onPress: () => router.push(artifactViewRoute(artifactId) as Href) };
         }
         if (embeddedItemThread) return null;
         const task = taskSources.resolve(anchor.entry);

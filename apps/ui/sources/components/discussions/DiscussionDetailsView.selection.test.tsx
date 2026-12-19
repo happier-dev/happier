@@ -942,6 +942,22 @@ describe('DiscussionDetailsView selection', () => {
     },
   );
 
+  it('opens a Design canvas Discussion without reading its anchor as a Task', async () => {
+    snapshot.threads['discussion-a'].summary.anchor = {
+      kind: 'canvas',
+      canvas: { ref: { serverId: 'srv_discussion_selection_a', artifactId: 'design-work' }, revision: { headerVersion: 1, bodyVersion: 2 } },
+    };
+    const rendering = renderScreen(
+      <DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }}
+        active
+      />,
+    );
+    await expect(rendering).resolves.toBeDefined();
+    const screen = await rendering;
+    expect(screen.getTextContent()).toContain('Check this');
+  });
+
   it('shows a private Task source and reply as unavailable without guessing a configured connection or exposing raw ids', async () => {
     const task = {
       kind: 'task' as const,
