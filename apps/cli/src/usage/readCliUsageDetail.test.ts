@@ -2,8 +2,8 @@ import axios from 'axios';
 import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import { io } from 'socket.io-client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getUsageQueryKey, normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { getUsageQueryKey, normalizeUsageQuery, usageQueryToAnalyticsRequest, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAccountingReads, resolveUsagePageAggregation, UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -13,7 +13,8 @@ import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@h
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCompactSessionListRowFixture, createSessionRecordFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
+import { prepareUsageAnalyticsBatchResultDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema, projectUsageSessionEvidenceStream, type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import * as usageWorkEvidence from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -32,6 +33,12 @@ import { UsageRecapPrivateComposeInputSchema, UsageRecapComposeResultSchema,
     type UsageRecapPrivateComposeInput } from '@happier-dev/protocol/usage/usageRecap';
 import { createDeferred } from '@/testkit/async/deferred';
 import { readUsageAccountingSnapshots } from '@/api/usageAccountingReads';
+import { createLightSqliteHarness, type LightSqliteHarness } from '../../../server/sources/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '../../../server/sources/testkit/observeSqliteRequests';
+import { db } from '../../../server/sources/storage/db';
+import { withAuthenticatedTestApp } from '../../../server/sources/app/api/testkit/sqliteFastify';
+import { currentAccountStoredContentCompatibilityHeaders } from '../../../server/sources/app/api/testkit/accountStoredContentCompatibility';
+import { registerSessionEvidenceRoute } from '../../../server/sources/app/usage/query/registerSessionEvidenceRoute';
 import { readCliUsageDetail } from './readCliUsageDetail';
 
 vi.mock('socket.io-client', async importOriginal => ({
@@ -628,6 +635,96 @@ describe('CLI Usage Session evidence demand', () => {
                 method: 'POST', path: USAGE_SESSION_EVIDENCE_PATH, body,
             }) }) }));
         expect(get).not.toHaveBeenCalled();
+    });
+
+    describe('Home Session evidence admission', () => {
+        let database: LightSqliteHarness;
+        beforeAll(async () => {
+            database = await createLightSqliteHarness({ tempDirPrefix: 'cli-usage-evidence-', initEncrypt: true,
+                env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+        }, 120_000);
+        afterAll(async () => { await database?.close(); });
+
+        it.each(['json', 'ndjson'] as const)('preserves a turns read failure and accepts Work-only detail over %s', async format => {
+            const shared = `shared-${format}`;
+            const workOnly = `work-only-${format}`;
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.session.createMany({ data: [shared, workOnly].map(id => ({ id, tag: id, accountId: account.id,
+                encryptionMode: 'plain', metadata: JSON.stringify({ path: '/repo', agent: 'claude' }) })) });
+            const activity = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, session: [shared],
+                includeTranscriptEvidence: false, includeSessionEvidence: true, includeWorkEvidence: false });
+            const work = normalizeUsageQuery({ ...activity, session: [shared, workOnly],
+                includeSessionEvidence: false, includeWorkEvidence: true });
+            const accounting = [[activity, [shared]], [work, [shared, workOnly]]] as const;
+            const deliveredAccounting = accounting.map(([query, sessionIds]) => {
+                const analyticsQuery = usageQueryToAnalyticsRequest(query);
+                const tokens = { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 };
+                const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
+                const value = UsageAnalyticsQueryResponseSchema.parse({
+                    v: 1,
+                    totals: { eventCount: sessionIds.length, tokens: { ...tokens, input: sessionIds.length, total: sessionIds.length }, cost },
+                    contributions: sessionIds.map(sessionId => ({
+                        id: `event-${sessionId}`, observedAtMs: 150, sessionId, turnId: `turn-${sessionId}`, agentId: 'claude',
+                        modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'session', tokens, cost,
+                    })),
+                });
+                const deliver = prepareUsageAnalyticsBatchResultDelivery({ contributionQueries: [], sessionQueries: [analyticsQuery] });
+                const projected = deliver({ query: analyticsQuery, value });
+                if ('error' in projected) throw new Error('Expected compact Accounting delivery');
+                return { query, status: 'available' as const, value: projected.value };
+            });
+            const stop = observeSqliteRequests({ before(request) {
+                if (request.model === 'SessionTurn' && request.action === 'findMany') {
+                    throw new Error('test turns storage unavailable');
+                }
+            } });
+            try {
+                await withAuthenticatedTestApp(registerSessionEvidenceRoute, async app => {
+                    let corrupt = false;
+                    let delivered: UsageSessionEvidenceResponse | undefined;
+                    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                        const response = await app.inject({ method: 'POST', url: new URL(url).pathname, payload: JSON.stringify(body),
+                            headers: { 'x-test-user-id': account.id, ...currentAccountStoredContentCompatibilityHeaders,
+                                'content-type': 'application/json', accept: format === 'json' ? 'application/json' : 'application/x-ndjson' } });
+                        const headers = { 'content-type': String(response.headers['content-type']) };
+                        const frames: unknown[] = format === 'ndjson'
+                            ? response.body.trimEnd().split('\n').map(line => JSON.parse(line) as unknown) : [];
+                        delivered = UsageSessionEvidenceResponseSchema.parse(format === 'json' ? response.json()
+                            : Object.assign({}, frames[0], { results: frames.slice(1) }));
+                        if (!corrupt) return { status: response.statusCode, headers, data: Readable.from([response.rawPayload]) };
+
+                        // Drop the produced part to exercise malformed delivery for the shared Session.
+                        const sharedRow = delivered.results.find(row => row.sessionId === shared);
+                        if (!sharedRow?.turns) throw new Error('expected produced turns failure before corruption');
+                        delete sharedRow.turns;
+                        const data = format === 'json' ? [Buffer.from(JSON.stringify(delivered))]
+                            : [...projectUsageSessionEvidenceStream(delivered, false)].map(frame => Buffer.from(JSON.stringify(frame) + '\n'));
+                        return { status: response.statusCode, headers, data: Readable.from(data) };
+                    });
+                    const read = () => readCliUsageDetail({ queries: [activity, work], accounting: deliveredAccounting,
+                        credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
+                        accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
+                        resolveHeaders: () => ({ Authorization: 'Bearer token' }),
+                    });
+
+                    const partial = await read();
+                    expect(delivered?.results.find(row => row.sessionId === shared)).toMatchObject({
+                        detail: { status: 200 }, turns: { status: 503, body: { error: 'session_read_unavailable' } },
+                    });
+                    const sibling = delivered?.results.find(row => row.sessionId === workOnly);
+                    expect(sibling).toMatchObject({ detail: { status: 200 } });
+                    expect(sibling).not.toHaveProperty('turns');
+                    expect(partial.sessions.map(row => row.id)).toEqual([workOnly]);
+                    expect(partial.howYouWorkProgress.values().next().value?.sources).toContainEqual(
+                        expect.objectContaining({ source: 'how_you_work:sessions', errorCode: 'session_read_unavailable' }));
+
+                    corrupt = true;
+                    const malformed = await read();
+                    expect(malformed.sessions).toEqual([]);
+                    expect(malformed.howYouWork[0]?.errorCode).toBe('invalid_response');
+                });
+            } finally { stop(); }
+        });
     });
 
     it('uses canonical compact accounting membership for historical evidence and SCM metadata demand', async () => {

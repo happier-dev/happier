@@ -273,11 +273,11 @@ type HistorySummary<T> = Readonly<{ value: T }> | Readonly<{ error: unknown }>;
 export function createUsageHistoryEvidenceAdmission(
     request: UsageSessionEvidenceRequest, invalid: () => Error,
 ) {
-    let remaining: Set<string> | undefined;
+    let remaining: Map<string, boolean> | undefined;
     return {
         selection(selections: UsageSessionEvidenceResponse['requests']): void {
             if (remaining || selections.length !== request.requests.length) throw invalid();
-            remaining = new Set();
+            remaining = new Map();
             for (const [index, selection] of selections.entries()) {
                 const demand = request.requests[index]!;
                 const ids = new Set(selection.sessionIds);
@@ -285,14 +285,19 @@ export function createUsageHistoryEvidenceAdmission(
                     || demand.sessionIds && (demand.sessionIds.length !== ids.size || demand.sessionIds.some(id => !ids.has(id)))) {
                     throw invalid();
                 }
-                for (const id of ids) remaining.add(id);
+                for (const id of ids) {
+                    if (demand.query.includeSessionEvidence || !remaining.has(id)) remaining.set(id, demand.query.includeSessionEvidence);
+                }
             }
         },
         row(row: EvidenceRow): void {
-            if (!remaining?.delete(row.sessionId) || !row.detail && !row.workFacts
+            if (!remaining) throw invalid();
+            const needsTurns = remaining.get(row.sessionId);
+            if (needsTurns === undefined || !row.detail && (!request.readWorkFacts || !row.workFacts)
                 || row.workFacts && row.workFacts.session.id !== row.sessionId
-                || row.detail?.status === 200 && (row.detail.body.session.id !== row.sessionId || !row.turns)
+                || row.detail?.status === 200 && (row.detail.body.session.id !== row.sessionId || needsTurns && !row.turns)
                 || row.turns?.status === 200 && row.turns.body.sessionId !== row.sessionId) throw invalid();
+            remaining.delete(row.sessionId);
         },
         finish(): void {
             if (!remaining || remaining.size) throw invalid();

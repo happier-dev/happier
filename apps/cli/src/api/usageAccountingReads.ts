@@ -6,7 +6,8 @@ import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchResponseSchem
 import { resolveUsageAccountingAsOfMs, type resolveUsagePageAccountingReads,
   type UsageAccountingSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 
-import { collectUsageAnalyticsBatchDelivery, formatUsageAnalyticsBatchAccept } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { collectUsageAnalyticsBatchDelivery, createUsageAnalyticsBatchAdmission, formatUsageAnalyticsBatchAccept,
+  UsageAccountingBatchAdmissionError, type UsageAccountingBatchValue } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { admitUsageAnalyticsServerPrices } from '@happier-dev/protocol/usage/usageCostFacts';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
@@ -20,24 +21,17 @@ export async function readUsageCompactBatchSupport(input: ServerFeaturesSnapshot
   return readServerEnabledBit(snapshot.features, 'usage.compactBatch') === true;
 }
 
-function admitAccountingBatch(data: unknown): UsageAnalyticsQueryBatchResponse | undefined {
+function* readAccountingChunks(data: unknown): Generator<UsageAnalyticsQueryBatchResponse> {
   if (typeof data !== 'string') {
-    const parsed = UsageAnalyticsQueryBatchResponseSchema.safeParse(data);
-    return parsed.success ? parsed.data : undefined;
+    yield UsageAnalyticsQueryBatchResponseSchema.parse(data);
+    return;
   }
   const framer = createUsageNdjsonFramer();
-  function* chunks(text: string) {
-    for (const line of framer.write(text)) {
-      if (line.trim()) yield UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line));
-    }
-    const tail = framer.finish();
-    if (tail?.trim()) yield UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(tail));
+  for (const line of framer.write(data)) {
+    if (line.trim()) yield UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line));
   }
-  try {
-    return collectUsageAnalyticsBatchDelivery(chunks(data));
-  } catch {
-    return undefined;
-  }
+  const tail = framer.finish();
+  if (tail?.trim()) yield UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(tail));
 }
 
 type SourceFailure = Pick<ActionExecuteFailure, 'errorCode' | 'details' | 'failureCause'>;
@@ -60,11 +54,13 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
   const batch = compact || reads.length > 1;
   const unique = (selected: typeof reads) => [...new Map(selected.map(({ request }) =>
     [getUsageAnalyticsQueryRequestKey(request), request])).values()];
-  const body = projectNativeJsonValueForTransport(!batch ? reads[0]!.request : compact ? {
+  const compactRequest = compact ? {
     queries: unique(reads), includeContributions: false,
     contributionQueries: unique(reads.filter(({ query }) => usageQueryNeedsContributionRows(query))),
     sessionQueries: unique(reads.filter(({ query }) => query.includeSessionEvidence || query.includeWorkEvidence)),
-  } : { queries: reads.map(read => read.request), includeContributions: true });
+  } : undefined;
+  const body = projectNativeJsonValueForTransport(!batch ? reads[0]!.request : compactRequest
+    ?? { queries: reads.map(read => read.request), includeContributions: true });
   const result = await input.post(batch ? '/v2/usage/query-batch' : '/v2/usage/query', body,
     compact ? formatUsageAnalyticsBatchAccept() : undefined);
   if ('ok' in result) return [result];
@@ -90,39 +86,39 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
     return parsed.success ? [{ query: reads[0]!.query, period: reads[0]!.period, status: 'available',
       value: parsed.data, asOfMs: resolveUsageAccountingAsOfMs(parsed.data) }] : failed('usage_query_result_invalid');
   }
-  const admitted = admitAccountingBatch(data);
-  if (!admitted) return failed('usage_query_result_invalid');
-  const results = new Map(admitted.results.map(row => [getUsageAnalyticsQueryRequestKey(row.query), row]));
-  if (compact && results.size !== admitted.results.length) return failed('usage_query_result_invalid');
-  const pages = new Map<string, NonNullable<UsageAnalyticsQueryBatchResponse['contributionPages']>>();
-  for (const page of admitted.contributionPages ?? []) {
-    const key = getUsageAnalyticsQueryRequestKey(page.query);
-    const previous = pages.get(key);
-    if (previous) previous.push(page); else pages.set(key, [page]);
+  const results = new Map<string, UsageAccountingBatchValue>();
+  try {
+    const chunks = readAccountingChunks(data);
+    if (compactRequest) {
+      const admission = createUsageAnalyticsBatchAdmission(compactRequest);
+      let priceCatalog: UsageAnalyticsQueryBatchResponse['priceCatalog'];
+      for (const chunk of chunks) {
+        priceCatalog ??= chunk.priceCatalog;
+        admission.accept(chunk, priceCatalog, (key, value, phase) => {
+          if (phase !== 'summary') results.set(key, value);
+        });
+      }
+      admission.finish();
+    } else {
+      const legacy = collectUsageAnalyticsBatchDelivery(chunks);
+      for (const row of legacy.results) {
+        const value = 'error' in row ? { error: row.error }
+          : legacy.priceCatalog ? { ...row.value, priceCatalog: legacy.priceCatalog } : row.value;
+        results.set(getUsageAnalyticsQueryRequestKey(row.query), value);
+      }
+    }
+  } catch (error) {
+    if (error instanceof UsageAccountingBatchAdmissionError) {
+      return sourceFailed({ errorCode: error.code, details: error.details });
+    }
+    return failed('usage_query_result_invalid');
   }
   return reads.map(({ query, period, request }): UsageAccountingSourceSnapshot => {
-    const invalid = (): UsageAccountingSourceSnapshot => ({ query, period, status: 'error', errorCode: 'usage_query_result_invalid' });
-    const key = getUsageAnalyticsQueryRequestKey(request);
-    const row = results.get(key);
-    if (!row) return invalid();
-    if ('error' in row) return { query, period, status: 'error', errorCode: 'denied' };
-    let value = admitted.priceCatalog ? { ...row.value, priceCatalog: admitted.priceCatalog } : row.value;
-    const wantsDetail = usageQueryNeedsContributionRows(query);
-    if (compact && wantsDetail && value.summary && value.contributions === undefined) {
-      const chunks = pages.get(key);
-      if (!chunks?.length) return invalid();
-      const contributions: NonNullable<UsageAnalyticsQueryBatchResponse['contributionPages']>[number]['rows'] = [];
-      const total = chunks[0]!.totalCount;
-      for (const [index, page] of chunks.entries()) {
-        if (page.offset !== contributions.length || page.totalCount !== total) return invalid();
-        for (const contribution of page.rows) contributions.push(contribution);
-        if (index === chunks.length - 1 ? page.nextOffset !== null || contributions.length !== total
-          : page.nextOffset !== contributions.length || page.rows.length === 0) return invalid();
-      }
-      value = { ...value, contributions };
-    }
+    let value = results.get(getUsageAnalyticsQueryRequestKey(request));
+    if (!value) return { query, period, status: 'error', errorCode: 'usage_query_result_invalid' };
+    if ('error' in value) return { query, period, status: 'error', errorCode: compact && value.error !== 'not_found' ? value.error : 'denied' };
     if (compact && value.summary) {
-      if (!wantsDetail && value.contributions !== undefined) {
+      if (!usageQueryNeedsContributionRows(query) && value.contributions !== undefined) {
         const { contributions: _rows, ...summary } = value;
         value = summary;
       }
