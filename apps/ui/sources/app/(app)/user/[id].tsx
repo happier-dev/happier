@@ -304,7 +304,7 @@ export default function UserProfileScreen() {
                         testID="user-profile.own-profile"
                         kind="empty"
                         title={t('detailPages.person.ownProfileTitle')}
-                        body={t('detailPages.person.ownProfileBody')}
+                        reason={t('detailPages.person.ownProfileBody')}
                     />
                 </ItemGroup>
             ) : null}
