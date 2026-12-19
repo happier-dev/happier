@@ -295,7 +295,7 @@ describe('AddPhoneSettingsView', () => {
         const screen = await renderPhone();
         await waitForHomeGovernance(() => expect(screen.findByTestId('add-phone-expired') !== null).toBe(true));
         expect(screen.findAllByTestId('add-phone-qr').length).toBe(0);
-        expect(screen.getTextContent().includes('connect.pairingQrExpired')).toBe(true);
+        expect(screen.getTextContent().includes('homeSetup.codeExpiredTitle')).toBe(true);
         expect(screen.findByTestId('add-phone-generate')?.props.disabled).toBe(false);
         expect(requestsFor('/v1/auth/pairing/start').length).toBe(1);
     });
