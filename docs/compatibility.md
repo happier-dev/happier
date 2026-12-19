@@ -9691,6 +9691,19 @@ Use matching 0.3 Home, daemon and App versions for the first reorder of retained
 keys. Older strict 0.3 Homes reject the extended request before writing.
 Ordinary Folder writes keep their existing request shape.
 
+### Signed Project Folder reordering (0.3 development)
+
+The signed Folder reorder uses the existing Project Account rows list for
+workspace refs on the bound Home. The requester-owned Machine opens those
+rows with admitted requester custody and resolves retained checkout scopes to
+stable Project addresses. Restricted grants cannot spend this read. The
+existing Project and Folder storage formats serve both addresses.
+
+Use matching 0.3 Home and daemon versions for signed reorder across retained
+checkout and stable Project Folder addresses. Earlier strict Home purpose
+verification refuses the workspace-ref read. Earlier daemons cannot resolve
+the mixed sibling addresses in a signed reorder.
+
 ### Browser request headers and CORS
 
 The development change-feed cursor header is selected only when the requested

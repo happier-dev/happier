@@ -9,6 +9,9 @@ import { expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ExternalActionDaemonDispatchRequestSchema, openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { resolveWorkspaceProjectKeyV1, WorkspaceRefV1WriteSchema, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowPayloadV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { prepareSessionOrganizationDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/organization/content';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
@@ -36,6 +39,8 @@ import { registerExternalActionRoutes } from '../../../../server/sources/app/api
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountApiTokenManagementRoutes } from '../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
+import { registerProjectAccountRowRoutes } from '../../../../server/sources/app/api/routes/projects/registerProjectAccountRowRoutes';
+import { mutateProjectAccountRows } from '../../../../server/sources/app/projects/projectAccountRowService';
 import { registerSessionOrganizationRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionOrganizationRoutes';
 import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '../../../../server/sources/app/api/socket/externalActionDispatcher';
 import { buildRpcMethodRoom } from '../../../../server/sources/app/api/socket/rpc/rpcMethodRoom';
@@ -100,6 +105,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     registerAccountApiTokenManagementRoutes(typed);
     registerAutomationActionIndexRoutes(typed);
     registerSessionOrganizationRoutes(typed);
+    registerProjectAccountRowRoutes(typed);
     const bearer = await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const encryption = custody === 'plain' ? null : custody === 'dataKey'
       ? { type: 'dataKey' as const, machineKey: account.retiredContent.secretKey,
@@ -125,6 +131,11 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     const modeReads: typeof folderWrites = [];
     const folderActionId = 'session.folders.create';
     const reorderActionId = 'session.folders.reorder';
+    const projectRowsPath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`;
+    const projectRowsReads: Array<{ body: unknown; hasBearer: boolean; hasExecutionProof: boolean }> = [];
+    let checkReadRefusals = false;
+    let readRefusalStatuses: number[] = [];
+    let injectingReadRefusals = false;
     const artifactRequests: Array<{ path: string; hasBearer: boolean; hasInstalledBearer: boolean; hasExecutionProof: boolean }> = [];
     // Observe after the real HTTP frame decoder restores the signed headers.
     app.addHook('preValidation', async request => {
@@ -134,6 +145,10 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       }
       if (request.method === 'GET' && request.url === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
         modeReads.push({ hasBearer: request.headers.authorization !== undefined,
+          hasExecutionProof: typeof request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'string' });
+      }
+      if (!injectingReadRefusals && request.method === 'POST' && request.url === projectRowsPath) {
+        projectRowsReads.push({ body: request.body, hasBearer: request.headers.authorization !== undefined,
           hasExecutionProof: typeof request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'string' });
       }
       if (request.url.startsWith('/v1/artifacts/')) artifactRequests.push({ path: request.url,
@@ -250,6 +265,24 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
           headers: createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: folderActionId,
             target: authorization.binding.target, installationId, method: 'GET', path, privateKey: installation.secretKey }) });
         sealReadStatus = forbidden.statusCode;
+      }
+      if (request.actionId === reorderActionId && checkReadRefusals && request.executionAuthorization) {
+        const authorization = request.executionAuthorization;
+        injectingReadRefusals = true;
+        try {
+          readRefusalStatuses = await Promise.all([
+            { kinds: ['workspace-ref'], serverId: 'foreign-home' },
+            { kinds: ['workspace-ref', 'relationship-graph'], serverId: serverIdentityId },
+          ].map(async body => {
+            const response = await app.inject({ method: 'POST', url: projectRowsPath, payload: body,
+              headers: createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: reorderActionId,
+                target: authorization.binding.target, installationId, method: 'POST', path: projectRowsPath,
+                body, privateKey: installation.secretKey }) });
+            return response.statusCode;
+          }));
+        } finally {
+          injectingReadRefusals = false;
+        }
       }
       daemonResult = result;
       acknowledge(result.kind === 'response' ? { kind: 'response', body: new TextEncoder().encode(result.prepared.body) } : result);
@@ -394,6 +427,86 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
         where: { accountId, id: { in: [...retained] } }, orderBy: { sortKey: 'asc' }, select: { id: true },
       });
       expect(reordered.map(row => row.id)).toEqual([retained[1], retained[0]]);
+
+      if (custody === 'contentRoot') {
+        const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 });
+        const rows = createProjectAccountRowCipherV1({ mode, material, writePolicy, randomBytes });
+        const accepted: WorkspaceRefV1[] = [];
+        const acceptCheckout = (rootPath: string, repository: string) => {
+          const candidate = {
+            id: randomUUID(), serverId: serverIdentityId, machineId, rootPath, createdAtMs: accepted.length + 1,
+            repositoryIdentity: { kind: 'github' as const, deployment: 'https://github.com', repository },
+          };
+          const ref = WorkspaceRefV1WriteSchema.parse({
+            ...candidate, projectKey: resolveWorkspaceProjectKeyV1(accepted, candidate),
+          });
+          accepted.push(ref);
+          return ref;
+        };
+        const anchor = acceptCheckout('/repo/alpha', 'fixture/alpha');
+        const checkoutRef = acceptCheckout('/repo/alpha-worktree', 'fixture/alpha');
+        const foreignRef = acceptCheckout('/repo/beta', 'fixture/beta');
+        expect(checkoutRef.projectKey).toBe(anchor.id);
+        expect(checkoutRef.id).not.toBe(anchor.id);
+        expect(foreignRef.projectKey).toBe(foreignRef.id);
+        const alpha = { t: 'workspaceRef' as const, serverId: serverIdentityId, workspaceRefId: anchor.id };
+        const checkout = { t: 'workspaceScope' as const, serverId: serverIdentityId, machineId, rootPath: checkoutRef.rootPath };
+        const foreignCheckout = { ...checkout, rootPath: foreignRef.rootPath };
+        const refs: ProjectAccountRowPayloadV1[] = accepted.map(ref => ({
+          key: { kind: 'workspace-ref', serverId: ref.serverId, id: ref.id }, value: ref,
+        }));
+        refs.push({ key: { kind: 'relationship-graph' }, value: { relationships: [] } });
+        expect(await mutateProjectAccountRows({ accountId, request: {
+          topologyChange: true, expectedRefs: [], mutations: refs.map(row => ({
+            key: row.key, content: rows.seal(row), expectedRevision: 'absent',
+          })),
+        } })).toMatchObject({ status: 'updated' });
+        const movedFolderId = 'mixed-project-folder';
+        const importedFolderId = 'mixed-imported-folder';
+        const foreignFolderId = 'foreign-project-folder';
+        for (const [folderId, workspace, sortKey] of [
+          [movedFolderId, alpha, 'a2'], [importedFolderId, checkout, 'a1'], [foreignFolderId, foreignCheckout, 'a0'],
+        ] as const) {
+          const display = prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({
+            envelope: { t: 'plain', v: { name: folderId, workspace } },
+            accountMode: mode, material, writePolicy, randomBytes,
+          });
+          const seeded = await app.inject({ method: 'POST', url: '/v2/session-organization/folders',
+            headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}` },
+            payload: { folderId, folderKey: folderId, parentFolderId: null, parentFolderKey: null, sortKey, display },
+          });
+          expect(seeded.statusCode, seeded.body).toBe(200);
+        }
+        const reorder = async (beforeFolderId: string) => {
+          const reorderBinding = { ...binding, actionId: reorderActionId, requestId: randomUUID() };
+          const reorderRequest = sealExternalActionRequestV2({ binding: reorderBinding,
+            input: { folderId: movedFolderId, beforeFolderId }, material, randomBytes, writePolicy,
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            apiTokenContentAccess: { contentPublicKey, wrappingSecret: wrappingSecret.toString('base64url') },
+          });
+          const reply = await app.inject({ method: 'POST', url: `/v1/actions/${reorderActionId}`,
+            headers: { authorization: `Bearer ${pat.token}` }, payload: reorderRequest });
+          expect(reply.statusCode, reply.body).toBe(200);
+          return openExternalActionResponseV2({ envelope: reply.json(), binding: reorderBinding, material, request: reorderRequest });
+        };
+        const beforeReorder = folderWrites.length;
+        expect(await reorder(foreignFolderId)).toMatchObject({ ok: false, errorCode: 'folder_not_found' });
+        expect(folderWrites).toHaveLength(beforeReorder);
+        checkReadRefusals = true;
+        const reordered = await reorder(importedFolderId);
+        checkReadRefusals = false;
+        expect(reordered).toMatchObject({ ok: true, result: { folderId: movedFolderId } });
+        expect(folderWrites.slice(beforeReorder)).toEqual([{ hasBearer: false, hasExecutionProof: true }]);
+        const scopedRead = { body: { kinds: ['workspace-ref'], serverId: serverIdentityId },
+          hasBearer: false, hasExecutionProof: true };
+        expect(projectRowsReads).toEqual([scopedRead, scopedRead]);
+        expect(readRefusalStatuses).toEqual([401, 401]);
+
+        const stored = await db.sessionOrganizationFolder.findUniqueOrThrow({ where: { id: movedFolderId } });
+        expect(stored.sortKey).not.toBeNull();
+        expect(stored.sortKey! < 'a1').toBe(true);
+      }
+
     }
     const call = async (accessToken: string, id = artifactId, metadataOnly = false) => {
       openedArtifact = undefined;

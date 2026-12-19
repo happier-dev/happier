@@ -6169,6 +6169,21 @@ export async function verifyExternalActionDomainExecutionRequest(
             || isSessionOrganizationTagDisplayActionIdV1(verified.effectActionId))
         && proof.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 && isAccountEncryptionCurrentnessHttpRead(proof)) {
         // The display codec reads the admitted requester's Account mode and write floor.
+    } else if (verified.binding.actionId === 'session.folders.reorder' && verified.effectActionId === verified.binding.actionId
+        && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+        // Resolve retained checkout tuples inside the requester's encrypted workspace refs.
+        const { binding } = verified;
+        const rows = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
+        if (proof.method.toUpperCase() !== 'POST' || proof.sessionRouteTarget || proof.reviewedChild
+            || !isRequesterOwnMachineRequest(verified) || !rows.success
+            || !sameManagedInput(rows.data, { kinds: ['workspace-ref'], serverId: binding.serverIdentityId })
+            || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, rows.data)) {
+            return refuse('session_section_purpose');
+        }
+        if ('grant' in binding && isApiTokenGrantRestrictedV1(binding.grant)) {
+            refuseScopedTokenGrant(proof, 'target_not_granted');
+            return null;
+        }
     } else if (isSessionSectionActionIdV1(verified.binding.actionId)
         || isSessionSectionActionIdV1(verified.effectActionId)
         || verified.signedChildPurpose.sibling.sectionArchive

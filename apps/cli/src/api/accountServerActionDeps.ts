@@ -118,7 +118,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import type { UsageCoachSuppressionPort, UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
 import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/actionExecutor';
 
@@ -1929,8 +1929,25 @@ export function createAccountServerActionDeps(input: Readonly<{
           allocateFolderId: () => sectionCreateFolderId ?? `folder_${randomUUID().replaceAll('-', '')}`,
           archiveSession,
           readWorkspaceRefs: async () => {
-            // Low-level signed routes have only the admitted Action's operands, not private Project-row custody.
-            if (actionContext.externalActionCredential || actionContext.externalActionExecutionAuthorization) return [];
+            const authorization = actionContext.externalActionExecutionAuthorization;
+            if (authorization) {
+              if (actionId !== 'session.folders.reorder') return [];
+              const homeId = authorization.binding.serverIdentityId;
+              const observation = await readProjectAccountRowsObservation({
+                authorization, effectActionId: actionId, serverId: homeId, signal,
+                selection: { kinds: ['workspace-ref'], serverId: homeId },
+              }).catch((error: unknown) => {
+                const failure = parseActionExecuteFailure(error);
+                if (failure) throw createActionExecuteFailureError({ ...failure, effectAttempted: false });
+                const code = readActionErrorCodeV1(error);
+                if (!code) throw error;
+                throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, effectAttempted: false,
+                  failureCause: projectActionFailureCauseV1(error, 'project_rows.read') });
+              });
+              await assertCurrent();
+              return observation.snapshot.workspaceRefs;
+            }
+            if (actionContext.externalActionCredential) return [];
             const observation = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRowsObservation({
               credentials, serverId: serverIdentityId ?? serverId, signal, selection: { kinds: ['workspace-ref'] },
             }));
