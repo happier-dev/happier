@@ -203,6 +203,15 @@ test("Docker supplies the CLI workspace config inherited by the UI input compile
     ["scripts/tsconfig.json", "tsconfig.json"]);
 });
 
+test("Docker supplies the shared browser tab-group module before Expo export", () => {
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const exportIndex = builder.indexOf("exec expo export");
+  assert.ok(exportIndex >= 0);
+  assertStaticSourceClosure("webapp builder", collectCopiedSources(builder.slice(0, exportIndex)),
+    "apps/ui/sources/components/browser/tabGroups/tabGroupPresentation.ts");
+});
+
 test("server images share the production dependency closure and retain their declared runtime workspaces", async () => {
   const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
   const deps = extractStageSection(raw, "FROM ${NODE_DEBIAN_IMAGE} AS deps-debian");

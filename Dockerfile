@@ -180,6 +180,7 @@ ENV HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY=/repo/apps/ui/.expo/hstack/docker-sourc
 RUN node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs \
     apps/stack/scripts/build/build_source_web_ui.mjs \
     "{\"repoDir\":\"/repo\",\"outputDir\":\"/repo/apps/ui/.expo/hstack/docker-source-inputs\",\"inventoryPath\":\"$HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY\"}"
+COPY apps/browser-extension/tabGroupStatus.js ./apps/browser-extension/tabGroupStatus.js
 RUN rm -rf apps/ui/dist
 RUN pnpm --filter @happier-dev/app exec expo export --platform web --output-dir dist --max-workers 1
 RUN node apps/ui/tools/voice/webVadAssets.cjs apps/ui/dist
