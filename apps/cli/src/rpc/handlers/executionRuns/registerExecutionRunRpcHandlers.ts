@@ -7,7 +7,7 @@ import type { ExecutionRunPublicState, SessionTranscriptObservationProvenanceV1,
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExecutionRunFollowFrontierRequestSchema, ExecutionRunFollowFrontierResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { readRetainedExecutionRunFollowState } from '@/daemon/executionRunRegistry';
 import { ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -324,8 +324,7 @@ export function registerExecutionRunRpcHandlers(
       if (!isExecutionRunsEnabled()) return { ok: false, error: 'Execution runs disabled', errorCode: 'execution_run_not_allowed' };
       const parsed = ExecutionRunFollowFrontierRequestSchema.safeParse(request);
       if (!parsed.success) return invalidParams();
-      const retained = await readRetainedExecutionRunRecord(parsed.data.runId);
-      const run = retained?.state;
+      const run = await readRetainedExecutionRunFollowState(parsed.data.runId);
       if (!run || ('sessionId' in parsed.data ? run.sessionId !== parsed.data.sessionId
         : ctx.machineId !== parsed.data.machineId || run.sessionId !== null)
         || run.status !== 'running' && !run.terminalOccurrenceId)

@@ -87,7 +87,8 @@ import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
 import { applySessionTurnMutation, createSessionMessage } from '@/app/session/sessionWriteService';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { AutonomousExchangeRootV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
-import { setOtherSessionFollowSource, observeRunFollowOccurrenceRoutes, setSessionFollowSource } from '@/app/session/follow/sessionFollowEdgeService';
+import { listSessionFollowSources, setOtherSessionFollowSource, observeRunFollowOccurrenceRoutes, setSessionFollowSource } from '@/app/session/follow/sessionFollowEdgeService';
+import { readCurrentExecutionRunFollowSource } from '@/app/session/follow/executionRunFollowSource';
 import { deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { readAutonomousExchangeControl, controlAutonomousExchange } from './autonomousExchangeControl';
@@ -2806,6 +2807,72 @@ describe("pendingMessageService (shared sessions)", () => {
             .toEqual({ ok: false, error: "conflict" });
         expect(await settle(resend.newLocalId)).toMatchObject({ ok: true, result: { status: "accepted", localId: resend.newLocalId },
             message: { localId: resend.newLocalId, content: finalContent } });
+    });
+
+    it('clears the exact parent Run Follow original after its claimed wake is withdrawn', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' });
+        const owner = await createAccount('run-withdrawal-owner');
+        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
+        const parent = await createSession(owner.id);
+        const publisher = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: parent.id });
+        const installationId = `install-${publisher.machineId}`;
+        await db.machine.update({ where: { id: publisher.machineId }, data: { installationId,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
+        await db.session.update({ where: { id: parent.id }, data: { encryptionMode: 'plain', runtimeMachineTarget: {
+            homeId: await getOrCreateServerIdentityId(), accountId: owner.id, sessionId: parent.id,
+            machineId: publisher.machineId, installationId } } });
+
+        const accountId = owner.id;
+        const source = { kind: 'execution_run' as const, sessionId: parent.id, runId: randomUUID() };
+        const terminalEventId = randomUUID();
+        let finished = false;
+        // The signed Home resolves the current machine. Only the machine transport is replaced.
+        const app = { forwardRpcForUser: async () => ({ ok: true as const, result: {
+            sessionId: parent.id, runId: source.runId, status: finished ? 'succeeded' : 'running',
+            terminalEventId: finished ? terminalEventId : null,
+        } }) };
+        const frontier = async () => {
+            const result = await readCurrentExecutionRunFollowSource({ app, accountId, ...source, authentication });
+            if (!result.ok) throw new Error(`Fixture could not read Run frontier: ${result.code}`);
+            return result.value;
+        };
+        expect(await setOtherSessionFollowSource({ accountId, destinationSessionId: parent.id,
+            source, policy: { preset: 'everything' }, authentication, executionRunFrontier: await frontier() })).toMatchObject({ ok: true });
+        finished = true;
+
+        const original = { source, terminalEventId };
+        const readRoutes = async () => observeRunFollowOccurrenceRoutes({ accountId, request: { v: 1, original },
+            authentication, executionRunFrontier: await frontier() });
+        const listed = () => listSessionFollowSources({ app, accountId, destinationSessionId: parent.id, source, authentication });
+        const routes = await readRoutes();
+        if (!routes?.ok || !routes.routes[0]) throw new Error('Expected the current parent Run Follow route');
+        const route = routes.routes[0];
+        expect(await listed()).toMatchObject({ ok: true, value: { sources: [{ source, hasPendingUpdates: true }] } });
+
+        const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: parent.id, original });
+        const delivery = { v: 1 as const, original, event: { kind: 'finished' as const }, delivery: 'wake' as const };
+        const admission = buildTrustedHostSessionInputAdmissionV1('agent');
+        const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Run result available' }, meta: {
+            sentFrom: 'cli', happierInputRequestV1: { ...admission.request, followDeliveryV1: delivery },
+            [SESSION_MESSAGE_PROVENANCE_META_KEY]: admission.provenance,
+        } } };
+        expect(await enqueuePendingMessage({ actorUserId: accountId, sessionId: parent.id, localId, content,
+            targetMachineId: publisher.machineId, followSourceApp: app,
+            requestedAction: { v: 1, kind: 'enqueue' }, followDeliveryV1: delivery,
+            followRelations: [{ relation: 'follower', source, attachedAt: route.attachedAt,
+                expectedTerminalEventId: 'expectedTerminalEventId' in route ? route.expectedTerminalEventId : null }] })).toMatchObject({ ok: true });
+        expect(await materializeNextPendingMessage({ actorUserId: accountId, sessionId: parent.id, publisherAuthority: publisher }))
+            .toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+
+        const withdrawal = { actorUserId: accountId, sessionId: parent.id, localId, publisherAuthority: publisher,
+            decision: { kind: 'reject' as const, code: 'session_input_cancelled' as const } };
+        expect(await settlePendingInputAdmission(withdrawal))
+            .toMatchObject({ ok: true, result: { status: 'rejected', code: 'session_input_cancelled' }, pendingCount: 0 });
+        expect(await settlePendingInputAdmission(withdrawal)).toMatchObject({ ok: true, pendingCount: 0 });
+        expect(await db.sessionMessage.count({ where: { sessionId: parent.id, localId } })).toBe(0);
+        expect(await listed()).toMatchObject({ ok: true, value: { sources: [{ source, hasPendingUpdates: false }] } });
+        expect(await readRoutes()).toMatchObject({ ok: true, routes: [] });
     });
 
     it.each([true, false])('accounts Run wakes on the receiver person root, not the latest agent lineage (person root: %s)', async hasPerson => {

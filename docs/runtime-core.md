@@ -5828,6 +5828,12 @@ because its retained scheduling field says `finished`. Workflow attention is
 eligible for intake while current and is withdrawn by the existing revision and
 attention recheck after resolution. Authored Workflow input retains priority.
 
+In 0.3 development, the Run registry exposes a terminal Follow occurrence after
+any selected direct parent report is published. If direct delivery already
+settled, the parent withdraws its matching Follow input. Home retires that
+Pending claim and advances the same Follow edge without creating a provider
+turn or transcript message for the withdrawal.
+
 In 0.3 development, the Session intake publishes an Execution Run completion card
 as its own transcript event as soon as the terminal attempt's WorkerUpdate is
 sealed, including while the parent turn is active. Publication uses that retained

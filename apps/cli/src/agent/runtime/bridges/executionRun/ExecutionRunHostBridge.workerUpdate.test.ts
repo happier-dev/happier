@@ -7,7 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutionRunState } from './executionRunTypes';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ExecutionRunFollowFrontierResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { deriveExecutionRunWorkerUpdateLocalId } from './executionRunWorkerUpdate';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { finishExecutionRun } from './finishExecutionRun';
 import { stopExecutionRun } from './executionRunStop';
@@ -22,10 +27,11 @@ import { loadSessionClientDurableMutationOutbox, resolveSessionClientDurableMuta
 import { createTranscriptMessageAppendMutation, type SessionClientDurableMutationSocket } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import { createApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
-import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 } from '@happier-dev/protocol';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
 const filesystemBoundary = vi.hoisted(() => ({
+  beforeLink: null as null | ((path: unknown) => Promise<void>),
   onOpen: null as null | ((path: unknown, handle: import('node:fs/promises').FileHandle) => void),
   onWriteFile: null as null | ((path: unknown) => void),
 }));
@@ -35,6 +41,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    link: async (...args: Parameters<typeof actual.link>) => {
+      await filesystemBoundary.beforeLink?.(args[1]);
+      return actual.link(...args);
+    },
     writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
       filesystemBoundary.onWriteFile?.(args[0]);
       return actual.writeFile(...args);
@@ -54,12 +64,14 @@ beforeEach(() => {
   vi.stubEnv('HAPPIER_PUBLIC_RELEASE_CHANNEL', undefined);
   vi.stubEnv('HAPPIER_RELEASE_RING', undefined);
   vi.stubEnv('HAPPIER_RELEASE_CHANNEL', undefined);
+  filesystemBoundary.beforeLink = null;
   filesystemBoundary.onOpen = null;
   filesystemBoundary.onWriteFile = null;
   reloadConfiguration();
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  filesystemBoundary.beforeLink = null;
   filesystemBoundary.onOpen = null;
   filesystemBoundary.onWriteFile = null;
   reloadConfiguration();
@@ -220,6 +232,60 @@ describe('Session-owned Run completion and transcript custody', () => {
         if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
       });
       await outbox.close();
+    }
+  });
+
+  it('holds the Follow terminal occurrence until its exact parent report is readable', async () => {
+    vi.stubEnv('HAPPIER_EXPERIMENTAL_EXECUTION_RUNS', '1');
+    const sessionId = 'parent_session';
+    const fixture = createFinishingRun(sessionId, { intent: 'side_question', notifyParentOnCompletion: true,
+      runReportPolicy: { preset: 'everything' } });
+    await retainExecutionRunState(fixture.runs.get(fixture.runId)!);
+    const bridge = await createBridge();
+    const handlers = new Map<string, RpcHandler>();
+    const registeredManagers: ExecutionRunHostBridge[] = [];
+    const registration = registerExecutionRunHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      onManagerCreated: manager => { registeredManagers.push(manager); },
+      sessionId: null, cwd: directory, machineId: 'owner-machine', parentProvider: 'daemon.executionRuns', sendAcp: async () => {},
+      getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { execution: { runs: { enabled: true } } },
+      }) }),
+    });
+    const readFollowFrontier = () => handlers.get(SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER)!({
+      sessionId, runId: fixture.runId,
+    });
+    const reachedPublication = Promise.withResolvers<void>();
+    const releasePublication = Promise.withResolvers<void>();
+    filesystemBoundary.beforeLink = async path => {
+      if (typeof path !== 'string' || !basename(path).startsWith('worker-update-')) return;
+      reachedPublication.resolve();
+      await releasePublication.promise;
+    };
+    const completion = finishExecutionRun({ ...fixture, sendAcp: async () => {} });
+    try {
+      await Promise.race([reachedPublication.promise, completion.then(() => {
+        throw new Error('Finalization did not attempt the parent report publication');
+      })]);
+      expect(await readNaturalWorkerUpdate(bridge, new AbortController().signal)).toBeNull();
+      // This is the machine RPC called by Home to select the exact Follow Wake.
+      expect(await readFollowFrontier()).toMatchObject({ status: 'running', terminalEventId: null });
+
+      releasePublication.resolve();
+      await expect(completion).resolves.toBe(true);
+      const frontier = ExecutionRunFollowFrontierResponseSchema.parse(await readFollowFrontier());
+      expect(frontier).toMatchObject({ status: 'succeeded', terminalEventId: expect.any(String) });
+      const report = await readNaturalWorkerUpdate(bridge, new AbortController().signal);
+      expect(report?.localId).toBe(deriveExecutionRunWorkerUpdateLocalId(frontier.terminalEventId!));
+      report?.acknowledgeAccepted();
+      expect(await readNaturalWorkerUpdate(bridge, new AbortController().signal)).toBeNull();
+      expect((await readRetainedExecutionRunRecord(fixture.runId))?.terminalEventId).toBeUndefined();
+      expect(await readFollowFrontier()).toMatchObject(frontier);
+    } finally {
+      releasePublication.resolve();
+      try { await completion; } finally {
+        registration.dispose();
+        await Promise.all([bridge, ...registeredManagers].map(manager => manager.dispose()));
+      }
     }
   });
 

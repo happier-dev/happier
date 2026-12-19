@@ -2,7 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
@@ -16914,7 +16914,8 @@ describe('runHostSessionRuntime', () => {
       const result = 'Richer result available only in the parent report';
       const compactResult = 'Compact Follow outcome.';
       const registry = await import('@/daemon/executionRunRegistry');
-      await registry.retainExecutionRunState({ runId, callId: 'call', sidechainId: 'sidechain',
+      const { composeExecutionRunWorkerUpdate } = await import('@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate');
+      const run = { runId, callId: 'call', sidechainId: 'sidechain',
         sessionId: harness.session.sessionId, depth: 0, intent: 'agent',
         backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
         instructions: 'Implement the change.', permissionMode: 'read_only', retentionPolicy: 'resumable',
@@ -16922,8 +16923,10 @@ describe('runHostSessionRuntime', () => {
         status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
         terminalOccurrenceId: terminalEventId,
         latestToolResult: limitedContext ? { summary: result, deviations: 'Additional report detail. '.repeat(180) } : result,
-      }, terminalEventId);
-      await registry.reconcileRetainedExecutionRunRecords({ nowMs: 3 });
+      } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+      const update = composeExecutionRunWorkerUpdate(run, terminalEventId);
+      if (!update) throw new Error('Expected the direct route to be selected');
+      await registry.retainExecutionRunState(run, update);
       const bridge = new ExecutionRunHostBridge({
         parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => undefined,
       });
@@ -17049,11 +17052,10 @@ describe('runHostSessionRuntime', () => {
         status: 'succeeded' as const, startedAtMs: 1, finishedAtMs: 2,
         terminalOccurrenceId: terminalEventId, latestToolResult: result };
       const directUpdate = composeExecutionRunWorkerUpdate(state, terminalEventId);
-      await registry.retainExecutionRunState(state, directUpdate ? terminalEventId : undefined);
+      await registry.retainExecutionRunState(state, directUpdate ?? undefined);
       if (direct) {
         // The direct report reached the parent's provider on an earlier Turn: the real owner ACK retires it.
         if (!directUpdate) throw new Error('Expected the direct route to be selected');
-        await registry.retainExecutionRunWorkerUpdate(directUpdate);
         expect(await registry.acknowledgeExecutionRunWorkerUpdate(directUpdate)).toBe(true);
       }
       harness.session.hasPendingProviderInput = vi.fn(() => false);
@@ -17257,14 +17259,6 @@ describe('runHostSessionRuntime', () => {
           runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true, status: 'running', startedAtMs: 1,
           ...(repairFirstPublication ? { runReportPolicy: { preset: 'everything' as const } } : {}),
         };
-        if (repairFirstPublication) {
-          // This is the durable state at the owner-loss cut, before the
-          // independently published WorkerUpdate file exists.
-          const terminalEventId = 'repaired-terminal-occurrence';
-          await registry.retainExecutionRunState({ ...run, status: 'succeeded', finishedAtMs: 2,
-            terminalOccurrenceId: terminalEventId, latestToolResult: { output: `RESULT_${runId}` } }, terminalEventId);
-          return;
-        }
         await finishExecutionRun({
           runId, next: { status: delivery === 'newTurn' ? 'succeeded' : 'failed', finishedAtMs: 2 }, toolResult: { output: `RESULT_${runId}` },
           runs: new Map([[runId, run]]), controllers: new Map(), budgetRegistry: null,
@@ -17277,6 +17271,11 @@ describe('runHostSessionRuntime', () => {
       const signal = controller.signal;
       if (repairFirstPublication) {
         await finishSiblings();
+        const markerDir = join(directory, 'tmp', 'daemon-execution-runs');
+        const reports = (await readdir(markerDir)).filter(entry => entry.startsWith('worker-update-'));
+        expect(reports).toHaveLength(1);
+        // Leave the exact checkpoint that an interruption before report publication retains.
+        await unlink(join(markerDir, reports[0]!));
         const [runId] = runIds;
         const committed = await registry.readRetainedExecutionRunRecord(runId!);
         expect(committed?.state.status).toBe('succeeded');

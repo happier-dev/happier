@@ -13,7 +13,6 @@ import { readBackendResumableRuntimeId } from '@/agent/executionRuns/controllers
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import {
-  retainExecutionRunWorkerUpdate,
   retainExecutionRunState,
   writeExecutionRunMarker,
   type RetainedExecutionRunWorkerUpdate,
@@ -300,13 +299,8 @@ export async function finishExecutionRun(args: Readonly<{
   await args.enqueueMarkerWrite(args.runId, async (): Promise<void> => {
     const promoted = args.runs.get(args.runId)?.promoted === true;
     await retainExecutionRunState(promoted && !updated.promoted ? { ...updated, promoted } : updated,
-      parentWorkerUpdate ? terminalEventId : undefined);
-    if (parentWorkerUpdate) {
-      await retainExecutionRunWorkerUpdate({ ...parentWorkerUpdate,
-        ...(updated.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: updated.requesterWorkAttributionV1 } : {}),
-      });
-      await args.onWorkerUpdateRetained?.(parentWorkerUpdate);
-    }
+      parentWorkerUpdate ?? undefined);
+    if (parentWorkerUpdate) await args.onWorkerUpdateRetained?.(parentWorkerUpdate);
     try {
       await writeExecutionRunMarker(markerPayload);
     } catch (error) {

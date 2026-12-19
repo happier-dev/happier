@@ -10,7 +10,6 @@ import { reloadConfiguration } from '@/configuration';
 import * as executionRunRegistry from './executionRunRegistry';
 import { createManagedActivityInventory } from './lifecycle/managedActivity';
 import { projectMachineWorkSummary } from './machines/machineWorkSummary';
-import type { RequesterWorkAttributionV1 } from './lifecycle/requesterWorkAttribution';
 import { logger } from '@/ui/logger';
 
 const markerEntry = (runId: string) => `run-${createHash('sha256').update(JSON.stringify([runId])).digest('hex')}.json`;
@@ -303,10 +302,10 @@ describe('executionRunRegistry', () => {
     await registry.retainExecutionRunState({ runId: 'run-limit', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
       intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Work',
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
-      status: 'failed', startedAtMs: 1, finishedAtMs: 20, error,
-    }, 'terminal-limit');
+      status: 'failed', startedAtMs: 1, finishedAtMs: 20, error, terminalOccurrenceId: 'terminal-limit',
+    });
     expect((await registry.readRetainedExecutionRunRecord('run-limit'))?.state.error).toEqual(error);
-    expect(await registry.readRetainedExecutionRunRecords()).toMatchObject([{ terminalEventId: 'terminal-limit', state: { error } }]);
+    expect(await registry.readRetainedExecutionRunRecords()).toMatchObject([{ state: { terminalOccurrenceId: 'terminal-limit', error } }]);
   });
 
   it('invalidates a detached Run once per retained output revision and permission identity change', async () => {
@@ -549,13 +548,11 @@ describe('executionRunRegistry', () => {
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
       status: 'running', startedAtMs: 1,
     } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
-    const retain: (run: Parameters<typeof retainExecutionRunState>[0], terminalEventId?: string,
-      requesterWorkAttributionV1?: RequesterWorkAttributionV1) => Promise<void> = retainExecutionRunState;
     const inventory = createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer()] });
     const project = async () => projectMachineWorkSummary({ inventory: await inventory.read(), target,
       custodianAccountId: 'alice', requesterIdentities: new Map([['bob', { accountId: 'bob', displayName: 'Bob' }]]) });
     try {
-      await retain(state, undefined, attribution);
+      await retainExecutionRunState(state, undefined, attribution);
       expect(await readRetainedExecutionRunRecords()).toEqual([expect.objectContaining({ requesterWorkAttributionV1: attribution })]);
       expect((await inventory.read()).items).toEqual([
         { category: 'execution_run', ownerRef: state.runId, attribution, state: 'active' },
@@ -563,7 +560,7 @@ describe('executionRunRegistry', () => {
       expect(await project()).toEqual({ kind: 'current', requesters: [
         { accountId: 'bob', displayName: 'Bob', sessions: 0, tasks: 1, terminals: 0 },
       ] });
-      await retain({ ...state, status: 'succeeded', finishedAtMs: 2 });
+      await retainExecutionRunState({ ...state, status: 'succeeded', finishedAtMs: 2 });
       expect(await project()).toEqual({ kind: 'current', requesters: [] });
       const delivery = { sessionId: 'origin-session', localId: 'completion', requesterWorkAttributionV1: attribution,
         update: { v: 1 as const, workerKind: 'execution_run' as const, workerId: state.runId,
@@ -984,7 +981,7 @@ describe('executionRunRegistry', () => {
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
       status: 'failed', startedAtMs: 1, finishedAtMs: 2, notifyParentOnCompletion: true,
     } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
-    await registry.retainExecutionRunState(state, 'prior-terminal');
+    await registry.retainExecutionRunState(state);
     const directory = join(happyHomeDir, 'tmp', 'daemon-execution-runs');
     const currentPath = join(directory, `state-${createHash('sha256').update(JSON.stringify([state.runId])).digest('hex')}.sealed`);
     const priorPath = join(directory, `state-${Buffer.from(state.runId).toString('base64url')}.sealed`);

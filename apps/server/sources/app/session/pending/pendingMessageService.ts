@@ -147,7 +147,7 @@ import { admitDiscussionFollowAddressingInTx, acknowledgeDiscussionFollowInputIn
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionPendingTemplateOnboardingInputV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
-import { admitSessionFollowRuleOccurrenceInTx, readAdmittedSessionFollowInputInTx, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, settleAcceptedSessionFollowInputInTx, type SessionFollowRuleProgressAdmission } from '@/app/session/follow/sessionFollowRuleProgress';
+import { admitSessionFollowRuleOccurrenceInTx, readAdmittedSessionFollowInputInTx, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, settleSessionFollowInputFromReceiptInTx, type SessionFollowRuleProgressAdmission } from '@/app/session/follow/sessionFollowRuleProgress';
 import { deriveSessionFollowOriginalOccurrenceKeyV1, deriveSessionFollowInputLocalIdV1, isRunFollowOriginalV1, isSessionFollowQuestionHandlerV1, resolveSessionFollowTurnEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { markDiscussionReadersChangedInTx } from '@/app/discussions/changes';
@@ -3012,17 +3012,26 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 && isDeepStrictEqual(committedAdmission.content, existing.content)
                 && isDeepStrictEqual(createStoredReadSchema(SessionInputAdmissionReceiptV1Schema)
                     .safeParse(committedAdmission.inputAdmissionReceipt).data, receipt.data);
-            const domainValidation = await validateInputSettlementDomainFactsInTx({
-                tx,
-                accountId: actorUserId,
-                targetSessionId: sessionId,
-                targetExecutionRunId: existing.targetExecutionRunId,
-                localId,
-                original: existing,
-                ...(settledOriginal ? { settledOriginal: true } : {}),
-                ...(params.decision.kind === "admit" ? { admittingPending: true } : {}),
-                ...(params.decision.validation ? { validation: params.decision.validation } : {}),
-            });
+            const followOriginal = receipt.data.followDeliveryV1?.original;
+            const withdrawParentRunFollow = params.decision.kind === 'reject' && params.decision.code === 'session_input_cancelled'
+                && existing.targetExecutionRunId === null && existing.turnStartWitnessId === null
+                && receipt.data.admittedTarget !== undefined && followOriginal !== undefined && 'terminalEventId' in followOriginal
+                && 'sessionId' in followOriginal.source && followOriginal.source.sessionId === sessionId;
+            // The current publisher is retiring an exact claim before dispatch. No
+            // provider input or autonomous exchange is being admitted in this case.
+            const domainValidation: Awaited<ReturnType<typeof validateInputSettlementDomainFactsInTx>> = withdrawParentRunFollow
+                ? { ok: true }
+                : await validateInputSettlementDomainFactsInTx({
+                    tx,
+                    accountId: actorUserId,
+                    targetSessionId: sessionId,
+                    targetExecutionRunId: existing.targetExecutionRunId,
+                    localId,
+                    original: existing,
+                    ...(settledOriginal ? { settledOriginal: true } : {}),
+                    ...(params.decision.kind === "admit" ? { admittingPending: true } : {}),
+                    ...(params.decision.validation ? { validation: params.decision.validation } : {}),
+                });
             if (!domainValidation.ok && domainValidation.holdReason) {
                 const blocked = pendingDeliveryStatusToPersistence({ status: 'blocked',
                     reason: domainValidation.holdReason });
@@ -3104,6 +3113,9 @@ export async function settlePendingInputAdmission(params: Readonly<{
                     runtimeIssueV1: decision.kind === 'reject' && 'runtimeIssueV1' in decision ? decision.runtimeIssueV1 : undefined,
                 });
                 if (!state) return { ok: false, error: "conflict" } as const;
+                if (withdrawParentRunFollow) {
+                    await settleSessionFollowInputFromReceiptInTx(tx, { destinationSessionId: sessionId, receipt: receipt.data });
+                }
                 return {
                     ok: true,
                     result: { status: "rejected", code: decision.code },
@@ -4471,7 +4483,7 @@ async function commitResolvedPendingDelivery(
             ? deriveSessionFollowOriginalOccurrenceKeyV1(receipt.followDeliveryV1.original) : null;
         if (originalKey && receipt && (params.acceptedDelivery || params.acceptedTurn)) {
             await tx.sessionMessage.update({ where: { id: committed.message.id }, data: { acceptedFollowOriginalKey: originalKey } });
-            await settleAcceptedSessionFollowInputInTx(tx, { destinationSessionId: params.sessionId, receipt });
+            await settleSessionFollowInputFromReceiptInTx(tx, { destinationSessionId: params.sessionId, receipt });
         }
         if (acceptedTurn) {
             const stamped = await tx.sessionMessage.updateMany({
