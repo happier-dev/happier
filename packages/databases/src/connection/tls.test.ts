@@ -255,7 +255,10 @@ describe('MySQL endpoint trust', () => {
     };
     // A trusted chain whose names omit the dialed proxy host is refused before login.
     await expect(openMysqlConnection(`mysql://reader:pw@proxy.example.invalid:${port}/app`, undefined,
-      { tls: { ca }, openStream: via() })).rejects.toThrow('Hostname/IP does not match certificate');
+      { tls: { ca }, openStream: via() })).rejects.toMatchObject({ failure: {
+      code: 'database_connection_unavailable',
+      cause: { source: 'transport', code: 'HANDSHAKE_SSL_ERROR' },
+    } });
     // The driver cannot check an IP literal against the certificate, so verified mode refuses it.
     await expect(openMysqlConnection(`mysql://reader:pw@127.0.0.1:${port}/app`, undefined, { tls: { ca } }))
       .rejects.toMatchObject({ failure: { code: 'database_read_role_tls_hostname_required' } });
@@ -263,6 +266,17 @@ describe('MySQL endpoint trust', () => {
     await expect(openMysqlConnection(`mysql://reader:pw@localhost:${port}/app`, undefined,
       { tls: { ca }, openStream: via() })).rejects.toMatchObject({ errno: 1045 });
     expect(observed.tlsLogins).toBe(1);
+  });
+
+  it('refuses a person-supplied MySQL connection when the peer CA is untrusted', async () => {
+    const { port, observed } = await mysql(true);
+    const connection = new URL(`mysql://reader:pw@localhost:${port}/app`);
+    connection.searchParams.set('ssl', JSON.stringify({ rejectUnauthorized: true }));
+    await expect(openMysqlConnection(connection.href)).rejects.toMatchObject({ failure: {
+      code: 'database_connection_unavailable',
+      cause: { source: 'transport', code: 'HANDSHAKE_SSL_ERROR' },
+    } });
+    expect(observed).toEqual({ connections: 1, tlsLogins: 0, plaintextLogins: 0 });
   });
 
   it('encrypted-unverified mode logs in over TLS to the same server', async () => {

@@ -96,8 +96,14 @@ export async function openDatabaseConnection(input: Readonly<{
         }
         if (engine === 'mysql') {
             const { MysqlOperationError } = await import('@happier-dev/databases/mysql');
-            // The MySQL owner's typed refusal (for example a MariaDB server) passes through with its own code.
-            if (error instanceof MysqlOperationError) throw new PluginError({ code: error.failure.code, message: error.message });
+            if (error instanceof MysqlOperationError) {
+                const failure = error.failure;
+                const cause = 'cause' in failure ? failure.cause : undefined;
+                throw new PluginError({ code: failure.code, message: error.message, ...(cause ? { failureCause: {
+                    phase: 'database.connection.open', errorClass: 'Error', errorCode: failure.code,
+                    httpStatus: null, nativeErrorCode: cause.code,
+                } } : {}) });
+            }
         }
         if (engine !== 'postgresql') throw error;
         const { postgresqlFailureCause } = await import('@happier-dev/databases/postgresql');
