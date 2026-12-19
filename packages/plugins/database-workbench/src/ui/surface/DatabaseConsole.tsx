@@ -240,7 +240,8 @@ const HistoryMenu = React.memo(function HistoryMenu(
     }
   };
   if (props.history.length === 0) return props.inRunBar
-    ? <Button title={translate('plugins.database.console.historyNone', 'No history yet')} variant="secondary" disabled />
+    ? <Button title={translate('plugins.database.console.historyNone', 'No history yet')} variant="secondary" disabled
+        onPress={() => setOpen(true)} />
     : null;
   return <Menu
     open={open}

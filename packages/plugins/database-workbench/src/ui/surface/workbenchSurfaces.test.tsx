@@ -4458,13 +4458,23 @@ describe('Database workbench surfaces', () => {
     const confirm = vi.fn<NonNullable<PluginUiTestkitHostHandlers['confirm']>>()
       .mockResolvedValueOnce(false).mockResolvedValue(true);
     let storageUnavailable = false;
+    let dispatched = false;
+    const nextStatement = 'SELECT 907';
+    const actions = createPluginUiActionControlTestHost(async request => {
+      expect(request.input).toMatchObject({ operation: 'statement.run', mode: 'read', statement: { sql: nextStatement } });
+      dispatched = true;
+      return { ok: true, result: { ok: true, operation: 'statement.run', results: [{
+        columns: [{ name: 'code', nativeType: 'int8', semanticType: 'integer' }],
+        rows: [{ cells: [{ type: 'integer', value: '907' }] }],
+        command: 'SELECT',
+        durationMs: 42,
+        completeness: { complete: true },
+      }] } };
+    });
     const open = async (environmentId: string, instanceId: string) => {
       const target = { kind: 'deployment_service', environment: { serverId: 'home', environmentId, projectSourceId: 'source' },
         deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev' } as const;
       const connected: DatabaseDescriptorV1 = { ...descriptor, target };
-      const actions = createPluginUiActionControlTestHost(async () => ({ ok: false,
-        errorCode: 'plugin_surface_contributed_action_unavailable', error: 'The mounted Action is unavailable in this Environment.',
-      }));
       return createPluginUiTestkit({
         identity: { instanceId, mountNonce: instanceId },
         authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
@@ -4525,7 +4535,28 @@ describe('Database workbench surfaces', () => {
     try {
       await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe('SELECT 42'));
       expect(await reopened.queryByRole('button', { name: 'History' })).toBeFalsy();
+      const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, nextStatement);
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => { await actions.press('Run'); });
+      expect(dispatched).toBe(true);
+      await settle(20);
+      expect(await reopened.getByText('907')).toBeTruthy();
+      await reopened.press(await reopened.getByRole('button', { name: 'History' }));
+      const historyItems = await reopened.getAllByRole('menuitem');
+      expect(historyItems.filter(item => item.name?.startsWith(nextStatement))).toHaveLength(1);
+      expect(await reopened.queryByRole('menuitem', { name: "SELECT 'env-a'" })).toBeFalsy();
+      await reopened.press(await reopened.getByRole('menuitem', { name: 'Clear history' }));
+      await settle(20);
+      expect(await reopened.queryByRole('button', { name: 'History' })).toBeFalsy();
     } finally { await reopened.dispose(); }
+    const clearedAgain = await open('env-a', 'history-a-cleared-again');
+    try {
+      await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value).toBe(nextStatement));
+      expect(await clearedAgain.queryByRole('button', { name: 'History' })).toBeFalsy();
+    } finally { await clearedAgain.dispose(); }
     const otherReopened = await open('env-b', 'history-b-reloaded');
     try {
       await settle(20);
