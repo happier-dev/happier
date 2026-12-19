@@ -180,16 +180,21 @@ export function projectSessionSectionMembership(
 
 type SessionFolderSubtreeMembership = {
     count: number;
-    hasVisibleMembers: boolean;
+    outsideViewCount: number | null;
     hasVisibleRun: boolean;
 };
 
-/** Roll up attached Sessions and the current view's row membership to ancestor Folders. */
+/** Roll up attached Sessions. Absence of a rendered row does not establish exclusion. */
 export function projectSessionFolderSubtreeMembership(
     sections: readonly SessionSection[],
     memberKeysByFolder: Readonly<Record<string, readonly string[]>>,
-    groupsWithVisibleMembers?: ReadonlySet<string>,
-    groupsWithVisibleRuns?: ReadonlySet<string>,
+    groupsWithVisibleMembers: ReadonlySet<string>,
+    groupsWithVisibleRuns: ReadonlySet<string>,
+    view: Readonly<{
+        completeMembershipByServerId: Readonly<Record<string, boolean | undefined>>;
+        completeQueryHomeIds: ReadonlySet<string>;
+        queryMemberKeys: ReadonlySet<string>;
+    }>,
 ): ReadonlyMap<string, Readonly<SessionFolderSubtreeMembership>> {
     const childrenByGroup = new Map<string, SessionSection[]>();
     for (const section of sections) {
@@ -204,18 +209,24 @@ export function projectSessionFolderSubtreeMembership(
         const groupKey = buildSessionSectionGroupKey(address);
         const cached = memberships.get(groupKey);
         if (cached) return cached;
-        const membership = {
-            count: memberKeysByFolder[buildSessionOrganizationServerKey(address.serverId, address.sectionId)]?.length ?? 0,
-            hasVisibleMembers: groupsWithVisibleMembers?.has(groupKey) ?? false,
-            hasVisibleRun: groupsWithVisibleRuns?.has(groupKey) ?? false,
+        const members = memberKeysByFolder[buildSessionOrganizationServerKey(address.serverId, address.sectionId)];
+        const membership: SessionFolderSubtreeMembership = {
+            count: members?.length ?? 0,
+            outsideViewCount: null,
+            hasVisibleRun: groupsWithVisibleRuns.has(groupKey),
         };
+        let allMembersOutsideView = view.completeMembershipByServerId[address.serverId] === true
+            && view.completeQueryHomeIds.has(address.serverId)
+            && !groupsWithVisibleMembers.has(groupKey)
+            && (members?.every(key => !view.queryMemberKeys.has(key)) ?? true);
         memberships.set(groupKey, membership);
         for (const child of childrenByGroup.get(groupKey) ?? []) {
             const descendant = resolve(child);
             membership.count += descendant.count;
-            membership.hasVisibleMembers ||= descendant.hasVisibleMembers;
             membership.hasVisibleRun ||= descendant.hasVisibleRun;
+            allMembersOutsideView &&= descendant.count === (descendant.outsideViewCount ?? 0);
         }
+        if (allMembersOutsideView && membership.count > 0) membership.outsideViewCount = membership.count;
         return membership;
     };
     sections.forEach(resolve);

@@ -95,7 +95,7 @@ type SessionListHeaderItemProps = Readonly<{
 export type SessionSectionHeaderFacts = Readonly<{
     icon: string | null;
     memberCount?: number;
-    hasRowsInView?: boolean;
+    outsideViewCount?: number | null;
     hasVisibleRun?: boolean;
     hasFolders?: boolean;
 }>;
@@ -171,7 +171,7 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
                 title={props.item.title}
                 icon={sectionFacts?.icon ?? null}
                 memberCount={sectionFacts?.memberCount}
-                hasRowsInView={sectionFacts?.hasRowsInView}
+                outsideViewCount={sectionFacts?.outsideViewCount}
                 hasVisibleRun={sectionFacts?.hasVisibleRun}
                 hasFolders={sectionFacts?.hasFolders}
                 collapsed={props.collapsedKeys[collapseKey] === true}

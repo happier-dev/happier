@@ -170,6 +170,7 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { compareSessionFolderWorkspaceRefs, readSessionListHeaderProjectRef, resolveDurableWorkspaceRefForSessionListHeader } from '@/sync/domains/session/folders/workspaceRefs';
 import { buildSessionSectionGroupKey, projectSessionFolderSubtreeMembership } from '@/sync/domains/session/organization/sections';
+import { isSessionListQueryHomeCoverageComplete } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
 import {
     sessionSetManualReadStateWithServerScope,
@@ -1937,10 +1938,24 @@ export function useSessionListViewStateFromPaneState(
     }, [renderModels.selectionScopeListItems]);
     const sectionFactsByGroupKey = React.useMemo(() => {
         const sections = organizationListViewState.sections;
+        const completeQueryHomeIds = new Set<string>();
+        if (sections.length > 0 && renderPaneState.query?.active) {
+            for (const home of filterController.pagingHomes ?? []) {
+                if (isSessionListQueryHomeCoverageComplete({
+                    state: renderPaneState.query.statesByServerId[home.serverId],
+                    requestedQueryKey: home.queryKey,
+                    query: home.query,
+                })) completeQueryHomeIds.add(home.serverId);
+            }
+        }
         const membership = projectSessionFolderSubtreeMembership(sections,
             organizationListViewState.sectionMemberSessionKeysBySectionKey,
             new Set(sectionGroupsWithSessions.split('\n')),
-            new Set(sectionGroupsWithRuns.split('\n')));
+            new Set(sectionGroupsWithRuns.split('\n')), {
+                completeMembershipByServerId: organizationListViewState.sectionMembershipCompleteByServerId,
+                completeQueryHomeIds,
+                queryMemberKeys: searchCorpus.sessionKeys,
+            });
         const parentGroupKeys = new Set(sections.flatMap(section => section.parentId
             ? [buildSessionSectionGroupKey({ serverId: section.address.serverId, sectionId: section.parentId })] : []));
         return new Map(sections.map((section) => {
@@ -1951,14 +1966,15 @@ export function useSessionListViewStateFromPaneState(
             return [groupKey, {
                 icon: section.display.status === 'available' ? section.display.value.icon : null,
                 memberCount,
-                hasRowsInView: subtree?.hasVisibleMembers ?? false,
+                outsideViewCount: subtree?.outsideViewCount,
                 hasVisibleRun: subtree?.hasVisibleRun ?? false,
                 hasFolders: parentGroupKeys.has(groupKey),
             }] as const;
         }));
     }, [organizationListViewState.sectionMemberSessionKeysBySectionKey,
         organizationListViewState.sectionMembershipCompleteByServerId, organizationListViewState.sections,
-        sectionGroupsWithSessions, sectionGroupsWithRuns]);
+        filterController.pagingHomes, renderPaneState.query?.active, renderPaneState.query?.statesByServerId,
+        searchCorpus.sessionKeys, sectionGroupsWithSessions, sectionGroupsWithRuns]);
     const writeSectionDefinition = React.useCallback((
         serverId: string | null | undefined,
         actionId: Parameters<typeof writeSessionSectionDefinition>[0]['actionId'],

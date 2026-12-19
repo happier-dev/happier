@@ -640,7 +640,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
     /** Complete assignment membership; omitted while it is not proven (unknown is not zero). */
     memberCount?: number;
     /** Whether this view draws any of its members; a counted section with none says where they are. */
-    hasRowsInView?: boolean;
+    outsideViewCount?: number | null;
     /** A Run in this subtree makes the Session-only badge incomplete for the current view. */
     hasVisibleRun?: boolean;
     /** It holds folders, so its emptiness is not a place to drag into: no "Drag sessions here" under it. */
@@ -815,10 +815,10 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                     </Text>
                 </View>
             ) : null}
-            {(props.memberCount ?? 0) > 0 && props.hasRowsInView === false && !props.collapsed && !displayLocked ? (
+            {props.outsideViewCount != null && !props.collapsed && !displayLocked ? (
                 <View style={styles.sectionQuietHint} testID={`${headerTestId}:outside-view`}>
                     <Text variant="meta" style={styles.sectionDropHintText} numberOfLines={1}>
-                        {t('sessionsList.sectionMembersOutsideView', { count: props.memberCount ?? 0 })}
+                        {t('sessionsList.sectionMembersOutsideView', { count: props.outsideViewCount })}
                     </Text>
                 </View>
             ) : null}

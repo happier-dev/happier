@@ -3,11 +3,48 @@ import { describe, expect, it } from 'vitest';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import * as folderPlacement from '@/sync/domains/session/folders/sessionListFolders';
 import { nestSessionListReports } from '@/sync/domains/session/listing/nestSessionListReports';
-import { buildSessionOrganizationSessionKey } from './keys';
-import { buildSessionSectionGroupKey, readLegacySessionFolderGroupScope,
+import { buildSessionOrganizationServerKey, buildSessionOrganizationSessionKey } from './keys';
+import { buildSessionSectionGroupKey, projectSessionFolderSubtreeMembership, readLegacySessionFolderGroupScope,
     readLegacySessionSectionGroupAddress, readSessionSectionGroupAddress, type SessionSection } from './sections';
 
 describe('Session folder list projection', () => {
+    it('requires proved exclusion before describing an unrendered Section member as outside the view', () => {
+        const section = (serverId: string, sectionId: string, parentId?: string): SessionSection => ({
+            address: { serverId, sectionId }, sortKey: null, parentId,
+            display: { status: 'available', value: { name: sectionId, icon: null } },
+        });
+        const parent = section('home-a', 'parent');
+        const child = section('home-a', 'legacy', 'parent');
+        const archived = section('home-a', 'archive');
+        const unresolvedHome = section('home-b', 'archive');
+        const memberKey = buildSessionOrganizationSessionKey('home-a', 'no-display');
+        const archivedKey = buildSessionOrganizationSessionKey('home-a', 'archived');
+        const memberKeys = {
+            [buildSessionOrganizationServerKey('home-a', 'legacy')]: [memberKey],
+            [buildSessionOrganizationServerKey('home-a', 'archive')]: [archivedKey],
+            [buildSessionOrganizationServerKey('home-b', 'archive')]: [buildSessionOrganizationSessionKey('home-b', 'archived')],
+        };
+        const sections = [parent, child, archived, unresolvedHome];
+        const completeMembershipByServerId = { 'home-a': true, 'home-b': true };
+        const groupKey = (folder: SessionSection) => buildSessionSectionGroupKey(folder.address);
+        const result = projectSessionFolderSubtreeMembership(sections, memberKeys, new Set(), new Set(), {
+            completeMembershipByServerId,
+            completeQueryHomeIds: new Set(['home-a']),
+            queryMemberKeys: new Set([memberKey]),
+        });
+        expect(result.get(groupKey(child))?.outsideViewCount).toBeNull();
+        expect(result.get(groupKey(parent))?.outsideViewCount).toBeNull();
+        expect(result.get(groupKey(archived))?.outsideViewCount).toBe(1);
+        expect(result.get(groupKey(unresolvedHome))?.outsideViewCount).toBeNull();
+
+        const incompleteRoster = projectSessionFolderSubtreeMembership(sections, memberKeys, new Set(), new Set(), {
+            completeMembershipByServerId: { ...completeMembershipByServerId, 'home-a': false },
+            completeQueryHomeIds: new Set(['home-a']),
+            queryMemberKeys: new Set([memberKey]),
+        });
+        expect(incompleteRoster.get(groupKey(archived))?.outsideViewCount).toBeNull();
+    });
+
     it('reads the lead’s effective path while preserving the report’s own qualified folder assignment', () => {
         const accountFolder = (serverId: string, sectionId: string, name: string, parentId: string | null = null): SessionSection =>
             ({ address: { serverId, sectionId }, sortKey: null, parentId,
