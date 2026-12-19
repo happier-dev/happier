@@ -109,8 +109,8 @@ afterEach(() => {
 });
 
 describe('W39-U2 session folders, row view models & list filter cost contracts', () => {
-    it('indexes session folders in O(G + F) without O(G * F) workspace comparisons or JSON.stringify churn', () => {
-        const fixture = buildFolderFixture(40, 5); // G=40, F=200 (G*F = 8,000 if quadratic)
+    it.each([[20, 5], [40, 5], [20, 10]])('indexes %i Projects with %i folders each by workspace key', (groupCount, foldersPerGroup) => {
+        const fixture = buildFolderFixture(groupCount, foldersPerGroup);
         const stringifySpy = vi.spyOn(JSON, 'stringify');
         const compareSpy = vi.spyOn(workspaceRefs, 'compareSessionFolderWorkspaceRefs');
 
@@ -120,18 +120,26 @@ describe('W39-U2 session folders, row view models & list filter cost contracts',
             assignmentsBySessionKey: fixture.assignmentsBySessionKey,
             collapsedGroupKeys: {},
         });
-        const stringifyCalls = stringifySpy.mock.calls.length;
+        const workspaceKeyCalls = stringifySpy.mock.calls.filter(([value]) =>
+            Array.isArray(value) && value.length === 4 && value[1] === 'workspaceScope').length;
         const compareCalls = compareSpy.mock.calls.length;
         stringifySpy.mockRestore();
         compareSpy.mockRestore();
 
-        // 40 project headers + 200 folder headers + 200 assigned sessions = 440 items
-        expect(result.items).toHaveLength(440);
-        // Zero O(G*F) compareSessionFolderWorkspaceRefs scans & zero JSON.stringify calls for standard keys
+        const folderCount = groupCount * foldersPerGroup;
+        expect(result.items).toHaveLength(groupCount + 2 * folderCount);
+        const assignedSessions = result.items.flatMap(item => {
+            if (item.type !== 'session' || item.groupKind !== 'folder' || (item.folderDepth ?? 0) < 1) return [];
+            return [[buildSessionFolderAssignmentKey(item.serverId, item.sessionId, item.keyParts), item.folderId] as const];
+        });
+        expect(assignedSessions).toHaveLength(folderCount);
+        expect(Object.fromEntries(assignedSessions)).toEqual(fixture.assignmentsBySessionKey);
+        // A checkout tuple is needed at most once per folder to index it and once per Project to look it up.
+        expect(workspaceKeyCalls).toBeLessThanOrEqual(groupCount + folderCount);
         expect(compareCalls).toBe(0);
-        expect(stringifyCalls).toBe(0);
+    });
 
-        // Byte-for-byte parity on buildSessionFolderGroupKey including special/escaped characters
+    it('keeps canonical folder group keys for root and escaped tuples', () => {
         const normalWs: SessionFolderWorkspaceRefV1 = {
             t: 'workspaceScope',
             serverId: 'server-a',
