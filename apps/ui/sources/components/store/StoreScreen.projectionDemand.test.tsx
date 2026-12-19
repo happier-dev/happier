@@ -18,11 +18,6 @@ vi.mock('@/components/appShell/workspace/destinationRoute', async (importOrigina
     };
 });
 
-vi.mock('./catalog/useStoreOpenReference', () => ({
-    useStoreOpenReference: () => vi.fn(),
-    useOpenStoreCategory: () => vi.fn(),
-}));
-
 const demandCalls = vi.hoisted(() => [] as Array<Readonly<{ presents?: string; sections?: readonly string[] }>>);
 vi.mock('@/components/plugins/surfaces/PluginSurfaceProjectionDemand', () => ({
     PluginSurfaceProjectionDemand: (props: Readonly<{ presents?: string; sections?: readonly string[] }>) => {
