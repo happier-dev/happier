@@ -18,6 +18,7 @@ import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLangu
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { Modal, ModalProvider } from '@/modal';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { readBuiltinWidgetDescriptorV1, resolveWidgetBindingsV1, WidgetInstanceV1Schema } from '@happier-dev/protocol/widgets';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -55,6 +56,8 @@ import { recordMachineRequestSucceeded } from '@/sync/domains/machines/reachabil
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
+import { UsageWidgetBody } from '../UsageWidgetBody';
+import { UsageResetPlannerWidget } from '../UsageResetPlannerWidget';
 
 // Machine RPC, native confirmation and the served Home's HTTP transport are external boundaries.
 vi.mock('@/modal', async () =>
@@ -2661,9 +2664,6 @@ it.each([
       updatedAt: now, text: 'Run the follow-up', rawRecord: null }] : [], discarded: [], isLoaded: true } },
   });
   try {
-    const { readBuiltinWidgetDescriptorV1, resolveWidgetBindingsV1, WidgetInstanceV1Schema } = await import('@happier-dev/protocol/widgets');
-    const { UsageWidgetBody } = await import('../UsageWidgetBody');
-    const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
     const instance = WidgetInstanceV1Schema.parse({
       v: 1, id: 'saved-resets', definition: { kind: 'builtin', id: 'usage_resets' },
       bindings: { session: { kind: 'value', value: session }, period: { kind: 'value', value: period },
