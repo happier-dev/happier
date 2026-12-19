@@ -627,23 +627,37 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const publications: Omit<DesignLinkReviewLink, 'shareId'>[] = [...previews, ...cloudPreviews]
       .map(({ artifactId, ...preview }) => ({ artifactId, ...('cloudDestination' in preview ? { cloudDestination: preview.cloudDestination } : {}) }));
     const previewArtifactIds = previews.map(({ artifactId }) => artifactId);
-    const reviews: LinkReview[] = [];
-    const activeDiscussions = new Map<string, DesignLinkReviewLink>();
-    let cloudFailure: { cause: unknown } | undefined;
-    for (const publication of publications) {
+    type PublicationOutcome =
+      | { kind: 'ok'; entries: { link: DesignLinkReviewLink; comments: DesignLinkReviewComment[]; observedDiscussionId: string | undefined }[] }
+      | { kind: 'cloud_failure'; cause: unknown };
+    const outcomes = await Promise.all(publications.map(async (publication): Promise<PublicationOutcome> => {
       try {
         const { publicShares } = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(
           await input.executeAction('artifact.public_link.list', publication, { signal }));
-        for (const share of publicShares) {
+        if (signal.aborted) return { kind: 'ok', entries: [] };
+        const entries = await Promise.all(publicShares.map(async (share) => {
           const link: DesignLinkReviewLink = { ...publication, shareId: share.id };
           const { comments, discussionId } = await readLinkReviewComments(link, signal);
           const observedDiscussionId = publication.cloudDestination ? undefined : discussionId;
-          if (observedDiscussionId) activeDiscussions.set(observedDiscussionId, link);
-          if (comments.length) reviews.push({ link, comments, ...(observedDiscussionId ? { discussionId: observedDiscussionId } : {}) });
-        }
+          return { link, comments, observedDiscussionId };
+        }));
+        return { kind: 'ok', entries };
       } catch (cause) {
         if (!publication.cloudDestination || signal.aborted) throw cause;
-        cloudFailure ??= { cause };
+        return { kind: 'cloud_failure', cause };
+      }
+    }));
+    const reviews: LinkReview[] = [];
+    const activeDiscussions = new Map<string, DesignLinkReviewLink>();
+    let cloudFailure: { cause: unknown } | undefined;
+    for (const outcome of outcomes) {
+      if (outcome.kind === 'cloud_failure') {
+        cloudFailure ??= { cause: outcome.cause };
+        continue;
+      }
+      for (const { link, comments, observedDiscussionId } of outcome.entries) {
+        if (observedDiscussionId) activeDiscussions.set(observedDiscussionId, link);
+        if (comments.length) reviews.push({ link, comments, ...(observedDiscussionId ? { discussionId: observedDiscussionId } : {}) });
       }
     }
     return { previewArtifactIds, reviews, activeDiscussions, cloudFailure };
@@ -714,20 +728,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     previousLinkReviewError = null;
     render();
     try {
-      const nextEntries: DesignLinkReviewHistoryEntry[] = [];
       const nextCursors = append ? new Map(previousLinkReviewNextByArtifact) : new Map<string, string | null>();
-      for (const previewArtifactId of previousLinkReviewArtifactIds) {
+      const targets = previousLinkReviewArtifactIds.flatMap((previewArtifactId) => {
         const after = append ? (previousLinkReviewNextByArtifact.get(previewArtifactId) ?? undefined) : undefined;
-        if (append && !after) continue;
-        const page = await loadDesignStudioPreviousLinkReviews({
+        return append && !after ? [] : [{ previewArtifactId, after }];
+      });
+      const pages = await Promise.all(targets.map(async ({ previewArtifactId, after }) => ({
+        previewArtifactId,
+        page: await loadDesignStudioPreviousLinkReviews({
           artifactId: previewArtifactId,
           activeDiscussionIds: previousLinkReviewActiveIds,
           fetchHistory: (query) => fetchHistory(query, { signal: observationSignal }),
           executeAction: input.executeAction,
           signal: observationSignal,
           ...(after ? { after } : {}),
-        });
-        if (!root || input.signal.aborted) return;
+        }),
+      })));
+      if (!root || input.signal.aborted) return;
+      const nextEntries: DesignLinkReviewHistoryEntry[] = [];
+      for (const { previewArtifactId, page } of pages) {
         nextEntries.push(...page.entries);
         nextCursors.set(previewArtifactId, page.next);
       }
@@ -1871,10 +1890,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }));
     const issues = scenes.flatMap(({ addressed, check }) => check.issues.map(issue => ({ issue, viewportId: addressed.viewportId })));
     if (scenes.some(({ check }) => check.summary.errors > 0)) return issues;
-    const captures = [];
-    for (const { addressed, check, altText } of scenes) {
-      captures.push({ result: await captureImage(addressed, filledValues), altText, designChecks: check.issues });
-    }
+    const captures = await Promise.all(scenes.map(async ({ addressed, check, altText }) => ({
+      result: await captureImage(addressed, filledValues),
+      altText,
+      designChecks: check.issues,
+    })));
     const launch = designSocialLaunch(captures, input.socialDraftText);
     if (!launch) throw new Error('The saved image could not be attached.');
     await openSurface(SOCIAL_POSTS_SURFACE, launch, options);
