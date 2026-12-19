@@ -72,7 +72,8 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
     const toggleable = !hasChooser && !clearable && filter.onToggle !== undefined && filter.disabled !== true;
     // A destination, not a filter: one press opens its page.
     const navigates = !hasChooser && !clearable && !toggleable && filter.onPress !== undefined && filter.disabled !== true;
-    // An on/off chip that is on takes the selection fill (lab dk-checks); off, it reads quieter.
+    // An on/off chip that is on is an ink slab with paper text, as a checked box is (lab presets-crews-final `pc9-fil`);
+    // off, it is the bordered chip with quieter ink.
     const toggledOn = toggleable && filter.selected === true;
     const testID = filter.testID ?? `selection-list-filter:${filter.id}`;
 
@@ -146,7 +147,8 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                         filter.muted && !filter.active ? styles.chipMuted : null,
                         filter.active ? { borderColor: theme.colors.text.link } : null,
                         state.pressed ? styles.chipPressed : null,
-                        { backgroundColor: paintColor(state.pressed ? theme.colors.surface.pressed : toggledOn ? theme.colors.surface.selected : theme.colors.surface.base) },
+                        { backgroundColor: toggledOn ? theme.colors.text.primary : paintColor(state.pressed ? theme.colors.surface.pressed : theme.colors.surface.base) },
+                        toggledOn && state.pressed ? styles.chipToggledOnPressed : null,
                         toggledOn ? styles.chipToggledOn : null,
                         focusRingStyle({
                             focused: resolveHappierFocusRingVisible(state.focused),
@@ -157,7 +159,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                     {leading}
                     {iconOnly ? null : <>
                     {filter.showLabel ? <Text style={[styles.label, styles.labelMuted, styles.name]} numberOfLines={1}>{filter.label}</Text> : null}
-                    <Text style={[styles.label, filter.muted || (toggleable && !toggledOn) ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null]} numberOfLines={1}>{shownValueLabel}</Text>
+                    <Text style={[styles.label, filter.muted || (toggleable && !toggledOn) ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null, toggledOn ? styles.labelOnInk : null]} numberOfLines={1}>{shownValueLabel}</Text>
                     {compactSuffix === undefined || suffix === null ? suffix : compactSuffix.compact ? null : (
                         <View ref={compactSuffix.suffixRef} collapsable={false} style={{
                             flexDirection: 'row', alignItems: 'center', gap: theme.space.s6,
@@ -166,7 +168,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                         }}>{suffix}</View>
                     )}
                     {filter.count !== undefined || filter.reserveCount
-                        ? <Text style={[styles.label, styles.labelMuted, styles.count]}>{filter.reserveCount ? reserveCountSlot(filter.count ?? '') : filter.count}</Text> : null}
+                        ? <Text style={[styles.label, styles.labelMuted, styles.count, toggledOn ? styles.countOnInk : null]}>{filter.reserveCount ? reserveCountSlot(filter.count ?? '') : filter.count}</Text> : null}
                     </>}
                     {filter.presence || filter.reservePresence ? (
                         <View
@@ -360,6 +362,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     chipToggledOn: {
         borderColor: 'transparent',
     },
+    chipToggledOnPressed: {
+        opacity: 0.85,
+    },
     chipPressed: {
         backgroundColor: theme.colors.surface.pressed,
     },
@@ -372,6 +377,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     labelMuted: {
         color: theme.colors.text.secondary,
+    },
+    labelOnInk: {
+        color: theme.colors.surface.base,
+    },
+    // The count on an ink chip is the chip's own paper, a step quieter (lab `pc9-fil i`).
+    countOnInk: {
+        color: theme.colors.surface.base,
+        opacity: 0.65,
     },
     name: {
         flexShrink: 0,
