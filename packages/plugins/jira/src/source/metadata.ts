@@ -50,13 +50,13 @@ export async function readJiraTransitions(client: JiraClient, id: string): Promi
     return result.transitions.map(object);
 }
 
-/** Permissions to edit/transition are independent of permission to read an issue. */
-export async function readJiraTaskCapabilities(client: JiraClient, issue: JiraIssue): Promise<TriageTaskCapabilitiesV1> {
-    const [edit, transitions] = await Promise.allSettled([
-        client.request(`/rest/api/3/issue/${issue.id}/editmeta`), readJiraTransitions(client, issue.id),
-    ]);
+export function projectJiraTaskCapabilities(
+    issue: JiraIssue,
+    edit: PromiseSettledResult<unknown>,
+    transitions: PromiseSettledResult<readonly Record<string, unknown>[]>,
+): TriageTaskCapabilitiesV1 {
     const fields = edit.status === 'fulfilled' ? object(object(edit.value).fields) : {};
-    const capabilities = TriageTaskCapabilitiesV1Schema.parse({
+    return TriageTaskCapabilitiesV1Schema.parse({
         editFields: JIRA_TASK_FIELDS.filter((id) => {
             const operations = object(fields[JIRA_FIELD_IDS[id]]).operations;
             return Array.isArray(operations) && operations.includes('set');
@@ -70,7 +70,14 @@ export async function readJiraTaskCapabilities(client: JiraClient, issue: JiraIs
             return parsed.success ? parsed.data.transitions ?? [] : [];
         }),
     });
-    return capabilities;
+}
+
+/** Permissions to edit/transition are independent of permission to read an issue. */
+export async function readJiraTaskCapabilities(client: JiraClient, issue: JiraIssue): Promise<TriageTaskCapabilitiesV1> {
+    const [edit, transitions] = await Promise.allSettled([
+        client.request(`/rest/api/3/issue/${issue.id}/editmeta`), readJiraTransitions(client, issue.id),
+    ]);
+    return projectJiraTaskCapabilities(issue, edit, transitions);
 }
 
 /** Jira's offset-paged create-metadata resources. No local page ceiling. */
