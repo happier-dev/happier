@@ -1031,6 +1031,13 @@ submission baseline is written, and local submission returns after upload withou
 waiting for Apple processing. An unsigned candidate never advances a published baseline. Retry only that reconciliation action after an Apple
 processing or group-attachment failure; do not start a second native build.
 
+Reconciliation waits for the exact build to report `VALID` and fails on
+`FAILED` or `INVALID`. App Store Connect can expose a valid build before
+its group attachment endpoint accepts it. The distribution command reconciles
+attachment state and retries a transient attachment failure within the same
+processing deadline. With waiting disabled, it requires a valid build and
+attempts immediate reconciliation without sleeping.
+
 A successful dispatch proves only that reconciliation was requested, not that
 Apple processed or distributed the build. Attachment errors remain failures in
 the follow-up run: a relationship 404 is reconciled against the current build
