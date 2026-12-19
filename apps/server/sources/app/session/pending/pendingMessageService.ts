@@ -349,10 +349,11 @@ function reportPendingOperationError(context: PendingOperationErrorContext, mess
 function pendingRequestedActionReplacementData(
     requestedAction: PendingRequestedActionV1,
     updatedAt: Date,
+    preserveRequestEqualityEvidence = false,
 ) {
     return {
         requestedAction,
-        requestEqualityEvidenceV1: getActivePrismaRuntime().DbNull,
+        ...(preserveRequestEqualityEvidence ? {} : { requestEqualityEvidenceV1: getActivePrismaRuntime().DbNull }),
         providerAction: null,
         deliveryState: null,
         deliveryBlockedReason: null,
@@ -3405,6 +3406,8 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 providerAction: true,
                 requestedAction: true,
                 inputAdmissionReceipt: true,
+                content: true,
+                requestEqualityEvidenceV1: true,
                 updatedAt: true,
                 messageRole: true,
                 authorAccountId: true,
@@ -3458,6 +3461,12 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 : { requestedAction: { equals: existing.requestedAction } }),
         };
         const nextUpdatedAt = new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1));
+        // A Home row that already carries its settled authority content keeps the
+        // exact equality evidence admitted with that original input. Changing
+        // how the provider retries it cannot mint a different input identity.
+        const preserveRequestEqualityEvidence = targetExecutionRunId === null
+            && readSessionInputAuthority(readPlainMessageMeta(existing.content as SessionStoredMessageContent), 'stored') !== null
+            && StoredPendingRequestEqualityEvidenceV1Schema.safeParse(existing.requestEqualityEvidenceV1).success;
 
         // Automatic release still uses Account access only to decide activation;
         // its exact installed-Machine authority is checked below. Keep failures
@@ -3547,7 +3556,11 @@ export async function updatePendingRequestedAction(params: Readonly<{
             const updatedCount = (await tx.sessionPendingMessage.updateMany({
                 where: frozenWhere,
                 data: {
-                    ...pendingRequestedActionReplacementData(requestedActionResult.data, nextUpdatedAt),
+                    ...pendingRequestedActionReplacementData(
+                        requestedActionResult.data,
+                        nextUpdatedAt,
+                        preserveRequestEqualityEvidence,
+                    ),
                 },
             })).count;
             if (updatedCount !== 1) {
@@ -4293,11 +4306,18 @@ async function markPendingDeliveryRowsBlocked(
     }>,
 ): Promise<Readonly<{ updatedCount: number; pendingBlockedCountDelta: number }>> {
     const target = { status: "blocked", reason: params.reason } as const;
-    const allowedRows = params.rows.filter((row) => isPendingLocalId(row.localId) && canTransitionPendingDeliveryStatus(row, target));
-    const localIds = [...new Set(allowedRows.map((row) => row.localId))];
+    const rowsToBlock = params.rows.filter((row) => {
+        if (!isPendingLocalId(row.localId) || !canTransitionPendingDeliveryStatus(row, target)) return false;
+        const current = readPendingDeliveryStatus(row);
+        // The Protocol status graph deliberately allows an idempotent same-state
+        // transition. Home is the publication owner, so an already identical
+        // block must not produce another Pending version or recipient event.
+        return current.status !== "blocked" || current.reason !== target.reason;
+    });
+    const localIds = [...new Set(rowsToBlock.map((row) => row.localId))];
     if (localIds.length === 0) return { updatedCount: 0, pendingBlockedCountDelta: 0 };
 
-    const pendingBlockedCountDelta = allowedRows.filter((row) =>
+    const pendingBlockedCountDelta = rowsToBlock.filter((row) =>
         readPendingDeliveryStatus(row).status !== "blocked",
     ).length;
     const persisted = pendingDeliveryStatusToPersistence(target);
@@ -4348,12 +4368,12 @@ async function commitResolvedPendingDelivery(
     | {
         ok: false;
         error: "transcript-conflict";
-        pendingStateChanged: true;
-        pendingVersion: number;
-        pendingCount: number;
-        pendingBlockedCount: number;
-        recipientCursors: RecipientCursor[];
-        badgeAttentionChanged: boolean;
+        pendingStateChanged?: true;
+        pendingVersion?: number;
+        pendingCount?: number;
+        pendingBlockedCount?: number;
+        recipientCursors?: RecipientCursor[];
+        badgeAttentionChanged?: boolean;
       }
 >> {
     if (!canTransitionPendingDeliveryStatus(params.existing, params.target)) {
@@ -4456,6 +4476,9 @@ async function commitResolvedPendingDelivery(
             }],
             reason: "unknown",
         });
+        if (blocked.updatedCount === 0) {
+            return { ok: false, error: committed.error };
+        }
         await reconcilePendingActivationAuthorizationForRemovedRequestInTx({
             tx,
             sessionId: params.sessionId,

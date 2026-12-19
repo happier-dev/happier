@@ -34,7 +34,7 @@ import {
     ManagedResourceV1Schema, createManagedPolicyProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER,
 } from "@happier-dev/protocol";
 
-import { db } from "@/storage/db";
+import { db, getActivePrismaRuntime } from "@/storage/db";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { reserveNextPendingQueuePosition } from "./reserveNextPendingQueuePosition";
 import { createSessionInputReplyProgressInTx } from "@/app/session/messages/sessionMessageReply";
@@ -2700,7 +2700,8 @@ describe("pendingMessageService (shared sessions)", () => {
         } })).toMatchObject({ ok: true, result: { status: "accepted" } });
     });
 
-    it.each(["plain", "encrypted"] as const)("retains %s main input custody after a lost admission ACK until provider settlement", async (mode) => {
+    it.each(["plain", "plain with historical missing retry evidence", "plain without admission provenance", "plain without equality provenance", "encrypted"] as const)("retains %s main input custody after a lost admission ACK until provider settlement", async (scenario) => {
+        const mode = scenario === "encrypted" ? "encrypted" : "plain";
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
         const owner = await createAccount("main-admission-ack-owner");
         const session = await createSession(owner.id);
@@ -2762,13 +2763,82 @@ describe("pendingMessageService (shared sessions)", () => {
             expect(await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId, content }))
                 .toMatchObject({ ok: true });
         }
-        expect(await blockPendingDelivery({ actorUserId: owner.id, sessionId: session.id, localId, publisherAuthority,
-            reason: "provider_rejected_before_acceptance" })).toMatchObject({ ok: true });
-        expect(await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
-            .toMatchObject({ deliveryState: "blocked" });
-        expect(await resolveAcceptedPendingDelivery({ actorUserId: owner.id, sessionId: session.id, localId, publisherAuthority }))
-            .toMatchObject({ ok: true, didResolve: true, pendingCount: 0 });
-        expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
+        const delivery = { actorUserId: owner.id, sessionId: session.id, localId, publisherAuthority };
+        const messageKey = { sessionId_localId: { sessionId: session.id, localId } };
+        expect(await blockPendingDelivery({ ...delivery, reason: "provider_unavailable_before_acceptance" }))
+            .toMatchObject({ ok: true });
+        expect(await db.sessionPendingMessage.findUnique({ where: messageKey })).toMatchObject({ deliveryState: "blocked" });
+        if (mode === "encrypted") {
+            expect(await resolveAcceptedPendingDelivery(delivery)).toMatchObject({ ok: true, didResolve: true, pendingCount: 0 });
+            expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
+            return;
+        }
+
+        const original = await db.sessionMessage.findUniqueOrThrow({ where: messageKey });
+        expect(original.requestEqualityEvidenceV1).not.toBeNull();
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const response = await app.inject({
+                method: "PATCH",
+                url: `/v2/sessions/${session.id}/pending/${localId}/action`,
+                headers: { "x-test-user-id": owner.id },
+                payload: { requestedAction: { v: 1, kind: "send_now" } },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ pendingCount: 1, pendingBlockedCount: 0 });
+        });
+        if (scenario !== "plain") {
+            // Older Home action replacement cleared Pending's digest without changing the admitted transcript.
+            await db.sessionPendingMessage.update({ where: messageKey,
+                data: { requestEqualityEvidenceV1: getActivePrismaRuntime().DbNull } });
+        }
+        expect(await materializeNextPendingMessage(delivery)).toMatchObject({
+            ok: true, didMaterialize: true, didWriteMessage: false,
+            message: { localId, id: original.id, seq: original.seq, content: finalContent },
+        });
+        expect(await settlePendingInputAdmission(settlement)).toMatchObject({ ok: true, result: { status: "alreadyAccepted", localId } });
+        if (scenario === "plain without admission provenance") {
+            await db.sessionMessage.update({ where: messageKey, data: { inputAdmissionReceipt: getActivePrismaRuntime().DbNull } });
+        }
+        if (scenario === "plain without equality provenance") {
+            await db.sessionMessage.update({ where: messageKey, data: { requestEqualityEvidenceV1: getActivePrismaRuntime().DbNull } });
+        }
+        const retry = await db.sessionPendingMessage.findUniqueOrThrow({ where: messageKey });
+        const turnId = randomUUID();
+        const observedAt = Date.now();
+        const acceptedDelivery = {
+            t: "plain", v: { v: 1, acceptedAtMs: observedAt, delivery: { kind: "newTurn", turnId } },
+        } as const satisfies SessionMessageAcceptedDeliveryContentV1;
+        expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: {
+            v: 1, sessionId: session.id, mutationId: randomUUID(), action: "begin", turnId, observedAt,
+        } })).toMatchObject({ ok: true });
+        const accepted = await resolveAcceptedPendingDelivery({ ...delivery, acceptedDelivery });
+        if (scenario === "plain without admission provenance" || scenario === "plain without equality provenance") {
+            expect(accepted).toMatchObject({ ok: false, error: "transcript-conflict" });
+            expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: messageKey })).toMatchObject({
+                deliveryState: "blocked", deliveryBlockedReason: "unknown",
+            });
+            expect(await db.sessionMessage.findUniqueOrThrow({ where: messageKey })).toMatchObject({
+                id: original.id, deliveryResolution: null,
+                requestEqualityEvidenceV1: scenario === "plain without equality provenance" ? null : original.requestEqualityEvidenceV1,
+            });
+            return;
+        }
+        expect(accepted).toMatchObject({
+            ok: true, didResolve: true, didWrite: false, pendingCount: 0,
+            message: { localId, id: original.id, seq: original.seq,
+                deliveryResolution: { v: 1, kind: "provider_accepted", content: acceptedDelivery } },
+        });
+        expect(retry.requestEqualityEvidenceV1).toEqual(scenario === "plain" ? original.requestEqualityEvidenceV1 : null);
+        expect(await db.sessionPendingMessage.findUnique({ where: messageKey })).toBeNull();
+        expect(await db.sessionMessage.findMany({ where: { sessionId: session.id, localId },
+            select: { id: true, seq: true, requestEqualityEvidenceV1: true } })).toEqual([{
+            id: original.id, seq: original.seq, requestEqualityEvidenceV1: original.requestEqualityEvidenceV1,
+        }]);
+        const replay = { actorUserId: owner.id, sessionId: session.id, localId, content };
+        expect(await enqueuePendingMessage(replay)).toMatchObject({ ok: true, didWrite: false });
+        expect(await enqueuePendingMessage({ ...replay, requestedAction: { v: 1, kind: "send_now" } })).toMatchObject({
+            ok: false, admissionRejectionCode: "session_input_idempotency_conflict",
+        });
     });
 
     it("delivers a plaintext Send as new with the exact settled predecessor authority", async () => {
@@ -6759,6 +6829,14 @@ describe("pendingMessageService (shared sessions)", () => {
             expect.objectContaining({ accountId: owner.id, cursor: expect.any(Number) }),
         ]);
         expect(accepted).toHaveProperty("badgeAttentionChanged", false);
+
+        const messageKey = { sessionId_localId: { sessionId: session.id, localId } };
+        const firstBlocked = await db.sessionPendingMessage.findUniqueOrThrow({ where: messageKey });
+        expect(await resolveAcceptedPendingDelivery({ actorUserId: owner.id, sessionId: session.id, localId }))
+            .toEqual({ ok: false, error: "transcript-conflict" });
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: messageKey })).toEqual(firstBlocked);
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { pendingVersion: true } }))
+            .toEqual({ pendingVersion: accepted.pendingVersion });
 
         await expect(db.sessionMessage.findUniqueOrThrow({
             where: { sessionId_localId: { sessionId: session.id, localId } },
