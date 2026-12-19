@@ -269,12 +269,12 @@ it('keeps the step-2 name in round 2 and says why it did not finish (U8 R5 P7, r
     expect(textOf('review-detail:partial:retry')).toContain(t('reviewWalkthrough.detail.retryReviewer', { name: stepTwo }));
     await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('runs'));
     expect(textOf('review-detail:run:run-2')).toContain(stepTwo);
-    expect(textOf('review-detail:run:run-2')).toContain(t('settingsProviders.errors.modelNotFoundTitle'));
+    expect(textOf('review-detail:run:run-2')).toContain(t('settingsProviders.errors.modelNotFoundDescription'));
     const refusal = screen.findAllByType((await import('@/components/ui/surfaces/SurfaceStateCard')).SurfaceStateCard)
       .find(node => node.props.diagnosticCode === 'provider_model_not_found');
     expect(refusal?.props.diagnosticDetail).toContain('settled-reviewer-request');
     expect(refusal?.props.diagnosticDetail).toContain('review.start');
-    expect(textOf('review-detail:participant:step-2-reviewer-1')).toContain(t('settingsProviders.errors.modelNotFoundTitle'));
+    expect(textOf('review-detail:participant:step-2-reviewer-1')).toContain(t('settingsProviders.errors.modelNotFoundDescription'));
   } finally { await screen.unmount(); }
 });
 
@@ -319,7 +319,7 @@ it('says Stopped once for every reviewer a stopped round withdrew, and keeps the
   try {
     await vi.waitFor(() => expect(textOf('review-detail:participant:agent')).toContain(stopped));
     await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('runs'));
-    expect(textOf('review-detail:run:failed')).toContain(t('settingsProviders.errors.modelNotFoundTitle'));
+    expect(textOf('review-detail:run:failed')).toContain(t('settingsProviders.errors.modelNotFoundDescription'));
     expect(errorCodes('failed')).toEqual(['provider_model_not_found']);
     // The outcome is the whole story: no error card for the withdrawn input, and the word once.
     for (const id of ['agent', 'engine']) {

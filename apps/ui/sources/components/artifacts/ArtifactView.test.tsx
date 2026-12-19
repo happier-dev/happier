@@ -283,6 +283,8 @@ describe('Artifact composed view reads', () => {
             id, title: id, isDecrypted: true, header: { title: id, kind: 'markdown' }, body: body(id),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         }, 'owner'));
+        // Restoring storage after disconnect can rearm a real-clock sweep in the preceding fixture's cleanup.
+        sync?.disconnectServer();
         const { served } = await setup('document', undefined, false, request => home.handle(request.path, {
             method: request.method,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
@@ -1513,14 +1515,14 @@ describe('Artifact composed view reads', () => {
         await screen.unmount();
     });
     it.each(['pane', 'page'] as const)('never mounts cached approval custody as a Document in the %s', async presentation => {
-        const row: DecryptedArtifact = { id: 'approval', title: 'Review request', isDecrypted: true,
-            header: { kind: 'approval_request.v1', title: 'Review request', serverIdentityId: 'home' },
+        const row: DecryptedArtifact = { id: 'approval', sourceServerId: 'reading-home', title: 'Review request', isDecrypted: true,
+            header: { kind: 'approval_request.v1', title: 'Review request', serverIdentityId: 'unregistered-asking-home' },
             body: 'retained request envelope', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={row} presentation={presentation} />);
         // Keep even a failing privacy assertion from dumping the renderer's custody tree.
         expect(screen.findByTestId('artifact:body') !== null).toBe(false);
         expect(screen.findByTestId('artifact:actions') !== null).toBe(false);
-        expect(screen.tree.root.findByType('Redirect').props.href).toBe('/inbox?item=approval%3Ahome%3Aapproval');
+        expect(screen.tree.root.findByType('Redirect').props.href).toBe('/inbox?item=approval%3Areading-home%3Aapproval');
         await screen.unmount();
     });
     it('shows a saved widget as the widget itself, never its stored definition as a document', async () => {

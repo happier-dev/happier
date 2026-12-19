@@ -248,6 +248,9 @@ afterEach(async () => {
   }
   socketHome = undefined;
   await home?.close(); home = undefined;
+  // The Session and Run have finished. Release their fixture-owned daemon
+  // HTTP connections before waiting for Fastify to close its listener.
+  daemon?.server.closeAllConnections();
   await daemon?.close(); daemon = undefined;
   await runnerServices?.dispose(); runnerServices = undefined;
   await runnerSnapshots?.dispose(); runnerSnapshots = undefined;

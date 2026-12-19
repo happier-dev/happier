@@ -1,20 +1,20 @@
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { reviewReviewersForEngineIdsV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewStartInputSchema, reviewReviewerIdsForStartV1, reviewReviewersForEngineIdsV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import * as React from 'react';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
-import tweetnacl from 'tweetnacl';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createMachineFixture, createPlainMachineRowFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { CapabilitiesDescribeResponse } from '@happier-dev/protocol/capabilities';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 
 installSessionFilesViewBoundaries({ renderItemLimit: 25 });
@@ -77,9 +77,6 @@ async function mountWithRows(kind: 'exact' | 'missing' | 'ambiguous') {
     await flushHookEffects({ cycles: 20 });
     return { screen, grants, scope };
 }
-
-// The phone head's launchers; its Machine chip is the header's checkout read under test.
-const PHONE_HEAD_LAUNCHERS = { testIdPrefix: 'project-header', showWorktreesButton: false } as const;
 
 describe('WorkspaceScmReviewDetailsView', () => {
     it('opens a phone-picked workspace file on the exact captured comparison rather than the live checkout', async () => {
@@ -147,13 +144,13 @@ describe('WorkspaceScmReviewDetailsView', () => {
                 entriesPage: { totalFiles, nextCursor: cursor + limit < totalFiles ? cursor + limit : null } } };
         } });
         fixture.storage.setState({ sessions: {} });
-        const { ProjectPhoneHead } = await import('@/components/projects/shell/ProjectShellHeaderHost');
+        const { ProjectPhoneCheckoutRow, ProjectPhoneCheckoutRowView } = await import('@/components/projects/shell/ProjectShellHeaderHost');
         const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
         const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
         const { DiffFilesListView } = await import('@/components/ui/code/diff/DiffFilesListView');
         const workspaceRef: WorkspaceRefV1 = { id: 'viewport', serverId: fixture.home.id, machineId: 'm1', rootPath: '/viewport', createdAtMs: 1 };
         const screen = await fixture.render(<>
-            <ProjectPhoneHead launchers={PHONE_HEAD_LAUNCHERS} workspaceRef={workspaceRef} activeRootPath="/viewport"
+            <ProjectPhoneCheckoutRow workspaceRef={workspaceRef} activeRootPath="/viewport"
                 selection={{ kind: 'builtin', page: 'changes' }} onSelectRootPath={() => {}} />
             <WorkspaceScmReviewDetailsView scopeId="project:viewport" machineId="m1" serverId={fixture.home.id} rootPath="/viewport" />
         </>);
@@ -165,6 +162,7 @@ describe('WorkspaceScmReviewDetailsView', () => {
         await act(async () => viewport.props.onLayout({ nativeEvent: { layout: { width: 1200, height: 480 } } }));
         await flushHookEffects({ cycles: 10 });
         expect(reads()).toHaveLength(1);
+        expect(screen.findByType(ProjectPhoneCheckoutRowView).props.checkout.branch).toBe('main');
         const firstInput = reads()[0]!.payload as { entriesPage: { limit: number; cursor?: number } };
         const { resolveScmChangeCompactRowHeight } = await import('@/components/workspaces/scm/changes/ScmChangeRow');
         expect(firstInput.entriesPage.limit).toBe(Math.ceil(480 / resolveScmChangeCompactRowHeight(true)));
@@ -205,7 +203,7 @@ describe('WorkspaceScmReviewDetailsView', () => {
             ? { success: true, snapshot: fileViewSnapshot({ rootPath: '/legacy', entries }) } : undefined });
         fixture.storage.setState({ sessions: {} });
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
-        const { ProjectPhoneHead } = await import('@/components/projects/shell/ProjectShellHeaderHost');
+        const { ProjectPhoneCheckoutRow } = await import('@/components/projects/shell/ProjectShellHeaderHost');
         const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
         const workspaceRef: WorkspaceRefV1 = { id: 'legacy', serverId: fixture.home.id, machineId: 'm1', rootPath: '/legacy', createdAtMs: 1 };
         let setPresented!: React.Dispatch<React.SetStateAction<boolean>>;
@@ -213,7 +211,7 @@ describe('WorkspaceScmReviewDetailsView', () => {
             const [active, setActive] = React.useState(false);
             setPresented = setActive;
             return <PluginSurfaceFocusEligibilityProvider active={active}>
-                <ProjectPhoneHead launchers={PHONE_HEAD_LAUNCHERS} workspaceRef={workspaceRef} activeRootPath="/legacy"
+                <ProjectPhoneCheckoutRow workspaceRef={workspaceRef} activeRootPath="/legacy"
                     selection={{ kind: 'builtin', page: 'changes' }} onSelectRootPath={() => {}} />
                 <WorkspaceScmReviewDetailsView scopeId="project:legacy" machineId="m1" serverId={fixture.home.id} rootPath="/legacy" />
             </PluginSurfaceFocusEligibilityProvider>;
@@ -443,13 +441,29 @@ describe('WorkspaceScmReviewDetailsView', () => {
     it('starts a no-Session review using captured Machine evidence and the canonical detached Action', async () => {
         const inventoryRequests: unknown[] = [];
         const startRequests: unknown[] = [];
-        const captured = { id: 'detached-evidence', source: { kind: 'workingTree' as const }, repository: { rootPath: '/repo' },
+        const accountId = 'alice';
+        const machineId = 'm1';
+        const serverUrl = 'https://workspace-review-details.test';
+        const serverIdentityId = 'srv_workspace_review_details';
+        const captured = { id: 'a'.repeat(64), source: { kind: 'workingTree' as const }, repository: { rootPath: '/repo' },
             endpoints: {}, inventory: { state: 'complete' as const, files: [], reasons: [] } };
-        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', serverUrl: 'https://workspace-review-details.test',
-            credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, serverIdentityId: 'srv_workspace_review_details',
-            machine: createMachineFixture({ id: 'm1', kind: 'persistent', storageMode: 'plain', revokedAt: null, replacedByMachineId: null,
-                installationPublicKey: Buffer.from(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).publicKey).toString('base64'),
-                installationId: 'test-installation', access: createPlainMachineRowFixture({ id: 'm1', accountId: 'alice' }).access }), rpc: request => {
+        const startBoundary = await createExternalActionAccountHttpBoundary({
+            serverUrl, serverIdentityId, accountId, machineId, accessClass: 'full', installationId: 'test-installation',
+            machine: { kind: 'persistent', storageMode: 'plain', revokedAt: null, replacedByMachineId: null },
+            tokenEpoch: 0, actionId: REVIEW_START_ACTION_ID_V1, requesterInvocation: 'required',
+            execute(input, context) {
+                const request = ReviewStartInputSchema.parse(input);
+                expect(context.invocation).toMatchObject({ surface: 'ui', authority: 'present_user' });
+                startRequests.push(context.envelope);
+                const result = ExecutionRunStartResponseSchema.parse({ runId: 'review-1', callId: 'call-1', sidechainId: 'sidechain-1' });
+                return { intent: 'review', sessionId: null,
+                    results: reviewReviewerIdsForStartV1(request).map(key => ({ key, ok: true, result })),
+                    reviewRound: { reviewId: 'review-round', roundOrdinal: 1 } };
+            },
+        });
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', serverUrl, serverIdentityId,
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
+            machine: { ...startBoundary.machineProjection, access: startBoundary.machine.access }, rpc: request => {
             if (request.method === 'scm.diffSummary.capture') return ScmComparisonCaptureOutputSchema.parse({
                 success: true, comparison: captured, metadata: { source: captured.source, sourceKey: captured.id } });
             if (request.method === 'capabilities.describe') return { protocolVersion: 1,
@@ -461,24 +475,13 @@ describe('WorkspaceScmReviewDetailsView', () => {
                     features: { detachedScope: true, startAndWait: true, runScopedAgentBindings: true, secretReferenceOverlay: true } } } } };
             return undefined;
         }, request: async (url, init) => {
-            const path = new URL(String(url)).pathname;
+            const address = new URL(String(url));
+            const startResponse = await startBoundary.handle(address, init);
+            if (startResponse) return startResponse;
+            const path = address.pathname;
             if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
                 content: { t: 'plain', v: { v: 1, definitions: [] } } }));
-            if (path === bindExternalActionExecutionAuthorizationHttpPathV1('execution.run.start') || path === '/v1/actions/execution.run.start') {
-                const body: unknown = JSON.parse(String(init?.body));
-                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body && typeof body === 'object' && 'envelope' in body ? body.envelope : body);
-                if (path === bindExternalActionExecutionAuthorizationHttpPathV1('execution.run.start')) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
-                    v: 1, token: 'home-start-authorization', binding: { accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 0 },
-                        serverIdentityId: 'srv_workspace_review_details', machineId: 'm1', installationId: 'test-installation', custodianAccountId: 'alice',
-                        accountEncryptionMode: 'plain', actionId: 'execution.run.start', requestId: envelope.requestId, target: envelope.target,
-                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
-                }));
-                expect(body).toHaveProperty('executionAuthorization.requesterAccountContext');
-                startRequests.push(envelope);
-                return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'execution.run.start', requestId: envelope.requestId,
-                    execution: { ok: true, result: ExecutionRunStartResponseSchema.parse({ runId: 'review-1', callId: 'call-1', sidechainId: 'sidechain-1' }) } }));
-            }
-            if (path !== '/v1/actions/review.engines.list') return Response.json({}, { status: 404 });
+            if (path !== '/v1/actions/review.engines.list') return null;
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
             inventoryRequests.push(envelope);
             return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'review.engines.list', requestId: envelope.requestId,
@@ -488,29 +491,31 @@ describe('WorkspaceScmReviewDetailsView', () => {
         });
         fixture.storage.setState({ sessions: {} });
         const { startReviewOfComparison, listReviewEngines, projectReviewWalkthroughEngines } = await import('@/sync/ops/reviews/reviewWalkthrough');
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const { resolveReviewWalkthroughPlan } = await import('@/sync/domains/reviews/reviewWalkthroughPlan');
-        const executor = createDefaultActionExecutor();
-        const inventory = await listReviewEngines({ sessionId: null, machineId: 'm1', serverId: fixture.home.id });
+        const execute = createFrontDoorActionExecute();
+        const inventory = await listReviewEngines({ sessionId: null, machineId, serverId: fixture.home.id });
         expect(inventory, JSON.stringify({ inventory, methods: fixture.requests.map(request => request.method) }))
             .toMatchObject({ ok: true, inventory: { items: expect.arrayContaining([expect.objectContaining({ engineId: 'claude', enabled: true, launchModelId: 'account-review-model' })]) } });
-        expect(inventoryRequests).toEqual([expect.objectContaining({ target: { kind: 'machine', machineId: 'm1' },
-            input: expect.objectContaining({ sessionId: null, machineId: 'm1' }) })]);
-        const outcome = await startReviewOfComparison({ sessionId: null, machineId: 'm1', serverId: fixture.home.id, cwd: '/repo',
+        expect(inventoryRequests).toEqual([expect.objectContaining({ target: { kind: 'machine', machineId },
+            input: expect.objectContaining({ sessionId: null, machineId }) })]);
+        const outcome = await startReviewOfComparison({ sessionId: null, machineId, serverId: fixture.home.id, cwd: '/repo',
             comparison: { kind: 'workingTree' }, instructions: 'Review the pending changes',
             plan: resolveReviewWalkthroughPlan({ engines: inventory.ok ? projectReviewWalkthroughEngines(inventory.inventory) : [],
                 reviewers: reviewReviewersForEngineIdsV1(['claude']), walkthrough: false, narratorEngineId: null }),
-            start: input => executor.execute('review.start', input, { serverId: fixture.home.id,
-                externalActionTarget: { kind: 'machine', machineId: 'm1' }, executionRunTargetMachineId: 'm1' }),
+            start: input => execute(REVIEW_START_ACTION_ID_V1, input, { surface: 'ui', authority: 'present_user',
+                serverId: fixture.home.id, expectedAccountId: accountId,
+                externalActionTarget: { kind: 'machine', machineId }, executionRunTargetMachineId: machineId }),
         });
         expect(outcome, JSON.stringify({ outcome, methods: fixture.requests.map(request => request.method) }))
             .toMatchObject({ ok: true, comparisonId: captured.id, reviewRunIds: ['review-1'] });
         expect(fixture.requests.filter(request => request.method === 'scm.diffSummary.capture')).toEqual([
-            expect.objectContaining({ targetId: 'm1', payload: expect.objectContaining({ cwd: '/repo', source: captured.source }) }),
+            expect.objectContaining({ targetId: machineId, payload: expect.objectContaining({ cwd: '/repo', source: captured.source }) }),
         ]);
         expect(startRequests).toEqual([
-            expect.objectContaining({ target: { kind: 'machine', machineId: 'm1' }, input: expect.objectContaining({ cwd: '/repo', intent: 'review', childSelection: 'agentDefault',
-                intentInput: expect.objectContaining({ comparisonId: captured.id }) }) }),
+            expect.objectContaining({ target: { kind: 'machine', machineId }, input: expect.objectContaining({
+                target: { kind: 'detached' }, cwd: '/repo', comparisonId: captured.id,
+            }) }),
         ]);
     });
     it('refuses Session evidence from another checkout without falling back to Machine capture', async () => {

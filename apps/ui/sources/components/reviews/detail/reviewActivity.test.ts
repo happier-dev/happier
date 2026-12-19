@@ -92,6 +92,6 @@ it('keeps a reviewer failure cause in Activity (UI refinements 1125)', async () 
     reason: { run: 'failed', errorCode: 'provider_model_not_found' },
   }] }], comments: [], verdicts: [] });
   expect(events.find(event => event.kind === 'reviewerFinished')).toMatchObject({
-    outcome: 'failed', reason: t('settingsProviders.errors.modelNotFoundTitle'),
+    outcome: 'failed', reason: t('settingsProviders.errors.modelNotFoundDescription'),
   });
 });

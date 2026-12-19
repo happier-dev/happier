@@ -511,7 +511,7 @@ describe('createActionExecutor (review.start)', () => {
     expect(records.readMetadata(round.reviewId)).toMatchObject({ subjectKind: 'pull_request' });
     expect((await records.read(round.reviewId))?.rounds[0]?.comparisonId).toBe(composed ? comparisonId : undefined);
   });
-  it.each([false, true])('names a direct PR review from the captured change (composed: %s)', async composed => {
+  it.each([false, true])('names a direct PR review from its captured title and address (composed: %s)', async composed => {
     const records = createInMemoryReviewRecordPortV1();
     let binding: unknown;
     const source = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'example/repository', number: 42 } } as const;
@@ -548,8 +548,9 @@ describe('createActionExecutor (review.start)', () => {
     }, { surface: 'ui' });
     expect(result, JSON.stringify(result)).toMatchObject(composed ? { ok: false, errorCode: 'content_unavailable' } : { ok: true });
     const round = ReviewRoundBindingV1Schema.parse(binding);
-    expect((await records.read(round.reviewId))?.title).toBe(title);
-    if (composed) expect(workflowTitle).toBe(title);
+    const expectedTitle = 'Fix reconciliation after reconnect · example/repository #42';
+    expect((await records.read(round.reviewId))?.title).toBe(expectedTitle);
+    if (composed) expect(workflowTitle).toBe(expectedTitle);
   });
 
   it.each(['roster', 'steps', 'people-only'] as const)('refuses an unavailable human request from %s before starting executable reviewers', async selectionSource => {

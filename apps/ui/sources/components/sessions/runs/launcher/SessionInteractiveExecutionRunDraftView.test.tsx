@@ -2440,13 +2440,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toHaveLength(1);
         await screen.pressByTestIdAsync('execution-run-conversation-start-another');
         await settle();
-        expect(composer().initialLocalId).not.toBe(initialInputId);
+        const nextInputId = composer().initialLocalId;
+        expect(nextInputId).not.toBe(initialInputId);
         expect(input().props.value).toBe('Inspect this');
         expect(emittedStarts).toHaveLength(1);
         expect(outbound).toEqual([]);
         await send();
         expect(record(emittedStarts[0]?.launchOrigin).draftCorrelationId).not.toBe(record(emittedStarts[1]?.launchOrigin).draftCorrelationId);
-        expect(admitted().localId).not.toBe(initialInputId);
+        expect(admitted().localId).toBe(nextInputId);
     });
     it('preserves selected Agent and correlation across a known no-run retry', async () => {
         startResults.push(noRun(), started());

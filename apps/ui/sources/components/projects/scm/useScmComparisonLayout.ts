@@ -11,7 +11,7 @@ const COMPARISON_STACKED_MAX_WIDTH_PX = 560;
  * A comparison review's layout from its measured width: stacked (phone header, file control), a file rail
  * beside the stream, or the file list in the stream. Every review host reads it here.
  */
-export function useScmComparisonLayout() {
+export function useScmComparisonLayout({ estimateInitialFileRowCount = false } = {}) {
   const [width, setWidth] = React.useState<number | null>(null);
   const [height, setHeight] = React.useState<number | null>(null);
   const touchPrimaryPointer = useHappierTouchPrimaryPointer(Platform.OS);
@@ -41,13 +41,14 @@ export function useScmComparisonLayout() {
     knownWidth !== null && knownWidth < COMPARISON_STACKED_MAX_WIDTH_PX;
   const rail =
     knownWidth !== null && knownWidth >= COMPARISON_RAIL_MIN_WIDTH_PX;
+  const fileViewportHeight = height ?? (estimateInitialFileRowCount ? windowHeight : null);
   return {
     onLayout,
     stacked,
     rail,
     // The measured presented review bounds the summaries needed for one page;
     // compact row geometry stays with the same owner the index uses.
-    visibleFileRowCount: Math.ceil((height ?? windowHeight) / resolveScmChangeCompactRowHeight(touchPrimaryPointer)),
+    visibleFileRowCount: fileViewportHeight === null ? null : Math.ceil(fileViewportHeight / resolveScmChangeCompactRowHeight(touchPrimaryPointer)),
     indexPlacement: stacked
       ? ('phone' as const)
       : rail

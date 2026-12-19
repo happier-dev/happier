@@ -514,7 +514,8 @@ describe('comparison review controller — real readiness and admission lifetime
         const response = createDeferred<Response>();
         let resumeSignal: AbortSignal | null | undefined;
         let resumeRequests = 0;
-        const foreignMachine = createMachineFixture({ id: 'm1', kind: 'persistent', storageMode: 'plain', revokedAt: null, replacedByMachineId: null,
+        const foreignMachine = createMachineFixture({ id: 'm1', kind: 'persistent', storageMode: 'plain', accessClass: 'full',
+            revokedAt: null, replacedByMachineId: null,
             installationId: 'foreign-installation', installationPublicKey: Buffer.from(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).publicKey).toString('base64'),
             access: createPlainMachineRowFixture({ id: 'm1', accountId: 'machine-owner' }).access,
         });
@@ -546,7 +547,7 @@ describe('comparison review controller — real readiness and admission lifetime
             expect({ identity: account.serverIdentityId, authority: account.credentialAuthorityKind,
                 machine: await readOriginalAccountActionMachine(account, 'm1') }).toMatchObject({
                 identity: 'srv_review_lifetime', authority: 'account', machine: { kind: 'persistent', revokedAt: null,
-                    replacedByMachineId: null, installationId: 'foreign-installation', installationPublicKey: expect.any(Uint8Array),
+                    replacedByMachineId: null, accessClass: 'full', installationId: 'foreign-installation', installationPublicKey: expect.any(Uint8Array),
                     access: { custodian: { accountId: 'machine-owner' }, accessState: 'ready' } },
             });
         } finally { account.dispose(); }
