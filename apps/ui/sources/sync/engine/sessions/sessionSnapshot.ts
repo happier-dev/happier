@@ -2196,12 +2196,18 @@ async function fetchAndApplySessionsWithOwnerContent(
         openedDisplayRows.clear();
         publishRenderablePage(renderables);
     }
-    const displayDemand = inlineDisplayOnly ? [] : sessions.filter(row => isCompactSessionListRow(row) && isSessionCurrent(row.id)
-        // A missing sidecar is not demand for a Session body. The viewport,
-        // route or explicit query owns the first read; its tuple writer persists
-        // the display so later list reads can use the sidecar directly.
-        && hasDisplayDemand(row.id)
-        && shouldApplyRenderables && needsDisplayHydration(row, readCurrentDisplay(row.id)));
+    const displayDemand = inlineDisplayOnly || !shouldApplyRenderables ? [] : sessions.filter(row => {
+        if (!isCompactSessionListRow(row) || !isSessionCurrent(row.id)) return false;
+        const current = readCurrentDisplay(row.id);
+        // An admitted historical owner row cannot enter the viewport while its
+        // visibility is undecided. Read the stored owner metadata in the same
+        // list batch. The viewport still owns any encrypted shared-content demand.
+        const needsQueryOwnerVisibility = isQuerySource && row.metadataLayoutVersion === 1
+            && row.metadataAudience === 'owner' && row.displayProjectionV1 == null
+            && (current?.metadataVersion !== row.metadataVersion
+                || current[SESSION_OWNER_METADATA_PROJECTION]?.kind !== 'owner');
+        return (hasDisplayDemand(row.id) || needsQueryOwnerVisibility) && needsDisplayHydration(row, current);
+    });
     const displayDemandIds = new Set(displayDemand.map(row => row.id));
     const compactDemand = inlineDisplayOnly ? [] : sessions.filter(row => isCompactSessionListRow(row) && isSessionCurrent(row.id)
         && (!shouldApplyRenderables || displayDemandIds.has(row.id)

@@ -30,6 +30,7 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { retainVisibleSessionListSurfaces } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
+import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 
 const initialState = storage.getState();
 afterEach(() => storage.setState(initialState, true));
@@ -670,6 +671,59 @@ it.each(['missing', 'unreadable'] as const)('falls back to full owner documents 
     expect(fullReads).toBe(1);
     expect(readRow(id)?.metadata).toMatchObject({ name: 'Full owner title', path: '/full-owner' });
     expect(storage.getState().sessions[id]).toBeUndefined();
+});
+
+it('opens missing layout-one display data for admitted query rows before requiring a visible row', async () => {
+    const serverId = 'historical-display-query-home';
+    const regular = createPlainSessionCurrentProjectionRecordFixture({ id: 'historical', metadataVersion: 3,
+        metadata: { name: 'Historical title', host: 'home', path: '/historical' } });
+    const hidden = createPlainSessionCurrentProjectionRecordFixture({ id: 'hidden', metadataVersion: 3,
+        metadata: { name: 'Private carrier', host: 'home', path: '/carrier',
+            systemSessionV1: { v: 1, key: 'voice_carrier', hidden: true } } });
+    const inline = createPlainSessionCurrentProjectionRecordFixture({ id: 'inline', metadataVersion: 3,
+        metadata: { name: 'Inline title', host: 'home', path: '/inline' } });
+    const viewer = createSessionOwnerViewerFixture(createSessionFixture({ id: 'historical-viewer-template' }));
+    const withoutDisplay = (record: typeof regular) => {
+        const { displayProjectionV1: _displayProjection, ...summary } = createCompactSessionListRowFixture(record);
+        return { ...summary, viewer };
+    };
+    const wire = SessionListQueryResponseV1Schema.parse({
+        sessions: [withoutDisplay(regular), withoutDisplay(hidden), { ...createCompactSessionListRowFixture(inline), viewer }],
+        nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    });
+    const openedBatches: string[][] = [];
+    const readRows = () => storage.getState().sessionListRowsByServerId[serverId] ?? {};
+    const refresh = () => fetchAndApplySessions({
+        serverId, credentials: { token: 'historical-display-query' }, encryption: null, sessionDataKeys: new Map(),
+        accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(), sessionListBackgroundHydrationMaxRows: 0,
+        source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work', includeInactive: true,
+            audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } },
+        request: async (path, init) => {
+            if (path === '/v2/sessions/query') return Response.json(wire);
+            if (path !== '/v2/sessions/read-batch') return Response.json({ error: 'unavailable' }, { status: 503 });
+            const ids: string[] = JSON.parse(String(init.body)).sessionIds;
+            openedBatches.push(ids);
+            return Response.json({ results: [regular, hidden].filter(record => ids.includes(record.id)).map(session => ({
+                sessionId: session.id, detail: { status: 200, body: { session } },
+            })) });
+        },
+        getCurrentSessionListRenderable: id => readRows()[id],
+        applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'query', mode: 'replace' }),
+        applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+        applySessions: rows => storage.getState().applySessions(rows), log: { log() {} },
+    });
+
+    const result = await refresh();
+    const visibleTitles = () => result.sessionIds.map(id => readRows()[id]!)
+        .filter(isUserFacingSession).map(row => row.metadata?.name);
+    expect(visibleTitles()).toEqual(['Historical title', 'Inline title']);
+    expect(readRows()[hidden.id]?.metadata?.hiddenSystemSession).toBe(true);
+    expect(storage.getState().sessions[regular.id]).toBeUndefined();
+    expect(openedBatches).toEqual([[regular.id, hidden.id]]);
+
+    await refresh();
+    expect(visibleTitles()).toEqual(['Historical title', 'Inline title']);
+    expect(openedBatches).toEqual([[regular.id, hidden.id]]);
 });
 
 it('opens a shared audience display without requiring or carrying an owner leaf', async () => {
