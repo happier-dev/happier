@@ -25,7 +25,7 @@ import { isRequesterProjectExecutionActionV1 } from '@happier-dev/protocol/actio
 import { isProjectWorkerCopyInspectActionIdV1, PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { isDeploymentActionIdV1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActionSpec, SignedRootActionIdSchema, PluginPublicationActionOutputSchemas } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, isMachineAgentInventoryReadActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isLiveAgentInventoryActionIdV1, isMachineAgentInventoryReadActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserRuntimeActionId } from '@happier-dev/protocol/actions/executor/browser';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
@@ -1216,7 +1216,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
         // Agent inventory roots also use signed Action ingress, with no private RPC binding.
         const deploymentRoot = isDeploymentActionIdV1(input.actionId);
         if (!method && !access.owned && !requesterActionIngress && !browserAction && !isRequesterProjectExecutionActionV1(input.actionId)
-            && !isMachineAgentInventoryReadActionIdV1(input.actionId) && !deploymentRoot) {
+            && !isMachineAgentInventoryReadActionIdV1(input.actionId) && !isLiveAgentInventoryActionIdV1(input.actionId) && !deploymentRoot) {
             return { kind: 'denied', code: 'unsupported_operation' };
         }
         // A grantee runs deployment roots with Manage. Use keeps only a stored,

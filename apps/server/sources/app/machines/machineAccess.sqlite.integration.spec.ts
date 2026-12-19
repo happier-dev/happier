@@ -38,7 +38,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExternalActionMachineAdmissionRefusalCause, resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_LIFECYCLE_ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACTIVITY_CANCEL_ACTION_ID_V1, DATABASE_CELL_READ_ACTION_ID_V1,
     DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
@@ -359,6 +359,22 @@ describe('Machine current access (real SQLite)', () => {
         expect(await access.resolveMachineAdmission({ actorAccountId: requester.id, machineId: f.machine.id,
             actionId: 'unsupported.inventory.read' }))
             .toMatchObject({ kind: 'denied', code: 'unsupported_operation' });
+    });
+
+    it('admits a granted requester to read native models through signed Action ingress', async () => {
+        const { owner, machine } = await fixture();
+        const requester = await account();
+        const outsider = await account();
+        await db.machine.update({ where: { id: machine.id }, data: { active: true } });
+        await grant(owner.id, machine.id, requester.id, 'view');
+        const input = { actionId: AGENT_MODELS_LIST_ACTION_ID_V1, machineId: machine.id,
+            carrier: 'select' as const, callerAuthority: 'present_user' as const };
+        expect(await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+            ...input, actorAccountId: requester.id,
+        }))).toMatchObject({ kind: 'admitted', actorAccountId: requester.id, custodianAccountId: owner.id, role: 'use' });
+        expect(await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+            ...input, actorAccountId: outsider.id,
+        }))).toMatchObject({ kind: 'denied', code: 'access_denied' });
     });
 
     // The signed Action is the requester's own Project work (its spec declares requester_own_work);
