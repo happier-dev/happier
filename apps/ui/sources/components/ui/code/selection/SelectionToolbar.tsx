@@ -105,7 +105,7 @@ export function SelectionToolbar(
         native: true,
         matchAnchorWidth: false,
         anchorAlign: 'start',
-        sizeToContent: true,
+        sizeToContent: 'available',
       }}
       placement={placeToolbar(anchor, props.keepClear)}
       flip

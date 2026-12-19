@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Rect } from '@/components/ui/code/editor/codeEditorTypes';
+import { measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 
 // Real RNW, Popover placement and portal; the window size and the unstyled theme cross the test boundary.
 const viewport = vi.hoisted(() => ({ width: 1024, height: 768 }));
@@ -98,5 +99,35 @@ describe('selection toolbar placement', () => {
     const nearTop = { x: 600, y: 20, width: 0, height: 44 };
     const shown = await placeToolbar(nearTop);
     expect(shown.top).toBeGreaterThanOrEqual(nearTop.y + nearTop.height);
+  });
+});
+
+
+describe('selection toolbar width', () => {
+  it('keeps the complete Copy action visible beside long surface action labels', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(
+        <SelectionToolbar
+          anchor={{ x: 150, y: 225, width: 0, height: 22 }}
+          actions={[
+            { id: 'selection-scope', label: 'Im aktuellen Projekt nach dieser Auswahl suchen', icon: 'sparkle', onPress: () => {} },
+            { id: 'selection-comment', label: 'Ausgewählte Zeilen kommentieren', icon: 'chat', onPress: () => {} },
+          ]}
+          onCopy={() => {}}
+        />,
+      ));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+      const layout = await measureWebLayout(document.body, { viewport });
+      const toolbar = layout.rect('selection-toolbar');
+      const copy = layout.rect('selection-toolbar-copy');
+      expect(copy.right).toBeLessThanOrEqual(toolbar.right);
+      expect(toolbar.right).toBeLessThanOrEqual(viewport.width);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
   });
 });

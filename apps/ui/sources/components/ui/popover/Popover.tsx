@@ -701,7 +701,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         placement: requestedPlacement = 'auto',
         gap = 8,
         maxHeightCap: maxHeightCapProp,
-        maxWidthCap: requestedMaxWidthCap = 520,
+        maxWidthCap: requestedMaxWidthCap,
         minWidth: contentSizedMinWidth = CONTENT_SIZED_POPOVER_WIDTH.minPx,
         onRequestClose,
         edgePadding = 0,
@@ -755,7 +755,8 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     const boundaryRef = boundaryRefProp === undefined ? boundaryFromContext : boundaryRefProp;
     const followScrollRef = followScrollRefProp === undefined ? scrollSourceFromContext : followScrollRefProp;
     const { width: windowWidth, height: windowHeight } = usePresentationWindowDimensions();
-    const maxWidthCap = spansPhone ? windowWidth : requestedMaxWidthCap;
+    const sizeToAvailableContent = props.portal?.sizeToContent === 'available';
+    const maxWidthCap = spansPhone ? windowWidth : requestedMaxWidthCap ?? (sizeToAvailableContent ? windowWidth : 520);
     // Without an explicit cap a popover takes whatever room its side offers (content scrolls inside it);
     // the room a side must offer to be preferred stays the usual menu height.
     const maxHeightCap = maxHeightCapProp ?? windowHeight;
@@ -782,7 +783,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
     const facingPaneRef = anchorAlignOnPortal === 'auto' ? paneRef : null;
     const anchorAlignVerticalOnPortal = props.portal?.anchorAlignVertical ?? 'center';
     const topBottomLayoutOnPortal = spansPhone ? 'boundary' : props.portal?.topBottomLayout ?? 'anchored';
-    const sizeToContentOnPortal = props.portal?.sizeToContent === true && topBottomLayoutOnPortal === 'anchored';
+    const sizeToContentOnPortal = Boolean(props.portal?.sizeToContent) && topBottomLayoutOnPortal === 'anchored';
     // A content-sized popover centred on its anchor (a tooltip) is placed from its measured width.
     const centresMeasuredContent = sizeToContentOnPortal && anchorAlignOnPortal === 'center';
 
@@ -2145,7 +2146,9 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 // being squeezed into the leftover strip.
                 const startRoom = boundaryRect.x + boundaryRect.width - anchorRectState.x;
                 const endRoom = anchorRight - boundaryRect.x;
-                const contentWidthCap = Math.max(CONTENT_SIZED_POPOVER_WIDTH.maxPx, matchAnchorWidthOnPortal ? Math.floor(anchorRectState.width) : 0);
+                const contentWidthCap = sizeToAvailableContent
+                    ? computed.maxWidth
+                    : Math.max(CONTENT_SIZED_POPOVER_WIDTH.maxPx, matchAnchorWidthOnPortal ? Math.floor(anchorRectState.width) : 0);
                 const fullWidth = Math.min(computed.maxWidth, contentWidthCap);
                 const requestedEnd = resolvePopoverAnchorEdge(anchorAlignOnPortal, anchorRectState, paneRectState ?? boundaryRect) === 'end';
                 const requestedRoom = requestedEnd ? endRoom : startRoom;

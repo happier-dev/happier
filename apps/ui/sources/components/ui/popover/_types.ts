@@ -64,9 +64,10 @@ export type PopoverPortalOptions = Readonly<{
      * Top/bottom: `anchorAlign: 'end'` keeps its right edge on the anchor's right edge, `'start'` its
      * left edge, and `'center'` centres the measured content on the anchor, clamped inside the
      * boundary (tooltips). Left/right: the edge nearest the anchor is pinned. For compact pickers
-     * opened from a chip or button, and for tooltips.
+     * opened from a chip or button, and for tooltips. `available` uses the width available beside
+     * the anchor, subject to any explicit Popover max-width cap, for content such as action bars.
      */
-    sizeToContent?: boolean;
+    sizeToContent?: boolean | 'available';
     /**
      * Layout strategy for top/bottom placements in portal mode.
      * - anchored: position and size the popover relative to the anchor
