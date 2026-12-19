@@ -2914,6 +2914,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/follow/sessionFollowOriginalV1': () => import('../../sessions/follow/sessionFollowOriginalV1.js'),
     '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1': () => import('../../sessions/follow/sessionFollowPolicyV1.js'),
     '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1': () => import('../../sessions/follow/sessionFollowRuleContentCodecV1.js'),
+    '@happier-dev/protocol/sessions/follow/sessionFollowRuleIdV1': () => import('../../sessions/follow/sessionFollowRuleIdV1.js'),
     '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1': () => import('../../sessions/follow/sessionFollowRuleOccurrenceV1.js'),
     '@happier-dev/protocol/sessions/follow/sessionFollowRulePreviewV1': () => import('../../sessions/follow/sessionFollowRulePreviewV1.js'),
     '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1': () => import('../../sessions/follow/sessionFollowRuleV1.js'),

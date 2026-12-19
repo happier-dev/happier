@@ -2912,6 +2912,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/follow/sessionFollowOriginalV1',
     '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1',
     '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1',
+    '@happier-dev/protocol/sessions/follow/sessionFollowRuleIdV1',
     '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1',
     '@happier-dev/protocol/sessions/follow/sessionFollowRulePreviewV1',
     '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1',

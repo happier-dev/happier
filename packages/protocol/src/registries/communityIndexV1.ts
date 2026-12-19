@@ -74,11 +74,11 @@ export type CommunityIndexMetadataPatchV1 = z.infer<typeof CommunityIndexMetadat
 export const CommunityIndexVersionSummaryV1Schema = z.strictObject({
   version: CommunityIndexVersionV1Schema, changelog: z.nullable(z.string()), createdAt: count,
 });
-const communityIndexListingV1Fields = {
+const communityIndexListingV1Fields = () => ({
   status: z.literal('live'), summary: RegistryItemSummaryV1Schema, markdownDescription: z.string(),
   galleryKeys: z.array(z.string()), cover: z.nullable(z.string()), creatorAccountId: z.nullable(z.string()),
   versions: z.array(CommunityIndexVersionSummaryV1Schema),
-};
+});
 /** Explicit detail-read opt-in: the published creator profile is disclosure-owned by Account profiles. */
 export const CommunityIndexCreatorProfileV1Schema = z.strictObject({
   profileUrl: PublicProfileHttpsUrlV1Schema,
@@ -86,9 +86,9 @@ export const CommunityIndexCreatorProfileV1Schema = z.strictObject({
 });
 export const CommunityIndexListingReadQueryV1Schema = z.strictObject({ creatorProfile: z.optional(z.literal('1')) });
 /** Original V1 detail representation remains closed for existing catalog clients. */
-export const CommunityIndexListingV1Schema = lazyZodSchema(() => z.strictObject(communityIndexListingV1Fields));
+export const CommunityIndexListingV1Schema = lazyZodSchema(() => z.strictObject(communityIndexListingV1Fields()));
 export const CommunityIndexListingWithCreatorProfileV1Schema = lazyZodSchema(() => z.strictObject({
-  ...communityIndexListingV1Fields,
+  ...communityIndexListingV1Fields(),
   creatorProfile: CommunityIndexCreatorProfileV1Schema,
 }));
 /** The opt-in detail route also accepts the original shape from servers that do not implement the query. */
