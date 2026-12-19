@@ -1,5 +1,6 @@
 import { RPC_INTERNAL_METHOD_FAMILIES } from '../../../../rpc/methodDescriptors.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../../rpc/methods.js';
+import { resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
 import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '../../../../actions/projectDefinitionActionIdsV1.js';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '../../../../actions/operations/methodsV1.js';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '../../../managed/actionIdsV1.js';
@@ -152,7 +153,6 @@ const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
   [SESSION_RPC_METHODS.SESSION_CHECKPOINT]: 'session.checkpoint',
   [SESSION_RPC_METHODS.SESSION_RESTORE]: 'session.restore',
   [SESSION_RPC_METHODS.SESSION_TERMINAL_COMPOSER_CLEAR]: 'session.terminalComposer.clear',
-  [SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION]: 'session.model.transition',
   [RPC_METHODS.DAEMON_SESSION_HANDOFF_START]: 'session.handoff',
   [RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET]: 'session.handoff.prepare_target',
   [RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET]: 'session.handoff.prepare_target_result.get',
@@ -557,7 +557,9 @@ export function resolveMachineRpcGovernance(method: string): MachineRpcGovernanc
   if (method === MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1.method) {
     return { rpcClassification: MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1.rpcClassification, agentMachineReach: 'drive' };
   }
-  const actionSpecId = ACTION_SPEC_RPC_METHOD_IDS[method as keyof typeof ACTION_SPEC_RPC_METHOD_IDS];
+  const actionSpecId = method === SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION
+    ? resolveSocketRpcSessionAuthorization(method)?.actionId
+    : ACTION_SPEC_RPC_METHOD_IDS[method as keyof typeof ACTION_SPEC_RPC_METHOD_IDS];
   if (actionSpecId) {
     return { rpcClassification: 'action_spec_bound', actionSpecId };
   }

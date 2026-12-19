@@ -1,4 +1,5 @@
-import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOriginalSessionInputAccountActionCustody, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -486,54 +487,66 @@ export async function projectRequesterAccountActionAuthorization(
   return await projectAdmittedAccountCustody(input);
 }
 
-function isRequesterAccountActionAuthorizationBound(input: RequesterAccountActionAuthorizationInput): boolean {
+function isRequesterAccountActionAuthorizationBound(
+  input: RequesterAccountActionAuthorizationInput,
+  custody: 'origin' | 'effect' = 'origin',
+): boolean {
   const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(input.authorization);
   const { bootstrap } = input;
   const stamp = bootstrap.attribution;
-  const source = parsed.success ? parsed.data.binding.sessionActionSource : undefined;
-  const origin = parsed.success ? parsed.data.binding.sessionActionOrigin : undefined;
+  if (!parsed.success || input.signal?.aborted || parsed.data.binding.accountId !== stamp.accountId
+    || parsed.data.binding.serverIdentityId !== input.serverIdentityId) return false;
+  const binding = parsed.data.binding;
+  const exactInstallation = binding.machineId === stamp.machineId && binding.installationId === stamp.installationId;
+  if (custody === 'effect' && isForeignRetainedSessionAction(binding)) {
+    const targetSession = readRetainedSessionActionCustodyIdV1(binding);
+    return targetSession !== null && exactInstallation && bootstrap.getBoundSessionId?.() === targetSession;
+  }
+  const source = binding.sessionActionSource;
+  const origin = binding.sessionActionOrigin;
   const exactSource = source?.machineId === stamp.machineId && source.installationId === stamp.installationId
     && origin?.caller.kind === 'session' && bootstrap.getBoundSessionId?.() === origin.caller.sessionId;
-  const handoff = parsed.success ? parsed.data.binding.handoffAdmission : undefined;
-  const exactHandoffTarget = parsed.success
-    && (parsed.data.binding.handoffContinuation !== undefined || parsed.data.binding.handoffPreflight !== undefined) && handoff !== undefined
+  const handoff = binding.handoffAdmission;
+  const exactHandoffTarget = (binding.handoffContinuation !== undefined || binding.handoffPreflight !== undefined) && handoff !== undefined
     && handoff.targetMachineId === stamp.machineId && handoff.targetInstallationId === stamp.installationId
-    && parsed.data.binding.machineId === stamp.machineId && parsed.data.binding.installationId === stamp.installationId
+    && exactInstallation
     && bootstrap.getBoundSessionId?.() === handoff.sessionId;
   // The admitted SOURCE's custody of the handed-off Session signs that handoff's
   // TARGET-addressed child, whether a person or a Session started it.
-  const exactHandoffSource = parsed.success
-    && (parsed.data.binding.handoffContinuation !== undefined || parsed.data.binding.handoffPreflight !== undefined) && handoff !== undefined
+  const exactHandoffSource = (binding.handoffContinuation !== undefined || binding.handoffPreflight !== undefined) && handoff !== undefined
     && handoff.sourceMachineId === stamp.machineId && handoff.sourceInstallationId === stamp.installationId
-    && parsed.data.binding.machineId === handoff.targetMachineId && parsed.data.binding.installationId === handoff.targetInstallationId
+    && binding.machineId === handoff.targetMachineId && binding.installationId === handoff.targetInstallationId
     && bootstrap.getBoundSessionId?.() === handoff.sessionId;
-  if (!parsed.success || input.signal?.aborted
-    || parsed.data.binding.accountId !== stamp.accountId
-    || !exactHandoffSource && (source || origin ? !exactSource && !exactHandoffTarget : parsed.data.binding.machineId !== stamp.machineId
-      || parsed.data.binding.installationId !== stamp.installationId)
-    || parsed.data.binding.serverIdentityId !== input.serverIdentityId) return false;
-  return true;
+  return exactHandoffSource || (source || origin ? exactSource || exactHandoffTarget : exactInstallation);
 }
 
-/** A handoff capture borrows its bootstrap's already-admitted Account custody. */
-export async function projectRequesterSessionCaptureAccountContext(input: RequesterAccountActionAuthorizationInput & Readonly<{
+/** Projects the bootstrap's already-admitted Account facts for the borrowing operation. */
+export async function projectRetainedRequesterSessionActionAccountContext(input: RequesterAccountActionAuthorizationInput & Readonly<{
   currentness: AccountEncryptionCurrentnessResponse;
   accountSettingsContext: Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>;
   savedSecretOperationContext: SavedSecretOperationContextV1;
   settingsPublication: ReturnType<typeof createRequesterAccountSettingsPublication>;
+  settingsWithheld?: boolean;
   observation: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>;
+  release?: () => Promise<void>;
 }>): Promise<RequesterAccountActionContext | null> {
-  if (!isRequesterAccountActionAuthorizationBound(input)) return null;
+  // The issuer's projection follows the signed caller. An effect borrows only
+  // the retained bootstrap of the signed target Session.
+  if (!isRequesterAccountActionAuthorizationBound(input, 'effect')) return null;
   const authorization = await projectAdmittedAccountCustody(input, () => true, undefined, input.currentness);
   if (!authorization) return null;
+  // The runner's withheld defaults are not private Account Settings. In
+  // particular, they must not seed a new Settings publication on a borrow.
+  const accountSettingsContext = input.settingsWithheld && isForeignRetainedSessionAction(authorization.binding)
+    ? null : input.accountSettingsContext;
   return createAdmittedRequesterAccountActionContext({ ...input, authorization,
+    accountSettingsContext,
     input: { credentials: input.bootstrap.credentials,
       serverIdentityId: input.serverIdentityId,
       serverHttpBaseUrl: input.bootstrap.serverHttpBaseUrl, isCurrent: () => input.bootstrap.isCurrent(),
       isRetainedCustodyCurrent: () => input.bootstrap.isCurrent() },
-    // The bootstrap retires its observation and publication only after the
-    // capture releases native and retained Account custody. This facet borrows them.
-    onRetire: async () => undefined,
+    // The bootstrap owns observation and publication. A borrowed hold ends with this facet.
+    onRetire: input.release ?? (async () => undefined),
   });
 }
 
@@ -653,7 +666,8 @@ async function projectAdmittedAccountCustody(
             signal: input.signal, shouldContinue: isCustodyLive,
           }),
         }) : undefined,
-      sealRequesterAccountContext: async request => {
+      // Signed retained effects use the target Session custody at the next hop.
+      sealRequesterAccountContext: isForeignRetainedSessionAction(parsed.data.binding) ? undefined : async request => {
         if (request.authorization.binding.accountId !== stamp.accountId
           || request.authorization.binding.serverIdentityId !== input.serverIdentityId || !await isCurrent()) return null;
         try {
@@ -1319,8 +1333,19 @@ export function isForwardedOwnAccountSessionResumeCustody(binding: ExternalActio
 
 export { isOriginalSessionInputAccountActionCustody };
 
+function isForeignRetainedSessionAction(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return binding.accountId !== binding.custodianAccountId && readRetainedSessionActionRpcMethodV1(binding.actionId) !== undefined;
+}
+
+/** Eligibility for an exact retained requester without a transported Account box. */
+export function isRetainedSessionAccountActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return isOriginalSessionInputAccountActionCustody(binding)
+    || isForeignRetainedSessionAction(binding) && readRetainedSessionActionCustodyIdV1(binding) !== null;
+}
+
 /** Original Session custody is available only at its signed source installation. */
 export function readOriginalRequesterSessionCustodyId(binding: ExternalActionExecutionAuthorizationBindingV1): string | null {
+  if (isForeignRetainedSessionAction(binding)) return readRetainedSessionActionCustodyIdV1(binding);
   if (isOriginalSessionInputAccountActionCustody(binding) && binding.target.kind === 'session') return binding.target.sessionId;
   const origin = binding.sessionActionOrigin;
   const source = binding.sessionActionSource;
@@ -1350,7 +1375,7 @@ type RequesterInputCustody = Pick<RequesterAccountActionCustody, 'credentials' |
 
 type RequesterSessionInputCustody = RequesterInputCustody & Pick<AdmittedRequesterSessionBootstrap,
   'attribution' | 'serverHttpBaseUrl' | 'getBoundSessionId'> & Partial<Pick<AdmittedRequesterSessionBootstrap,
-  'homeServerIdentityId' | 'accountEncryptionMode' | 'savedSecretOperationContext'>>;
+  'homeServerIdentityId' | 'accountEncryptionMode' | 'savedSecretOperationContext' | 'projectRetainedActionAccountContext'>>;
 
 /** One installed ingress for both existing Action and Machine-RPC authorization carriers. */
 export async function prepareInstalledRequesterAccountActionContext(input: Readonly<{
@@ -1546,7 +1571,9 @@ async function prepareRequesterAccountActionContextWithCustody(
     const ownAccount = input.ownExternalSessionCloudRead === true || isOriginalOwnAccountActionCustody(root.data.binding)
       || (input.purpose.kind === 'external_action' && (isManagedEnrollmentPolicyChildAccountCustody(root.data.binding)
         || isForwardedOwnAccountSessionResumeCustody(root.data.binding)));
+    const retainedSessionAction = isForeignRetainedSessionAction(root.data.binding);
     const custodySessionId = readOriginalRequesterSessionCustodyId(root.data.binding);
+    if (retainedSessionAction && (!sessionCustody || root.data.requesterAccountContext)) return refused('requester_session_custody');
     if (sessionCustody && (custodySessionId === null
       || input.purpose.kind !== 'external_action'
       || sessionCustody.getBoundSessionId() !== custodySessionId
@@ -1594,6 +1621,7 @@ async function prepareRequesterAccountActionContextWithCustody(
     const retainedCredentials = custody?.credentials ?? (ownAccount ? input.ownCredentials : undefined);
     const credentials = hasBox
       ? encoded ? decodeStoredCredentials(encoded.credentials) : null
+      : retainedSessionAction ? sessionCustody?.credentials
       : !moveRecipient && !preparation && !finiteWake && retainedCredentials
         // Admission binds invocation scope in place. Borrow a private copy so
         // installed custody stays current, preserving any existing private scope.
@@ -1609,10 +1637,13 @@ async function prepareRequesterAccountActionContextWithCustody(
       ?? ((moveRecipient || preparation) ? input.receivingCustodianAccountId : undefined);
     const ownCustody = hasBox && root.data.binding.accountId === targetOwnerAccountId
       ? input : undefined;
-    const admitted = await admitRequesterAccountActionContextForAccount({ ...input, credentials,
-      ...(deploymentChild ? { deploymentChild } : {}),
-      ...(custody ? { onRetire: () => custody.release() } : {}),
-      ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) }, resolveAuthenticatedAccountId, ownCustody);
+    const admitted = retainedSessionAction
+      ? sessionCustody && await sessionCustody.projectRetainedActionAccountContext?.(root.data, input.serverIdentityId, input.signal,
+        () => sessionCustody.release())
+      : await admitRequesterAccountActionContextForAccount({ ...input, credentials,
+        ...(deploymentChild ? { deploymentChild } : {}),
+        ...(custody ? { onRetire: () => custody.release() } : {}),
+        ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) }, resolveAuthenticatedAccountId, ownCustody);
     if (!admitted) return refused('requester_account_admission');
     custodyTransferred = true;
     let phase = 'requester_http_projection';

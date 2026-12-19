@@ -1,4 +1,4 @@
-import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, type ActionId } from '../actions/actionIds.js';
+import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, type ActionId } from '../actions/actionIds.js';
 import type { SessionCapabilityV1 } from '../sessions/access/sessionEffectiveAccessV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from './methods.js';
 import type { SocketRpcSessionReadAuthorizationContext, SocketRpcSessionWriteAuthorizationContext } from './socket.js';
@@ -108,7 +108,7 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_GUARD_NOTICE]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_PROVIDER_CLI_ATTACH_PREPARE]: 'sessionOwner',
-  [SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION]: { authority: 'submitAgentInput', actionId: 'session.model.set' },
+  [SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION]: { authority: 'submitAgentInput', actionId: SESSION_MODEL_SET_ACTION_ID_V1 },
   [SESSION_RPC_METHODS.SESSION_ROLE_SET]: 'submitAgentInput',
   [SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET]: 'submitAgentInput',
   [SESSION_RPC_METHODS.SESSION_ROLES_OVERRIDE_SET]: 'submitAgentInput',
@@ -337,6 +337,12 @@ export function resolveSocketRpcSessionAuthorization(
 ): SocketRpcSessionWriteClassificationV1 | null {
   const normalized = resolveUnscopedSocketRpcMethod(String(method ?? '').trim());
   return SOCKET_RPC_SESSION_WRITE_AUTHORIZATION.get(normalized) ?? null;
+}
+
+/** A signed model change spends the registered native effect's Session authority. */
+export function readRetainedSessionActionRpcMethodV1(actionId: string): string | undefined {
+  const method = SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION;
+  return SOCKET_RPC_SESSION_WRITE_AUTHORIZATION.get(method)?.actionId === actionId ? method : undefined;
 }
 
 /** These read-only routes may prove Session ownership without acquiring new work authority. */

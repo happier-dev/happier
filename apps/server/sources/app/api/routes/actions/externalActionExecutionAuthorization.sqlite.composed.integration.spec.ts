@@ -9527,6 +9527,96 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('admits exact foreign Session model changes from the requester and their Agent', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const accountId = fixture.account.id;
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { accountId: custodian.id } });
+        for (const grantee of [accountId, outsider.id]) {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                actorAccountId: custodian.id, machineId: fixture.machine.id,
+                principal: { kind: 'account', accountId: grantee }, level: 'view',
+            }))).toMatchObject({ kind: 'saved' });
+        }
+        const sessions = await Promise.all(Array.from({ length: 2 }, () => db.session.create({
+            data: { accountId, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain', active: true, lastActiveAt: new Date() },
+        })));
+        const [session, callerSession] = sessions;
+        await db.accessKey.createMany({ data: sessions.map(({ id: sessionId }) => ({
+            accountId, sessionId, machineId: fixture.machine.id, data: 'opaque-model-key',
+        })) });
+        const presence = createSessionPublisherPresence();
+        const publishers = new Map<string, { data: Record<string, unknown> }>();
+        for (const { id: sessionId } of sessions) {
+            const publisher = { data: {} };
+            expect((await presence.registerPublisher({ socket: publisher,
+                binding: { accountId, machineId: fixture.machine.id, sessionId },
+                completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
+            publishers.set(getAccountSessionSocketRoom(accountId, sessionId), publisher);
+        }
+        const io = createSocketRoomDiscoveryHarness(async requested => {
+            const publisher = publishers.get(requested);
+            return publisher ? [publisher] : [];
+        });
+        const resolveCurrentSessionMachine = (input: Readonly<{ accountId: string; sessionId: string }>) =>
+            resolveCurrentSessionMachineFromServer({ io, presence, ...input });
+        const { app } = await createApp(fixture.team.id, false, resolveCurrentSessionMachine);
+        const actionId = 'session.model.set';
+        const target = { kind: 'session' as const, sessionId: session.id };
+        const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
+        const issue = async (actorAccountId: string, agent = false) => {
+            const token = await auth.createToken(actorAccountId, undefined,
+                { signIn: { none: 'model-transition' }, kind: 'account', authority: 'present_user' });
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: crypto.randomUUID(), target,
+                input: { sessionId: session.id, modelId: 'fixture-deep', providerConnectionId: null } });
+            const requestId = envelope.requestId!;
+            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'model-transition-turn',
+                callerPermissionMode: 'default', caller: { kind: 'session', sessionId: callerSession.id, starterDepth: 0, turnDepth: 0 } });
+            const installationProof = agent ? signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
+                payload: { version: 1, accountId: actorAccountId, ...source, externalActionOrigin: {
+                    homeId: await getOrCreateServerIdentityId(), actionId, requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin,
+                } } }) : undefined;
+            return app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId: source.machineId, envelope,
+                    ...(agent ? { installationProof, sessionActionOrigin: origin, sessionActionSource: source } : {}) } });
+        };
+        try {
+            for (const agent of [false, true]) {
+                const issued = await issue(accountId, agent);
+                expect(issued.statusCode, issued.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                expect(authorization.binding).toMatchObject({ accountId, custodianAccountId: custodian.id, target, ...source,
+                    ...(agent ? { sessionActionOrigin: { caller: { sessionId: callerSession.id } }, sessionActionSource: source } : {}),
+                });
+                expect(authorization).not.toHaveProperty('requesterAccountContext');
+                expect(authorization.binding).not.toHaveProperty('verifiedPresentSessionInput');
+                const refusalPhases: string[] = [];
+                const verify = (sessionId: string) => {
+                    const method = `${sessionId}:${SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION}`;
+                    const requestId = crypto.randomUUID();
+                    // Only the Session publisher opens this ciphertext.
+                    const params = 'sealed-model-transition';
+                    const machineSignature = signExternalActionMachineRpcRequestV1({
+                        authorizationToken: authorization.token, effectActionId: actionId, target, installationId: source.installationId,
+                        event: SOCKET_RPC_EVENTS.CALL, method, requestId, params, privateKey: fixture.keyPair.secretKey,
+                    });
+                    return verifyExternalActionMachineRpcExecution({
+                        v: 1, authorization, effectActionId: actionId, target, installationId: source.installationId, machineSignature,
+                    }, { method, requestId, params, resolveCurrentSessionMachine, onRefusal: phase => { refusalPhases.push(phase); } });
+                };
+                expect(await verify(session.id), `${agent ? 'Agent' : 'person'}: ${refusalPhases.join(',')}`).toMatchObject({ principal: { accountId },
+                    sessionRpcTarget: { sessionId: session.id, machineId: source.machineId } });
+                expect(await verify(callerSession.id)).toBeNull();
+            }
+            const denied = await issue(outsider.id);
+            expect(denied.statusCode, denied.body).toBe(409);
+            expect(denied.json()).toMatchObject({ code: 'target_unavailable' });
+        } finally { await app.close(); }
+    });
+
     it('executes a granted permission mode through the real signed writer without borrowing Account reads', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });

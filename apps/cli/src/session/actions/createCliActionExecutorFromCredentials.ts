@@ -9,6 +9,7 @@ import { measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executo
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { createOriginDaemonApprovalOutcomePublisher } from './approvals/publishOutcome';
 import { timeApprovalPhase, withApprovalActionTrace } from '@/daemon/externalActions/webLatencyTrace';
 import { createSessionReadStateActionDeps } from '@/api/sessionReadStateActionDeps';
@@ -2100,9 +2101,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           ?? (workspaceMachineId ? { kind: 'machine' as const, machineId: workspaceMachineId } : undefined);
         if (sessionDispatch) {
           // Message input uses its live publisher or the Machine enqueue/resume
-          // path. Board write proofs and placement-only Actions bind the Session before signing.
+          // path. Retained Session effects bind the exact Session before signing.
           target = reconciliation.kind === 'ready' && (reconciliation.sessionPlacementFromTarget
-            || spec.originalExecution?.nativePurpose === 'session_board_write' || actionId === SESSION_ROLLBACK_ACTION_ID_V1)
+            || spec.originalExecution?.nativePurpose === 'session_board_write' || actionId === SESSION_ROLLBACK_ACTION_ID_V1
+            || readRetainedSessionActionRpcMethodV1(actionId) !== undefined)
             ? { kind: 'session', sessionId: sessionDispatch.sessionId }
             : actionId === 'session.message.send' ? resolveProtectedSessionInputActionTarget(sessionDispatch)
               : { kind: 'machine', machineId: sessionDispatch.machineId };

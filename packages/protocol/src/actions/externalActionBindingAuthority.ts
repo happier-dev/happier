@@ -1,3 +1,4 @@
+import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
 import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
 
@@ -23,15 +24,32 @@ type OriginalExternalActionCustody = Readonly<{
   handoffPreflight?: unknown;
 }>;
 
+function hasExternalActionContinuation(binding: OriginalExternalActionCustody): boolean {
+  return Boolean(binding.workflowActionOrigin || binding.managedContinuation
+    || binding.handoffContinuation || binding.handoffPreflight);
+}
+
 function isOriginalExternalActionCustody(binding: OriginalExternalActionCustody): boolean {
-  return !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
-    && !binding.managedContinuation && !binding.handoffContinuation && !binding.handoffPreflight;
+  return !binding.sessionActionOrigin && !binding.sessionActionSource && !hasExternalActionContinuation(binding);
 }
 
 /** An original input may reuse only the custody admitted for its exact Session. */
 export function isOriginalSessionInputExternalActionCustody(binding: OriginalExternalActionCustody): boolean {
   return isOriginalExternalActionCustody(binding)
     && binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && binding.target.kind === 'session';
+}
+
+/** An original person or authenticated Session agent spends custody at the exact signed effect target. */
+export function readRetainedSessionActionCustodyIdV1(binding: OriginalExternalActionCustody & Readonly<{
+  authentication?: ExternalActionBindingAuthorityProjectionV1['authentication'];
+  target: Readonly<{ kind: string; sessionId?: string }>;
+  sessionActionOrigin?: Readonly<{ caller: Readonly<{ kind: string }> }>;
+}>): string | null {
+  if (!binding.authentication || !readRetainedSessionActionRpcMethodV1(binding.actionId)
+    || binding.target.kind !== 'session') return null;
+  const sessionAgent = binding.sessionActionOrigin?.caller.kind === 'session' && binding.sessionActionSource !== undefined
+    && !hasExternalActionContinuation(binding);
+  return isOriginalExternalActionCustody(binding) || sessionAgent ? binding.target.sessionId ?? null : null;
 }
 
 /** Only an original Start signed with the person's own login (app or CLI) can name their exact first Pending input. */

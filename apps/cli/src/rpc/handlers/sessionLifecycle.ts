@@ -235,7 +235,7 @@ export async function withSessionHandoffRequesterBootstrap(params: Readonly<{
     try {
         const observedServerIdentityId = await boundary.getObservedServerIdentityId() ?? '';
         if (capture && context.callerInputAuthorization) {
-            captureAccount = await custody.admitted.projectHandoffCaptureAccountContext(
+            captureAccount = await custody.admitted.projectRetainedActionAccountContext(
                 context.callerInputAuthorization, observedServerIdentityId, context.signal);
         }
         const authorization = context.callerInputAuthorization

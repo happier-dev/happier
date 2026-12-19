@@ -19,6 +19,7 @@ import { type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionOperationGetRpcMethodV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { isPrivateSessionSpawnRpcMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1';
 import { isRequesterProjectExecutionActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isProjectWorkerCopyInspectActionIdV1, PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
@@ -1207,7 +1208,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
             : requesterActionIngress ? undefined : isProviderActionIdV1(input.actionId)
             ? resolveProviderActionRpcRouteV1(input.actionId)?.method
             : spec?.bindings?.rpcMethod ?? readProjectExecutionOutputMachineAdmissionMethodV1(input.actionId)
-                ?? readSessionOperationGetRpcMethodV1(input.actionId, input.sessionActionOrigin);
+                ?? readSessionOperationGetRpcMethodV1(input.actionId, input.sessionActionOrigin)
+                ?? readRetainedSessionActionRpcMethodV1(input.actionId);
         // Runtime Browser Actions use the signed Action executor rather than a
         // raw RPC binding. Its role owner above and the receiver's profile owner
         // govern guest access; absence of a raw binding is not a custody refusal.

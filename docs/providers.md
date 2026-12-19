@@ -4541,6 +4541,9 @@ observed model without automatically restoring a previous selection.
 Home validates the current publisher before dispatching a model transition.
 Once the operation returns, Home relays its exact result; a later publisher
 change does not turn a known applied switch into an unavailable outcome.
+On another person's Machine, the requester of a Plain Session or their
+authenticated Agent can sign a model change using the Session's retained
+custody. The request carries no new Account credentials or Settings.
 
 At launch, Happier persists the structured model selection plus exact non-secret resolution metadata: connection revision, chosen protocol, `compatibilityFingerprint`, `bindingSecurityFingerprint`, and the materialization kind. It does not persist a transient compatibility status, a derived materialization fingerprint, or credentials in session metadata.
 

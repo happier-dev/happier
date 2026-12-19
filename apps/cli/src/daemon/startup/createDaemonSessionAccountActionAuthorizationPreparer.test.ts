@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { AccountProfileSchema, AccountSettingsSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, externalActionExecutionAuthorizationRequestSchemaForActionV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionId } from '@happier-dev/protocol/actions';
 import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -171,6 +171,37 @@ describe('native Session recovery authorization', () => {
       sessionActionSource: { machineId: sessionMachineId },
       sessionActionOrigin: { caller: { sessionId: 'agent-session' } },
       envelope: { target: { kind: 'session', sessionId: addressedSessionId }, input: { sessionId: addressedSessionId } },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+  });
+});
+
+describe('native Session model authorization', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('signs the exact Session addressed by the Agent model change', async () => {
+    const { run } = prepareFrom(sessionMachineId, true);
+    const actionId = 'session.model.set';
+    const sessionId = 'session-to-change';
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      switch (new URL(String(url)).pathname) {
+        case '/v1/account/profile': return { status: 200, data: { id: 'owner' } };
+        case '/v1/account/encryption/currentness':
+          return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+        default: throw new Error('Unexpected Home read');
+      }
+    });
+    const mint = vi.spyOn(axios, 'post').mockResolvedValue({ status: 403, data: { error: 'credential_scope_denied' } });
+
+    const result = await run(actionId, { sessionId, modelId: 'fixture-deep' });
+
+    const call = mint.mock.calls.find(([url]) => new URL(String(url)).pathname ===
+      bindExternalActionExecutionAuthorizationHttpPathV1(actionId));
+    expect(externalActionExecutionAuthorizationRequestSchemaForActionV1(actionId).parse(call?.[1])).toMatchObject({
+      machineId: sessionMachineId,
+      sessionActionSource: { machineId: sessionMachineId },
+      sessionActionOrigin: { caller: { sessionId: 'agent-session' } },
+      envelope: { target: { kind: 'session', sessionId }, input: { sessionId } },
     });
     expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
   });

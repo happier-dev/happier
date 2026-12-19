@@ -31,6 +31,7 @@ import type {
 } from './types';
 import { RPC_ADMISSION_PREDICATES, type RpcAdmissionPredicate } from './types';
 import type { Socket } from 'socket.io-client';
+import { readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema, SocketRpcRequestIdSchema, SessionTransferRoutingV1Schema, SessionTransferRpcMethodV1Schema, SessionActionRpcOriginV1Schema, isSessionActionRpcMethodV1, SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import type { SocketRpcTransportAcknowledgementV1 } from '@happier-dev/protocol/socketRpc';
@@ -827,7 +828,11 @@ export class RpcHandlerManager {
             const binding = parsedInputAuthorization.data.binding;
             const privateAccountCustody = !!parsedInputAuthorization.data.requesterAccountContext && !!this.prepareRequesterAccountContext;
             const apiRootAdmission = 'grant' in binding && !parsedInputAuthorization.data.requesterAccountContext && !!this.authorizeRequest;
-            if (!privateAccountCustody && !apiRootAdmission) return false;
+            // A foreign requester's signed retained effect spends this Session's own custody;
+            // its daemon forwards the Home-verified root without an Account box.
+            const retainedSessionEffect = source === 'authenticated_home_socket' && !parsedInputAuthorization.data.requesterAccountContext
+                && !!this.authorizeRequest && readRetainedSessionActionCustodyIdV1(binding) === this.scopePrefix;
+            if (!privateAccountCustody && !apiRootAdmission && !retainedSessionEffect) return false;
             const expectedAuthority = resolveExternalActionRootInvocationAuthority(parsedInputAuthorization.data);
             // Session roots use the same declared method/effect owner as
             // Machine roots. Keep transition's existing composite input phase.

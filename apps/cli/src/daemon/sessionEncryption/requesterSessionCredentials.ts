@@ -441,9 +441,9 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
   verifyRuntimeMachineAdmissionCurrent?(signal?: AbortSignal): Promise<boolean>;
   projectExternalActionAuthorization(authorization: ExternalActionExecutionAuthorizationV1,
     observedServerIdentityId: string, signal?: AbortSignal): Promise<ExternalActionExecutionAuthorizationV1 | null>;
-  /** Host-local capture facet; reuses this bootstrap's admitted Account facts. */
-  projectHandoffCaptureAccountContext(authorization: ExternalActionExecutionAuthorizationV1,
-    observedServerIdentityId: string, signal?: AbortSignal): Promise<import('./requesterAccountActionContext').RequesterAccountActionContext | null>;
+  /** Host-local Action facet using the Session's admitted Account facts. */
+  projectRetainedActionAccountContext(authorization: ExternalActionExecutionAuthorizationV1,
+    observedServerIdentityId: string, signal?: AbortSignal, release?: () => Promise<void>): Promise<import('./requesterAccountActionContext').RequesterAccountActionContext | null>;
   /** `materializationKey` names the Session's Agent home, removed when the Session is deleted. */
   bindSession(sessionId: string, sessionCreationTag: string, materializationKey?: string,
     birth?: RequesterSessionBirth): Promise<Readonly<{ path: string; cleanup(): Promise<void> }> | null>;
@@ -737,11 +737,11 @@ async function prepareRequesterSessionBootstrapForAccount(
       },
       verifyRuntimeMachineAdmissionCurrent: async (signal?: AbortSignal) => verifyRuntime ? await verifyRuntime(signal) : false,
       projectExternalActionAuthorization,
-      projectHandoffCaptureAccountContext: async (authorization, serverIdentityId, signal) => {
-        const { projectRequesterSessionCaptureAccountContext } = await import('./requesterAccountActionProjection');
-        return await projectRequesterSessionCaptureAccountContext({ authorization, serverIdentityId,
+      projectRetainedActionAccountContext: async (authorization, serverIdentityId, signal, release) => {
+        const { projectRetainedRequesterSessionActionAccountContext } = await import('./requesterAccountActionProjection');
+        return await projectRetainedRequesterSessionActionAccountContext({ authorization, serverIdentityId, release,
           bootstrap: projectionBootstrap, ...(signal ? { signal } : {}), currentness: initializationSettingsWitness,
-          accountSettingsContext, savedSecretOperationContext, settingsPublication, observation: accountObservation });
+          accountSettingsContext, savedSecretOperationContext, settingsPublication, settingsWithheld, observation: accountObservation });
       },
     }),
       cleanupOnFailure: async () => {

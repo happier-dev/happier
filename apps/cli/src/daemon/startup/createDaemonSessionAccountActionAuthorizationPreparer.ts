@@ -209,12 +209,12 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
     if (workflowTarget && workflowTarget.machineId !== selectedMachineId) return refused('preparation', 'workflow_machine_target');
     // The existing signed Session reader checks the addressed Session during reach admission.
     // Bind that Session before minting the root and keep the caller and receiver Machine separate.
-    const recoveryDrive = sessionTargetFraming === 'usageRecovery'
+    const addressedDrive = sessionTargetFraming === 'addressedSession'
       ? readAgentMachineDriveActionV1(operation.actionId, operation.input, {
         surface: operation.surface ?? 'agent', actionCaller: sessionActionOrigin.caller,
         defaultSessionId: sessionActionOrigin.caller.sessionId,
       }) : null;
-    const target: ExternalActionTargetV1 = recoveryDrive?.target.kind === 'session' ? recoveryDrive.target
+    const target: ExternalActionTargetV1 = addressedDrive?.target.kind === 'session' ? addressedDrive.target
       : sessionTargetFraming === 'caller' ? { kind: 'session', sessionId: sessionActionOrigin.caller.sessionId }
       : workflowTarget ?? { kind: 'machine', machineId: selectedMachineId };
     const isCurrent = async () => {

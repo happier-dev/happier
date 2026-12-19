@@ -1,5 +1,6 @@
 import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
@@ -23,6 +24,8 @@ import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'v
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SessionMetadataInactiveModelIntentOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { SessionForkRpcParamsSchema } from '@happier-dev/protocol/sessions/fork';
 import { SessionContinueWithReplayRpcParamsSchema } from '@happier-dev/protocol/sessions/continueWithReplay';
 import { createContinueWithReplayLifecycleActionHandler } from '@/session/actions/lifecycle/createContinueWithReplayLifecycleActionHandler';
@@ -46,9 +49,12 @@ import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/
 import { PRIVATE_SPAWN_SESSION_RPC_METHODS } from '@/rpc/handlers/spawnSessionOptionsContract';
 import type { RpcHandler } from '@/api/rpc/types';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createDeferred } from '@/testkit/async/deferred';
 import { captureRequesterCurrentnessRefusal } from './requesterCurrentness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { artifactKindListResponse } from '@/testkit/http/artifactHome';
 import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
@@ -62,6 +68,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { normalizeServerHttpBaseUrl, publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { probeAlreadyRunningExistingSessionServiceability } from '@/daemon/startup/pendingQueueNudge';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1, SessionPendingEnqueueByMachineRequestV1Schema, type ExternalActionExecutionAuthorizationV1,
   deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol';
@@ -125,6 +132,7 @@ import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { prepareInstalledRequesterAccountActionContext } from './requesterAccountActionProjection';
 import * as installationStore from '@/daemon/identity/store';
 import { decodeExternalActionResolvedTargetV1, encodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { resolveSessionRunnerFailureExitCode } from '@/cli/resolveSessionRunnerFailureExitCode';
 import { admitRequesterSessionBootstrap, prepareRequesterSessionBootstrap, createRequesterSessionCredentialCustody, resolveRequesterSessionBootstrap, verifyRequesterSessionCredentialBinding, verifyRequesterSessionMachineAdmissionCurrent, resolveRequesterSessionCredentials, readRequesterSessionCredentialsForChild, listRequesterSessionCredentialBindings, requesterSessionCredentialPath, REQUESTER_SESSION_ID_ENV, type RequesterSessionMachineAdmissionBoundary } from "./requesterSessionCredentials";
@@ -148,8 +156,13 @@ import { resolveConnectedServicesMaterializationBaseDir } from '../connectedServ
 import { normalizeMaterializationKeyForPath } from '../connectedServices/materialize/normalizeMaterializationKeyForPath';
 import { resolveRequesterSessionRuntimeDirectories } from './requesterSessionRuntimeDirectories';
 
-// Genuine socket boundary: these custody tests do not establish runner availability.
-vi.mock('socket.io-client', () => ({ io: () => { throw new Error('Runner socket unavailable'); } }));
+const socketBoundary = vi.hoisted(() => ({ connect: undefined as
+  ((auth: unknown) => ReturnType<typeof createApiSessionSocketStub>) | undefined }));
+// Tests substitute only the Home socket boundary. Most do not start a Session publisher.
+vi.mock('socket.io-client', () => ({ io: (_url: string, options: { auth?: unknown }) => {
+  if (!socketBoundary.connect) throw new Error('Runner socket unavailable');
+  return socketBoundary.connect(options.auth);
+} }));
 // Substitute native execution only. No configured provider is contacted.
 const reviewerInputs = vi.hoisted(() => [] as string[]);
 vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', () => ({
@@ -447,14 +460,15 @@ it('admits requester MCP through the exact Home of a named profile without its o
 
 async function home(options: Readonly<{ sessionId?: string; creationMachineId?: string; bot?: boolean; custodianAccountId?: string; requesterReadsOnly?: boolean;
   machineGrantCount?: number; pqEnrollmentAvailable?: boolean; serveSignedSessionOpen?: boolean;
-  sessionActive?: boolean; sessionSeq?: number; encryptionSecret?: Uint8Array; beforeProfileRead?: () => Promise<void>;
+  sessionActive?: boolean; sessionActionCallerId?: string; sessionSeq?: number; encryptionSecret?: Uint8Array; beforeProfileRead?: () => Promise<void>;
+  acceptInactiveModelIntent?: (metadata: unknown) => void;
   transcriptStoredContentUnavailable?: boolean;
   beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void>; accountSettingsCiphertext?: string; contentKeyFingerprint?: string; serveEncryptedReviewRole?: Readonly<{ contentRoot: Uint8Array; instructions: string }> }> = {}) {
   const sessionId = options.sessionId ?? 'session';
   const custodianAccountId = options.custodianAccountId ?? 'alice';
   directory = await mkdtemp(join(tmpdir(), 'requester-custody-'));
   app = fastify();
-  if (options.serveSignedSessionOpen || options.transcriptStoredContentUnavailable) {
+  if (options.serveSignedSessionOpen || options.transcriptStoredContentUnavailable || options.acceptInactiveModelIntent) {
     enableExternalActionHttpBody(app.withTypeProvider());
   }
   const keyPair = tweetnacl.sign.keyPair();
@@ -513,9 +527,25 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
     ...(options.accountSettingsCiphertext ? { settingsVersion: 1, accountScopedWriteV2At: 1 } : {}),
     ...(options.pqEnrollmentAvailable ? { pqEnrollmentAvailable: true } : {}),
     signingKeyFingerprint: null, contentKeyFingerprint: options.contentKeyFingerprint ?? null, updatedAt: 1 }));
+  if (options.sessionActionCallerId) app.get('/v1/artifacts', async (request, reply) =>
+    request.headers.authorization === `Bearer ${credentials.token}`
+      ? artifactKindListResponse([]) : reply.code(403).send({ error: 'access_denied' }));
   app.post('/v1/actions/session.open/execution-authorization/verify', async () => ({ ok: access }));
   app.post('/v1/actions/session.message.send/execution-authorization/verify', async (_request, reply) =>
     access ? { ok: true } : reply.code(403).send({ error: 'access_denied' }));
+  if (options.acceptInactiveModelIntent) {
+    app.post('/v1/actions/session.model.set/execution-authorization/verify', async (request, reply) =>
+      hasSignedSessionActionAuthority(request) ? { ok: true } : reply.code(403).send({ error: 'access_denied' }));
+    app.patch(`/v2/sessions/${sessionId}`, async (request, reply) => {
+      if (!hasSignedSessionActionAuthority(request)) return reply.code(403).send({ error: 'access_denied' });
+      const patch = SessionMetadataInactiveModelIntentOwnerPatchV1Schema.parse(request.body);
+      if (patch.ownerMetadata.t !== 'plain') throw new Error('Expected Plain Session model metadata');
+      options.acceptInactiveModelIntent?.(patch.ownerMetadata.v);
+      return { success: true, metadataLayoutVersion: patch.metadataLayoutVersion,
+        sharedMetadata: { version: patch.sharedMetadata.expectedVersion + 1 },
+        agentState: { version: patch.agentState.expectedVersion + 1 } };
+    });
+  }
   if (options.transcriptStoredContentUnavailable) {
     app.post('/v1/actions/session.fork/execution-authorization/verify', async (request, reply) =>
       hasSignedSessionActionAuthority(request) ? { ok: true } : reply.code(403).send({ ok: false }));
@@ -594,6 +624,12 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
       ...(options.bot ? { identity: { bot: { kind: 'bot' }, createdAsBot: true } } : {}),
       configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
       terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null } });
+  const modelMetadata = options.acceptInactiveModelIntent ? buildSessionMetadataEnvelopeFields({
+    credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+    writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+    metadata: { machineId: 'machine', path: '/workspace', flavor: 'codex', codexSessionId: 'same-native-session',
+      sessionCreationCorrespondenceV1: correspondence },
+  }) : undefined;
   app.get(`/v2/sessions/${sessionId}`, async (request, reply) => sessionDeleted
     ? reply.code(404).send({ error: 'Session not found' }) : options.requesterReadsOnly
     && request.headers.authorization !== `Bearer ${credentials.token}`
@@ -605,14 +641,25 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
       : JSON.stringify({ machineId: 'machine', path: '/workspace', codexSessionId: 'same-native-session',
       ...(options.bot ? { bot: { kind: 'bot' }, createdAsBot: true } : {}),
       sessionCreationCorrespondenceV1: correspondence }), dataEncryptionKey: null,
+    ...(modelMetadata ? { metadataLayoutVersion: modelMetadata.metadataLayoutVersion,
+      metadata: modelMetadata.sharedMetadata.ciphertext, ownerMetadata: modelMetadata.ownerMetadata } : {}),
     share: sessionRole === 'owner' ? null : { accessLevel: 'view', canApprovePermissions: false },
   }) }));
+  if (options.sessionActionCallerId) {
+    app.get(`/v2/sessions/${options.sessionActionCallerId}`, async (request, reply) => options.requesterReadsOnly
+      && request.headers.authorization !== `Bearer ${credentials.token}`
+      ? reply.code(403).send({ error: 'access_denied' }) : ({ session: createSessionRecordFixture({
+        id: options.sessionActionCallerId!, seq: 0, active: true, encryptionMode: accountMode,
+        metadata: JSON.stringify({ machineId: 'machine', path: '/workspace', codexSessionId: 'caller-native-session',
+          sessionCreationCorrespondenceV1: correspondence }), dataEncryptionKey: null, share: null,
+      }) }));
+  }
   if (options.transcriptStoredContentUnavailable) {
     app.get(`/v1/sessions/${sessionId}/messages`, async (_request, reply) =>
       reply.code(503).send({ error: 'session_transcript_stored_content_unavailable', message: 'private transcript fixture detail' }));
   }
   app.get(`/v1/access-keys/${sessionId}/machine`, async () => ({ accessKey: { id: 'existing' } }));
-  if (options.serveSignedSessionOpen) {
+  if (options.serveSignedSessionOpen || options.sessionActionCallerId) {
     app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async (request, reply) =>
       request.headers.authorization === `Bearer ${credentials.token}`
         ? ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] })
@@ -1494,6 +1541,126 @@ describe('requester Session lifecycle custody', () => {
       await expectRefused();
     } finally { identity.mockRestore(); await prepared.cleanupOnFailure(); }
   });
+  it.each(['inactive', 'active'] as const)('changes the exact foreign Session model without a second Account Settings read (%s)', async activity => {
+    const sessionId = 'c123456789012345678901234';
+    const callerSessionId = 'c987654321098765432109876';
+    const writes: unknown[] = [];
+    const borrowedSessionIds: string[] = [];
+    const active = activity === 'active';
+    const host = await home({ sessionId, sessionActionCallerId: callerSessionId, sessionActive: active, requesterReadsOnly: true,
+      acceptInactiveModelIntent: metadata => writes.push(metadata) });
+    // This test's Home is a new connection for the process-wide automation index.
+    reconnectCliActionAutomationsV1({ token: credentials.token, serverHttpBaseUrl: origin });
+    const prepared = await admitRequesterSessionBootstrap({
+      bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(credentials) },
+      boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
+        getObservedServerIdentityId: () => 'srv_requester_home' }, existingSessionId: sessionId,
+      context: { signal: new AbortController().signal,
+        machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: attribution.machineId,
+          installationId: attribution.installationId, role: 'use', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId,
+          serverHttpBaseUrl: origin, boundary: host.boundary }) },
+    });
+    if (!prepared) throw new Error('Missing retained requester bootstrap');
+    const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+      installationId: attribution.installationId, createdAt: 1, publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'),
+      privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') });
+    const handlers = new Map<string, RpcHandler>();
+    let releases = 0;
+    const actionId = 'session.model.set';
+    const target = { kind: 'session' as const, sessionId };
+    const authentication = { kind: 'account' as const, tokenEpoch: 1 };
+    const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'fixture-deep',
+      providerConnectionId: active ? 'pc_replacement' : null };
+    const envelope = { v: 1 as const, requestId: 'retained-model-set', target,
+      input: { sessionId, modelId: selection.modelId, providerConnectionId: selection.providerConnectionId } };
+    const sessionActionOrigin = active ? { v: 1 as const, requestId: envelope.requestId, sourceTurnId: 'source-turn',
+      callerPermissionMode: 'default' as const, caller: { kind: 'session' as const, sessionId: callerSessionId, starterDepth: 0, turnDepth: 0 } } : undefined;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-retained-model-set', binding: {
+      accountId: 'bob', custodianAccountId: 'alice', authentication, accountEncryptionMode: 'plain', serverIdentityId: 'srv_requester_home',
+      machineId: 'machine', installationId: attribution.installationId, actionId, requestId: envelope.requestId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+      ...(sessionActionOrigin ? { sessionActionOrigin,
+        sessionActionSource: { machineId: 'machine', installationId: attribution.installationId } } : {}),
+    } });
+    host.setSessionActionAuthorization(authorization);
+    registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      machineId: 'machine', currentServerId: attribution.serverId, currentServerHttpBaseUrl: origin,
+      resolveAccountId: async () => 'alice', resolveInstallationId: () => attribution.installationId,
+      externalActionMachineRequestPrivateKey: host.keyPair.secretKey,
+      executor: createActionExecutor(createUnavailableActionTransportDeps()),
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'alice-daemon', encryption: null } }),
+      verifyExecutionAuthorization: async input => await verifyExternalActionExecutionAuthorizationCurrent({
+        ...input, installationId: attribution.installationId, privateKey: host.keyPair.secretKey, serverHttpBaseUrl: origin,
+      }),
+      prepareRequesterAccountContext: async request => {
+        let resolveTarget: ReturnType<typeof createDaemonExternalActionTargetResolver> | undefined;
+        const requester = await prepareInstalledRequesterAccountActionContext({ ...request, purpose: { kind: 'external_action' },
+          machineId: 'machine', serverId: attribution.serverId, serverHttpBaseUrl: origin,
+          resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: 'srv_requester_home' }),
+          resolveRequesterSessionBootstrap: async id => {
+            borrowedSessionIds.push(id);
+            return id === sessionId ? { ...prepared.admitted, release: async () => { releases++; } } : null;
+          },
+          createExecutor: admitted => {
+            resolveTarget = createDaemonExternalActionTargetResolver({ credentials: admitted.credentials, serverApiUrl: origin });
+            return createActionExecutor(createCliActionDeps({ credentials: admitted.credentials, token: admitted.credentials.token,
+              sessionId: '', mode: 'plain', ctx: null, serverId: attribution.serverId, serverIdentityId: 'srv_requester_home', serverHttpBaseUrl: origin,
+              externalActionMachineInstallationId: attribution.installationId, externalActionMachineRequestPrivateKey: host.keyPair.secretKey,
+              savedSecretOperationContext: admitted.savedSecretOperationContext,
+              actionsSettingsProvider: createSnapshotActionSettingsProvider(
+                () => admitted.savedSecretOperationContext.readSnapshot()!, admitted.savedSecretOperationContext),
+            }));
+          },
+        });
+        return requester ? { ...requester, resolveTarget } : null;
+      },
+    });
+    const dispatch = ExternalActionDaemonDispatchRequestSchema.parse({ actionId, envelope, executionAuthorization: authorization,
+      principal: { accountId: 'bob', authentication, authority: active ? 'account_automation' : 'present_user',
+        ...(sessionActionOrigin ? { sessionActionOrigin } : {}) },
+      placement: { machineId: 'machine', target: { kind: 'machine', machineId: 'machine' } } });
+    const failureCause = { code: 'agent_startup_failed', phase: 'client_start', failureReason: 'authentication_required',
+      httpStatus: 401, providerErrorCode: 'invalid_api_key' };
+    const runnerPackets: SocketRpcRequestPayload[] = [];
+    if (active) socketBoundary.connect = auth => {
+      expect(auth).toMatchObject({ token: credentials.token });
+      return createApiSessionSocketStub({ emitWithAck: (event, payload) => {
+        expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
+        const packet = payload as SocketRpcRequestPayload;
+        runnerPackets.push(packet);
+        return { ok: true, result: { ok: false, status: 'apply_failed', requestedSelection: selection,
+          activeSelection: { ...selection, modelId: 'incumbent', providerConnectionId: null }, failureCause } };
+      } });
+    };
+    try {
+      const countSettingsReads = () => host.requests.filter(request => request.path === '/v2/account/settings').length;
+      expect(countSettingsReads()).toBe(1);
+      host.setSettingsAvailable(false);
+      host.requests.length = 0;
+      const raw = await runWithServerHttpBaseUrl(origin, () => handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)?.(dispatch,
+        { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal }));
+      const result = parseExternalActionDaemonDispatchResult(raw);
+      expect(result, JSON.stringify({ execution: result?.kind === 'response' && result.prepared.response.v === 1
+        ? result.prepared.response.execution : raw, requests: host.requests.map(request => request.path) })).toMatchObject({ kind: 'response', prepared: { response: {
+        execution: active ? { ok: false, errorCode: 'apply_failed', details: { failureCause } }
+          : { ok: true, result: { status: 'intent_updated', sessionId } },
+      } } });
+      if (active) {
+        expect(runnerPackets).toMatchObject([{ method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION}`,
+          externalActionExecution: { target, effectActionId: actionId, authorization: { token: authorization.token } } }]);
+        expect(runnerPackets[0]?.externalActionExecution?.authorization).not.toHaveProperty('requesterAccountContext');
+        expect(writes).toHaveLength(0);
+      } else {
+        expect(writes).toMatchObject([{ runtime: { modelSelectionIntentV1: { selection } } }]);
+      }
+      expect(borrowedSessionIds).toEqual([sessionId]);
+      expect(countSettingsReads()).toBe(0);
+      expect(host.requests.some(request => request.bearer === 'Bearer alice-daemon')).toBe(false);
+      expect(releases).toBe(1);
+    } finally { socketBoundary.connect = undefined; identity.mockRestore(); await prepared.cleanupOnFailure(); }
+  });
+
   it('admits requester preparation once, avoids Machine rechecks for admitted readers, and refuses the next admission after revocation', async () => {
     const host = await home();
     const prepare = () => prepareRequesterSessionBootstrap({ credentials: { ...credentials }, attribution,

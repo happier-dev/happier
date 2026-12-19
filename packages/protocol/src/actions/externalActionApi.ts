@@ -2583,7 +2583,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
     ? target?.kind === 'session' && target.sessionId === value.sessionActionOrigin?.caller.sessionId
       && value.sessionActionSource?.machineId === value.machineId
     : (target?.kind === 'machine' && target.machineId === value.machineId)
-      || (sessionTarget === 'usageRecovery' && target?.kind === 'session');
+      || (sessionTarget === 'addressedSession' && target?.kind === 'session');
   if (value.sessionActionOrigin && (value.managedContinuation
     || value.sessionActionOrigin.requestId !== value.envelope.requestId || !bindsOriginalTarget)) {
     context.addIssue({ code: 'custom', path: ['sessionActionOrigin'], message: 'Initial Session origin must bind the exact original Action target' });
@@ -2631,7 +2631,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
 export const ExternalActionExecutionAuthorizationRequestV1Schema: ReturnType<typeof externalActionExecutionAuthorizationRequestSchemaV1> = lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1());
 const SessionTargetExecutionAuthorizationRequestSchemasV1 = {
   caller: lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1('caller')),
-  usageRecovery: lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1('usageRecovery')),
+  addressedSession: lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1('addressedSession')),
 };
 /** The trusted routed Action selects framing; JSON never claims this exception. */
 export function externalActionExecutionAuthorizationRequestSchemaForActionV1(actionId: string): typeof ExternalActionExecutionAuthorizationRequestV1Schema {

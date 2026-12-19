@@ -16,7 +16,7 @@ import type {
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { traceExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import type { ExternalActionTargetRefusalCode, ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
-import { isOriginalSessionInputAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { isRetainedSessionAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LOCAL_HISTORY_READ_ACTION_IDS } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
@@ -184,7 +184,7 @@ export function registerExternalActionRpcHandler(
         && !tokenLocalHistoryRead
         && !isManagedControllerCodecActionV1(request.executionAuthorization.binding)
         && (!options.prepareRequesterAccountContext || !request.executionAuthorization.requesterAccountContext
-          && !isOriginalSessionInputAccountActionCustody(request.executionAuthorization.binding))) ? 'target_requester_context' : null;
+          && !isRetainedSessionAccountActionCustody(request.executionAuthorization.binding))) ? 'target_requester_context' : null;
     if (refusedTargetPhase) {
       return refuseTarget(request, refusedTargetPhase);
     }

@@ -258,6 +258,7 @@ export function isSessionSpawnNewActionIdV1(actionId: string): actionId is typeo
   return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
 }
 export const SESSION_OPEN_ACTION_ID_V1 = 'session.open' as const;
+export const SESSION_MODEL_SET_ACTION_ID_V1 = 'session.model.set' as const;
 export const SESSION_ROLLBACK_ACTION_ID_V1 = 'session.rollback' as const;
 export const SESSION_PENDING_EDIT_ACTION_ID_V1 = 'session.pending.edit' as const;
 export const SESSION_PENDING_SEND_NOW_ACTION_ID_V1 = 'session.pending.sendNow' as const;
@@ -640,10 +641,11 @@ export const SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 = Object.freeze({
   consumeResetCredit: 'session.usageLimit.consumeResetCredit',
 } as const);
 
-export function readSessionActionOriginalTargetFramingV1(actionId: string): 'caller' | 'usageRecovery' | undefined {
+export function readSessionActionOriginalTargetFramingV1(actionId: string): 'caller' | 'addressedSession' | undefined {
   if (actionId === 'session.board.item.upsert') return 'caller';
-  if (actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable
-    || actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow) return 'usageRecovery';
+  if (actionId === SESSION_MODEL_SET_ACTION_ID_V1
+    || actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable
+    || actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow) return 'addressedSession';
   return undefined;
 }
 
@@ -916,7 +918,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.instructions.set',
     'session.view.toolCalls.set',
     'session.manager.set',
-    'session.model.set',
+    SESSION_MODEL_SET_ACTION_ID_V1,
     'session.model.unarm',
     SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
     'session.connected_services_auth.set',
