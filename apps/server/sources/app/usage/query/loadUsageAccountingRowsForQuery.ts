@@ -155,6 +155,19 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     const canGroup = prismaRuntime.sql`"source" <> 'legacy_usage_report' AND "scope" <> ${usageRetentionBoundaryScope}
         AND ("metadata" IS NULL OR (jsonb_typeof("metadata") = 'object'
             AND ("metadata" #> '{usageAccounting,runtimeEventOrder}') IS NULL))`;
+    const accounting = prismaRuntime.sql`("metadata" -> 'usageAccounting')`;
+    const asOf = prismaRuntime.sql`CASE WHEN jsonb_typeof(${accounting} -> 'asOfMs') = 'number'
+        THEN (${accounting} ->> 'asOfMs')::numeric END`;
+    // These known-valid inference keys have no consumer on the thin coverage arm.
+    // Preserve malformed and older evidence for the canonical stored-data reader.
+    const compactNativeEvidence = prismaRuntime.sql`${canGroup} AND ${accounting} ->> 'path' = 'native'
+        AND (NOT (${accounting} ? 'inferenceId') OR (jsonb_typeof(${accounting} -> 'inferenceId') = 'string'
+            AND left(${accounting} ->> 'inferenceId', 1) ~ '^[0-9a-f]$'))
+        AND (NOT (${accounting} ? 'responseKey') OR (jsonb_typeof(${accounting} -> 'responseKey') = 'string'
+            AND length(${accounting} ->> 'responseKey') = 64 AND translate(${accounting} ->> 'responseKey', '0123456789abcdef', '') = ''))
+        AND (NOT (${accounting} ? 'asOfMs') OR (${asOf} BETWEEN 0 AND 9007199254740991 AND trunc(${asOf}) = ${asOf}))`;
+    const historicalAccounting = prismaRuntime.sql`CASE WHEN ${compactNativeEvidence}
+        THEN ${accounting} - 'inferenceId' - 'responseKey' - 'asOfMs' ELSE ${accounting} END`;
     // An out-of-window row can still precede one query's end and follow another's.
     // Bucket only rows that have the same membership at every requested end.
     const ends = [...new Set(queries.flatMap(query => query.dateRange?.endMs === undefined
@@ -173,11 +186,12 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     ), history AS MATERIALIZED (
         SELECT ${identities}, "createdAt", ${historyDimensions}, ${endPartition} AS "endPartition",
             CASE WHEN ${canGroup} THEN NULL ELSE "id" END AS "exactId",
-            CASE WHEN ${canGroup} THEN
+            CASE WHEN ${compactNativeEvidence} THEN ${asOf} END AS "coverageAsOf",
+            (CASE WHEN ${canGroup} THEN
                 CASE WHEN "metadata" ? 'accountingSubject' THEN jsonb_build_object(
-                    'accountingSubject', "metadata" -> 'accountingSubject', 'usageAccounting', "metadata" -> 'usageAccounting')
-                    WHEN "metadata" ? 'usageAccounting' THEN jsonb_build_object('usageAccounting', "metadata" -> 'usageAccounting') END
-                ELSE "metadata" END AS "metadata"
+                    'accountingSubject', "metadata" -> 'accountingSubject', 'usageAccounting', ${historicalAccounting})
+                    WHEN "metadata" ? 'usageAccounting' THEN jsonb_build_object('usageAccounting', ${historicalAccounting}) END
+                ELSE "metadata" END)::text COLLATE "C" AS "metadata"
         FROM "UsageEvent" WHERE ${accountingScope} AND NOT (${windows})
     ), sessions AS (
         SELECT DISTINCT "sessionId", "agentMatchId" FROM window_rows WHERE "sessionId" IS NOT NULL
@@ -206,7 +220,11 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
             AND h.producer = p.producer
     ), historical_coverage AS (
         SELECT min(h."id") AS "id", min(h."observedAt") AS "observedAt", min(h."createdAt") AS "createdAt",
-            ${groupColumns}, h."metadata", count(*) AS "historicalEventCount"
+            ${groupColumns},
+            CASE WHEN max(h."coverageAsOf") IS NOT NULL
+                THEN jsonb_set(h."metadata"::jsonb, '{usageAccounting,asOfMs}', to_jsonb(max(h."coverageAsOf")))
+                ELSE h."metadata"::jsonb END AS "metadata",
+            count(*) AS "historicalEventCount"
         FROM history h LEFT JOIN candidates c ON c."id" = h."id"
         WHERE c."id" IS NULL
         GROUP BY ${groupColumns}, h."metadata", h."endPartition", h."exactId"

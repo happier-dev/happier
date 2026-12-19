@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
@@ -7,6 +7,10 @@ import { prismaRuntime } from '@/storage/prisma';
 import { loadUsageAccountingRowsForQuery } from './loadUsageAccountingRowsForQuery';
 import { usageEventEvidenceSelect, usageEventSelect, usageReportSelect } from './loadUsageEventsForQuery';
 import { legacyUsageReportAgentId } from '../legacyUsageReportSchema';
+import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '../usageSourceClassifier';
+import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
+import { recordNativeUsageEventBatch } from '../usageWriteService';
+import { captureUsageAnalyticsBatch, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
 
 function sumWindowMembershipRows(plan: unknown): number {
     if (!plan || typeof plan !== 'object') return 0;
@@ -214,6 +218,177 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
             expect(all.find(row => row.id === historical.id)).toMatchObject({ captureKind: 'body', totalTokens: 99 });
         } finally {
             await db.usageReport.deleteMany({ where: { accountId: account.id } });
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
+
+    it('packs native history by coverage witness instead of inference while preserving the newest source reading', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
+        const machineId = randomUUID();
+        try {
+            await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
+            const thread = (nativeSessionKey: string) => ({
+                kind: 'native' as const, machineId, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                sourceRootKey: 'fixture-root', nativeSessionKey,
+            });
+            const event = (index: number, asOfMs: number, current = false) => ({
+                subject: thread(current ? 'today-thread' : 'historical-thread'),
+                accounting: { status: 'available', historyComplete: true, asOfMs,
+                    inferenceKey: index.toString(16).padStart(64, '0'),
+                    nativeSessionKey: (current ? '1' : '2').repeat(64),
+                    responseKey: (index + 100).toString(16).padStart(64, '0') },
+                observedAt: current ? 140 : 10 + index,
+                agentId: 'codex', source: 'codex-native', scope: 'turn_delta', isCumulative: false,
+                externalKey: `history-${index}`, tokens: { input: 7, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 7 },
+                cost: { reportedUsd: 0, estimatedUsd: null, currency: 'USD' },
+            } satisfies Parameters<typeof recordNativeUsageEventBatch>[1][number]);
+            const historicalCount = 64;
+            const observations = [...Array.from({ length: historicalCount }, (_, index) => event(index, 20 + index)), event(64, 145, true)];
+            const coverage = { machineId, agent: thread('today-thread').agent, sourceRootKey: 'fixture-root' };
+            expect(await recordNativeUsageEventBatch(account.id, observations, () => false, observations.length, { ...coverage, sequence: 1, status: 'partial' }))
+                .toMatchObject({ acknowledgedCount: historicalCount + 1 });
+            await recordNativeUsageEventBatch(account.id, [], () => false, 0, { ...coverage, sequence: 2, status: 'complete' });
+            const malformed = await db.usageEvent.create({ data: {
+                accountId: account.id, machineId, observedAt: new Date(90), agentId: 'codex',
+                source: 'codex-native', scope: 'turn_delta', totalTokens: 7,
+                metadata: { accountingSubject: thread('malformed-thread'), usageAccounting: {
+                    path: 'native', status: 'available', historyComplete: true, asOfMs: 95,
+                    inferenceId: 'a'.repeat(64), responseKey: 'invalid-hex',
+                } },
+            } });
+            const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 } });
+
+            const read = async () => {
+                const snapshot = await captureUsageAnalyticsBatch(account.id, [request]);
+                const captured = [...snapshot.snapshots.values()][0];
+                const bodies = captured?.rows.length;
+                const history = captured?.rawEvidenceRows?.filter(row => row.captureKind === 'evidence');
+                const batch = await projectUsageAnalyticsBatch(snapshot, [request], false);
+                const result = batch.results[0];
+                if (!result || !('value' in result)) throw new Error('Expected the Today query to settle');
+                return { bodies, history, total: result.value.totals.tokens.total, coverage: result.value.coverage };
+            };
+
+            const initial = await read();
+            expect(initial.history, 'one compacted witness plus one malformed row').toHaveLength(2);
+            expect(initial.history?.find(row => row.id !== malformed.id)?.historicalEventCount).toBe(historicalCount);
+            const malformedWitness = initial.history?.find(row => row.id === malformed.id);
+            expect(malformedWitness).toMatchObject({ metadata: { usageAccounting: { responseKey: 'invalid-hex' } } });
+            expect(malformedWitness?.historicalEventCount ?? 1).toBe(1);
+            expect(initial.total).toBe(7);
+            expect(initial.bodies).toBe(1);
+            const native = { source: 'codex-native', path: 'native', status: 'available', historyComplete: true };
+            const unknown = { source: 'codex-native', path: 'unknown', status: 'unknown', eventCount: 1 };
+            expect(initial.coverage?.sources).toEqual(expect.arrayContaining([
+                expect.objectContaining({ ...native, eventCount: historicalCount + 1, asOfMs: 145 }),
+                expect.objectContaining(unknown),
+            ]));
+            expect(initial.coverage?.reasons).toEqual(expect.arrayContaining(['unknown_source', 'incomplete_history']));
+
+            const advanced = { ...event(historicalCount + 1, 180), observedAt: 85 };
+            expect(await recordNativeUsageEventBatch(account.id, [advanced], () => false, 1, { ...coverage, sequence: 3, status: 'partial' }))
+                .toMatchObject({ acknowledgedCount: 1 });
+            await recordNativeUsageEventBatch(account.id, [], () => false, 0, { ...coverage, sequence: 4, status: 'complete' });
+            const after = await read();
+            expect(after.total).toBe(initial.total);
+            expect(after.history).toHaveLength(2);
+            expect(after.coverage?.reasons).toEqual(initial.coverage?.reasons);
+            expect(after.coverage?.sources).toEqual(expect.arrayContaining([
+                expect.objectContaining({ ...native, eventCount: historicalCount + 2, asOfMs: 180 }),
+                expect.objectContaining(unknown),
+            ]));
+        } finally {
+            await db.machine.delete({ where: { id: machineId } });
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
+
+    it('reports the same totals, breakdowns and coverage for mixed bounded Today capture', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
+        const machineIds = [randomUUID(), randomUUID()];
+        const sessionId = randomUUID();
+        const today = Date.UTC(2026, 11, 14);
+        const hour = 3_600_000;
+        try {
+            await db.machine.createMany({ data: machineIds.map(id => ({ id, accountId: account.id, metadata: '{}' })) });
+            await db.session.create({ data: { id: sessionId, accountId: account.id, tag: sessionId, metadata: '{}' } });
+            for (const [group, machineId] of machineIds.entries()) {
+                const agentId = group === 0 ? 'codex' : 'claude';
+                const modelId = group === 0 ? 'gpt-5.4' : 'claude-sonnet-4-5';
+                const source = `${agentId}-native`;
+                const sourceRootKey = `fixture-root-${group}`;
+                const agent = { pluginId: `happier.agent.${agentId}`, localId: agentId };
+                const events = Array.from({ length: 32 }, (_, index) => {
+                    // One old-only thread should compact. A second crosses the window and needs its older bodies.
+                    const nativeSessionKey = (index < 16 ? group + 1 : group + 3).toString(16).repeat(64);
+                    const observedAt = today + (index < 24 ? index - 48 : index - 23) * hour;
+                    return {
+                        subject: { kind: 'native', machineId, agent, sourceRootKey, nativeSessionKey },
+                        accounting: { nativeSessionKey, inferenceKey: (1 + index).toString(16).padStart(64, '0'),
+                            responseKey: (40 + index).toString(16).padStart(64, '0'), asOfMs: observedAt + 17,
+                            status: 'available', historyComplete: true },
+                        observedAt, agentId, modelId, projectKey: `fixture-project-${group}`,
+                        source, scope: 'turn_delta', isCumulative: false, externalKey: `${group}-${index}`,
+                        tokens: { input: 20 + group, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 24 + group },
+                        cost: { reportedUsd: 0.02 + group * 0.01, estimatedUsd: null, currency: 'USD' },
+                    } satisfies Parameters<typeof recordNativeUsageEventBatch>[1][number];
+                });
+                const sourceCoverage = { machineId, agent, sourceRootKey };
+                expect(await recordNativeUsageEventBatch(account.id, events, () => false, events.length,
+                    { ...sourceCoverage, sequence: 1, status: 'partial' })).toMatchObject({ acknowledgedCount: events.length });
+                if (group === 0) {
+                    await recordNativeUsageEventBatch(account.id, [], () => false, 0,
+                        { ...sourceCoverage, sequence: 2, status: 'complete' });
+                }
+            }
+            await db.usageReport.create({ data: { accountId: account.id, sessionId, key: 'retained-report',
+                data: { tokens: { total: 4 }, cost: { total: 0.1 } }, updatedAt: new Date(today + 2 * hour) } });
+            const [team, retention, malformed] = await Promise.all([
+                db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(today + hour),
+                    agentId: 'codex', source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE, scope: 'turn_delta', totalTokens: 10_000 } }),
+                db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(today + 26 * hour),
+                    agentId: 'codex', source: 'codex-native', scope: usageRetentionBoundaryScope,
+                    metadata: { retentionAffectedSinceMs: today + 3 * hour } } }),
+                db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(today - 2 * hour),
+                    agentId: 'codex', source: 'codex-native', scope: 'turn_delta', totalTokens: 250,
+                    metadata: { usageAccounting: { path: 'native', status: 'available', historyComplete: true,
+                        responseKey: 'invalid-hex' } } } }),
+            ]);
+            const queries = [
+                { dateRange: { startMs: today, endMs: today + 24 * hour } },
+                { dateRange: { startMs: today + hour, endMs: today + 6 * hour }, filters: { modelIds: ['gpt-5.4'] } },
+                { dateRange: { startMs: today + 3 * hour, endMs: today + 24 * hour }, filters: { machineIds: [machineIds[1]] } },
+            ].map(query => UsageAnalyticsQueryRequestSchema.parse({ ...query, breakdowns: ['model', 'source'] }));
+            const capture = await captureUsageAnalyticsBatch(account.id, queries);
+            const snapshot = [...capture.snapshots.values()][0];
+            const ids = [...(snapshot?.rows ?? []), ...(snapshot?.rawEvidenceRows ?? [])].map(row => row.id);
+            expect(ids).toEqual(expect.arrayContaining([retention.id, malformed.id]));
+            expect(ids).not.toContain(team.id);
+            expect(snapshot?.legacyReports).toHaveLength(1);
+            const batch = await projectUsageAnalyticsBatch(capture, queries, false);
+            const values = batch.results.map(result => {
+                if (!('value' in result) || !result.value.coverage) throw new Error('Expected bounded totals and coverage');
+                const { totals, series, breakdowns, coverage } = result.value;
+                const machineLabel = (machineId: string | undefined) => machineId === undefined
+                    ? undefined : `machine-${machineIds.indexOf(machineId)}`;
+                const sources = coverage.sources.map(source => source.machineId
+                    ? { ...source, machineId: machineLabel(source.machineId) } : source);
+                // Only source and reason order may change at equal earliest observed milliseconds.
+                return { totals, series, breakdowns, coverage: { ...coverage, reasons: [...coverage.reasons].sort(),
+                    sources: sources.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))) } };
+            });
+            expect(values.map(value => value.totals.tokens.total)).toEqual([396, 120, 150]);
+            expect(values[0]?.coverage.reasons).toEqual(expect.arrayContaining(['incomplete_history', 'unknown_source']));
+            expect(values[0]?.coverage.sources).toEqual(expect.arrayContaining([
+                expect.objectContaining({ source: 'codex-native', historyComplete: true, eventCount: 32 }),
+                expect.objectContaining({ source: 'claude-native', historyComplete: false, eventCount: 32 }),
+            ]));
+            // The exact-tree runner executes this scenario on both query versions. Compare their receipts.
+            console.info(`NEON_MIXED_FINGERPRINT=${createHash('sha256').update(JSON.stringify(values)).digest('hex')}`);
+        } finally {
+            await db.usageReport.deleteMany({ where: { accountId: account.id } });
+            await db.session.deleteMany({ where: { accountId: account.id } });
+            await db.machine.deleteMany({ where: { accountId: account.id } });
             await db.account.delete({ where: { id: account.id } });
         }
     });
