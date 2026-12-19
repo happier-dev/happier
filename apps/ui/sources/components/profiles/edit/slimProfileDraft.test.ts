@@ -132,6 +132,17 @@ describe('buildSlimProfileSave', () => {
             .toMatchObject({ status: 'success', profile: { envVarRequirements: draft.envVarRequirements } });
     });
 
+    it('allows a native Pi credential with the bundled Agent registry', () => {
+        const reserved = getAllAgentProviderOwnedEnvironmentKeys(null);
+        const draft = { name: 'Pi OpenRouter', description: '', extraEnvironmentVariables: [],
+            envVarRequirements: [{ name: 'OPENROUTER_API_KEY', kind: 'secret' as const, required: true }] };
+        expect(buildSlimProfileSave(base, draft, Date.now, reserved))
+            .toMatchObject({ status: 'success', profile: { envVarRequirements: draft.envVarRequirements } });
+        expect(buildSlimProfileSave(base, {
+            ...draft, envVarRequirements: [{ name: 'HAPPIER_PI_PROVIDER_API_KEY', kind: 'secret', required: true }],
+        }, Date.now, reserved)).toMatchObject({ status: 'error', field: 'extraEnvironmentVariables' });
+    });
+
     it('rejects static and dynamically reserved secret requirements without an environment row', () => {
         for (const name of ['ANTHROPIC_API_KEY', 'ADAPTER_AUTH_TOKEN']) {
             const draft = { name: 'Unsafe', description: '', extraEnvironmentVariables: [],

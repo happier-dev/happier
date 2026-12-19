@@ -121,6 +121,8 @@ export const PI_PLUGIN = definePlugin({
           authIsolation: {
             suppressConnectedServiceIds: PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.map(row => buildQualifiedPluginContributionKey(row.service)),
             ownedEnvKeys: [...PI_PROVIDER_OWNED_ENV_KEYS],
+            // A native launch profile can supply these keys. A custom Provider binding clears them.
+            optionalOwnedEnvKeys: [...PI_DIRECT_AUTH_ENV_KEYS],
           },
           materialization: 'configFile',
           applyPolicy: 'restart_session',

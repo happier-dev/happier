@@ -1,4 +1,5 @@
 import { PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES } from './auth/services/qualifiedPurposes.js';
+import { PI_NATIVE_PROVIDER_AUTH_ENV_KEYS } from './auth/nativeProviderAuthEnv.generated.js';
 import { PI_THINKING_LEVEL_ENV } from '../protocol/thinking.js';
 import {
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
@@ -10,12 +11,11 @@ import { PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from './sessionFileStoreDescripto
 export const PI_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_PI_PROVIDER_API_KEY';
 export const PI_CONNECTED_ACCOUNT_MODEL_ENV = 'HAPPIER_PI_CONNECTED_ACCOUNT_MODEL';
 
-export const PI_DIRECT_AUTH_ENV_KEYS = Object.freeze([
+export const PI_DIRECT_AUTH_ENV_KEYS = Object.freeze([...new Set([
   ...PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.flatMap((row): readonly string[] => 'environmentKeys' in row.native ? row.native.environmentKeys : []),
   ...PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.flatMap((row) => 'serviceAccount' in row.native ? [row.native.serviceAccount.environmentKey] : []),
-  'META_API_KEY',
-  'OPENROUTER_API_KEY',
-] as const);
+  ...PI_NATIVE_PROVIDER_AUTH_ENV_KEYS,
+])]);
 
 const PI_INTERNAL_LAUNCH_ENV_KEYS = Object.freeze([
   PI_PROVIDER_SECRET_ENV_KEY,

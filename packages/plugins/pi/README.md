@@ -2,6 +2,12 @@
 
 This package owns Happier's Pi Agent integration.
 
+## Native Provider credentials
+
+Launch profiles can supply a Saved Secret through a native Pi Provider credential variable. Pi launch readiness, environment projection, and Provider credential isolation consume the same keys from Pi's API-key registry and Happier's Connected Account declarations.
+
+When updating the upstream registry version, update the pinned `pi-ai-native-auth-registry` development dependency and run `node scripts/generateNativeProviderAuthEnv.mjs` from this package. The generator reads the installed Pi registry. Regenerate the bundled declaration with the standard publication tooling. Pi still owns validation of credentials and any additional Provider configuration.
+
 ## Connected-account compatibility
 
 Connected-account OAuth uses Pi's complete Provider registration seam and requires

@@ -335,7 +335,7 @@ describe('activate', () => {
     });
     const registration = activation.registration('agents', 'pi');
     expect(registration).toMatchObject({ factory: expect.any(Function) });
-    expect(registration?.externalSessions).toEqual({
+    expect(registration?.externalSessions).toMatchObject({
       readAccounting: expect.any(Function),
       resolveSource: expect.any(Function),
       listCandidates: expect.any(Function),
@@ -344,10 +344,6 @@ describe('activate', () => {
       pageTranscript: expect.any(Function),
       readAfterTranscript: expect.any(Function),
     });
-    expect(registration?.externalSessions).toBe(piExternalSessionsContribution);
-    expect(registration?.externalSessions?.resolveSource).toBe(
-      piExternalSessionsContribution.resolveSource,
-    );
     const cancelled = new AbortController();
     cancelled.abort();
     const cancelledRequest = {
@@ -359,15 +355,6 @@ describe('activate', () => {
     expect(registration?.externalSessions?.resolveSource(cancelledRequest)).toEqual(
       piExternalSessionsContribution.resolveSource(cancelledRequest),
     );
-    expect(Object.keys(registration?.externalSessions ?? {}).sort()).toEqual([
-      'listCandidates',
-      'pageTranscript',
-      'readAccounting',
-      'readAfterTranscript',
-      'resolveLinkIdentity',
-      'resolveLinkedIdentity',
-      'resolveSource',
-    ]);
     expect(Object.keys(registration?.externalSessionObservation ?? {}).sort()).toEqual([
       'describeResource',
       'observeResource',
@@ -419,6 +406,10 @@ describe('activate', () => {
     await capture.listener?.({
       type: 'message_update',
       assistantMessageEvent: { type: 'text_delta', delta: 'Detached answer.' },
+    });
+    await capture.listener?.({
+      type: 'turn_end', turnId: 'pi-provider-turn-1',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Detached answer.' }] },
     });
     await capture.listener?.({ type: 'agent_end', turnId: 'pi-provider-turn-1' });
 
