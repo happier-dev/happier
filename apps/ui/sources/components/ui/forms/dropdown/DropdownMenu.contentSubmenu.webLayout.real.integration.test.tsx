@@ -62,3 +62,84 @@ it.each([{ width: 1440, height: 900 }, { width: 390, height: 844 }])('draws the 
     expect(form.right).toBeLessThanOrEqual(width);
   } finally { await act(async () => root.unmount()); host.remove(); spies.forEach(spy => spy.mockRestore()); window.dispatchEvent(new Event('resize')); }
 }, 300_000);
+
+it.each([
+  { width: 1440, height: 900, input: 'keyboard' },
+  { width: 390, height: 844, input: 'keyboard' },
+  { width: 1440, height: 900, input: 'pointer' },
+  { width: 390, height: 844, input: 'pointer' },
+])(
+  'selects a nested in-place choice using $input at $width px',
+  async ({ width, height, input }) => {
+    const { DropdownMenu } = await import('./DropdownMenu');
+    const onSelect = vi.fn();
+    const spies = [vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(width),
+      vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(height)];
+    window.dispatchEvent(new Event('resize'));
+    const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 100, y: 100, width: 200, height: 40, top: 100, left: 100, right: 300, bottom: 140, toJSON: () => ({}),
+    });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const byId = (id: string) => document.querySelector<HTMLElement>('[data-testid="' + id + '"]');
+    const press = async (key: string) => {
+      await act(async () => {
+        const active = document.activeElement;
+        const nativeAction = active?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true }));
+        // jsdom does not synthesize the native button click after an uncanceled Enter.
+        if (key === 'Enter' && nativeAction && active instanceof HTMLButtonElement && active.isConnected) active.click();
+      });
+    };
+    try {
+      function Fixture() {
+        const [open, setOpen] = React.useState(true);
+        return <View style={{ width, height, alignItems: 'flex-end', padding: 24 }}>
+          <DropdownMenu open={open} onOpenChange={setOpen} onSelect={onSelect}
+            trigger={<View testID="filter-trigger" style={{ width: 80, height: 32 }} />}
+            items={[{ id: 'column', title: 'status', testID: 'filter-status', submenu: { items: [
+              { id: 'is', title: 'is…', testID: 'filter-is', submenu: { title: 'status is', inPlace: true, items: [
+                { id: 'open', title: 'open', testID: 'filter-open' },
+                { id: 'paid', title: 'paid', testID: 'filter-paid' },
+              ] } },
+              { id: 'empty', title: 'is empty', testID: 'filter-empty' },
+            ] } }]} />
+        </View>;
+      }
+      await act(async () => root.render(<Fixture />));
+      await vi.waitFor(() => expect(byId('filter-status')).not.toBeNull());
+      await act(async () => byId('filter-status')!.focus());
+      await press('ArrowRight');
+      await vi.waitFor(() => expect(byId('filter-is')).not.toBeNull());
+      await act(async () => byId('filter-is')!.focus());
+      await press('ArrowRight');
+      await vi.waitFor(() => expect(byId('filter-open')).not.toBeNull());
+      await vi.waitFor(() => {
+        let parent = byId('filter-empty');
+        while (parent && getComputedStyle(parent).display !== 'none' && parent.getAttribute('aria-hidden') !== 'true') {
+          parent = parent.parentElement;
+        }
+        expect(parent !== null || byId('filter-empty') === null).toBe(true);
+      });
+      expect(document.activeElement).toBe(byId('filter-open'));
+      if (input === 'keyboard') {
+        await press('ArrowDown');
+        expect(document.activeElement).toBe(byId('filter-paid'));
+        await press('Enter');
+      } else {
+        await act(async () => byId('filter-paid')!.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true })));
+      }
+      await vi.waitFor(() => expect(onSelect).toHaveBeenCalledOnce());
+      expect(onSelect.mock.calls[0]?.[0]).toBe('paid');
+      await vi.waitFor(() => expect(byId('filter-paid')).toBeNull());
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      layout.mockRestore();
+      spies.forEach(spy => spy.mockRestore());
+      window.dispatchEvent(new Event('resize'));
+    }
+  },
+  300_000,
+);

@@ -65,6 +65,7 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
                 },
             } : {}),
             title: submenu.title,
+            ...(submenu.inPlace ? { inPlace: true as const } : {}),
             ...(submenu.search ? { search: true, searchPlaceholder: submenu.search.placeholder } : {}),
             ...(submenu.emptyLabel === undefined ? {} : { emptyLabel: submenu.emptyLabel }),
             ...(submenu.onOpen ? { onOpen: submenu.onOpen } : {}),

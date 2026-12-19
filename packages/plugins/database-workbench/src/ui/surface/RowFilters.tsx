@@ -225,6 +225,7 @@ function FilterAdder(
           label: `${label}…`,
           submenu: {
             title: `${column.name} ${label}`,
+            inPlace: true,
             items: buildCollectionConditionValueChoices(choices, choice => enumChoiceId(column.name, value, choice.value)),
           },
         };

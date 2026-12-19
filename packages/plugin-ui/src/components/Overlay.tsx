@@ -621,6 +621,8 @@ export type MenuSubmenu = Readonly<{
   items: readonly MenuItem[];
   /** Ordinary leaf choices read when this submenu is active. Selection uses the menu's onSelect. */
   readChoices?: () => readonly (MenuItem & Readonly<{ action?: never; submenu?: never; radioGroupId?: never }>)[];
+  /** Replace the current panel with these selectable rows, as a form submenu does. */
+  inPlace?: true;
   title?: string;
   search?: Readonly<{ placeholder: string }>;
   emptyLabel?: string;
