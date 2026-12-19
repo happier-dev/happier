@@ -80,6 +80,7 @@ import {
   type AcpSessionModelObservation,
 } from '@/agent/acp/runtime/sessionModelsState';
 import {
+  formatUnavailableSessionModelFailureMessage,
   notifyUnavailableSessionModel,
   resolveUnavailableSessionModel,
 } from '@/agent/runtime/session/models/resolveUnavailableSessionModel';
@@ -102,6 +103,7 @@ import { ProviderPromptSubmissionRejectedBeforeEffectError, ProviderPromptSubmis
 import {
   computePendingModelOverrideApplication,
   computePendingSessionModeOverrideApplication,
+  resolveModelOverrideFromMetadataSnapshot,
   resolveSessionModeOverrideFromMetadataSnapshot,
 } from '@/agent/runtime/permission/permissionModeFromMetadata';
 import type {
@@ -2598,7 +2600,10 @@ export function createAcpRuntime(params: {
           lastAppliedUpdatedAt: 0,
         });
     if (!pendingModel) return;
-    const catalog = liveSessionModels ?? readStoredModels();
+    // Only a catalog published live by this runtime proves what the provider offers now. The
+    // stored metadata catalog is picker history from an earlier run and can omit a model the
+    // provider has since started offering, so it must never disqualify the requested model.
+    const catalog = hasLiveModelCatalog ? liveSessionModels : null;
     const offeredModels = catalog?.availableModels ?? null;
     const publishFallbackNotice = (fallback: Readonly<{ requestedModelId: string; modelId: string }>): void => {
       notifyUnavailableSessionModel({
@@ -2607,14 +2612,53 @@ export function createAcpRuntime(params: {
         sendSessionEvent: (event) => publishStatusMessage(event.message),
       });
     };
+    // Reconcile the metadata override the override synchronizer will flush after startup, so the
+    // retired model is not re-attempted (which would double-apply and double-notify). The write is
+    // compare-and-swap on the exact command this startup applied: a newer user selection is preserved.
+    const reconcileRetiredOverrideInMetadata = async (replacementModelId: string): Promise<void> => {
+      if (!params.session.updateMetadata) return;
+      const command = pendingModel;
+      try {
+        await params.session.updateMetadata((metadata) => {
+          const current = resolveModelOverrideFromMetadataSnapshot({ metadata });
+          if (current?.modelId !== command.modelId || current.updatedAt !== command.updatedAt) return metadata;
+          return computeNextMetadataStringOverrideV1({
+            metadata,
+            overrideKey: 'modelOverrideV1',
+            valueKey: 'modelId',
+            value: replacementModelId,
+            updatedAt: command.updatedAt + 1,
+          }) as Metadata;
+        });
+      } catch (error) {
+        logger.debug(`[${params.provider}] Failed to reconcile the startup model override in metadata (non-fatal)`, error);
+      }
+    };
     const applyFallbackModel = async (fallback: Readonly<{ requestedModelId: string; modelId: string }>): Promise<boolean> => {
       try {
         await applySessionModelControl(fallback.modelId);
         publishFallbackNotice(fallback);
+        await reconcileRetiredOverrideInMetadata(fallback.modelId);
         return true;
       } catch (error) {
-        logger.warnFile(`[${params.provider}] Failed to apply an offered startup model`, error);
+        logger.warnFile(`[${params.provider}] Failed to apply an offered startup model`, buildSafeModelNotFoundPreview(error) ?? 'provider model update failed');
         return false;
+      }
+    };
+    // Provider-owned resolution: a requested alias (for example agy's `family-effort` form) is valid
+    // when its resolved family id is offered, even though the alias itself is not a catalog entry.
+    const resolveRequestedModelForCatalog = async (modelId: string): Promise<string | null> => {
+      if (!params.resolveSessionModelConfigUpdate) return null;
+      try {
+        const b = await ensureBackend();
+        const resolved = params.resolveSessionModelConfigUpdate({
+          modelId,
+          configOptions: b.getSessionConfigOptionsState?.() ?? null,
+        });
+        if (!resolved) return null;
+        return readNonBlankSessionControlIdentifier(resolved.modelId) ?? null;
+      } catch {
+        return null;
       }
     };
 
@@ -2624,9 +2668,12 @@ export function createAcpRuntime(params: {
       requestedModelId: pendingModel.modelId,
       offeredModels,
       preferredModelId: catalog?.currentModelId,
+      resolvedRequestedModelId: offeredModels ? await resolveRequestedModelForCatalog(pendingModel.modelId) : null,
     });
     if (catalogFallback) {
-      await applyFallbackModel(catalogFallback);
+      if (!await applyFallbackModel(catalogFallback)) {
+        publishStatusMessage(formatUnavailableSessionModelFailureMessage(pendingModel.modelId));
+      }
       return;
     }
 
@@ -2639,17 +2686,24 @@ export function createAcpRuntime(params: {
         logger.debug(`[${params.provider}] Failed to apply startup model override before pending drain (non-fatal)`, error);
         return;
       }
-      logger.warnFile(`[${params.provider}] Provider rejected the requested startup model`, error);
-      // A catalog observed after the rejection can still offer a fallback; otherwise the provider's
-      // rejection is the only evidence, so surface it rather than guessing at a replacement model.
-      const rejectionCatalog = liveSessionModels ?? readStoredModels();
+      logger.warnFile(`[${params.provider}] Provider rejected the requested startup model`, modelNotFoundPreview);
+      // A catalog observed live after the rejection can still offer a fallback; otherwise the
+      // provider's rejection is the only evidence, so surface it rather than guessing at a
+      // replacement model. The rejection is definitive for this command either way, so the
+      // metadata override is retired here instead of being re-attempted by the override flush.
+      const rejectionCatalog = hasLiveModelCatalog ? liveSessionModels : null;
       const rejectionFallback = resolveUnavailableSessionModel({
         requestedModelId: pendingModel.modelId,
         offeredModels: rejectionCatalog?.availableModels ?? null,
         preferredModelId: rejectionCatalog?.currentModelId,
+        resolvedRequestedModelId: rejectionCatalog ? await resolveRequestedModelForCatalog(pendingModel.modelId) : null,
       });
-      if (!rejectionFallback || !await applyFallbackModel(rejectionFallback)) {
+      if (!rejectionFallback) {
+        await reconcileRetiredOverrideInMetadata('');
         publishStatusMessage(modelNotFoundPreview);
+      } else if (!await applyFallbackModel(rejectionFallback)) {
+        await reconcileRetiredOverrideInMetadata('');
+        publishStatusMessage(formatUnavailableSessionModelFailureMessage(pendingModel.modelId));
       }
     }
   };

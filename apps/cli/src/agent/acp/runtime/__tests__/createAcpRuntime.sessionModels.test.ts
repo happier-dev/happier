@@ -972,3 +972,246 @@ describe('createAcpRuntime (session model fallback)', () => {
     expect(notices[0]).toBe('Model not found: anthropic/private-model-detail');
   });
 });
+
+describe('createAcpRuntime (session model fallback reconciliation)', () => {
+  const buildRuntime = (opts: {
+    initialMetadata: Metadata;
+    backend: ReturnType<typeof createFakeAcpRuntimeBackend>;
+    notices: string[];
+    provider?: string;
+    resolveSessionModelConfigUpdate?: (params: { modelId: string; configOptions: unknown }) => { modelId: string } | null;
+  }) => {
+    const { session, getMetadata } = createSessionClientWithMetadata({
+      initialMetadata: opts.initialMetadata,
+    });
+    const runtime = createAcpRuntime({
+      provider: opts.provider ?? 'qwen',
+      directory: '/tmp',
+      session: {
+        ...session,
+        getMetadataSnapshot: getMetadata,
+        sendSessionEvent: (event: { type: string; message?: string }) => {
+          if (event.type === 'message' && event.message) opts.notices.push(event.message);
+        },
+      } as never,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => opts.backend,
+      ...(opts.resolveSessionModelConfigUpdate
+        ? { resolveSessionModelConfigUpdate: opts.resolveSessionModelConfigUpdate as never }
+        : {}),
+    } as never);
+    return { runtime, getMetadata };
+  };
+
+  it('attempts the requested model when only a stored metadata catalog omits it', async () => {
+    const selected: string[] = [];
+    const notices: string[] = [];
+    const backend = createFakeAcpRuntimeBackend({
+      async setSessionModel(_sessionId: string, modelId: string) {
+        selected.push(modelId);
+      },
+    });
+    const { runtime } = buildRuntime({
+      backend,
+      notices,
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, modelId: 'requested', updatedAt: 1 },
+        acpSessionModelsV1: {
+          v: 1,
+          provider: 'qwen',
+          updatedAt: 1,
+          currentModelId: 'other',
+          availableModels: [{ id: 'other', name: 'Other' }],
+        },
+      } as never,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(selected).toEqual(['requested']);
+    expect(notices).toHaveLength(0);
+  });
+
+  it('accepts a requested alias whose provider-resolved family is offered', async () => {
+    const selected: string[] = [];
+    const notices: string[] = [];
+    const backend = createFakeAcpRuntimeBackend({
+      async startSession() {
+        backend.emit({
+          type: 'event',
+          name: 'session_models_state',
+          payload: {
+            currentModelId: 'family',
+            availableModels: [{ id: 'family', name: 'Family' }],
+          },
+        });
+        return { sessionId: 'sess_main' };
+      },
+      async setSessionModel(_sessionId: string, modelId: string) {
+        selected.push(modelId);
+      },
+    });
+    const { runtime } = buildRuntime({
+      backend,
+      notices,
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, modelId: 'family-xhigh', updatedAt: 1 },
+      } as never,
+      resolveSessionModelConfigUpdate: ({ modelId }) => modelId === 'family-xhigh' ? { modelId: 'family' } : { modelId },
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(selected).toEqual(['family']);
+    expect(notices).toHaveLength(0);
+  });
+
+  it('writes the applied substitute into the metadata override after a live-catalog fallback', async () => {
+    const notices: string[] = [];
+    const backend = createFakeAcpRuntimeBackend({
+      async startSession() {
+        backend.emit({
+          type: 'event',
+          name: 'session_models_state',
+          payload: {
+            currentModelId: 'offered',
+            availableModels: [{ id: 'offered', name: 'Offered' }],
+          },
+        });
+        return { sessionId: 'sess_main' };
+      },
+      async setSessionModel() {},
+    });
+    const { runtime, getMetadata } = buildRuntime({
+      backend,
+      notices,
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, modelId: 'retired', updatedAt: 1 },
+      } as never,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(notices).toHaveLength(1);
+    expect(getMetadata().modelOverrideV1).toMatchObject({ modelId: 'offered', updatedAt: 2 });
+  });
+
+  it('retires the metadata override when the provider rejects the requested model without a catalog', async () => {
+    const notices: string[] = [];
+    const backend = createFakeAcpRuntimeBackend({
+      async setSessionModel() {
+        throw new Error('model not found: retired');
+      },
+      async setSessionConfigOption() {
+        throw new Error('model not found: retired');
+      },
+    });
+    const { runtime, getMetadata } = buildRuntime({
+      backend,
+      notices,
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, modelId: 'retired', updatedAt: 1 },
+      } as never,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(notices).toHaveLength(1);
+    expect(getMetadata().modelOverrideV1).toMatchObject({ modelId: null, updatedAt: 2 });
+  });
+
+  it('preserves a newer user selection instead of reconciling over it', async () => {
+    const notices: string[] = [];
+    const { session, getMetadata } = createSessionClientWithMetadata({
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, modelId: 'retired', updatedAt: 1 },
+      } as never,
+    });
+    const backend = createFakeAcpRuntimeBackend({
+      async startSession() {
+        backend.emit({
+          type: 'event',
+          name: 'session_models_state',
+          payload: {
+            currentModelId: 'offered',
+            availableModels: [{ id: 'offered', name: 'Offered' }],
+          },
+        });
+        return { sessionId: 'sess_main' };
+      },
+      async setSessionModel(_sessionId: string, modelId: string) {
+        if (modelId !== 'offered') return;
+        // Another client queues a newer selection while the substitute is being applied,
+        // before the reconciliation write lands.
+        session.updateMetadata((current) => ({
+          ...current,
+          modelOverrideV1: { v: 1, modelId: 'user-picked', updatedAt: 5 },
+        }) as never);
+      },
+    });
+    const runtime = createAcpRuntime({
+      provider: 'qwen',
+      directory: '/tmp',
+      session: {
+        ...session,
+        getMetadataSnapshot: getMetadata,
+        updateMetadata: session.updateMetadata,
+        sendSessionEvent: (event: { type: string; message?: string }) => {
+          if (event.type === 'message' && event.message) notices.push(event.message);
+        },
+      } as never,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    } as never);
+
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(getMetadata().modelOverrideV1).toMatchObject({ modelId: 'user-picked', updatedAt: 5 });
+  });
+
+  it('publishes a failure notice when the catalog-selected substitute cannot be applied', async () => {
+    const notices: string[] = [];
+    const backend = createFakeAcpRuntimeBackend({
+      async startSession() {
+        backend.emit({
+          type: 'event',
+          name: 'session_models_state',
+          payload: {
+            currentModelId: 'offered',
+            availableModels: [{ id: 'offered', name: 'Offered' }],
+          },
+        });
+        return { sessionId: 'sess_main' };
+      },
+      async setSessionModel() {
+        throw new Error('transport offline');
+      },
+      async setSessionConfigOption() {
+        throw new Error('transport offline');
+      },
+    });
+    const { runtime } = buildRuntime({
+      backend,
+      notices,
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, modelId: 'retired', updatedAt: 1 },
+      } as never,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(notices.some((message) => /could not apply a replacement/.test(message))).toBe(true);
+  });
+});
