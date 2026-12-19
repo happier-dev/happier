@@ -5,7 +5,7 @@ import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { commitGateLockPath, withCommitPreparation, projectionInspectionConcurrency } from './commitWriterLock.mjs';
+import { acquireCommitPreparation, commitGateLockPath, withCommitPreparation, projectionInspectionConcurrency } from './commitWriterLock.mjs';
 
 test('preparation cleanup failure preserves the publication result and original refusal', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'happier-commit-release-'));
@@ -198,4 +198,43 @@ test('legacy render holders cannot occupy reserved seats during upgrade', async 
     release.resolve();
     await Promise.all([...legacy.map(slot => slot.run), quick]);
   }
+});
+
+test('closed cutover refuses new preparations and replay preserves full FIFO despite scoped eligibility', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-commit-cutover-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  const lock = commitGateLockPath(repo);
+  const marker = lock + '.cutover';
+  const env = process.env.HAPPIER_COMMIT_REPLAY;
+  t.after(() => {
+    if (env === undefined) delete process.env.HAPPIER_COMMIT_REPLAY;
+    else process.env.HAPPIER_COMMIT_REPLAY = env;
+  });
+  const releases = [];
+  t.after(() => releases.splice(0).forEach(release => release()));
+  for (let i = 0; i < 2; i++) releases.push(await acquireCommitPreparation({ repo, render: true }));
+  let replay;
+  try {
+    fs.writeFileSync(marker, '123');
+    delete process.env.HAPPIER_COMMIT_REPLAY;
+    const refusal = { code: 'publication_intake_closed', cutover: '123' };
+    await assert.rejects(withCommitPreparation({ repo, render: false }, async () => {}), refusal);
+    process.env.HAPPIER_COMMIT_REPLAY = `${process.ppid}:122:admission`;
+    await assert.rejects(withCommitPreparation({ repo, render: true, scoped: true }, async () => {}), refusal);
+    // A rolling follow-up inherits the environment but has a different parent.
+    process.env.HAPPIER_COMMIT_REPLAY = `${process.pid}:123:admission`;
+    await assert.rejects(withCommitPreparation({ repo, render: false }, async () => {}), refusal);
+    process.env.HAPPIER_COMMIT_REPLAY = `${process.ppid}:123:admission`;
+    const initial = Promise.withResolvers();
+    replay = withCommitPreparation({ repo, render: true, scoped: true, onWait: () => initial.resolve('queued') },
+      async borrowed => { initial.resolve('entered'); return Boolean(borrowed); });
+    assert.equal(await initial.promise, 'queued');
+  } finally {
+    releases.splice(0).forEach(release => release());
+  }
+  assert.equal(await replay, false);
+  rmSync(marker);
+  delete process.env.HAPPIER_COMMIT_REPLAY;
+  assert.equal(await withCommitPreparation({ repo, render: false }, async () => 'open'), 'open');
 });

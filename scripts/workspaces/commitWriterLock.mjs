@@ -63,8 +63,7 @@ function preparationHolders(dir) {
   });
 }
 
-export async function acquireCommitPreparation({ repo, onWait, render }) {
-  const dir = commitGateLockPath(repo) + '.prepare';
+export async function acquireCommitPreparation({ repo, dir = commitGateLockPath(repo) + '.prepare', onWait, render }) {
   mkdirSync(dir, { recursive: true });
   const marker = join(dir, 'active-' + process.pid + '-' + randomUUID() + (render === false ? '-0' : ''));
   // Only the FIFO head of each class watches for a seat. Legacy markers
@@ -110,6 +109,22 @@ export async function withCommitPreparation(options, run, publication) {
     publication.releasePreparation();
     delete publication.releasePreparation;
   }
+  const lock = commitGateLockPath(options.repo);
+  const dir = lock + '.prepare';
+  // Only the replay worker's direct publisher may enter. Its detached
+  // rolling follow-ups inherit the environment but are new publications.
+  const [worker, marker, pool] = (process.env.HAPPIER_COMMIT_REPLAY ?? '').split(':');
+  const replay = worker === String(process.ppid) && Boolean(marker && pool);
+  let cutover;
+  try {
+    cutover = readFileSync(lock + '.cutover', 'utf8').trim();
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (cutover !== undefined && (!replay || marker !== cutover)) {
+    throw Object.assign(new Error('publication_intake_closed: controller move ' + cutover + ', retry after reopening'),
+      { code: 'publication_intake_closed', cutover });
+  }
   // The scoped lock and either seat describe one wait to the publisher.
   let reported = false;
   const reportWait = () => {
@@ -117,21 +132,25 @@ export async function withCommitPreparation(options, run, publication) {
     reported = true;
     options.onWait?.();
   };
-  if (options.scoped) {
-    const dir = commitGateLockPath(options.repo) + '.prepare';
+  // A full FIFO replay must not overtake its predecessors on a borrowed quick seat.
+  if (options.scoped && !(replay && pool === 'admission')) {
     mkdirSync(dir, { recursive: true });
     // Prefer normal render capacity. This is a placement hint only, and the
     // existing admission lock still enforces the limit for the chosen pool.
     if (preparationHolders(dir).filter(name => !isQuickPreparation(name)).length >= PREPARATIONS_PER_CLASS) {
       // Only one borrower joins quick admission. Another cannot occupy the
       // last quick seat or block its head waiter.
-      const result = await withJsonOwnerFileLock(() => withCommitPreparation(
-        { ...options, render: false, scoped: false, onWait: reportWait }, () => run(true),
+      const result = await withJsonOwnerFileLock(() => runPreparation(
+        { dir, render: false, onWait: reportWait }, () => run(true),
       ), { lockPath: join(dir, 'scoped-admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
       if (!result?.requiresFullPreparation) return result;
     }
   }
-  const release = await acquireCommitPreparation({ ...options, onWait: reportWait });
+  return runPreparation({ dir, render: options.render, onWait: reportWait }, run, publication);
+}
+
+async function runPreparation(options, run, publication) {
+  const release = await acquireCommitPreparation(options);
   if (publication) {
     publication.preparationRender = options.render;
     publication.releasePreparation = release;
