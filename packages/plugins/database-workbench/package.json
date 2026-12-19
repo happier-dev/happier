@@ -32,6 +32,11 @@
       "types": "./dist/ui/surface/openWorkbenchPage.d.ts",
       "default": "./dist/ui/surface/openWorkbenchPage.js"
     },
+    "./saved-query-view-form": {
+      "happier-source": "./src/ui/surface/SavedQueryViewForm.tsx",
+      "types": "./dist/ui/surface/SavedQueryViewForm.d.ts",
+      "default": "./dist/ui/surface/SavedQueryViewForm.js"
+    },
     "./happier-plugin-ui/database-panel-native": "./src/ui/surface/DatabasesPanel.tsx",
     "./happier-plugin-ui/database-workbench-native": "./src/ui/surface/WorkbenchPage.tsx",
     "./happier-plugin-ui/database-rail-native": "./src/ui/surface/DatabaseRailTab.tsx",

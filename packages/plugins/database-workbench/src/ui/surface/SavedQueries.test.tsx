@@ -33,10 +33,13 @@ import { usePluginUiSurfaceBridge } from '@happier-dev/plugin-ui/advanced';
 import { HappierPageChromeProvider } from '@happier-dev/plugin-ui/presentation';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
-import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
-import { ANALYTICS_VIEW_DOCUMENT_ID } from '../../../../analytics-views/src/actionIds.js';
+import {
+  ANALYTICS_VIEW_DETAIL_ID, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID,
+} from '../../../../analytics-views/src/actionIds.js';
+import { renderSurface as renderSavedView } from '../../../../analytics-views/src/SavedViewSurface.js';
 import { plugin as analyticsViews } from '../../../../analytics-views/src/manifest.js';
 import {
   createWorkbenchAccountCollectionFixture,
@@ -376,9 +379,9 @@ async function mountConsole(
   return { consoleReads: () => consoleReads, page, control, remote, instance, targetKey };
 }
 
-function typeInto(label: string, value: string) {
+function typeInto(label: string, value: string, exclude?: ReadonlySet<Element>) {
   const input = [...document.querySelectorAll('input, textarea')].find(
-    (node) => node.getAttribute('aria-label') === label,
+    (node) => node.getAttribute('aria-label') === label && !exclude?.has(node),
   ) as HTMLInputElement | undefined;
   if (!input) throw new Error(`No field named ${label}`);
   const setter = Object.getOwnPropertyDescriptor(
@@ -663,18 +666,24 @@ describe('saved queries in the Console', () => {
     });
   });
 
-  it('lets the person choose a chart before creating a View from an exact saved query revision', async () => {
+  it('creates and edits a chart from an exact saved query revision and reopens the same View', async () => {
     vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
     cleanups.push(async () => { vi.useRealTimers(); });
-    const sql = "SELECT day AS period, ?1 AS orders, 'unknown' AS description FROM report_days";
+    const sql = "SELECT day AS period, ?1 AS orders, ?1 * 2 AS total, 'unknown' AS description FROM report_days";
     const kit = await createPluginTestkit({ manifest: analyticsViews.manifest, module: analyticsViews });
     cleanups.push(() => kit.dispose());
     const artifactId = 'c55aa117-d21e-4d93-b7db-0171d8f6cd64';
-    const revision = { headerVersion: 1, bodyVersion: 1 };
+    let revision = { headerVersion: 1, bodyVersion: 1 };
     let saved: { header: Record<string, unknown>; body: string } | undefined;
     const writes: unknown[] = [];
     const reads: ReturnType<typeof kit.invokeAction>[] = [];
     let readResponseGate: Promise<void> | undefined;
+    const readArtifact = () => ArtifactActionOutputSchemasV1['artifact.get'].parse({
+      artifact: saved ? {
+        ...saved, artifactId, revision, ownerAccountId: owner, access: 'owner',
+        publicAudience: 'none', seq: revision.bodyVersion, createdAt: 1, updatedAt: revision.bodyVersion,
+      } : null,
+    });
     async function invokeAnalyticsView(localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) {
       const execute = async (action: string | { localId: string }, operand: unknown) => {
         if (typeof action === 'object') return remote.invoke(action.localId, operand);
@@ -683,12 +692,16 @@ describe('saved queries in the Console', () => {
           saved = operand as typeof saved;
           return { artifactId, revision };
         }
-        if (action === 'artifact.get') return ArtifactActionOutputSchemasV1['artifact.get'].parse({
-          artifact: saved ? {
-            ...saved, artifactId, revision, ownerAccountId: owner, access: 'owner',
-            publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
-          } : null,
-        });
+        if (action === 'artifact.get') return readArtifact();
+        if (action === 'artifact.update') {
+          const update = ArtifactActionInputSchemasV1['artifact.update'].parse(operand);
+          expect(update).toMatchObject({ artifactId, expectedRevision: revision });
+          if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected the edited View definition');
+          writes.push(update);
+          saved = { header: update.header, body: update.body };
+          revision = { headerVersion: revision.headerVersion + 1, bodyVersion: revision.bodyVersion + 1 };
+          return { artifactId, revision };
+        }
         throw new Error(`Unexpected fixture Action ${action}`);
       };
       const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
@@ -715,16 +728,19 @@ describe('saved queries in the Console', () => {
     });
     const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
       label: 'Daily orders', connectionRef, sql,
-      parameters: [{ name: '?1', defaultValue: { type: 'integer', value: '4' } }],
+      parameters: [{ name: '?1', defaultValue: { type: 'integer', value: '7' } }],
     }));
     await act(async () => { await instance.console(targetKey).openSaved({ ...query, sql }); });
     await settle();
     await page.press(await page.getByRole('button', { name: 'More' }));
     await settle();
+    const consoleInputs = new Set(document.querySelectorAll('input, textarea'));
     await page.press(await page.getByRole('button', { name: 'Create Data View' }));
     await settle();
 
     expect(await page.getByText('Presentation')).toBeTruthy();
+    await act(async () => typeInto('Value of ?1', '4', consoleInputs));
+    await settle();
     expect(writes).toHaveLength(0);
     async function select(label: string, option: string) {
       await page.press(await page.getByRole('button', { name: label }));
@@ -809,6 +825,107 @@ describe('saved queries in the Console', () => {
         ],
       } } }),
     ]));
+
+    const detail = kit.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
+    if (!detail) throw new Error('The saved-view detail is unavailable');
+    const readDetail = async (mountInstanceKey: string) => {
+      const text = String(await detail.read(createTestResourceInvocationContext({
+        context: { kind: 'surface', mountInstanceKey, launchInput: { artifactId } },
+        readAction: async (ref, input) => ({ ok: true, result: await invokeAnalyticsView(ref.localId, input, remote) }),
+      })));
+      return { digest: `sha256:${computeSha256HexDigest(text)}`, contentType: 'application/json', bytes: new TextEncoder().encode(text) };
+    };
+    const viewControl = createPluginUiActionControlTestHost(async ({ action, input }) => {
+      if (typeof action !== 'object' || action.pluginId !== ANALYTICS_VIEWS_PLUGIN_ID) {
+        throw new Error('Expected a View Action');
+      }
+      return { ok: true, result: await invokeAnalyticsView(action.localId, input, remote) };
+    });
+    const mountSavedView = async (key: string) => {
+      let pendingContent: ReturnType<typeof readDetail> | undefined;
+      let readContent: Awaited<ReturnType<typeof readDetail>> | undefined;
+      const admitContent = () => pendingContent ??= readDetail(key);
+      const opened = await createPluginUiTestkit({
+        identity: { instanceId: key, mountNonce: key },
+        authorPlugin: { id: ANALYTICS_VIEWS_PLUGIN_ID, version: '0.0.0' },
+        surface: renderSavedView,
+        surfaceContext: createSurfaceContextFixture({
+          mount: { kind: 'destination', destination: {
+            pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_ID,
+          }, container: 'appPage' },
+          target: { kind: 'app' },
+        }),
+        launchInput: { artifactId },
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+        handlers: {
+          readResource: async () => {
+            readContent = await admitContent();
+            return readContent;
+          },
+          watchResource: async () => ({ digest: (await admitContent()).digest }),
+          notify: () => {},
+          publishCurrentUiContext: () => {},
+          actionControl: viewControl.handler,
+          executeAction: ({ action, input }) => {
+            if (action === 'artifact.get') {
+              expect(input).toEqual({ artifactId });
+              return projectNativeJsonValueForTransport(readArtifact());
+            }
+            if (typeof action !== 'object' || action.pluginId !== ANALYTICS_VIEWS_PLUGIN_ID) {
+              throw new Error('Expected a View Action');
+            }
+            return invokeAnalyticsView(action.localId, input, remote);
+          },
+        },
+      });
+      cleanups.push(() => opened.dispose());
+      await vi.waitFor(async () => {
+        expect(await opened.queryByRole('button', { name: 'Ask agent' }), 'The saved View has loaded').toBeDefined();
+      });
+      if (!readContent) throw new Error('The saved View did not acquire its detail Resource');
+      return { surface: opened, payload: JSON.parse(new TextDecoder().decode(readContent.bytes)) };
+    };
+
+    const { surface: editor, payload: beforeEdit } = await mountSavedView('cold-orders-view');
+    expect(beforeEdit.detail.chartSelection.measure).toBe('orders');
+    const edit = await editor.queryByRole('button', { name: 'Edit chart' });
+    expect(edit, 'Edit chart is reachable on the loaded saved View').toBeDefined();
+    if (!edit) throw new Error('Expected the chart editor entry point');
+    await editor.press(edit);
+    await vi.waitFor(async () => expect(await editor.queryByRole('button', { name: 'Read columns' })).toBeDefined());
+    await editor.press(await editor.getByRole('button', { name: 'Read columns' }));
+    await vi.waitFor(async () => expect(await editor.queryByRole('button', { name: 'Measure column: orders' })).toBeDefined());
+    await editor.press(await editor.getByRole('button', { name: 'Measure column: orders' }));
+    await settle();
+    await editor.press(await editor.getByRole('menuitemradio', { name: 'total' }));
+    await settle();
+    await editor.press(await editor.getByRole('button', { name: 'Preview' }));
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="workbench-saved-query-view-preview"]')).not.toBeNull();
+    });
+    expect(writes).toHaveLength(1);
+    await act(async () => viewControl.press('Save changes'));
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    expect(revision.bodyVersion).toBe(2);
+    expect(saved && JSON.parse(saved.body)).toMatchObject({
+      source: { kind: 'database-query', savedQuery: { ownerAccountId: owner, rowId: query.rowId, revision: query.revision } },
+      presentation: { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'total', granularity: 'day' } },
+      parameters: [{ type: 'integer', value: '4' }],
+    });
+
+    await editor.dispose();
+    const { payload: reopened } = await mountSavedView('reopened-orders-view');
+    expect(reopened).toMatchObject({
+      detail: { chartSelection: { measure: 'total' } },
+      document: { root: { children: expect.arrayContaining([expect.objectContaining({
+        kind: 'chart', label: 'total', data: { kind: 'value', value: {
+          rows: [
+            { key: '2026-12-09T00:00:00.000Z', value: 8, partial: false },
+            { key: '2026-12-10T00:00:00.000Z (to date)', value: 8, partial: true },
+          ],
+        } },
+      })]) } },
+    });
   });
 
   it('shares a new revision view-only with the chosen Team after saving it', async () => {

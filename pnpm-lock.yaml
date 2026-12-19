@@ -2826,6 +2826,9 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../plugin-ui
+      '@happier-dev/plugins-database-workbench':
+        specifier: 0.0.0
+        version: link:../database-workbench
     devDependencies:
       '@happier-dev/protocol':
         specifier: 0.0.0
