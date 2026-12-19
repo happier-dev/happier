@@ -1224,6 +1224,7 @@
 | `./agents/runtime` | `AgentFiniteExecutionRunHostOptions` | type | daemon |
 | `./agents/runtime` | `AgentFiniteExecutionRunProgressEvent` | type | daemon |
 | `./agents/runtime` | `AgentFiniteExecutionRunResult` | type | daemon |
+| `./agents/runtime` | `AgentHistoricalSourceTranscriptEvent` | type | daemon |
 | `./agents/runtime` | `AgentInputImageUnavailableError` | value | any |
 | `./agents/runtime` | `AgentInputImageUnavailableSendResult` | type | any |
 | `./agents/runtime` | `AgentLaunchEnvironment` | type | daemon |
@@ -1381,6 +1382,7 @@
 | `./agents/runtime` | `AgentSessionWorkflowActivityService` | type | daemon |
 | `./agents/runtime` | `AgentSettingsSelectedSystemToolInputV1` | type | daemon |
 | `./agents/runtime` | `AgentSettingsSelectedSystemToolV1` | type | daemon |
+| `./agents/runtime` | `AgentSourceTranscriptObservation` | type | daemon |
 | `./agents/runtime` | `AgentStartupFailureCode` | type | daemon |
 | `./agents/runtime` | `AgentSurfaceAvailabilityV1` | type | daemon |
 | `./agents/runtime` | `AgentSurfaceBaseFailureCodeV1` | type | daemon |
