@@ -9696,7 +9696,8 @@ Ordinary Folder writes keep their existing request shape.
 The signed Folder reorder uses the existing Project Account rows list for
 workspace refs on the bound Home. The requester-owned Machine opens those
 rows with admitted requester custody and resolves retained checkout scopes to
-stable Project addresses. Restricted grants cannot spend this read. The
+stable Project addresses. A grant that admits reorder and has unrestricted
+targets can use this read, including an OAuth or Action-restricted grant. The
 existing Project and Folder storage formats serve both addresses.
 
 Use matching 0.3 Home and daemon versions for signed reorder across retained

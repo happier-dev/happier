@@ -505,6 +505,20 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
         const stored = await db.sessionOrganizationFolder.findUniqueOrThrow({ where: { id: movedFolderId } });
         expect(stored.sortKey).not.toBeNull();
         expect(stored.sortKey! < 'a1').toBe(true);
+
+        const beforeOAuthReorder = folderWrites.length;
+        const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
+          headers: { authorization: `Bearer ${writer}` }, payload: { jsonrpc: '2.0', id: 5, method: 'tools/call', params: {
+            name: 'action_execute', arguments: { actionId: reorderActionId, machineId,
+              input: { folderId: importedFolderId, beforeFolderId: movedFolderId } },
+          } } }));
+        expect(response.statusCode).toBe(200);
+        const oauthReorder = response.json().result;
+        expect(JSON.parse(oauthReorder.content[0].text)).toMatchObject({ folderId: importedFolderId });
+        expect(folderWrites.slice(beforeOAuthReorder)).toEqual([{ hasBearer: false, hasExecutionProof: true }]);
+        expect(projectRowsReads).toEqual([scopedRead, scopedRead, scopedRead]);
+        const imported = await db.sessionOrganizationFolder.findUniqueOrThrow({ where: { id: importedFolderId } });
+        expect(imported.sortKey! < stored.sortKey!).toBe(true);
       }
 
     }

@@ -6180,7 +6180,7 @@ export async function verifyExternalActionDomainExecutionRequest(
             || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, rows.data)) {
             return refuse('session_section_purpose');
         }
-        if ('grant' in binding && isApiTokenGrantRestrictedV1(binding.grant)) {
+        if (isTargetRestrictedTokenBinding(binding)) {
             refuseScopedTokenGrant(proof, 'target_not_granted');
             return null;
         }
