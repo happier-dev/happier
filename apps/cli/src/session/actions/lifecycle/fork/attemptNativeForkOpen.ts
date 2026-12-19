@@ -135,6 +135,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
         const resolved = projection
             ? resolveProviderCheckpointForFork({
                 targetSeqInclusive: params.effectiveCutoffSeqInclusive,
+                ...(params.draftPrompt ? { selectedUserSeq: params.forkPoint.upToSeqInclusive } : {}),
                 turns: projection.turns,
             })
             : null;

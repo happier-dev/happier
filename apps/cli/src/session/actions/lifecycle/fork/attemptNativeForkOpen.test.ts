@@ -180,7 +180,8 @@ describe('attemptNativeForkOpen', () => {
     it.each([
         { selected: 10, effective: 9 },
         { selected: 8, effective: 8 },
-    ])('forks the completed turn and records its end when selected at seq $selected', async ({ selected, effective }) => {
+        { selected: 12, effective: 11, draftPrompt: { text: 'Selected prompt', sourceMessageId: 'message-12' } },
+    ])('forks the completed turn and records its end when selected at seq $selected', async ({ selected, effective, draftPrompt }) => {
         const persistedCheckpoint = SessionTurnProviderCheckpointV1Schema.parse({
             kind: 'grok_prompt_index',
             promptIndex: 42,
@@ -206,7 +207,19 @@ describe('attemptNativeForkOpen', () => {
                     providerCheckpoint: persistedCheckpoint,
                     updatedAt: 3,
                 },
-            }],
+            }, ...(draftPrompt ? [{
+                turnId: 'host-turn-43',
+                status: 'completed',
+                startedAt: 4,
+                updatedAt: 5,
+                transcriptAnchors: {
+                    startUserMessageSeq: selected,
+                    startSeqInclusive: selected,
+                    endSeqInclusive: selected + 2,
+                    providerCheckpoint: { kind: 'grok_prompt_index', promptIndex: 43 },
+                },
+                rollback: { state: 'eligible', updatedAt: 6 },
+            }] : [])],
         });
         const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId: 'host-child' }));
         const awaitAgentSessionOpen = vi.fn(async () => ({
@@ -234,6 +247,7 @@ describe('attemptNativeForkOpen', () => {
             directory: '/source',
             forkPoint: { type: 'seq', upToSeqInclusive: selected },
             effectiveCutoffSeqInclusive: effective,
+            ...(draftPrompt ? { draftPrompt } : {}),
             requestId: 'fork-request-1',
             spawnNonce: 'fork:native-open',
             forkBackendResolution,
@@ -263,6 +277,7 @@ describe('attemptNativeForkOpen', () => {
         const updater = mocks.updateSessionMetadataWithRetry.mock.calls[0]?.[0]
             ?.updater as ((metadata: Record<string, unknown>) => Record<string, unknown>);
         expect(updater({})).toMatchObject({
+            ...(draftPrompt ? { forkInitialPromptV1: { v: 1, ...draftPrompt } } : {}),
             forkV1: {
                 parentSessionId: 'host-parent',
                 parentCutoffSeqInclusive: 9,

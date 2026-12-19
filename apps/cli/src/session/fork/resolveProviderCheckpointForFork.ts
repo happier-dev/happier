@@ -13,8 +13,26 @@ function containsTargetSeq(turn: SessionTurnV1, targetSeqInclusive: number): boo
   );
 }
 
+function resolvePreviousTurnEnd(turns: readonly SessionTurnV1[], selectedUserSeq: number): number | undefined {
+  const selected = turns.filter((turn) => containsTargetSeq(turn, selectedUserSeq));
+  if (selected.length !== 1 || selected[0]?.transcriptAnchors?.startUserMessageSeq !== selectedUserSeq) return;
+
+  let previousStart = -1;
+  let previousEnd: number | undefined;
+  for (const turn of turns) {
+    if (turn === selected[0]) continue;
+    const anchors = turn.transcriptAnchors;
+    const start = anchors?.startSeqInclusive ?? anchors?.startUserMessageSeq;
+    if (start === undefined || start < previousStart || start >= selectedUserSeq) continue;
+    previousEnd = start === previousStart ? undefined : anchors?.endSeqInclusive;
+    previousStart = start;
+  }
+  if (previousEnd !== undefined && previousEnd < selectedUserSeq) return previousEnd;
+}
+
 export function resolveProviderCheckpointForFork(params: Readonly<{
   targetSeqInclusive: number;
+  selectedUserSeq?: number;
   turns: readonly SessionTurnV1[];
 }>): Readonly<{
   turnId: string;
@@ -23,8 +41,16 @@ export function resolveProviderCheckpointForFork(params: Readonly<{
     NonNullable<SessionTurnV1['transcriptAnchors']>['providerCheckpoint']
   >;
 }> | null {
-  if (!Number.isSafeInteger(params.targetSeqInclusive) || params.targetSeqInclusive < 0) return null;
-  const candidates = params.turns.filter((turn) => containsTargetSeq(turn, params.targetSeqInclusive));
+  let { targetSeqInclusive } = params;
+  if (!Number.isSafeInteger(targetSeqInclusive) || targetSeqInclusive < 0) return null;
+  let candidates = params.turns.filter((turn) => containsTargetSeq(turn, targetSeqInclusive));
+  if (candidates.length === 0 && params.selectedUserSeq === targetSeqInclusive + 1) {
+    // Transcript rows between turns need not belong to either provider checkpoint.
+    const previousEnd = resolvePreviousTurnEnd(params.turns, params.selectedUserSeq);
+    if (previousEnd === undefined) return null;
+    targetSeqInclusive = previousEnd;
+    candidates = params.turns.filter((turn) => containsTargetSeq(turn, targetSeqInclusive));
+  }
   if (candidates.length !== 1) return null;
   const turn = candidates[0]!;
   const anchors = turn.transcriptAnchors;
@@ -33,8 +59,8 @@ export function resolveProviderCheckpointForFork(params: Readonly<{
     turn.status !== 'completed'
     || turn.rollback?.state !== 'eligible'
     || typeof endSeqInclusive !== 'number'
-    || (endSeqInclusive !== params.targetSeqInclusive
-      && anchors?.finalAssistantMessageSeq !== params.targetSeqInclusive)
+    || (endSeqInclusive !== targetSeqInclusive
+      && anchors?.finalAssistantMessageSeq !== targetSeqInclusive)
     || anchors?.providerCheckpoint == null
   ) return null;
 

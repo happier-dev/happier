@@ -89,6 +89,24 @@ describe('resolveProviderCheckpointForFork', () => {
     })).toBeNull();
   });
 
+  it('does not skip an unfinished turn to resolve the checkpoint before a selected user message', () => {
+    const unfinished = {
+      ...turn('turn-2', 6, 6),
+      status: 'in_progress' as const,
+      transcriptAnchors: { startUserMessageSeq: 6, startSeqInclusive: 6 },
+    };
+
+    expect(resolveProviderCheckpointForFork({
+      targetSeqInclusive: 7,
+      selectedUserSeq: 8,
+      turns: [
+        turn('turn-3', 8, 11),
+        turn('turn-1', 2, 5, 'provider-turn-1'),
+        unfinished,
+      ],
+    })).toBeNull();
+  });
+
   it('fails closed when overlapping canonical ranges make the coordinate ambiguous', () => {
     expect(resolveProviderCheckpointForFork({
       targetSeqInclusive: 5,
