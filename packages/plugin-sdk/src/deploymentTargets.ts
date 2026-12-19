@@ -168,7 +168,7 @@ export type DeploymentDatabaseEndpointV1 = Readonly<{
     connectionString: string;
     /** A provider-selected `.project` suffix. Shared-endpoint usernames take the form `role.project`. */
     loginUsernameSuffix?: string;
-    /** Resolve the exact superseded address when a retained read binding needs to be rebound. */
+    /** Resolve the exact superseded address when a retained database login needs to be rebound. */
     readSupersededConnectionString?(): Promise<string>;
 }
     & ({ trust?: 'verified'; ca?: string } | { trust: 'encrypted_unverified' })>;

@@ -111,6 +111,25 @@ describe('managed read-access setup', () => {
         expect(ports.setBinding).toHaveBeenCalledWith(secretRef);
     });
 
+    type ManagedAccess = ReturnType<typeof createManagedReadAccessForHost>;
+    it.each([
+        ['Workbench writes', (access: ManagedAccess) => access.openWrite()],
+        ['read-role preview', (access: ManagedAccess) => access.create({ mode: 'preview' })],
+        ['read-role creation', (access: ManagedAccess) => access.create({ mode: 'apply', role: plan.role, statements: plan.statements })],
+    ] as const)('offers writer setup for %s when the saved login uses the superseded address', async (_operation, invoke) => {
+        const { access, ports } = fixture();
+        ports.readEndpoint.mockResolvedValue({ ...endpoint, connectionString: 'postgresql://pool.example.test/app',
+            loginUsernameSuffix: '.parent-ref', readSupersededConnectionString: async () => 'postgresql://db.parent-ref.supabase.co/app' });
+        ports.prepareBinding.mockReturnValueOnce(async () => 'postgresql://writer:fixture-writer@db.parent-ref.supabase.co/app');
+        await expect(invoke(access)).rejects.toMatchObject({ code: 'write_connection_setup_required' });
+
+        ports.prepareBinding.mockReturnValueOnce(async () => 'postgresql://writer:fixture-writer@db.other-ref.supabase.co/app');
+        await expect(invoke(access)).rejects.toMatchObject({ code: 'target_mismatch' });
+        expect(ports.open).not.toHaveBeenCalled();
+        expect(ports.saveSecret).not.toHaveBeenCalled();
+        expect(ports.setBinding).not.toHaveBeenCalled();
+    });
+
     it('previews, refuses changed SQL and executes the unchanged plan without projecting the generated secret', async () => {
         const { access, connection, ports } = fixture();
         await expect(access.create({ mode: 'preview' })).resolves.toEqual({ ok: true, status: 'review',
