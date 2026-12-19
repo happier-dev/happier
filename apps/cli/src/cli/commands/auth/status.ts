@@ -5,6 +5,7 @@ import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuth
 import { validateStoredAuthTokenAgainstActiveServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
+import { readStoredCredentials } from '@/persistence';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { cmd, definitionList, fail, gray, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
@@ -16,6 +17,12 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
   let daemonStatus: Promise<boolean> | undefined;
   const readiness = await resolveActiveServerAuthReadiness({
     ...(signal ? { signal } : {}),
+    readCredentialsFn: async () => {
+      const credentials = await readStoredCredentials();
+      if (!credentials?.refreshCredential) return credentials;
+      const { renewStoredProfileCredential } = await import('@/auth/refreshStoredCredentials');
+      return await renewStoredProfileCredential(configuration.activeServerId, credentials, { signal });
+    },
     validateTokenFn: (token, validationSignal) => {
       daemonStatus = import('@/daemon/controlClientCore')
         .then(({ checkIfDaemonRunningAndCleanupStaleState }) => checkIfDaemonRunningAndCleanupStaleState())

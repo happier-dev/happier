@@ -1,5 +1,5 @@
 import { assertStackTestLifecycleScope } from './utils/stack/test_lifecycle_scope.mjs';
-import { killProcessTree, spawnProc, run, runCapture } from './utils/proc/proc.mjs';
+import { killProcessTree, spawnProc, run, runCapture, runCaptureResult } from './utils/proc/proc.mjs';
 import { resolveAuthSeedFromEnv, resolveAutoCopyFromMainEnabled } from './utils/stack/startup.mjs';
 import { coerceHappyMonorepoRootFromPath, getStacksStorageRoot } from './utils/paths/paths.mjs';
 import { readLastLines } from './utils/fs/tail.mjs';
@@ -2570,6 +2570,25 @@ export async function startLocalDaemonWithAuth({
   } catch {
     // best-effort only
   }
+  const readActiveValidation = async () => {
+    const result = await withSourcePublicationLease(async () => {
+      if (guardSourceCliDistRestart) await assertSourcePublicationCurrent();
+      return await runCaptureResult(daemonCommand.command, [...daemonCommand.argsPrefix, 'auth', 'status', '--json'], {
+        env: daemonEnv,
+        timeoutMs: Math.max(1, startVerifyTimeoutMs),
+      });
+    });
+    for (const line of result.out.split(/\r?\n/)) {
+      let envelope;
+      try { envelope = JSON.parse(line); } catch { continue; }
+      if (envelope?.v !== 1 || envelope.kind !== 'auth_status') continue;
+      if (result.ok && envelope.ok && envelope.data?.authenticated === true) return { ok: true };
+      if (result.exitCode === 1 && envelope.ok === false && envelope.error?.code === 'not_authenticated') {
+        return { ok: false, cause: envelope.error };
+      }
+    }
+    return { ok: false };
+  };
   let credentialRepair = null;
   const credentialValidateTimeoutMs = parseNonNegativeInt(baseEnv.HAPPIER_STACK_CREDENTIAL_VALIDATE_TIMEOUT_MS, 2_500);
   try {
@@ -2577,6 +2596,7 @@ export async function startLocalDaemonWithAuth({
       cliHomeDir,
       serverUrl: internalServerUrl,
       env: daemonEnv,
+      readActiveValidation,
       timeoutMs: credentialValidateTimeoutMs,
     });
     if (credentialRepair.kind === 'repaired') {
@@ -2585,7 +2605,7 @@ export async function startLocalDaemonWithAuth({
   } catch {
     // best-effort only; daemon start can still proceed and surface auth errors if any remain.
   }
-  if (credentialRepair?.kind === 'unresolved' && credentialRepair.status === 401) {
+  if (credentialRepair?.kind === 'unresolved' && credentialRepair.cause?.code === 'not_authenticated') {
     let reseedResult = null;
     try {
       reseedResult = await maybeAutoReseedInvalidAuth({
@@ -2615,7 +2635,7 @@ export async function startLocalDaemonWithAuth({
         env: daemonEnv,
         skippedReason: reseedResult?.reason ?? 'unknown',
       });
-      if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required' };
+      if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required', cause: credentialRepair.cause };
       throw new Error(`Failed to auto re-seed daemon credentials (${reseedResult?.reason ?? 'unknown'})`);
     }
 
@@ -2624,12 +2644,13 @@ export async function startLocalDaemonWithAuth({
       cliHomeDir,
       serverUrl: internalServerUrl,
       env: daemonEnv,
+      readActiveValidation,
       timeoutMs: credentialValidateTimeoutMs,
     });
     if (credentialRepair.kind === 'repaired') {
       logProgress(`[local] repaired daemon credentials: ${credentialRepair.sourcePath} -> ${credentialRepair.activePath}`);
     }
-    if (credentialRepair.kind === 'unresolved' && credentialRepair.status === 401) {
+    if (credentialRepair.kind === 'unresolved' && credentialRepair.cause?.code === 'not_authenticated') {
       logInvalidDaemonCredentialsGuidance({
         stackName: resolvedStackName,
         cliIdentity: resolvedCliIdentity,
@@ -2638,7 +2659,7 @@ export async function startLocalDaemonWithAuth({
         env: daemonEnv,
         staleSeed: reseedResult.seed,
       });
-      if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required' };
+      if (allowSignInRequired) return { ok: false, started: false, reason: 'sign-in-required', cause: credentialRepair.cause };
       throw new Error('Failed to start daemon (after auth re-seed)');
     }
   }

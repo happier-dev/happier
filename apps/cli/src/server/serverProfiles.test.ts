@@ -219,6 +219,58 @@ describe('server profiles', () => {
     });
   });
 
+  it.each(['valid', 'revoked'] as const)('renews the retained sign-in before reconciling its moved public endpoint (%s)', async (refresh) => {
+    await withTempDir('happier-cli-retained-home-', async homeDir => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      reloadConfiguration();
+      const { setServerProfileEndpointsById, adoptServerProfileHomeConnectionDescriptor, getServerProfile } = await import('./serverProfiles');
+      const id = 'stack_retained__id_default';
+      const oldOrigin = 'https://old-stack.example.test';
+      const newOrigin = 'https://moved-stack.example.test';
+      const localOrigin = 'http://127.0.0.1:3012';
+      await setServerProfileEndpointsById({ id, serverUrl: oldOrigin, localServerUrl: localOrigin, webappUrl: oldOrigin, use: true });
+      const saved = { v: 1 as const, homeServerIdentityId: 'srv_retained', canonicalServerUrl: oldOrigin,
+        revision: 1, endpoints: [{ kind: 'https' as const, url: oldOrigin }] };
+      await adoptServerProfileHomeConnectionDescriptor({ descriptor: saved, expectedProfileId: id, observation: 'exact' });
+      const tokenAt = (offset: number) => `e30.${Buffer.from(JSON.stringify({
+        sub: 'account', sid: 'sign-in', exp: Math.floor(Date.now() / 1000) + offset,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
+      })).toString('base64url')}.fixture`;
+      const expired = tokenAt(-300);
+      const current = tokenAt(3600);
+      await writeCredentialsTokenOnlyForServerId(id, { token: expired, refreshCredential: 'hpr1.signin.fixture' });
+      const published = { ...saved, revision: 2, canonicalServerUrl: newOrigin,
+        endpoints: [{ kind: 'https' as const, url: newOrigin }] };
+      let refreshRequests = 0;
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+        if (String(url) === `${localOrigin}/v1/auth/refresh-credential`) {
+          refreshRequests += 1;
+          return refresh === 'valid'
+            ? Response.json({ token: current, refreshCredential: 'hpr1.signin.rotated' })
+            : Response.json({ error: 'invalid_refresh_credential' }, { status: 401 });
+        }
+        if (String(url) === `${localOrigin}/v1/features/authenticated`) {
+          if (new Headers(init?.headers).get('Authorization') !== `Bearer ${current}`) {
+            return new Response(null, { status: 401 });
+          }
+          return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: saved.homeServerIdentityId } },
+            homeConnectionDescriptor: published });
+        }
+        return new Response(null, { status: 404 });
+      }));
+      const reconcile = setServerProfileEndpointsById({ id, serverUrl: newOrigin, localServerUrl: localOrigin, webappUrl: newOrigin });
+      if (refresh === 'valid') {
+        await expect(reconcile).resolves.toMatchObject({ id, homeConnectionDescriptor: published });
+        expect((await readStoredCredentialsForServerId(id))?.token === current).toBe(true);
+      } else {
+        await expect(reconcile).rejects.toMatchObject({ code: 'not_authenticated' });
+        expect(await getServerProfile(id)).toMatchObject({ homeConnectionDescriptor: saved });
+      }
+      expect(refreshRequests).toBe(1);
+    });
+  });
+
   it('adds a server profile and can switch active server', async () => {
     await withTempDir('happier-cli-servers-', async (homeDir) => {
       envScope.patch({

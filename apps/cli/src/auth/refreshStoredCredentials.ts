@@ -100,7 +100,7 @@ export async function renewCredentialForActionInvocation(
   return renewed && sameAccountSignIn(current.token, renewed.token) ? renewed : current;
 }
 
-async function renewStoredProfileCredential(
+export async function renewStoredProfileCredential(
   serverId: string, current: StoredCredentials, input: RenewalOptions,
 ): Promise<StoredCredentials | null> {
   if (input.signal?.aborted) return current;

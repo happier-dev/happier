@@ -936,7 +936,17 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
     const probeUrl = HomeApplicationOriginV1Schema.parse(
       (opts.localServerUrl !== undefined ? localServerUrl : previous?.localServerUrl) || serverUrl,
     );
-    const credentials = await readStoredCredentialsForServerId(id);
+    let credentials = await readStoredCredentialsForServerId(id);
+    if (credentials?.refreshCredential && previous) {
+      // The endpoint proposed by `server set` has yet to prove its Home identity.
+      // Keep the refresh credential on the saved Home route.
+      const [{ resolveServerProfileApiUrl }, { renewStoredProfileCredential }] = await Promise.all([
+        import('@/configuration/serverSelection'),
+        import('@/auth/refreshStoredCredentials'),
+      ]);
+      const savedOrigin = HomeApplicationOriginV1Schema.parse(resolveServerProfileApiUrl(previous));
+      credentials = await renewStoredProfileCredential(id, credentials, { serverHttpBaseUrl: savedOrigin });
+    }
     if (!credentials?.token) throw Object.assign(new Error('Home endpoint refresh requires the profile credential'), { code: 'not_authenticated' });
     const [{ observeServerFeaturesSnapshot }, { resolveAuthenticatedExactHomeConnectionDescriptorObservation }] = await Promise.all([
       import('@/features/serverFeaturesClient'),

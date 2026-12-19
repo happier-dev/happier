@@ -56,11 +56,10 @@ async function validateTokenAgainstServer({ token, serverUrl, timeoutMs }) {
  * - interactive logins may have written credentials under the url-hash server id (env_<hash>)
  * - if the stable-scoped credentials are missing or stale, the daemon will fail to register the machine (401)
  *
- * This helper validates the active server-scoped token against `/v1/account/profile`. If it fails,
- * it tries fallback credentials (url-hash scoped, then legacy) and copies the first valid candidate
- * into the active server-scoped path.
+ * The CLI owns validation and renewal of the active sign-in. Stack can repair a legacy scope
+ * from a usable alias or legacy credential when the active scope is missing or unusable.
  */
-export async function ensureActiveAccessKeyValid({ cliHomeDir, serverUrl, env = process.env, timeoutMs = STACK_LISTENER_OBSERVATION_TIMEOUT_MS }) {
+export async function ensureActiveAccessKeyValid({ cliHomeDir, serverUrl, readActiveValidation, env = process.env, timeoutMs = STACK_LISTENER_OBSERVATION_TIMEOUT_MS }) {
   const resolved = resolveStackCredentialPaths({ cliHomeDir, serverUrl, env });
 
   const activePath = resolved.serverScopedPath;
@@ -68,11 +67,9 @@ export async function ensureActiveAccessKeyValid({ cliHomeDir, serverUrl, env = 
   const allowAccountSwitch =
     (env.HAPPIER_STACK_AUTH_REPAIR_ALLOW_ACCOUNT_SWITCH ?? '').toString().trim() === '1';
   const activeSub = activeToken ? decodeJwtPayloadUnsafe(activeToken)?.sub ?? null : null;
-  const activeValid = activeToken
-    ? await validateTokenAgainstServer({ token: activeToken, serverUrl, timeoutMs })
-    : { ok: false, status: null };
+  const activeValidation = activeToken ? await readActiveValidation() : null;
 
-  if (activeValid.ok) {
+  if (activeValidation?.ok === true) {
     return { kind: 'ok', activePath };
   }
 
@@ -164,6 +161,6 @@ export async function ensureActiveAccessKeyValid({ cliHomeDir, serverUrl, env = 
     kind: 'unresolved',
     activePath,
     attemptedPaths: candidates,
-    status: activeValid.status,
+    ...(activeValidation?.cause ? { cause: activeValidation.cause } : {}),
   };
 }
