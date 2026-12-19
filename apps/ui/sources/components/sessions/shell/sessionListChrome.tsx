@@ -75,8 +75,11 @@ import type { SessionListProjectHeaderMachineDetail } from './sessionListProject
  * takes over, so it reaches no further right.
  */
 const GROUP_ACTION_HIT_TARGET = HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE;
-function groupActionHitReach(gapPx: number): Readonly<{ menu: { left: number; right: number }; create: { left: number; right: number } }> {
-    return { menu: { left: GROUP_ACTION_HIT_TARGET, right: 0 }, create: { left: gapPx, right: 0 } };
+function groupActionHitReach(actionMarginPx: number): Readonly<{ menu: { left: number; right: number }; create: { left: number; right: number } }> {
+    return {
+        menu: { left: GROUP_ACTION_HIT_TARGET, right: 0 },
+        create: { left: actionMarginPx + HAPPIER_COLLECTION_LIST_METRICS.groupLabelActionGap, right: 0 },
+    };
 }
 
 export function stopPressEventPropagation(event: unknown): void {

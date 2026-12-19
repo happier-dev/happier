@@ -383,6 +383,8 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
   groupGap: 24,
   /** A group label's row: its glyph, title, count, disclosure and hover actions on one line (lab `.ls-h`). */
   groupLabelHeight: COLUMN_GROUP_LABEL_HEIGHT_PX,
+  /** The space between controls in a group label's trailing action slot. */
+  groupLabelActionGap: 2,
   /**
    * A section label (Needs you, Sessions, a named section) stands this far below the row before it and this far above
    * its own first row, so a section reads as one block by proximity (owner, 2026-12-01; no rules between rows). The
@@ -797,7 +799,7 @@ const GROUP_LABEL_SPACER_MIN_PX = 8;
 const groupLabelSpacerStyle: ViewStyle = { flex: 1, minWidth: GROUP_LABEL_SPACER_MIN_PX };
 const groupLabelEndCountStyle: ViewStyle = { marginRight: M.contentInset - M.rowInset };
 // The hover actions keep the label's line: taller action targets overhang it rather than grow the block.
-const groupLabelActionsStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: 2, height: GROUP_LABEL_LINE_PX };
+const groupLabelActionsStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: M.groupLabelActionGap, height: GROUP_LABEL_LINE_PX };
 const groupLabelActionsHiddenStyle: ViewStyle = { opacity: 0 };
 // A count or chevron waiting for the label's hover or focus keeps its place, so revealing it moves nothing.
 const groupLabelRevealHiddenStyle: ViewStyle = { opacity: 0 };

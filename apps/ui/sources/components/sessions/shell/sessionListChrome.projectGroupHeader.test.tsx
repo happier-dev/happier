@@ -270,14 +270,14 @@ describe('ProjectGroupHeader menu items', () => {
         const host = (label: string) => () => screen.tree.root.findAll(
             (node) => typeof node.type === 'string' && node.props.accessibilityLabel === label && typeof node.props.onLayout === 'function',
         )[0];
-        // The glyph buttons draw 18x14, 4 px apart (`groupHeaderActionButton`); each takes half the gap toward its neighbour.
+        // The 4 px button margin and the collection label's 2 px action gap both lie between the glyph buttons.
         const menu = await layoutHitArea(host('common.moreActions'), { width: 18, height: 14 });
         const create = await layoutHitArea(host('newSession.title'), { width: 18, height: 14 });
         expect(menu.drawn).toEqual({ width: 18, height: 14 });
         expect(menu.height).toBeGreaterThanOrEqual(24);
-        expect(hitAreaOverlap(menu, create, { axis: 'horizontal', gap: 4 })).toBe(0);
-        expect(menu.insets.right).toBe(0);
-        expect(create.insets.left).toBe(4);
+        expect(create.width).toBeGreaterThanOrEqual(24);
+        expect(create.height).toBeGreaterThanOrEqual(24);
+        expect(hitAreaOverlap(menu, create, { axis: 'horizontal', gap: 6 })).toBe(0);
         expect(create.insets.right).toBe(0);
     });
 

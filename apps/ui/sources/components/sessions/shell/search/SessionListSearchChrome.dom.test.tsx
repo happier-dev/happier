@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
+import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { installSessionShellCommonModuleMocks } from '../sessionShellTestHelpers';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -16,6 +16,7 @@ vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
 
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'span', Octicons: 'span' }));
 vi.mock('expo-image', () => ({ Image: 'img' }));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 
 installSessionShellCommonModuleMocks({
     reactNative: async () => await vi.importActual('react-native-web'),
@@ -137,5 +138,30 @@ describe('SessionListSearchChrome (DOM)', () => {
         expect(latestQuery).toBe('');
         // The magnifier comes back where the field stood, and takes the focus back.
         expect(document.activeElement).toBe(byTestId('session-list-search-input:toggle') ?? toggle);
+    });
+
+    it('starts the phone list one group pause below the kind tabs', async () => {
+        const { Text, View } = await import('react-native');
+        const { HAPPIER_COLLECTION_LIST_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+        const { PhoneTabNavRowProvider } = await import('@/components/navigation/shell/phoneTabNavRow');
+        installWebLayoutBridge();
+        const viewport = { width: 390, height: 844 };
+        await act(async () => root.render(
+            <View style={viewport}>
+                <PhoneTabNavRowProvider leading={<Text>Personal Home</Text>} trailing={null}>
+                    <SessionListSearchChrome rowLayout={{ preset: 'calm' }}
+                        spacesStrip={null}
+                        filterTokens={<View testID="kind-tabs"><Text>All · Sessions</Text></View>}
+                        searchQuery="" onSearchQueryChange={() => {}}
+                    >
+                        <View testID="rows" style={{ flex: 1 }}><Text>First group</Text></View>
+                    </SessionListSearchChrome>
+                </PhoneTabNavRowProvider>
+            </View>,
+        ));
+        const layout = await measureWebLayout(container, { viewport, settle: act });
+        expect(layout.rect('rows').top - layout.rect('kind-tabs').bottom)
+            .toBe(HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop);
+        expect(layout.rect('rows').width).toBe(viewport.width);
     });
 });

@@ -54,6 +54,9 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
     mainScreenStack: {
         flex: 1,
     },
+    mainScreenFilterBandGap: {
+        rowGap: HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop,
+    },
     listHeaderSection: {
     },
     /**
