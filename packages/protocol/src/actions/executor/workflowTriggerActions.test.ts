@@ -1,3 +1,8 @@
+import tweetnacl from 'tweetnacl';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
+import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
+import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
+import { resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../../crypto/accountMlDsa65.js';
 import { RpcError } from '../../rpc/errors.js';
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
@@ -750,6 +755,76 @@ function fixture(savedDefinition = definition) {
     }),
   };
 }
+
+it.each(['rejects', 'succeeds'] as const)('keeps a signed Account schedule open if the deciding app closes as verification %s', async verification => {
+  const f = fixture();
+  const actionId = 'workflow.trigger.add';
+  const home = 'home-one';
+  const accountId = 'account-one';
+  const input = { workflow, project, trigger };
+  const target = { kind: 'machine', machineId: project.machineId, project } as const;
+  const originContext = { runtimeAccountId: accountId, serverId: home, serverIdentityId: home,
+    actionCaller: { kind: 'host' } } as const;
+  const signer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+  const authorization = { v: 1, token: 'signed-schedule-request', binding: {
+    accountId, authentication: { kind: 'terminal', tokenEpoch: 0 }, serverIdentityId: home,
+    machineId: project.machineId, custodianAccountId: accountId, installationId: 'schedule-installation',
+    actionId, requestId: 'schedule-request', target, requestEnvelopeDigest: 'a'.repeat(43),
+  } } as const;
+  const closed = new AbortController();
+  let stored: ApprovalRequest | null = null;
+  const writes: ApprovalRequest['status'][] = [];
+  const executor = f.executor(f.actions, {
+    actionAutomations: createEmptyActionAutomationPortV1(accountId),
+    approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'schedule-approval' }; },
+    approvalsGet: async () => structuredClone(stored),
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      if (!stored) throw new Error('Missing approval');
+      const next = ApprovalRequestV2Schema.parse(request);
+      const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+      if (transition.ok) {
+        stored = next;
+        writes.push(next.status);
+      }
+      return transition;
+    },
+    admitOpenApprovalDecision: ({ request }) => resolveApprovalExecutor(request).kind === 'app' ? { kind: 'local' } : null,
+    approvalRequestApprovedReplay: async () => null,
+    isApprovalExecutionOriginCurrent: async ({ origin, request, signal }) => {
+      if (signal === closed.signal) {
+        closed.abort();
+        if (verification === 'rejects') signal.throwIfAborted();
+      }
+      return Boolean(origin.target && verifyExternalActionApprovalInputV1({ authorizationToken: authorization.token,
+        actionId: request.actionId, input: request.actionArgs, target: origin.target,
+        publicKey: signer.publicKey, signature: origin.externalActionInputSignature ?? '' }));
+    },
+  });
+  const proposed = await executor.execute(actionId, input, { ...originContext, surface: 'cli', authority: 'present_user',
+    machineId: project.machineId, actionRequestId: authorization.binding.requestId, externalActionTarget: target,
+    externalActionExecutionAuthorization: authorization,
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
+    signExternalActionApprovalInput: ({ actionId, input, target, authorization }) => signExternalActionApprovalInputV1({
+      actionId, input, target, authorizationToken: authorization.token, privateKey: signer.secretKey,
+    }),
+  });
+  expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+  expect(stored).toMatchObject({ status: 'open', automaticChecks: { phase: 'consent', selectionStatus: 'ready', selected: [] } });
+  const review = { artifactId: 'schedule-approval', decision: 'approve' } as const;
+  const app = { ...originContext, surface: 'ui', authority: 'present_user' } as const;
+  expect(await executor.execute('approval.request.decide', review, { ...app, signal: closed.signal })).toMatchObject({ ok: false });
+  expect(stored).toMatchObject({ status: 'open' });
+  expect(writes).toEqual([]);
+  expect(f.rows.size).toBe(0);
+  const approved = await executor.execute('approval.request.decide', review, app);
+  expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+  expect(f.rows.size).toBe(1);
+  expect(await executor.execute('approval.request.decide', review, app)).toMatchObject({ ok: true, result: { status: 'executed' } });
+  expect(f.rows.size).toBe(1);
+  expect(writes).toEqual(['executing', 'executed']);
+  expect(stored).toMatchObject({ automaticChecks: { phase: 'passed', selectionStatus: 'ready', selected: [],
+    humanDecision: { kind: 'approve', authority: 'present_user', decidingAccountId: accountId } } });
+});
 
 describe('server-owned Action subject reach', () => {
   it.each(['before', 'after'] as const)('writes an explicit Machine subject for %s without a host reach resolver', async phase => {

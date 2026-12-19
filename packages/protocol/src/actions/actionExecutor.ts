@@ -487,7 +487,7 @@ import { resolveSubagentCommandStructuredSend } from '../messages/structured/sub
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
 import { ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { projectApprovalExecutionFailureV2 } from '../approvals/approvalExecutionFailure.js';
-import { canReplayApprovalResultDeliveryV1, canSendApprovalResultAgainV1, isApprovalResultRouteRefusalV1, isApprovalResultRouteUnavailableV1, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
+import { canClaimOpenApprovalRequestV2, canReplayApprovalResultDeliveryV1, canSendApprovalResultAgainV1, isApprovalResultRouteRefusalV1, isApprovalResultRouteUnavailableV1, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import { ProviderConnectionIdSchema } from '../providers/ids.js';
 import { BackendTargetKeySchema } from '../backends/targets/backendTargetRef.js';
@@ -2087,6 +2087,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // If preparation refuses before the combined claim, record the decision
       // through its ordinary owner so consent retains its existing recovery path.
       if (args.claimFromOpen && request.status === 'approved' && !outcomeUnknown) {
+        // If the local deciding app left before claiming the effect, the same
+        // open Ask remains available. A closed app cannot spend its consent.
+        if (args.ctx.signal?.aborted) return { ...failure, effectAttempted: false };
         const approvalFailure = await writeApprovedDecision(args.artifactId, request, args.artifactServerId, args.ctx);
         if (approvalFailure) return approvalFailure;
       }
@@ -2250,6 +2253,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       };
       let claimed: unknown;
       let claimThrew = false;
+      const signal = args.ctx.signal;
+      if (args.claimFromOpen && signal?.aborted) {
+        return { ok: false, ...normalizeActionExecutorThrownError(signal.reason, 'approval.claim', 'cancelled'), effectAttempted: false };
+      }
       try {
         claimed = await approvalsUpdate({
           artifactId: args.artifactId,
@@ -9089,11 +9096,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const admittedDecision = spendsApproval && existing.v === 2 && existing.status === 'open'
           && !existing.requesterConfirmation ? deps.admitOpenApprovalDecision?.({ request: existing }) : null;
         if (admittedDecision && 'ok' in admittedDecision) return admittedDecision;
-        // Only standalone present-person Account approvals can combine consent
-        // and the effect claim. A host with a replay port must confirm local placement.
-        const directAccountClaim = decision === 'approve' && existing.v === 2 && existing.status === 'open'
-          && existing.approval?.flow === 'deferred' && !existing.requesterConfirmation && !existing.automaticChecks
-          && !existing.executionOriginV1.externalActionExecutionAuthorization
+        // A standalone person decision can claim a local Account effect with
+        // its consent. A signed proposal needs explicit local placement and
+        // still verifies its signed input before claiming execution.
+        const directAccountClaim = decision === 'approve' && existing.v === 2 && canClaimOpenApprovalRequestV2(existing)
+          && (!existing.executionOriginV1.externalActionExecutionAuthorization || admittedDecision?.kind === 'local')
           && existing.executionOriginV1.caller.kind === 'host'
           && !triggerConsent && !narrowsInput && approveAdmission?.status === 'available'
           && (!deps.approvalRequestApprovedReplay || admittedDecision?.kind === 'local')
@@ -9131,7 +9138,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && resolveHostStampedAuthority(ctx) !== 'present_user') {
           return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
         }
-        if (decision === 'approve' && existing.v === 2 && existing.status === 'open' && existing.automaticChecks) {
+        if (!directAccountClaim && decision === 'approve' && existing.v === 2 && existing.status === 'open' && existing.automaticChecks) {
           const settled = await approveApprovalAutomaticChecks(artifactId, existing, ctx, {
             ...(triggerConsent ? { triggerConsent } : {}),
             ...(narrowsInput ? { narrowedInput: projectNativeJsonValueForTransport(narrowedActionArgs) } : {}) });
@@ -9327,16 +9334,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             }
             approvedActionArgs = choice.data;
           }
-          approvedRequest = {
-            ...existing,
-            status: 'approved',
-            updatedAtMs: Math.max(now, existing.updatedAtMs),
-            decision: { kind: 'approve', decidedAtMs: now,
-              ...(existing.v === 2 ? projectPresentUserApprovalDecision(ctx, existing.requesterConfirmation
-                ? undefined : ctx.expectedAccountId ?? ctx.runtimeAccountId ?? existing.executionOriginV1.accountId) : undefined),
-              ...(existing.v === 2 ? projectRequesterApprovalDecision(existing, ctx) : undefined),
-              ...(narrowsInput ? { narrowedInput: projectNativeJsonValueForTransport(approvedActionArgs) } : {}) },
-          };
+          const updatedAtMs = Math.max(now, existing.updatedAtMs);
+          const approvalDecision = { kind: 'approve' as const, decidedAtMs: now,
+            ...(existing.v === 2 ? projectPresentUserApprovalDecision(ctx, existing.requesterConfirmation
+              ? undefined : ctx.expectedAccountId ?? ctx.runtimeAccountId ?? existing.executionOriginV1.accountId) : undefined),
+            ...(existing.v === 2 ? projectRequesterApprovalDecision(existing, ctx) : undefined),
+            ...(narrowsInput ? { narrowedInput: projectNativeJsonValueForTransport(approvedActionArgs) } : {}) };
+          if (directAccountClaim && existing.v === 2 && existing.automaticChecks) {
+            const admitted = await automaticApproval.admit(artifactId, { ...existing, updatedAtMs,
+              automaticChecks: { ...existing.automaticChecks, humanDecision: approvalDecision } }, ctx);
+            if ('ok' in admitted) return admitted;
+            approvedRequest = admitted;
+          } else {
+            approvedRequest = { ...existing, status: 'approved', updatedAtMs, decision: approvalDecision };
+          }
 
           if (!directAccountClaim) {
             const approvalFailure = await writeApprovedDecision(artifactId, approvedRequest, effectiveServerId, ctx);

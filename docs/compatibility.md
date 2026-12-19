@@ -11997,14 +11997,15 @@ The executor must win the Artifact compare-and-set to `executing` before
 performing the effect. In 0.3 development, a direct person decision for a
 locally executed, deferred Account Action may claim from `open` in the same
 write. This uses the existing V2 decision and status fields and the private
-expected-status precondition. A duplicate caller reads the winner's state. Current policy, credential, Home,
-runtime, target, and resource authorization are revalidated against the stored
-origin. In 0.3 development, only unsigned host-CLI requests for Account-placed
-Actions with durable input custody gain app replay through the approving app's
-authenticated Home adapter. Signed/external and Session requests retain their
-exact admitting daemon, including Account-placed Actions. Machine-placed,
-plugin and live-only-input requests likewise retain their exact-daemon or
-admitted live invocation custody. For a PAT-backed `action.invoke`, a
+expected-status precondition. A duplicate caller reads the winner's state.
+The approving app can make that same claim for a signed proposal when the
+replay owner admits local placement. The app verifies the original signed
+input before the claim. An empty admitted automatic-check selection and its
+human decision settle in that claim. If the app disconnects before the claim,
+the Ask stays open for a new decision. Current policy, credential, Home,
+runtime, target, and resource authorization are checked against the stored
+origin. Exact-daemon and live-input requests retain their current execution
+custody. For a PAT-backed `action.invoke`, a
 contributed Action that opens a live-only approval returns the normal
 `approval_request_created` result with the Artifact id. After publication,
 the admitting daemon holds the original invocation and its private inputs

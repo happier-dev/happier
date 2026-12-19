@@ -411,6 +411,13 @@ const INVALID_TRANSITION = {
   error: 'approval_request_invalid_transition',
 } as const;
 
+/** An empty admitted selection can settle in the person's existing execution claim. */
+export function canClaimOpenApprovalRequestV2(request: StoredApprovalRequestV2): boolean {
+  const checks = request.automaticChecks;
+  return request.status === 'open' && request.approval?.flow === 'deferred' && !request.requesterConfirmation
+    && (!checks || checks.phase === 'consent' && checks.humanApprovalRequired && !checks.humanDecision && checks.selected.length === 0);
+}
+
 /**
  * Decide whether `next` may replace the stored `existing` request. `changed:
  * false` is an idempotent repeat of a non-claiming write; an identical
@@ -484,8 +491,7 @@ export function decideApprovalRequestTransition(
   // has terminal execution results, but no intermediate `executing` state.
   const isOpenExecutionClaim = existing.v === 2 && next.v === 2
     && next.status === 'executing'
-    && options?.expectedStatus === 'open' && existing.status === 'open'
-    && existing.approval?.flow === 'deferred' && !existing.requesterConfirmation && !existing.automaticChecks
+    && options?.expectedStatus === 'open' && canClaimOpenApprovalRequestV2(existing)
     && next.decision?.authority === 'present_user' && next.decision.narrowedInput === undefined
     && isNextUpdateValid();
   const isApprovedExecution = existing.v === 2
