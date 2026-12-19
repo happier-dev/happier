@@ -363,8 +363,16 @@ describe('current Source deployment authority', () => {
                 .toMatchObject([{ environmentId: preview.id, clearApproval: { purpose: 'preview',
                     previewTemplateEnvironmentId: environment.id, dataAgentAccess: 'readWriteAsk' } }]);
 
-            const regression = ExternalActionExecutionAuthorizationV1Schema.parse((await admit(readerToken,
-                makeRead(teammate.id, collector.id, 'regression').body)).json());
+            const admitRegression = async () => {
+                const response = await admit(readerToken, makeRead(teammate.id, collector.id, 'regression').body);
+                expect(response.statusCode).toBe(200);
+                return ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+            };
+            const regression = await admitRegression();
+            expect.soft(regression.binding.deploymentTelemetryRead).toMatchObject([{
+                environmentId: environment.id, servingDeploymentId: null,
+            }]);
+            expect(signed.binding.deploymentTelemetryRead?.[0]).not.toHaveProperty('servingDeploymentId');
             const readReceipts = (root: typeof regression, environmentId: string) => {
                 const target = root.binding.target;
                 const effectActionId = 'deployments.receipts.list';
@@ -398,7 +406,7 @@ describe('current Source deployment authority', () => {
                     operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
                     actionOperationId: crypto.randomUUID(), contentArtifactId: content.artifact.id,
                     contentHeaderVersion: 1, contentBodyVersion: 1 } });
-                return { artifactId: content.artifact.id, deploymentId: deployment.id };
+                return { artifactId: content.artifact.id, deploymentId: deployment.id, targetLinkId: link.id };
             };
             const readArtifact = (root: typeof regression, artifactId: string, effectActionId: string = ACTION_INVOKE_ACTION_ID_V1) => {
                 const target = root.binding.target;
@@ -411,6 +419,15 @@ describe('current Source deployment authority', () => {
                     body: undefined });
             };
             const admittedReceipt = await receiptContent(environment.id);
+            // A successful retained receipt on an unselected Link must not pick the live release.
+            await receiptContent(environment.id);
+            await db.deploymentTargetLink.update({ where: { id: admittedReceipt.targetLinkId },
+                data: { activeDeploymentId: admittedReceipt.deploymentId } });
+            await db.deploymentEnvironment.update({ where: { id: environment.id },
+                data: { runtimeTargetLinkId: admittedReceipt.targetLinkId } });
+            expect((await admitRegression()).binding.deploymentTelemetryRead).toMatchObject([{
+                environmentId: environment.id, servingDeploymentId: admittedReceipt.deploymentId,
+            }]);
             const otherEnvironmentReceipt = await receiptContent(preview.id);
             expect((await readArtifact(regression, admittedReceipt.artifactId))?.deploymentChildArtifactRead).toMatchObject({
                 content: { contentArtifactId: admittedReceipt.artifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },

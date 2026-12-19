@@ -387,6 +387,7 @@ const en: Copy = {
     inconclusive: 'Inconclusive',
     change: 'Change since previous deployment',
     incompleteMeasurements: 'One window is missing comparable measurements.',
+    zeroBaseline: 'Percentage change is unavailable because the baseline is zero.',
     previousDeploymentRequired: 'There is no previous distinct deployment to compare.',
     deploymentSourceUnavailable: 'One deployment has no recorded release identity.',
     previousWindowIncomplete: 'The previous deployment did not run long enough for this window.',

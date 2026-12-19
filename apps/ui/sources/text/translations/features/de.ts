@@ -259,6 +259,7 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
     inconclusive: 'Keine eindeutige Aussage',
     change: 'Änderung seit der vorherigen Bereitstellung',
     incompleteMeasurements: 'In einem Zeitfenster fehlen vergleichbare Messwerte.',
+    zeroBaseline: 'Die prozentuale Änderung ist nicht verfügbar, weil der Ausgangswert null ist.',
     previousDeploymentRequired: 'Es gibt keine andere vorherige Bereitstellung für den Vergleich.',
     deploymentSourceUnavailable: 'Für eine Bereitstellung ist keine Release-Kennung erfasst.',
     previousWindowIncomplete: 'Die vorherige Bereitstellung lief für dieses Zeitfenster nicht lange genug.',

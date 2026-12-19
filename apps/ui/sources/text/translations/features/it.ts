@@ -265,6 +265,7 @@ const it: Shared_deploymentTelemetryTranslations.Copy = {
     inconclusive: 'Non conclusivo',
     change: 'Variazione dalla distribuzione precedente',
     incompleteMeasurements: 'In un intervallo mancano misurazioni confrontabili.',
+    zeroBaseline: 'La variazione percentuale non è disponibile perché il valore di riferimento è zero.',
     previousDeploymentRequired: 'Non ci sono altre distribuzioni precedenti da confrontare.',
     deploymentSourceUnavailable: 'L’identificativo della versione di una distribuzione non è stato registrato.',
     previousWindowIncomplete: 'La distribuzione precedente non è rimasta attiva abbastanza a lungo per questo intervallo.',

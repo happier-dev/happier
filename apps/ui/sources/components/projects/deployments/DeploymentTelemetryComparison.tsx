@@ -141,6 +141,10 @@ function ComparisonDetail({ result, metric, locale }: Readonly<{ result: Result;
         </>
       ) : delta ? (
         <TelemetryChartHead title={t('deploymentTelemetry.comparison.change')} latest={delta} detail={null} />
+      ) : result.changePercentUnavailableReason ? (
+        <Text testID="project-deployments.telemetry.comparison.changePercentUnavailable" variant="meta" style={styles.meta}>
+          {telemetryComparisonReasons([result.changePercentUnavailableReason], key => t(`deploymentTelemetry.comparison.${key}`))[0]}
+        </Text>
       ) : null}
       <ComparisonEvidence title={t('deploymentTelemetry.product.impact.before')} evidence={result.before}
         deploymentId={result.previousDeploymentId} metric={metric} locale={locale} />

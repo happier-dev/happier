@@ -79,6 +79,12 @@ the deployment trigger and saving. The Workflow compares retained measurements
 after successful deploys and can start the diagnosis Session when it finds a
 regression. If the Workflow cannot establish a release or its measurements,
 the comparison is **Inconclusive**.
+In unreleased 0.3 development builds, the comparison uses the release serving
+the Environment when the comparison starts. A stopped Environment may still
+have successful deploys in its history and will show an inconclusive comparison.
+A measured zero baseline leaves the before and after measurements available. The comparison explains why a
+percentage change is unavailable. The scheduled Run keeps that result and
+skips the percentage-based diagnosis condition.
 Check the selected service, reported version and retained window before
 relying on a comparison.
 

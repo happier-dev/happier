@@ -265,6 +265,7 @@ const pt: Shared_deploymentTelemetryTranslations.Copy = {
     inconclusive: 'Inconclusivo',
     change: 'Mudança desde a implantação anterior',
     incompleteMeasurements: 'Faltam medições comparáveis em um dos intervalos.',
+    zeroBaseline: 'A variação percentual não está disponível porque o valor de referência é zero.',
     previousDeploymentRequired: 'Não há outra implantação anterior para comparar.',
     deploymentSourceUnavailable: 'O identificador da versão de uma implantação não foi registrado.',
     previousWindowIncomplete: 'A implantação anterior não ficou ativa tempo suficiente para esse intervalo.',

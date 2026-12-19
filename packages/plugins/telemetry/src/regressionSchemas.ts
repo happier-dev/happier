@@ -20,7 +20,8 @@ export const regressionCompareInputSchema = defineProtocolUnion([
 const evidence = { liveDeploymentId: text.optional(), previousDeploymentId: text.optional(),
     before: HealthCheckResultV1ProtocolSchema.optional(), after: HealthCheckResultV1ProtocolSchema.optional() };
 const comparable = { status: defineProtocolLiteral('comparable'), change: defineProtocolNumber(),
-    changePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]) };
+    changePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
+    changePercentUnavailableReason: defineProtocolLiteral('zero_baseline').optional() };
 const inconclusive = { status: defineProtocolLiteral('inconclusive'), reasons: defineProtocolArray(text) };
 const funnelConversion = defineProtocolUnion([
     defineProtocolObject({ ...evidence, ...comparable }, { policy: 'closed' }),

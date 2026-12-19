@@ -60,6 +60,7 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         seen.push(input.environmentId);
         if (input.environmentId !== address.environmentId) throw new PluginError({ code: 'source_access_denied' });
         return { environment: { ...input, revision: 1 }, collectorMachineId: 'collector', capabilities: { events: true },
+            servingDeploymentId: 'repeat',
             readProductAnalytics: async () => {
                 privateReads.push(input.environmentId);
                 if (productContentUnavailable) throw new PluginError({ code: 'deployment_content_unavailable' });

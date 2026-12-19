@@ -265,6 +265,7 @@ const pl: Shared_deploymentTelemetryTranslations.Copy = {
     inconclusive: 'Brak jednoznacznego wyniku',
     change: 'Zmiana od poprzedniego wdrożenia',
     incompleteMeasurements: 'W jednym okresie brakuje porównywalnych pomiarów.',
+    zeroBaseline: 'Zmiana procentowa jest niedostępna, ponieważ wartość bazowa wynosi zero.',
     previousDeploymentRequired: 'Nie ma wcześniejszego, odrębnego wdrożenia do porównania.',
     deploymentSourceUnavailable: 'Dla jednego wdrożenia nie zapisano identyfikatora wydania.',
     previousWindowIncomplete: 'Poprzednie wdrożenie działało zbyt krótko dla tego okresu.',

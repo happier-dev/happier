@@ -265,6 +265,7 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
     inconclusive: '无法得出结论',
     change: '自上次部署以来的变化',
     incompleteMeasurements: '其中一个时间段缺少可比较的测量数据。',
+    zeroBaseline: '基准值为零，无法计算百分比变化。',
     previousDeploymentRequired: '没有可供比较的其他历史部署。',
     deploymentSourceUnavailable: '其中一次部署未记录发布标识。',
     previousWindowIncomplete: '上一次部署的运行时间不足以覆盖此时间段。',

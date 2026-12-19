@@ -2306,6 +2306,10 @@ The Services fact adapter binds Resource columns to the public closed
 row supplies `environmentId`, `value`, and optional `provenance`, `trend` and
 `facts`. A Resource field selects the row's scalar by default. It can name a
 specific key in `facts` with `source.fact`, and an absent key stays unknown.
+A keyed field with `source.trend: true` can display its own `facts[key].trend`.
+The wide binding shares one Resource read and lists the mounted keys that request
+history in `trendFacts`. Scalar fields and folded bylines do not request keyed
+history. The row-wide `includeTrend` controls the top-level `trend`.
 The existing field ingress admits each selected value. A null value or absent
 row stays unknown, and producers can explain a null measurement through its
 provenance.

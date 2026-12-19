@@ -265,6 +265,7 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
     inconclusive: 'Sense conclusió',
     change: 'Canvi des del desplegament anterior',
     incompleteMeasurements: 'En un interval falten mesures comparables.',
+    zeroBaseline: 'La variació percentual no està disponible perquè el valor de referència és zero.',
     previousDeploymentRequired: 'No hi ha cap desplegament anterior diferent per comparar.',
     deploymentSourceUnavailable: 'Un desplegament no té registrada la identitat de la versió.',
     previousWindowIncomplete: 'El desplegament anterior no va funcionar prou temps per a aquest interval.',

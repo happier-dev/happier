@@ -45,6 +45,7 @@ export function compareDatabaseStatsSizeV1(previous: Readonly<{ bytes: string; o
 export type DatabaseMeasuredWindowV1 = NonNullable<HealthCheckResultV1['measurements']>;
 export type DatabaseEvidenceWindowComparisonV1 = Readonly<{
     status: 'comparable'; before: number; after: number; change: number; changePercent: number | null;
+    changePercentUnavailableReason?: 'zero_baseline';
 }> | Readonly<{ status: 'inconclusive'; reasons: readonly string[] }>;
 
 /** P4 owns comparison arithmetic; telemetry supplies its retained, already measured windows. */
@@ -76,6 +77,8 @@ export function compareDatabaseEvidenceWindowsV1(previous: DatabaseMeasuredWindo
         return { status: 'inconclusive', reasons: ['incompatible_windows'] };
     }
     const change = current.value - previous.value;
-    return { status: 'comparable', before: previous.value, after: current.value, change,
-        changePercent: previous.value === 0 ? null : change / previous.value * 100 };
+    const comparable = { status: 'comparable' as const, before: previous.value, after: current.value, change };
+    return previous.value === 0
+        ? { ...comparable, changePercent: null, changePercentUnavailableReason: 'zero_baseline' }
+        : { ...comparable, changePercent: change / previous.value * 100 };
 }

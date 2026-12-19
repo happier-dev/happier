@@ -42,7 +42,7 @@ import { projectBoardMembership } from '@/components/boards/model/boardMembershi
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropRuntime';
 import type { WorkBoardEntityBinding } from '@/components/boards/model/workBoardEntityBinding';
 import { resolveDeclarativeDataResourceBinding } from './declarativeDataSource';
-import { HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
+import { HappierDataMetric, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import { createWidgetSnapshotCaptureSlot, WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import { WidgetSnapshotConfirmPanel } from '@/components/widgets/definitions/WidgetSnapshotConfirmPanel';
 import { t } from '@/text';
@@ -82,15 +82,22 @@ it.each([
     { case: 'shows the same keyed Services fact in a column and a folded byline when another scalar shares the Resource', wideColumn: true, keyed: true },
 ])('$case', async ({ wideColumn, keyed }) => {
     const requests: unknown[] = [];
+    const latencyTrend = [{ at: 100, value: 1000 }, { at: 200, value: 1234.567 }];
+    const errorsTrend = [{ at: 100, value: 0.1 }, { at: 200, value: 0.2 }];
     const harness = await createPortableAccountResourceHarness({
         read({ context }) {
             if (context.kind !== 'surface') throw new Error('Expected Services surface');
             const input = PluginServiceListFieldResourceInputV1Schema.parse(context.launchInput);
             requests.push(input);
+            const trendFacts = 'trendFacts' in input && Array.isArray(input.trendFacts) ? input.trendFacts : [];
+            const fact = (id: string, value: number, trend: typeof latencyTrend) => ({
+                value, ...(trendFacts.includes(id) ? { trend } : {}),
+            });
             return JSON.stringify({ items: input.environmentIds.map(environmentId => ({
-                environmentId, value: keyed ? 38 : 1234.567, facts: {
-                    ...(keyed ? { latency: { value: 1234.567 } } : {}), errors: { value: 0.2 }, issues: { value: 9 },
-                },
+                environmentId, value: keyed ? 38 : 1234.567,
+                ...(!keyed && input.includeTrend !== false ? { trend: latencyTrend } : {}),
+                facts: { ...(keyed ? { latency: fact('latency', 1234.567, latencyTrend) } : {}),
+                    errors: fact('errors', 0.2, errorsTrend), issues: { value: 9 }, timeouts: { value: 0 } },
             })) });
         },
         observe() { return { dispose() {} }; },
@@ -106,8 +113,13 @@ it.each([
                 { id: 'errors', title: 'Errors', value: { kind: 'number' as const, unit: '1' },
                     ...(wideColumn ? { column: { width: 104, priority: 19 } } : {}) },
                 { id: 'issues', title: 'Issues', value: { kind: 'number' as const, unit: '{issue}' } },
+                ...(wideColumn && keyed ? [{
+                    id: 'timeouts', title: 'Timeouts', value: { kind: 'number' as const, unit: '{timeout}' },
+                    column: { width: 104, priority: 18 },
+                }] : []),
             ].map(field => ({ ...field, byline: true, source: { resource: 'status',
-                ...(field.id === 'latency' && !keyed ? {} : { fact: field.id }) } })),
+                ...(field.id === 'latency' && !keyed ? {} : field.id === 'issues' || field.id === 'timeouts'
+                    ? { fact: field.id } : { fact: field.id, trend: true as const }) } })),
         } } },
     }).manifest);
     const declarations = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest), undefined,
@@ -139,6 +151,11 @@ it.each([
             expect(screen.getTextContent()).toContain('20%');
             const field = buildQualifiedPluginContributionKey({ pluginId: harness.pluginId, localId: 'latency' });
             expect(screen.findByTestId(`phone-services.row.env-phone:column:${field}`)).not.toBeNull();
+            const series = screen.findAll(node => node.type === StackedSeriesChart);
+            for (const [id, trend] of [[field, latencyTrend], [errors, errorsTrend]] as const) {
+                expect.soft(series.find(chart => chart.props.series[0]?.id === id)?.props.series[0].points).toEqual(
+                    trend.map(point => ({ id: String(point.at), x: point.at, y: point.value })));
+            }
             expect(screen.getTextContent()).not.toMatch(/Latency\s+1[.,\s]/u);
             expect(screen.findAll(node => typeof node.props.accessibilityLabel === 'string'
                 && node.props.accessibilityLabel.includes('Latency')
@@ -163,9 +180,11 @@ it.each([
         await act(async () => { screen.findHostByTestId(latency)!.props.onPressOut(); });
         expect(screen.findByTestId(`${latency}-tooltip`)).toBeNull();
         const request = { entity: 'service', serverId: scope.serverId, environmentIds: ['env-phone'] };
-        await vi.waitFor(() => expect(requests).toEqual(wideColumn && !keyed
-            ? [request, { ...request, includeTrend: false }]
+        await vi.waitFor(() => expect(requests).toEqual(wideColumn
+            ? [{ ...request, ...(keyed ? { includeTrend: false, trendFacts: ['errors', 'latency'] } : { trendFacts: ['errors'] }) },
+                { ...request, includeTrend: false }]
             : [{ ...request, includeTrend: false }]));
+        expect(screen.findAll(node => node.type === StackedSeriesChart)).toHaveLength(0);
     } finally { await screen.unmount(); unpublish(); await harness.dispose(); }
 });
 

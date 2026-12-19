@@ -291,9 +291,12 @@ describe('Environment Telemetry tabs', () => {
     const { invoke, calls } = collector(call => {
       if (call.actionId !== TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) return answers(call);
       if (comparisonCount++ === 0) return { status: 'inconclusive', reasons: ['mixed_versions', 'no_traffic'] };
-      return { status: 'comparable', change: 120, changePercent: 60,
+      const zeroBaseline = comparisonCount === 3;
+      return { status: 'comparable',
+        ...(zeroBaseline ? { change: 320, changePercent: null, changePercentUnavailableReason: 'zero_baseline' }
+          : { change: 120, changePercent: 60 }),
         previousDeploymentId: 'previous-release', liveDeploymentId: 'live-release',
-        before: evidence(200, 'v1.41', Date.UTC(2026, 10, 17, 18)),
+        before: evidence(zeroBaseline ? 0 : 200, 'v1.41', Date.UTC(2026, 10, 17, 18)),
         after: evidence(320, 'v1.42', Date.UTC(2026, 10, 17, 19)) };
     });
     const detail = setUpDetail('reader');
@@ -327,6 +330,13 @@ describe('Environment Telemetry tabs', () => {
       expect(screen.getTextContent()).toEqual(expect.stringContaining('320 ms'));
       expect(screen.getTextContent()).toEqual(expect.stringContaining('v1.41'));
       expect(screen.getTextContent()).toEqual(expect.stringContaining('v1.42'));
+
+      await screen.pressByTestIdAsync('project-deployments.telemetry.compare');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.comparison.comparable')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.comparison.changePercentUnavailable')).not.toBeNull();
+      expect(screen.findAll(node => node.props.children === '0 ms').length).toBeGreaterThan(0);
+      expect(screen.getTextContent()).toContain('320 ms');
     } finally { await screen.unmount(); }
   });
 

@@ -13737,6 +13737,23 @@ omit them use the existing SQL evidence admission rules. Use matching daemon,
 SDK, bundled declarations, and App on this direct cut. The 0.2 predecessor has
 no matching Telemetry Capture Action contract.
 
+Unreleased 0.3 collector Compare receives `servingDeploymentId` in the
+existing signed Home read facts. A null receipt means the Environment has no
+serving deployment. A daemon presented with an earlier fact without the
+property returns `deployment_source_unavailable` for Compare. The closed
+Compare result can carry `changePercentUnavailableReason: 'zero_baseline'`
+alongside the absolute change and retained evidence. Earlier strict readers
+need matching 0.3 Home, daemon, bundled Action declarations and App on this
+direct cut. Older stored comparison results still parse without the optional
+reason. An already admitted Run follows its frozen Action contract.
+
+Unreleased 0.3 Services Resources support `source.trend: true` on keyed fields,
+optional `trendFacts` in the grouped read input and an optional `trend` on each
+returned fact. Hosts omit the new input for declarations that never request
+keyed history, including scalar-only and folded consumers. Plugins opting into
+keyed trends require matching 0.3 Protocol, SDK and App support for the closed
+manifest and Resource shapes.
+
 Unreleased 0.3 Database Workbench `targets.list` accepts an optional
 `dotenvFilesRead` result field. It carries the relative filenames from the
 selected worktree's existing declared-config scan. Earlier replies can omit

@@ -265,6 +265,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     inconclusive: '判定不能',
     change: '前回のデプロイからの変化',
     incompleteMeasurements: '一方の期間に比較可能な測定値がありません。',
+    zeroBaseline: '基準値がゼロのため、変化率は表示できません。',
     previousDeploymentRequired: '比較対象となる別の過去のデプロイがありません。',
     deploymentSourceUnavailable: '一方のデプロイにリリース識別子が記録されていません。',
     previousWindowIncomplete: '前回のデプロイの稼働時間が、この期間には不足しています。',

@@ -273,6 +273,7 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
     inconclusive: 'Нет однозначного результата',
     change: 'Изменение с предыдущего развёртывания',
     incompleteMeasurements: 'В одном из периодов нет сопоставимых измерений.',
+    zeroBaseline: 'Изменение в процентах недоступно, поскольку исходное значение равно нулю.',
     previousDeploymentRequired: 'Нет другого предыдущего развёртывания для сравнения.',
     deploymentSourceUnavailable: 'Для одного из развёртываний не записан идентификатор выпуска.',
     previousWindowIncomplete: 'Предыдущее развёртывание работало недостаточно долго для этого периода.',

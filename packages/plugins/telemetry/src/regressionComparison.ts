@@ -42,13 +42,14 @@ export async function resolveDeploymentRegression(input: {
     readSource: (deploymentId: string) => Promise<ReceiptSource | undefined>;
     invokedAtMs: number;
     windowMs: number;
-    servingDeploymentId?: string | null | undefined;
+    servingDeploymentId: string | null | undefined;
 }): Promise<ResolvedDeploymentRegression | (ReturnType<typeof inconclusiveRegression> & Partial<ResolvedDeploymentRegression['basis']>)> {
     const { readPage, readSource, invokedAtMs, windowMs, servingDeploymentId } = input;
+    if (servingDeploymentId === undefined) return inconclusiveRegression('deployment_source_unavailable');
     if (servingDeploymentId === null) return inconclusiveRegression('previous_deployment_required');
     const history = successfulDeployments(readPage);
     let first = await history.next();
-    while (!first.done && servingDeploymentId !== undefined && first.value.id !== servingDeploymentId) {
+    while (!first.done && first.value.id !== servingDeploymentId) {
         first = await history.next();
     }
     if (first.done) return inconclusiveRegression('previous_deployment_required');
@@ -107,7 +108,9 @@ export function compareWindows(
     const comparison = compareDatabaseEvidenceWindowsV1(before!.measurements, after!.measurements, retainedExposure);
     const evidence = { ...basis, before: before!.evidence, after: after!.evidence };
     return comparison.status === 'comparable'
-        ? { ...evidence, status: comparison.status, change: comparison.change, changePercent: comparison.changePercent }
+        ? { ...evidence, status: comparison.status, change: comparison.change, changePercent: comparison.changePercent,
+            ...(comparison.changePercentUnavailableReason === undefined ? {}
+                : { changePercentUnavailableReason: comparison.changePercentUnavailableReason }) }
         : { ...evidence, ...comparison };
 }
 

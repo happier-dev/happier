@@ -19,6 +19,8 @@ export const PluginListFilterFieldV1Schema = lazyZodSchema(() => z.strictObject(
         z.strictObject({
             resource: asProtocolZod(PluginContributionReferenceV2Schema),
             fact: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
+            /** Opts a keyed Resource fact into explicit series demand. */
+            trend: z.optional(z.literal(true)),
         }),
     ]),
     value: z.discriminatedUnion('kind', [
@@ -54,24 +56,26 @@ export const PluginServiceListFieldResourceInputV1Schema = lazyZodSchema(() => z
     serverId: z.string().check(z.minLength(1)),
     environmentIds: z.array(z.string().check(z.minLength(1))),
     includeTrend: z.optional(z.literal(false)),
+    trendFacts: z.optional(z.array(asProtocolZod(PluginContributionLocalIdSchema))),
 }));
 export type PluginServiceListFieldResourceInputV1 = z.infer<typeof PluginServiceListFieldResourceInputV1Schema>;
 /** Facts and their optional presentation evidence. The existing scalar ingress owns field value semantics. */
-export const PluginServiceListFieldResourceResultV1Schema = lazyZodSchema(() => z.strictObject({
-    items: z.array(z.strictObject({
-        environmentId: z.string().check(z.minLength(1)),
+export const PluginServiceListFieldResourceResultV1Schema = lazyZodSchema(() => {
+    const fact = z.strictObject({
         value: EntityFilterFactValueV1Schema,
         provenance: z.optional(MeasurementProvenanceV1Schema),
-        facts: z.optional(z.record(asProtocolZod(PluginContributionLocalIdSchema), z.strictObject({
-            value: EntityFilterFactValueV1Schema,
-            provenance: z.optional(MeasurementProvenanceV1Schema),
-        }))),
         trend: z.optional(z.array(z.strictObject({
             at: z.number().check(z.nonnegative()),
             value: z.nullable(z.number()),
         }))),
-    })),
-}));
+    });
+    return z.strictObject({
+        items: z.array(z.extend(fact, {
+            environmentId: z.string().check(z.minLength(1)),
+            facts: z.optional(z.record(asProtocolZod(PluginContributionLocalIdSchema), fact)),
+        })),
+    });
+});
 export type PluginServiceListFieldResourceResultV1 = z.infer<typeof PluginServiceListFieldResourceResultV1Schema>;
 
 /** Current writes require a live declaration of the exact selection kind. Stored reads stay opaque. */

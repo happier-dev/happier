@@ -265,6 +265,7 @@ const es: Shared_deploymentTelemetryTranslations.Copy = {
     inconclusive: 'Sin conclusión',
     change: 'Cambio desde el despliegue anterior',
     incompleteMeasurements: 'Faltan mediciones comparables en un intervalo.',
+    zeroBaseline: 'La variación porcentual no está disponible porque el valor de referencia es cero.',
     previousDeploymentRequired: 'No hay otro despliegue anterior con el que comparar.',
     deploymentSourceUnavailable: 'La identidad de la versión de un despliegue no está registrada.',
     previousWindowIncomplete: 'El despliegue anterior no estuvo activo el tiempo suficiente para este intervalo.',

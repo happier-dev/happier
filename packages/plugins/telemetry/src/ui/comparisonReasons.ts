@@ -1,5 +1,6 @@
 const reasonFallbacks = {
   incompleteMeasurements: 'One window is missing comparable measurements.',
+  zeroBaseline: 'Percentage change is unavailable because the baseline is zero.',
   previousDeploymentRequired: 'There is no previous distinct deployment to compare.',
   deploymentSourceUnavailable: 'One deployment has no recorded release identity.',
   previousWindowIncomplete: 'The previous deployment did not run long enough for this window.',
@@ -21,6 +22,7 @@ export type TelemetryComparisonReasonKey = keyof typeof reasonFallbacks;
 
 function reasonKey(reason: string): TelemetryComparisonReasonKey {
   switch (reason) {
+    case 'zero_baseline': return 'zeroBaseline';
     case 'previous_deployment_required': return 'previousDeploymentRequired';
     case 'deployment_source_unavailable': return 'deploymentSourceUnavailable';
     case 'previous_window_incomplete': return 'previousWindowIncomplete';
