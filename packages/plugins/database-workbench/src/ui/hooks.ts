@@ -7,7 +7,7 @@ import type {
     DatabaseTargetsListInputV1,
 } from '@happier-dev/plugin-sdk/database';
 import { cellStateFromDraft, draftKeyFromReviewKey, type WorkbenchInstance } from './workbench.js';
-import type { WorkbenchChange, WorkbenchLocation, WorkbenchStatementsObservation } from './models.js';
+import type { WorkbenchCellState, WorkbenchChange, WorkbenchLocation, WorkbenchStatementsObservation } from './models.js';
 import { projectWorkbenchStatus, useResource, useTargetCatalogue } from './resourceHooks.js';
 import type { CodeEditorProps, CodeEditorSelectionRange } from '@happier-dev/plugin-ui/components';
 import { useHostDatabaseWorkbench, usePluginHostApi, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
@@ -247,6 +247,9 @@ export function useWorkbenchLocation() {
 export function useWorkbenchMode() {
     return useLocationValue(useWorkbenchInstance(), selectMode);
 }
+export function useWorkbenchTargetKey() {
+    return useLocationValue(useWorkbenchInstance(), selectTargetKey);
+}
 export function useWorkbenchPlace() {
     const instance = useWorkbenchInstance();
     const mode = useLocationValue(instance, selectMode);
@@ -451,16 +454,55 @@ export function useWorkbenchStagedRow(reviewKey: string, rowKey: string) {
     return useSyncExternalStore(subscribe, get, get);
 }
 
-/** A table cell's staged state, from its row's draft. */
+type StagedCellValue = Extract<WorkbenchChange['change'], { kind: 'insert' | 'update' }>['values'][number]['value'];
+type StagedCellSnapshot = Readonly<{ state: WorkbenchCellState; staged: StagedCellValue | undefined }>;
+const UNCHANGED_STAGED_CELL: StagedCellSnapshot = Object.freeze({
+    state: Object.freeze({ kind: 'unchanged' }),
+    staged: undefined,
+});
+const REMOVED_STAGED_CELL: StagedCellSnapshot = Object.freeze({
+    state: Object.freeze({ kind: 'removed' }),
+    staged: undefined,
+});
+
+/** A table cell's staged state, subscribed to this cell's projected slice so sibling edits do not re-render it. */
 export function useWorkbenchStagedCell(reviewKey: string, rowKey: string, column: string) {
-    const row = useWorkbenchStagedRow(reviewKey, rowKey);
-    return useMemo(() => {
-        const state = cellStateFromDraft(row, column);
-        const staged = (state.kind === 'edited' || state.kind === 'inserted') && row && row.change.kind !== 'delete'
-            ? row.change.values.find(value => value.column === column)?.value
-            : undefined;
-        return { state, staged };
-    }, [row, column]);
+    const instance = useWorkbenchInstance();
+    const key = useMemo(() => draftKeyFromReviewKey(reviewKey, rowKey), [reviewKey, rowKey]);
+    const subscribe = useCallback((listener: () => void) => instance.drafts.subscribeRow(key, listener), [instance, key]);
+    const get = useMemo(() => {
+        let lastRow: WorkbenchChange | undefined;
+        let hasLastRow = false;
+        let lastSnapshot: StagedCellSnapshot = UNCHANGED_STAGED_CELL;
+        return () => {
+            const row = instance.drafts.get(key);
+            if (hasLastRow && row === lastRow) return lastSnapshot;
+            hasLastRow = true;
+            lastRow = row;
+            const state = cellStateFromDraft(row, column);
+            if (state.kind === 'unchanged') {
+                lastSnapshot = UNCHANGED_STAGED_CELL;
+                return lastSnapshot;
+            }
+            if (state.kind === 'removed') {
+                lastSnapshot = REMOVED_STAGED_CELL;
+                return lastSnapshot;
+            }
+            const staged = row && row.change.kind !== 'delete'
+                ? row.change.values.find(value => value.column === column)?.value
+                : undefined;
+            if (
+                lastSnapshot.state.kind === state.kind
+                && lastSnapshot.staged === staged
+                && (state.kind !== 'edited' || (lastSnapshot.state.kind === 'edited' && lastSnapshot.state.old === state.old))
+            ) {
+                return lastSnapshot;
+            }
+            lastSnapshot = { state, staged };
+            return lastSnapshot;
+        };
+    }, [instance, key, column]);
+    return useSyncExternalStore(subscribe, get, get);
 }
 
 /** Statements, tables or indexes: one read per open or Refresh. Unavailable is an answer, not a failure. */

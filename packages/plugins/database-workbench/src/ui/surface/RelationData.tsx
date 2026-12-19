@@ -47,11 +47,11 @@ import {
   WorkbenchProvider,
   useRelationPage,
   useWorkbenchColumnWidths,
-  useWorkbenchDraft,
   useWorkbenchInstance,
   useWorkbenchLocation,
   useWorkbenchStagedCell,
   useWorkbenchStagedRow,
+  useWorkbenchTargetKey,
 } from '../hooks.js';
 import { parameterInput, readColumnValue } from '../consoleParameters.js';
 import { sameWorkbenchRowQuery } from '../location.js';
@@ -80,13 +80,13 @@ const NO_PREVIOUS_PAGES: readonly WorkbenchLocation[] = Object.freeze([]);
 const StagedCell = React.memo(function StagedCell(
   props: Readonly<{
     reviewKey: string;
-    row: PageRow;
+    rowKey: string;
+    cell: DatabaseCellV1 | undefined;
     column: PageColumn;
-    index: number;
     translate: PluginTranslate;
   }>,
 ) {
-  const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.row.rowKey, props.column.name);
+  const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.rowKey, props.column.name);
   const align = props.column.kind === 'number' ? 'end' : 'start';
   if (state.kind === 'edited' || state.kind === 'inserted') {
     const cell: DatabaseCellV1 | undefined =
@@ -106,7 +106,7 @@ const StagedCell = React.memo(function StagedCell(
       </ValueChangeMark>
     );
   }
-  const cell = props.row.cells[props.index];
+  const cell = props.cell;
   if (state.kind === 'removed')
     return (
       <ValueChangeMark change="removed" align={align}>
@@ -160,7 +160,7 @@ function useStagedValueLengths(reviewKey: string, columns: readonly PageColumn[]
 }
 
 /** The row pane: every column, so nothing the table drops is out of reach; editable cells stage locally. */
-function RowDetail(
+const RowDetail = React.memo(function RowDetail(
   props: Readonly<{
     row: PageRow;
     columns: readonly PageColumn[];
@@ -179,8 +179,7 @@ function RowDetail(
 ) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
-  const location = useWorkbenchLocation();
-  const draft = useWorkbenchDraft(instance);
+  const targetKey = useWorkbenchTargetKey();
   const identity = props.row.identity;
   const identityLine = rowIdentity(props.row, props.columns, props.uniqueColumns, props.relation, translate);
   // Review names a staged row by its key, then its name ("id 1002 · INV-2026-04812", lab dbEdit-review).
@@ -189,7 +188,7 @@ function RowDetail(
     (column: string, value: DatabaseValueV1 | null) => {
       if (!identity) return;
       const base = {
-        targetKey: location.targetKey,
+        targetKey,
         relation: props.relation,
         rowKey: props.row.rowKey,
         label,
@@ -208,7 +207,7 @@ function RowDetail(
           : []),
       ];
       if (values.length === 0) {
-        draft.takeBack(base);
+        instance.takeBackChanges(base, [base.rowKey]);
         return;
       }
       const originals: DatabaseNamedCellV1[] = [
@@ -226,35 +225,35 @@ function RowDetail(
           original: originals,
         },
       };
-      draft.stage(change);
+      instance.drafts.stage(instance.draftKey(change), change);
     },
     [
-      draft,
       identity,
       instance,
       label,
-      location.targetKey,
       props.columns,
       props.relation,
       props.row,
+      targetKey,
     ],
   );
   const remove = React.useCallback(() => {
     if (!identity) return;
-    draft.stage({
-      targetKey: location.targetKey,
+    const change: WorkbenchChange = {
+      targetKey,
       relation: props.relation,
       rowKey: props.row.rowKey,
       label,
       change: { kind: 'delete', key: identity.key },
-    });
+    };
+    instance.drafts.stage(instance.draftKey(change), change);
   }, [
-    draft,
     identity,
+    instance,
     label,
-    location.targetKey,
     props.relation,
     props.row.rowKey,
+    targetKey,
   ]);
   // The row's name and Close stay put; its fields scroll under them, so a long row (its JSON last) is always reachable.
   return (
@@ -312,7 +311,7 @@ function RowDetail(
       </ScrollArea>
     </Stack>
   );
-}
+});
 
 type ForeignKey = NonNullable<PageColumn['foreignKey']>;
 /** What the row pane can do with a loaded value: the page's own producers (D27 #3, #7). */
@@ -451,7 +450,7 @@ function isEditableCell(column: PageColumn | undefined, cell: DatabaseCellV1 | u
     && cell !== undefined && cell.type !== 'partial' && cell.type !== 'binary' && cell.type !== 'json';
 }
 
-function RowField(
+const RowField = React.memo(function RowField(
   props: Readonly<{
     column: PageColumn;
     cell: DatabaseCellV1 | undefined;
@@ -620,7 +619,7 @@ function RowField(
       </Stack>
     </PropertyListRow>
   );
-}
+});
 
 /** The relation's rows: a table with every column a field, the row pane holding all of them. */
 export function RelationData(
@@ -679,7 +678,7 @@ export function RelationData(
   const priorPage = pageHistory.at(-1);
   const previous = priorPage && sameWorkbenchRowQuery(priorPage, location) ? pageHistory : NO_PREVIOUS_PAGES;
   const renderCell = React.useCallback((row: PageRow, column: PageColumn, index: number) => (
-    <StagedCell reviewKey={reviewKey} row={row} column={column} index={index} translate={translate} />
+    <StagedCell reviewKey={reviewKey} rowKey={row.rowKey} cell={row.cells[index]} column={column} translate={translate} />
   ), [reviewKey, translate]);
   const stagedLengths = useStagedValueLengths(reviewKey, page.columns, translate);
   const gridContent = React.useMemo(
