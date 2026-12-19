@@ -50,6 +50,7 @@ import type { createCliScmReviewedMarkAction } from '@/scm/actions/executeScmRev
 import type { executeScmDiffSummaryAction } from '@/scm/actions/executeScmDiffSummaryAction';
 import type { createRepositoryCheckpointTranscriptPageReader } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
+import { scmRpcOperationContextStorage } from '@/scm/rpc/operationContext';
 type CurrentMachineControlIdentity = Readonly<{
   machineId: string | null;
   host: string | null;
@@ -173,7 +174,7 @@ export function createSessionBoundScmAction(
       // Manage retains its Account shelf access. Use consumes its admitted read
       // only when the stored scope and the source both have no Session.
       if (machineRequesterReviewAccess && admission?.role !== 'use') return true;
-      if (!sessionId) return Boolean(machineRequesterReviewAccess);
+      if (!sessionId) return Boolean(machineRequesterReviewAccess || localRootReviewAccess);
       const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
       if (requesterBootstrap) {
         const [{ isAdmittedRequesterSessionBootstrapCurrent }, { isServerProfileHomeIdentity }] = await Promise.all([
@@ -224,6 +225,13 @@ export function createSessionBoundScmAction(
     const machineContext = context as typeof context & Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'requesterSessionBootstrap'>;
     const admission = machineContext.machineAdmission;
     const requesterBootstrap = machineContext.requesterSessionBootstrap;
+    // The local Machine ingress has already authenticated this root and selected its requester.
+    const localRoot = context.authenticatedLocalRootCustody;
+    const receivingContext = scmRpcOperationContextStorage.getStore()?.context;
+    const localRootReviewAccess = !admission && !requesterBootstrap && localRoot
+      && receivingContext?.localActionContext?.authenticatedLocalRootCustody === localRoot
+      && receivingContext.directWorkspaceRequester?.kind === 'owner_person'
+      && receivingContext.directWorkspaceRequester.requester.accountId === requesterAccountId;
     // Capture the current transport authority once per Action, not once per saved body.
     const signedAuthorization = context.externalActionExecutionAuthorization;
     const signedRequester = signedAuthorization?.requesterHttpProjection;
@@ -296,7 +304,6 @@ export function createSessionBoundScmAction(
       const installedScmOwner = localRuntime !== null;
       await localRuntime?.release();
       // Live work for another Account needs the receiving identity owner.
-      const { scmRpcOperationContextStorage } = await import('@/scm/rpc/operationContext');
       const operation = scmRpcOperationContextStorage.getStore();
       const captureScope = method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && context.rpcSessionAuthorization
         && operation?.context.authorization === context.rpcSessionAuthorization ? operation : undefined;

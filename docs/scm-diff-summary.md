@@ -325,10 +325,12 @@ bounded behavior.
 Session-scoped reads carry the existing Session authorization through the
 canonical socket method classification. Index and captured-file reads share
 the SCM Action admission owner, including admitted Machine or signed
-public-Action custody and forwarded Session lookup. Session scope remains a
-ceiling; request selectors do not grant access. Session-origin requests use the
-same workspace binding for both reads. The existing Session-namespace fallback
-to repository-level captures is intentionally preserved.
+public-Action custody and forwarded Session lookup. On the local Machine, the
+verified owner can reopen repository-level evidence in their own Account shelf.
+Session scope remains a ceiling, and request selectors never grant access.
+Session-origin requests use the same workspace binding for both reads. The
+existing Session-namespace fallback to repository-level captures is
+intentionally preserved.
 
 Review admission captures its selected working-tree area once: `included` for
 staged changes, `pending` for unstaged and untracked changes, or `both`. Omitted
