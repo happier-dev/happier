@@ -111,7 +111,7 @@ it('serves a switched member’s Agent Session on the owner’s shared Machine w
     const sampler = createMachineVitalsSampler({ readPolicy: () => policy, historyStore, monotonicMs: () => Date.now(),
         readers: { read: async () => { throw new Error('No vitals demand'); } } });
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
-        platform: 'linux', selfPid: 100, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'alice' }) });
+        platform: 'linux', selfPid: 100, bootTimeMs: 1000, allProcessesVisible: () => false, requesterForOwner: () => ({ accountId: 'alice' }) });
     let requesterSettingsRefusal: unknown;
     const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: () => {},
         // Home verified the installed signer and the Machine grant; the receiving custody owners stay real.
