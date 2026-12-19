@@ -57,8 +57,10 @@ export type ProductDeployMarker = Readonly<{
 
 export type ProductBreakdownRow = Readonly<{
   key: string;
-  /** Visitors (pages, sources, devices), actors (events), or null for catalog-only rows (properties). */
+  /** Known distinct visitors or actors. Null when the store has no actor measurement for this row. */
   value: number | null;
+  /** Occurrences include anonymous activity. */
+  occurrences?: number;
   /** Share of the window's visitors, 0..1. */
   share: number | null;
   /** Change against the previous window, as a fraction (−0.14 = −14%); null when the row is new. */
@@ -71,6 +73,7 @@ export type ProductBreakdownRow = Readonly<{
 export type ProductBreakdownList = Readonly<{
   rows: readonly ProductBreakdownRow[];
   total: number | null;
+  nextOffset?: number;
 }>;
 
 export type ProductDeviceKind = 'desktop' | 'mobile' | 'tablet';
@@ -91,7 +94,7 @@ export type ProductBreakdowns = Readonly<{
     properties: ProductBreakdownList;
   }>;
   devices: Readonly<{
-    kinds: readonly Readonly<{ id: ProductDeviceKind; share: number }>[];
+    kinds: readonly Readonly<{ id: ProductDeviceKind; share: number | null; occurrences?: number }>[];
     browser: ProductBreakdownList;
     os: ProductBreakdownList;
   }>;
@@ -144,8 +147,8 @@ export type ProductDeployInconclusiveReason =
 
 export type ProductImpactRow = Readonly<{
   key: string;
-  before: number;
-  after: number;
+  before: number | null;
+  after: number | null;
   change: number | null;
 }>;
 
@@ -167,7 +170,12 @@ export type ProductDeployImpact =
       shifts: readonly Readonly<{ key: string; change: number }>[];
       commits: Readonly<{ count: number; files: number }> | null;
       repositoryComparison?: Readonly<{ projectSourceId: string; beforeSha: string; afterSha: string }>;
-      /** The conversion rate per bucket across both windows, from the compare result. */
+      /** Observed windows from the comparison owner, including a gap when releases were far apart. */
+      windows: Readonly<{
+        before: Readonly<{ since: number; until: number }>;
+        after: Readonly<{ since: number; until: number }>;
+      }> | null;
+      /** Measured trend points, or empty readings to lay out the two aggregate windows. */
       trend: readonly Readonly<{ at: number; value: number | null }>[];
       rows: Readonly<
         Partial<Record<ProductImpactDimension, readonly ProductImpactRow[]>>
@@ -177,7 +185,13 @@ export type ProductDeployImpact =
         before: number;
         after: number;
       }>[];
-      funnel: readonly Readonly<{ before: number; after: number }>[] | null;
+      funnel: readonly Readonly<{
+        before: number;
+        after: number;
+        actors?: Readonly<{ before: number; after: number }>;
+        dropoffFromPrevious?: Readonly<{ before: number; after: number }>;
+        medianSecondsFromPrevious?: Readonly<{ before: number | null; after: number | null }>;
+      }>[] | null;
       medianSecondsToConvert: Readonly<{
         before: number | null;
         after: number | null;
@@ -195,10 +209,8 @@ export type ProductDeployImpact =
     }>;
 
 export type ProductLiveNow = Readonly<{
-  activeVisitors: number;
-  eventsPerMinute: number;
-  /** 30 one-minute buckets, −30 m → now; the last is the live minute. */
-  minutes: readonly number[];
+  /** The observed minute buckets in time order. */
+  minutes: readonly Readonly<{ at: number; visitors: number; events: number }>[];
   activePages: readonly Readonly<{ key: string; value: number }>[];
   incoming: readonly Readonly<{
     id: string;
@@ -270,19 +282,33 @@ export type ProductAnalyticsData = Readonly<{
 
 export const PRODUCT_FILTER_DIMENSIONS = ['page', 'source', 'utmSource', 'campaign', 'event', 'device', 'browser', 'os', 'release', 'service'] as const;
 export type ProductFilterDimension = (typeof PRODUCT_FILTER_DIMENSIONS)[number];
-export type ProductFilterOperator = 'is' | 'is_not';
-export type ProductFilter = Readonly<{
-  dimension: ProductFilterDimension;
-  operator: ProductFilterOperator;
-  value: string;
-}>;
+const productFilterOperatorSchema = z.enum(['is', 'is_not']);
+const productPropertySelectionFields = {
+  key: z.string().check(z.minLength(1)),
+  value: z.union([z.string(), z.number(), z.boolean()]),
+};
+const productPropertySelectionSchema = z.strictObject(productPropertySelectionFields);
+const propertyFilterRouteSchema = z.strictObject({
+  ...productPropertySelectionFields,
+  dimension: z.literal('property'),
+  operator: productFilterOperatorSchema,
+});
+export type ProductPropertySelection = z.output<typeof productPropertySelectionSchema>;
 
+export function readProductPropertySelection(value: unknown): ProductPropertySelection | null {
+  const result = productPropertySelectionSchema.safeParse(value);
+  return result.success ? result.data : null;
+}
+const productFilterRouteSchema = z.array(z.union([
+  z.strictObject({
+    dimension: z.enum(PRODUCT_FILTER_DIMENSIONS),
+    operator: productFilterOperatorSchema,
+    value: z.string().check(z.minLength(1)),
+  }),
+  propertyFilterRouteSchema,
+]));
+export type ProductFilter = Readonly<z.output<typeof productFilterRouteSchema>[number]>;
 const noProductFilters: readonly ProductFilter[] = Object.freeze([]);
-const productFilterRouteSchema = z.array(z.strictObject({
-  dimension: z.enum(PRODUCT_FILTER_DIMENSIONS),
-  operator: z.enum(['is', 'is_not']),
-  value: z.string().check(z.minLength(1)),
-}));
 
 export function readProductFilterRouteParam(value: string | undefined): readonly ProductFilter[] {
   if (!value) return noProductFilters;
@@ -302,14 +328,15 @@ export function setProductFilter(
   const at = filters.findIndex((filter) => filter.dimension === next.dimension);
   if (at < 0) return [...filters, next];
   const current = filters[at]!;
-  if (current.operator === next.operator && current.value === next.value)
+  if (current.operator === next.operator && current.value === next.value
+    && (next.dimension !== 'property' || (current.dimension === 'property' && current.key === next.key)))
     return filters;
   return filters.map((filter, index) => (index === at ? next : filter));
 }
 
 export function removeProductFilter(
   filters: readonly ProductFilter[],
-  dimension: ProductFilterDimension,
+  dimension: ProductFilter['dimension'],
 ): readonly ProductFilter[] {
   return filters.some((filter) => filter.dimension === dimension)
     ? filters.filter((filter) => filter.dimension !== dimension)

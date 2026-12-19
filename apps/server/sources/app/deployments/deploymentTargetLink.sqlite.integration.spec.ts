@@ -32,6 +32,14 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
 function requireDomainMutationApplied(result: DeploymentDomainMutationResultV1) {
     if (!result.ok) throw new Error(result.error);
@@ -1281,5 +1289,34 @@ describe('current runtime membership replacement', () => {
             where: { id: link2.targetLinkId }, include: { machines: { orderBy: { position: 'asc' } } } });
         expect(updatedLink2.activeDeploymentId).toBe(servingId);
         expect(updatedLink2.machines.map(member => member.state)).toEqual(['active', 'active']);
+
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: {
+            telemetryMachineId: activeMachine!.id, telemetryEventsEnabled: true,
+        } });
+        const compareInput = { action: parseQualifiedPluginActionId(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1),
+            input: { serverId, environmentId: environment.id, measure: { kind: 'product' }, windowMs: 60_000 } };
+        const ownerToken = await auth.createToken(owner.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const compareEnvelope = sealExternalActionRequestV2({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'dataKey', machineKey: nacl.randomBytes(32) }, input: compareInput,
+            randomBytes: nacl.randomBytes, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            binding: { accountId: owner.id, serverIdentityId: serverId, actionId: ACTION_INVOKE_ACTION_ID_V1, target,
+                requestId: crypto.randomUUID(), authentication: { kind: 'account', tokenEpoch: owner.tokenEpoch } },
+        });
+        await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, {
+            dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }),
+        }), async app => {
+            const minted = await app.inject({
+                method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`,
+                headers: { authorization: `Bearer ${ownerToken}` },
+                payload: { v: 1, machineId: activeMachine!.id, envelope: { ...compareEnvelope, telemetryCollectorCodec: true } },
+            });
+            expect(minted.statusCode).toBe(200);
+            const compare = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(compare.binding.deploymentTelemetryRead).toMatchObject([{
+                environmentId: environment.id, servingDeploymentId: servingId,
+            }]);
+        }, { authentication: 'real' });
     });
 });

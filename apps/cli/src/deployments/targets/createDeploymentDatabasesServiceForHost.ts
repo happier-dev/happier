@@ -32,7 +32,7 @@ import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerCont
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
+import { readDeploymentEnvironmentArtifactV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
@@ -394,6 +394,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                     capabilities: resolveDeploymentTelemetryCapabilitiesV1(selected.capabilities),
                     ...workflow,
                     ...(selected.assignmentStamped === undefined ? {} : { assignmentStamped: selected.assignmentStamped }),
+                    ...(selected.servingDeploymentId === undefined ? {} : { servingDeploymentId: selected.servingDeploymentId }),
                     ...(content ? { readProductAnalytics: async () => {
                         const authorization = context?.externalActionExecutionAuthorization;
                         let artifact: Awaited<ReturnType<typeof readRequesterTelemetryArtifact>>;
@@ -432,8 +433,9 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             const environment = admission.detail.environment;
             if (environment.telemetryMachineId !== admission.host.machineId) return refuse('machine_unavailable');
             const content = admission.detail.content;
+            const runtime = selectDeploymentRuntimeTargetLinkV1(admission.detail);
             return { environment: { serverId: environment.serverId, environmentId: environment.id, revision: environment.revision },
-                collectorMachineId: admission.host.machineId,
+                collectorMachineId: admission.host.machineId, servingDeploymentId: runtime?.activeDeploymentId ?? null,
                 capabilities: resolveDeploymentTelemetryCapabilitiesV1(content?.telemetry),
                 ...workflow,
                 readProductAnalytics: async () => ({

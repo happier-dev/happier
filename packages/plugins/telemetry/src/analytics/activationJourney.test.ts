@@ -38,6 +38,7 @@ describe('native analytics end-to-end activation journey', () => {
         let issuedKey: string | null = null;
         let analyticsDbOpened = 0;
         let admittedReads = 0;
+        let fleetAddSettled = false;
         let notifyAssignmentsChanged: (() => void) | undefined;
 
         const now = Date.now();
@@ -96,6 +97,8 @@ describe('native analytics end-to-end activation journey', () => {
                     return {
                         environment: { ...input, revision: eventsEnabled ? 2 : 1 },
                         collectorMachineId: 'collector',
+                        // The signed Home fact names the serving deployment even after Fleet Add.
+                        ...(fleetAddSettled && { servingDeploymentId: 'dep-v2' }),
                         capabilities: { metrics: false, appLlmCost: false, exceptions: false, events: eventsEnabled },
                         readProductAnalytics: async () => ({ eventsEnabled, funnel: { revision: 1, steps: funnelSteps } }),
                     };
@@ -108,6 +111,9 @@ describe('native analytics end-to-end activation journey', () => {
                         return {
                             ok: true,
                             items: [
+                                ...(fleetAddSettled ? [{
+                                    id: 'dep-fleet-add', operation: 'deploy', settledAtMs: deployAt + 30_000,
+                                }] : []),
                                 { id: 'dep-v2', operation: 'deploy', settledAtMs: deployAt },
                                 { id: 'dep-v1', operation: 'deploy', settledAtMs: prevDeployAt },
                             ],
@@ -118,6 +124,7 @@ describe('native analytics end-to-end activation journey', () => {
                         return {
                             ok: true,
                             investigation: {
+                                source: { kind: 'repository', projectSourceId: 'site-repository' },
                                 sourceLabel: {
                                     kind: 'repository',
                                     sha: (input.deploymentId === 'dep-v1' ? '1' : '2').repeat(40),
@@ -174,8 +181,8 @@ describe('native analytics end-to-end activation journey', () => {
                     headers: { 'content-type': 'application/json' },
                     body: JSON.stringify({
                         events: [
-                            { id: 'ev-a1', at: deployAt + 10_000, name: '$pageview', path: '/pricing', actorId: 'u3' },
-                            { id: 'ev-a2', at: deployAt + 20_000, name: 'signup_completed', actorId: 'u3' },
+                            { id: 'ev-a1', at: deployAt + 20_000, name: '$pageview', path: '/pricing', actorId: 'u3' },
+                            { id: 'ev-a2', at: deployAt + 35_000, name: 'signup_completed', actorId: 'u3' },
                         ],
                     }),
                 });
@@ -194,6 +201,9 @@ describe('native analytics end-to-end activation journey', () => {
                     trend: { totalEvents: 2, uniqueActors: 1 },
                     previous: { totalEvents: 3, uniqueActors: 2 },
                     pageviews: { totalEvents: 1 },
+                    previousPageviews: { totalEvents: 2, buckets: expect.arrayContaining([expect.objectContaining({
+                        at: Math.floor((deployAt - 30_000) / 60_000) * 60_000,
+                    })]) },
                     breakdowns: { path: { rows: [{ key: '/pricing', uniqueActors: 1 }] } },
                 });
 
@@ -216,24 +226,69 @@ describe('native analytics end-to-end activation journey', () => {
                     serverId: 'home', environmentId: 'env-prod', since: prevDeployAt, until: now + 10_000,
                 }) as { steps: Array<{ actors: number; conversionFromStart: number }> };
                 expect(funnel.steps.map(step => step.actors)).toEqual([3, 2]);
+                const readFunnelSeries = async (since: number, until: number) => TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelRead.result.parse(
+                    await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_FUNNEL_READ_ACTION_ID_V1), {
+                        serverId: 'home', environmentId: 'env-prod', since, until, comparisonBucketMs: 60_000,
+                    }),
+                );
+                const priorFunnel = await readFunnelSeries(deployAt - 60_000, deployAt);
+                expect(priorFunnel.conversionBuckets?.length).toBeGreaterThan(0);
+                const currentFunnel = await readFunnelSeries(deployAt, deployAt + 60_000);
+                expect(currentFunnel).toMatchObject({
+                    previousConversionFromStart: 0.5,
+                    previousConversionBuckets: priorFunnel.conversionBuckets,
+                });
 
                 // 5. Deploy comparison returns exact before/after product event & funnel conversion deltas
                 const compare = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), {
                     serverId: 'home', environmentId: 'env-prod',
-                    windowMs: 60_000,
+                    windowMs: 45_000,
                     measure: { kind: 'product' },
                 }) as {
                     status: string;
                     change?: number;
                     liveDeploymentId?: string;
                     previousDeploymentId?: string;
-                    funnelConversion?: { status: string; change?: number };
+                    funnelConversion?: {
+                        status: string;
+                        change?: number;
+                        after?: { measurements: { window: { since: number; until: number } } };
+                    };
                 };
                 expect(compare.status).toBe('comparable');
                 expect(compare.liveDeploymentId).toBe('dep-v2');
                 expect(compare.previousDeploymentId).toBe('dep-v1');
                 expect(compare.change).toBe(-1);
                 expect(compare.funnelConversion?.status).toBe('comparable');
+                // The equal-size windows are separated by a gap, and each actual funnel has a distinct latency.
+                expect(compare.funnelConversion).toMatchObject({
+                    before: { measurements: { window: { since: deployAt - 45_000, until: deployAt } } },
+                    after: { measurements: { window: { since: expect.any(Number), until: expect.any(Number) } } },
+                });
+                const afterWindow = compare.funnelConversion?.after?.measurements.window;
+                expect(afterWindow?.since).toBeGreaterThanOrEqual(deployAt + 15_000);
+                expect(afterWindow!.until - afterWindow!.since).toBe(45_000);
+                expect(compare).toMatchObject({ productDetails: {
+                    repositoryComparison: { projectSourceId: 'site-repository', beforeSha: '1'.repeat(40), afterSha: '2'.repeat(40) },
+                    medianSecondsToConvert: { before: 20, after: 15 },
+                    funnel: [
+                        { before: 1, after: 1, actors: { before: 2, after: 1 },
+                            dropoffFromPrevious: { before: 0, after: 0 }, medianSecondsFromPrevious: { before: null, after: null } },
+                        { before: 0.5, after: 1, actors: { before: 1, after: 1 },
+                            dropoffFromPrevious: { before: 0.5, after: 0 }, medianSecondsFromPrevious: { before: 20, after: 15 } },
+                    ],
+                } });
+
+                fleetAddSettled = true;
+                const afterFleetAdd = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), {
+                    serverId: 'home', environmentId: 'env-prod',
+                    windowMs: 60_000,
+                    measure: { kind: 'product' },
+                });
+                expect(afterFleetAdd).toMatchObject({
+                    status: 'comparable', liveDeploymentId: 'dep-v2', previousDeploymentId: 'dep-v1',
+                    change: -1, funnelConversion: { status: 'comparable' },
+                });
 
                 const scope = { serverId: 'home', environmentId: 'env-prod' };
                 const exportAction = databaseActionLocalIdV1(TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1);
@@ -246,6 +301,29 @@ describe('native analytics end-to-end activation journey', () => {
                 const exported = await plugin.invokeAction(exportAction, exportInput) as { events: { actorId: string }[] };
                 expect(exported.events.map(event => event.actorId)).not.toContain('u1');
                 expect(compare.funnelConversion?.change).toBeCloseTo(0.5);
+
+                // The path is real in both windows but ranks outside the before side's bounded page.
+                const priorAt = deployAt - 5_000;
+                const currentAt = now - 5_000;
+                const paths = Array.from({ length: 10 }, (_, index) => ({
+                    id: `page-top-${index}`, at: priorAt, name: '$pageview', path: `/top-${index}`, actorId: `extra-${index}`,
+                }));
+                const coverage = await fetch(`${endpoint}/v1/analytics/events?key=${issuedKey}`, {
+                    method: 'POST',
+                    headers: { origin, 'content-type': 'text/plain' },
+                    body: JSON.stringify({ events: [...paths,
+                        { id: 'ranked-side-before', at: priorAt, name: '$pageview', path: '/z-rank', actorId: 'side-before' },
+                        { id: 'ranked-side-after', at: currentAt, name: '$pageview', path: '/z-rank', actorId: 'side-after' },
+                    ] }),
+                });
+                expect(coverage.status).toBe(200);
+                expect(await coverage.json()).toEqual({ accepted: 12 });
+                const truncated = await plugin.invokeAction(databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1), {
+                    ...scope, windowMs: 30_000, measure: { kind: 'product' },
+                });
+                expect(truncated).toMatchObject({ status: 'comparable', productDetails: { pages: expect.arrayContaining([
+                    { key: '/z-rank', before: null, after: 1, change: null },
+                ]) } });
             } finally {
                 await collector.stop();
             }

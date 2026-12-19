@@ -31,15 +31,19 @@ export async function readAnalyticsFunnel(
     { comparisonBucketMs, ...input }: Parameters<AnalyticsStore['queryFunnel']>[0] & { comparisonBucketMs?: number },
 ) {
     if (comparisonBucketMs === undefined) return store.queryFunnel(input);
-    const [current, previous, trend] = await Promise.all([
+    const previousWindow = { ...input, since: input.since - (input.until - input.since), until: input.since };
+    const [current, previous, trend, previousTrend] = await Promise.all([
         store.queryFunnel(input),
-        store.queryFunnel({ ...input, since: input.since - (input.until - input.since), until: input.since }),
+        store.queryFunnel(previousWindow),
         store.queryFunnel({ ...input, bucketMs: comparisonBucketMs }),
+        store.queryFunnel({ ...previousWindow, bucketMs: comparisonBucketMs }),
     ]);
     return {
         ...current,
         previousConversionFromStart: previous.steps[0]?.actors ? previous.steps.at(-1)!.conversionFromStart : null,
         conversionBuckets: trend.conversionBuckets ?? [],
+        previousConversionBuckets: previousTrend.conversionBuckets ?? [],
+        previousStepConversions: previous.steps.map(step => previous.steps[0]?.actors ? step.conversionFromStart : null),
     };
 }
 

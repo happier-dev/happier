@@ -48,6 +48,8 @@ export function readDeploymentTelemetryEnvironmentSourceV1(input: unknown) {
 export const DeploymentTelemetryReadFactsV1Schema = lazyZodSchema(() => z.array(z.strictObject({
   environmentId: id, revision, capabilities: DeploymentTelemetryCapabilitiesV1Schema,
   environmentContent: z.optional(DeploymentArtifactContentReferenceV1Schema),
+  /** For compare, the deployment on the selected runtime Link. Null means nothing is serving. */
+  servingDeploymentId: z.optional(z.nullable(id)),
   /** Only capture.status receives the assignment marker. The digest stays with the assignment owner. */
   assignmentStamped: z.optional(z.boolean()),
   clearApproval: z.optional(z.strictObject({

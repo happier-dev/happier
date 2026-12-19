@@ -10,6 +10,7 @@ import {
 import { resolveRateCeiling } from '@/components/machines/vitals/machineVitalsPresentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -159,7 +160,7 @@ export function ProductTrendChart(
     vsPrevious: boolean;
     onVsPreviousChange: (on: boolean) => void;
     impact: Extract<ProductDeployImpact, { kind: 'compared' }> | null;
-    onPressCluster: (cluster: ProductMarkerCluster) => void;
+    onPressRelease: (marker: ProductDeployMarker) => void;
     onCloseImpact: () => void;
     /** The trend stops at the collector's last event; the rest of the window is a hatched gap, never zero. */
     offlineSince: number | null;
@@ -305,7 +306,7 @@ export function ProductTrendChart(
         : []),
       {
         bucket: ats.length - 1,
-        label: `${clock(ats[ats.length - 1]!)} ${nowWord}`,
+        label: clock(ats[ats.length - 1]!),
       },
     ];
   }, [impact, ats, locale, nowWord, props.phone]);
@@ -352,7 +353,7 @@ export function ProductTrendChart(
           rate={rate}
           formatCoordinate={formatCoordinate}
           vsPrevious={props.vsPrevious}
-          onPressCluster={props.onPressCluster}
+          onPressRelease={props.onPressRelease}
           testID={props.testID}
         />
       ),
@@ -368,7 +369,7 @@ export function ProductTrendChart(
       rate,
       formatCoordinate,
       props.vsPrevious,
-      props.onPressCluster,
+      props.onPressRelease,
       props.onCloseImpact,
       props.testID,
     ],
@@ -494,11 +495,20 @@ function TrendOverlay(
     rate: boolean;
     vsPrevious: boolean;
     formatCoordinate: (at: number) => string;
-    onPressCluster: (cluster: ProductMarkerCluster) => void;
+    onPressRelease: (marker: ProductDeployMarker) => void;
     testID: string;
   }>,
 ) {
-  const { plot, ats } = props;
+  const { plot, ats, onPressRelease } = props;
+  const [openClusterId, setOpenClusterId] = React.useState<string | null>(null);
+  const releaseAnchor = React.useRef<View>(null);
+  const onPressCluster = (cluster: ProductMarkerCluster) => {
+    if (cluster.markers.length === 1) {
+      onPressRelease(cluster.newest);
+      return;
+    }
+    setOpenClusterId((current) => current === cluster.id ? null : cluster.id);
+  };
   const clusters = React.useMemo(
     () =>
       clusterProductDeployMarkers(
@@ -550,16 +560,18 @@ function TrendOverlay(
             testID={`${props.testID}.marker.${cluster.newest.version}`}
           />
           <Pressable
+            ref={openClusterId === cluster.id ? releaseAnchor : undefined}
             testID={`${props.testID}.tag.${cluster.newest.version}`}
             accessibilityRole="button"
+            accessibilityState={cluster.markers.length > 1 ? { expanded: openClusterId === cluster.id } : undefined}
             accessibilityLabel={
-              cluster.live
+              cluster.live && cluster.markers.length === 1
                 ? t('deploymentTelemetry.product.impact.compare', {
                     version: cluster.newest.version,
                   })
                 : cluster.newest.version
             }
-            onPress={() => props.onPressCluster(cluster)}
+            onPress={() => onPressCluster(cluster)}
             style={[
               styles.tagSlot,
               {
@@ -598,12 +610,37 @@ function TrendOverlay(
               </View>
             )}
           </Pressable>
+          {openClusterId === cluster.id && cluster.markers.length > 1 ? (
+            <DropdownMenu
+              open
+              onOpenChange={(open) => { if (!open) setOpenClusterId(null); }}
+              items={[...cluster.markers].reverse().map((marker) => ({
+                id: marker.id,
+                testID: `${props.testID}.release.${marker.id}`,
+                title: marker.live
+                  ? t('deploymentTelemetry.product.impact.compare', { version: marker.version })
+                  : marker.version,
+                subtitle: props.formatCoordinate(marker.at),
+              }))}
+              onSelect={(id) => {
+                const marker = cluster.markers.find((entry) => entry.id === id);
+                if (marker) onPressRelease(marker);
+              }}
+              trigger={null}
+              popoverAnchorRef={releaseAnchor}
+              placement="bottom"
+              variant="slim"
+              matchTriggerWidth={false}
+              showCategoryTitles={false}
+              popoverPortalWebTarget="body"
+            />
+          ) : null}
           {/* The hairline itself is pressable within its reach, under the data's own press layer. */}
           <Pressable
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
             tabIndex={-1}
-            onPress={() => props.onPressCluster(cluster)}
+            onPress={() => onPressCluster(cluster)}
             style={[
               styles.hairlineReach,
               { left: cluster.x - HAIRLINE_REACH_PX, height: plot.height },
@@ -710,6 +747,8 @@ function ImpactOverlay(
 ) {
   const { plot, impact, locale } = props;
   const boundaryX = xAtTime(plot, props.ats, impact.after.at) ?? plot.width / 2;
+  const beforeEndX = impact.windows ? xAtTime(plot, props.ats, impact.windows.before.until) ?? boundaryX : boundaryX;
+  const afterStartX = impact.windows ? xAtTime(plot, props.ats, impact.windows.after.since) ?? boundaryX : boundaryX;
   const conversion = impact.metrics.find(
     (entry) => entry.id === 'conversionRate',
   );
@@ -725,18 +764,22 @@ function ImpactOverlay(
     conversion !== undefined && conversion.after < conversion.before;
   const clock = (at: number) =>
     formatWithCachedDateTimeFormatter(at, locale, {
+      month: 'short',
+      day: 'numeric',
       hour: 'numeric',
       minute: '2-digit',
     });
-  const start = props.ats[0] ?? impact.after.at;
-  const end = props.ats[props.ats.length - 1] ?? impact.after.at;
+  const beforeStart = impact.windows?.before.since ?? props.ats[0] ?? impact.after.at;
+  const beforeEnd = impact.windows?.before.until ?? impact.after.at;
+  const afterStart = impact.windows?.after.since ?? impact.after.at;
+  const afterEnd = impact.windows?.after.until ?? props.ats[props.ats.length - 1] ?? impact.after.at;
   return (
     <View pointerEvents="box-none" style={styles.fill}>
       <View
         pointerEvents="none"
         style={[
           styles.window,
-          { left: 0, width: boundaryX, height: plot.height },
+          { left: 0, width: beforeEndX, height: plot.height },
         ]}
       />
       <View
@@ -745,8 +788,8 @@ function ImpactOverlay(
           styles.window,
           regressed ? styles.windowRegressed : null,
           {
-            left: boundaryX,
-            width: plot.width - boundaryX,
+            left: afterStartX,
+            width: plot.width - afterStartX,
             height: plot.height,
           },
         ]}
@@ -766,7 +809,7 @@ function ImpactOverlay(
             testID={`${props.testID}.average.before`}
             style={[
               styles.average,
-              { left: 0, width: boundaryX, top: yOf(conversion.before) },
+              { left: 0, width: beforeEndX, top: yOf(conversion.before) },
             ]}
           />
           <Text
@@ -774,7 +817,7 @@ function ImpactOverlay(
             style={[
               styles.averageLabel,
               {
-                right: plot.width - boundaryX + 4,
+                right: plot.width - beforeEndX + 4,
                 top: labelTop(conversion.before),
               },
             ]}
@@ -794,8 +837,8 @@ function ImpactOverlay(
               styles.average,
               regressed ? styles.averageRegressed : null,
               {
-                left: boundaryX,
-                width: plot.width - boundaryX,
+                left: afterStartX,
+                width: plot.width - afterStartX,
                 top: yOf(conversion.after),
               },
             ]}
@@ -821,19 +864,19 @@ function ImpactOverlay(
       {/* Each label stays inside its own window; a narrow window (a phone) wraps it rather than run into the other. */}
       <Text
         variant="micro"
-        style={[styles.windowLabel, { left: 8, maxWidth: Math.max(0, boundaryX - 16) }]}
+        style={[styles.windowLabel, { left: 8, maxWidth: Math.max(0, beforeEndX - 16) }]}
         numberOfLines={2}
         testID={`${props.testID}.window.before`}
       >
-        {`${t('deploymentTelemetry.product.impact.before')} · ${impact.before.version} · ${clock(start)}–${clock(impact.after.at)}`}
+        {`${t('deploymentTelemetry.product.impact.before')} · ${impact.before.version} · ${clock(beforeStart)}–${clock(beforeEnd)}`}
       </Text>
       <Text
         variant="micro"
-        style={[styles.windowLabel, { right: 8, maxWidth: Math.max(0, plot.width - boundaryX - 16), textAlign: 'right' }]}
+        style={[styles.windowLabel, { right: 8, maxWidth: Math.max(0, plot.width - afterStartX - 16), textAlign: 'right' }]}
         numberOfLines={2}
         testID={`${props.testID}.window.after`}
       >
-        {`${t('deploymentTelemetry.product.impact.after')} · ${impact.after.version} · ${clock(impact.after.at)}–${clock(end)}`}
+        {`${t('deploymentTelemetry.product.impact.after')} · ${impact.after.version} · ${clock(afterStart)}–${clock(afterEnd)}`}
       </Text>
       {/* The anchor chip rides the hairline; × (or Esc, or pressing it again) reverses the comparison. */}
       <View

@@ -260,6 +260,24 @@ If a replay finds no event, it retains that earlier claim and does not debit
 another owner or guess which bucket to refund. Use one matching 0.3 Home
 runtime for the development cut. No database migration is required.
 
+The signed Collector comparison receives the deployment serving through the
+selected runtime Link. Fleet membership changes can settle a newer receipt
+without changing that deployment. Current readers accept the earlier missing
+field. Load matching 0.3 Home and daemon builds because earlier strict
+development readers reject the additional signed field. No stored data change
+is required.
+
+Product Overview and Funnel reads carry optional prior-period Pageview and
+Funnel series. Current clients display missing earlier series as unavailable.
+Use matching 0.3 Home, daemon and App builds for the enriched result because
+earlier strict development readers reject its additional fields. Stored data
+and request operands are unchanged.
+
+Property filter choices request the scalar type from the existing Breakdown read.
+Use matching 0.3 development Product, Home and Collector builds for this request.
+Earlier development validators reject the opt-in input. Existing breakdown
+requests and display rows keep their shape. Stored events require no migration.
+
 ## First-prompt Fork (unreleased 0.3)
 
 The mounted transcript sends the `first_prompt` strategy through the existing Fork Action. The

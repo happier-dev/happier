@@ -26,11 +26,12 @@ const funnelConversion = defineProtocolUnion([
     defineProtocolObject({ ...evidence, ...comparable }, { policy: 'closed' }),
     defineProtocolObject({ ...evidence, ...inconclusive }, { policy: 'closed' }),
 ]).optional();
+const nullableNumber = defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]);
 const impactRow = defineProtocolObject({
-    key: defineProtocolString(), before: defineProtocolNumber(), after: defineProtocolNumber(),
-    change: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
+    key: defineProtocolString(), before: nullableNumber, after: nullableNumber, change: nullableNumber,
 }, { policy: 'closed' });
 const beforeAfter = defineProtocolObject({ before: defineProtocolNumber(), after: defineProtocolNumber() }, { policy: 'closed' });
+const nullableBeforeAfter = defineProtocolObject({ before: nullableNumber, after: nullableNumber }, { policy: 'closed' });
 const productDetails = defineProtocolObject({
     pages: defineProtocolArray(impactRow).optional(),
     sources: defineProtocolArray(impactRow).optional(),
@@ -41,7 +42,14 @@ const productDetails = defineProtocolObject({
         before: defineProtocolNumber(),
         after: defineProtocolNumber(),
     }, { policy: 'closed' })),
-    funnel: defineProtocolArray(beforeAfter).optional(),
+    funnel: defineProtocolArray(defineProtocolObject({
+        before: defineProtocolNumber(),
+        after: defineProtocolNumber(),
+        actors: beforeAfter.optional(),
+        dropoffFromPrevious: beforeAfter.optional(),
+        medianSecondsFromPrevious: nullableBeforeAfter.optional(),
+    }, { policy: 'closed' })).optional(),
+    medianSecondsToConvert: nullableBeforeAfter.optional(),
     visitors: beforeAfter.optional(),
     repositoryComparison: defineProtocolObject({ projectSourceId: text, beforeSha: text, afterSha: text }, { policy: 'closed' }).optional(),
 }, { policy: 'closed' }).optional();

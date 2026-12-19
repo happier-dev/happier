@@ -88,7 +88,7 @@ export function ProductFunnelCard(
   const onSave = props.onSaveFunnel;
   const onDelete = props.onDeleteFunnel;
   const active = funnels.find((entry) => entry.id === props.activeFunnelId) ?? funnels[0] ?? null;
-  const openEditor = onSave
+  const openEditor = onSave && !impact
     ? (target: ProductFunnelOption | null) =>
         showDeploymentSheet({
           component: ProductFunnelEditor,
@@ -196,7 +196,7 @@ export function ProductFunnelCard(
     </View>
   );
   const { status, onRetry } = props;
-  if (status) {
+  if (status && !impact) {
     return (
       <View style={styles.card} testID={props.testID}>
         {header}
@@ -222,7 +222,17 @@ export function ProductFunnelCard(
       </View>
     );
   }
-  if (!props.actorsAvailable) {
+  if (impact && !impact.funnel) {
+    return (
+      <View style={styles.card} testID={props.testID}>
+        {header}
+        {switcher}
+        <SurfaceStateCard kind="empty" size="line" title={t('deploymentTelemetry.measurement.unknown')}
+          testID={`${props.testID}.comparison-unavailable`} />
+      </View>
+    );
+  }
+  if (!props.actorsAvailable && !impact) {
     return (
       <View style={styles.card} testID={props.testID}>
         {header}
@@ -236,7 +246,7 @@ export function ProductFunnelCard(
       </View>
     );
   }
-  if (!funnel || funnel.steps.length < 2) {
+  if (!funnel) {
     return (
       <View style={styles.card} testID={props.testID}>
         {header}
@@ -261,7 +271,9 @@ export function ProductFunnelCard(
   const last = funnel.steps[funnel.steps.length - 1]!;
   // The share each bar draws: the later release's lane while comparing, otherwise this period's fill.
   const shareAt = (index: number) =>
-    impact?.funnel?.[index]?.after ?? funnel.steps[index]!.conversionFromStart;
+    impact ? impact.funnel?.[index]?.after ?? 0 : funnel.steps[index]!.conversionFromStart;
+  const pair = (values: Readonly<{ before: number | null; after: number | null }> | undefined | null,
+    format: (value: number | null) => string) => values ? `${format(values.before)} → ${format(values.after)}` : '—';
   return (
     <View style={styles.card} testID={props.testID}>
       {header}
@@ -269,6 +281,13 @@ export function ProductFunnelCard(
       <View style={styles.steps}>
         {funnel.steps.map((step, index) => {
           const lanes = impact?.funnel?.[index] ?? null;
+          if (impact && !lanes) return null;
+          const count = impact ? pair(lanes?.actors, (value) => value === null ? '—' : formatProductCount(value, locale))
+            : formatProductCount(step.actors, locale);
+          const drop = impact ? pair(lanes?.dropoffFromPrevious, (value) => formatProductShare(value, locale, true))
+            : formatProductShare(step.dropoffFromPrevious, locale, true);
+          const seconds = impact ? pair(lanes?.medianSecondsFromPrevious, (value) => formatProductMedian(value, locale))
+            : step.medianSecondsFromPrevious === null ? null : formatProductMedian(step.medianSecondsFromPrevious, locale);
           const figures = (
                   <View style={[styles.figures, props.phone ? styles.figuresPhone : null]}>
                     {lanes ? (
@@ -347,20 +366,9 @@ export function ProductFunnelCard(
                 >
                   {[
                     t('deploymentTelemetry.product.funnel.drop', {
-                      share: formatProductShare(
-                        step.dropoffFromPrevious,
-                        locale,
-                        true,
-                      ),
+                      share: drop,
                     }),
-                    step.medianSecondsFromPrevious === null
-                      ? null
-                      : t('deploymentTelemetry.product.funnel.median', {
-                          time: formatProductMedian(
-                            step.medianSecondsFromPrevious,
-                            locale,
-                          ),
-                        }),
+                    seconds === null ? null : t('deploymentTelemetry.product.funnel.median', { time: seconds }),
                   ]
                     .filter(Boolean)
                     .join(' · ')}
@@ -372,7 +380,7 @@ export function ProductFunnelCard(
               <Pressable
                 testID={`${props.testID}.step.${index}`}
                 accessibilityRole="button"
-                accessibilityLabel={`${index + 1}. ${stepTitle(step)}: ${formatProductCount(step.actors, locale)}`}
+                accessibilityLabel={`${index + 1}. ${stepTitle(step)}: ${count}`}
                 onPress={() =>
                   props.onFilter(
                     step.event === PAGEVIEW && step.path
@@ -494,8 +502,8 @@ export function ProductFunnelCard(
           <Text variant="meta" style={styles.quiet}>
             {`${t('deploymentTelemetry.product.funnel.medianToConvert')}  `}
             <Text variant="label" emphasis="semiBold" style={styles.tabular}>
-              {impact?.medianSecondsToConvert
-                ? `${formatProductMedian(impact.medianSecondsToConvert.before, locale)} → ${formatProductMedian(impact.medianSecondsToConvert.after, locale)}`
+              {impact
+                ? pair(impact.medianSecondsToConvert, (value) => formatProductMedian(value, locale))
                 : formatProductMedian(funnel.medianSecondsToConvert, locale)}
             </Text>
           </Text>

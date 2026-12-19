@@ -172,11 +172,12 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 }] };
             }
             const includeAssignment = actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1;
-            const includeEnvironmentContent = actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1
-                || actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
+            const isRegressionCompare = actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1;
+            const includeEnvironmentContent = actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1 || isRegressionCompare;
             const rows = new Map<string, Parameters<typeof projectDeploymentTelemetryCapabilities>[0]
                 & { projectSourceId: string; revision: number; telemetryTokenHash?: string | null;
-                    telemetryPendingTokenHash?: string | null; telemetryPendingTargetLinkId?: string | null }
+                    telemetryPendingTokenHash?: string | null; telemetryPendingTargetLinkId?: string | null;
+                    runtimeTargetLink?: { activeDeploymentId: string | null } | null }
                 & Partial<DeploymentContentReference>>();
             for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
                 for (const row of await tx.deploymentEnvironment.findMany({
@@ -185,7 +186,8 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                         ...deploymentTelemetryCapabilitiesSelect, telemetryTokenHash: includeAssignment,
                         telemetryPendingTokenHash: includeAssignment, telemetryPendingTargetLinkId: includeAssignment,
                         contentArtifactId: includeEnvironmentContent, contentHeaderVersion: includeEnvironmentContent,
-                        contentBodyVersion: includeEnvironmentContent },
+                        contentBodyVersion: includeEnvironmentContent,
+                        runtimeTargetLink: isRegressionCompare && { select: { activeDeploymentId: true } } },
                 })) rows.set(row.id, row);
             }
             if (rows.size !== environmentIds.length) return null;
@@ -198,11 +200,12 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 const source = row && sources.get(row.projectSourceId);
                 if (!source?.ok || !row) return null;
                 // Compare admits an Environment-wide receipt scan. Exact Link reads use receipt admission.
-                if (actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 && !source.canDeployMember) return null;
+                if (isRegressionCompare && !source.canDeployMember) return null;
                 const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row;
                 return { environmentId, revision: row.revision, capabilities: projectDeploymentTelemetryCapabilities(row),
                     ...(contentArtifactId && contentHeaderVersion !== undefined && contentBodyVersion !== undefined
                         ? { environmentContent: { contentArtifactId, contentHeaderVersion, contentBodyVersion } } : {}),
+                    ...(isRegressionCompare ? { servingDeploymentId: row.runtimeTargetLink?.activeDeploymentId ?? null } : {}),
                     ...(includeAssignment ? { assignmentStamped: typeof row.telemetryTokenHash === 'string'
                         && row.telemetryPendingTokenHash === null && row.telemetryPendingTargetLinkId === null } : {}) };
             });

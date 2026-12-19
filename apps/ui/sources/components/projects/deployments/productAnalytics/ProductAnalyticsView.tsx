@@ -7,6 +7,7 @@ import {
   useCollectionConditionEditorLabels,
   type CollectionConditionEdit,
   type CollectionFilter,
+  type HappierCollectionConditionValuePicker,
 } from '@happier-dev/plugin-ui/components';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -34,9 +35,10 @@ import {
   type ProductBreakdownSegment,
   type ReadProductBreakdown,
 } from './ProductBreakdownCard';
-import type { ProductViewBreakdown, ProductViewChoice } from './productAnalyticsReads';
+import type { ProductViewBreakdown, ProductViewChoice, ReadProductPropertyChoices } from './productAnalyticsReads';
 import { formatProductWindow } from './productAnalyticsFormat';
 import {
+  readProductPropertySelection,
   removeProductFilter,
   setProductFilter,
   type ProductAnalyticsData,
@@ -45,7 +47,6 @@ import {
   type ProductFilter,
   type ProductFunnelEdit,
   type ProductImpactDimension,
-  type ProductMarkerCluster,
   type ProductMetricId,
   type ProductRetentionState,
 } from './productAnalyticsModel';
@@ -53,6 +54,7 @@ import { ProductFunnelCard, type ProductFunnelStatus } from './ProductFunnelCard
 import { ProductKpiStrip } from './ProductKpiStrip';
 import { ProductLiveNowButton } from './ProductLiveNow';
 import { ProductOnboarding } from './ProductOnboarding';
+import { ProductPropertyPicker } from './ProductPropertyPicker';
 import { ProductRetentionCard } from './ProductRetentionCard';
 import type { ProductEventsEndpoint } from './ProductEventsSnippet';
 import {
@@ -93,6 +95,8 @@ export type ProductAnalyticsViewProps = Readonly<{
   readBreakdown?: ReadProductBreakdown;
   /** `telemetry.events.names.list`, read on demand only when the Funnel editor opens. */
   readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
+  readReleaseNames?: (signal: AbortSignal) => Promise<readonly string[]>;
+  readPropertyChoices?: ReadProductPropertyChoices;
   onLiveOpenChange?: (open: boolean) => void;
   liveFailure?: string | null;
   onLiveRetry?: () => void;
@@ -317,25 +321,24 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     setImpactState(CLOSED_IMPACT);
     setDiffOpen(false);
   }, []);
-  const onPressCluster = React.useCallback(
-    (cluster: ProductMarkerCluster) => {
-      const live = cluster.markers.find((marker) => marker.live);
-      if (!live || !readImpact) {
-        onOpenRelease?.(cluster.newest);
+  const onPressRelease = React.useCallback(
+    (marker: ProductDeployMarker) => {
+      if (!marker.live || !readImpact) {
+        onOpenRelease?.(marker);
         return;
       }
-      if (impactState.kind !== 'closed' && impactState.marker.id === live.id) {
+      if (impactState.kind !== 'closed' && impactState.marker.id === marker.id) {
         closeImpact();
         return;
       }
       const read = Symbol('impact');
       impactRead.current = read;
       setDiffOpen(false);
-      setImpactState({ kind: 'reading', marker: live, scope: impactScope });
-      readImpact(live).then(
+      setImpactState({ kind: 'reading', marker, scope: impactScope });
+      readImpact(marker).then(
         (impact) => {
           if (impactRead.current === read)
-            setImpactState({ kind: 'open', marker: live, impact, scope: impactScope });
+            setImpactState({ kind: 'open', marker, impact, scope: impactScope });
         },
         (error: unknown) => {
           if (impactRead.current !== read) return;
@@ -346,7 +349,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
             typeof error.code === 'string'
               ? error.code
               : 'unknown_error';
-          setImpactState({ kind: 'failed', marker: live, code, scope: impactScope });
+          setImpactState({ kind: 'failed', marker, code, scope: impactScope });
         },
       );
     },
@@ -381,7 +384,24 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const labels = useCollectionConditionEditorLabels();
   // The filter model reads only the page's filter facts, so a Live now tick or a funnel switch never rebuilds it.
   const breakdowns = props.data?.breakdowns;
-  const releases = props.data?.releases;
+  const { readPropertyChoices, readReleaseNames } = props;
+  const [releaseMenuOpen, setReleaseMenuOpen] = React.useState(false);
+  const [releaseCatalog, setReleaseCatalog] = React.useState<Readonly<{
+    read: NonNullable<typeof readReleaseNames>;
+    names: readonly string[];
+    failed: boolean;
+  }> | null>(null);
+  React.useEffect(() => {
+    if (!releaseMenuOpen || !readReleaseNames) return;
+    const controller = new AbortController();
+    readReleaseNames(controller.signal).then(
+      names => { if (!controller.signal.aborted) setReleaseCatalog({ read: readReleaseNames, names, failed: false }); },
+      () => { if (!controller.signal.aborted) setReleaseCatalog({ read: readReleaseNames, names: [], failed: true }); },
+    );
+    return () => controller.abort();
+  }, [releaseMenuOpen, readReleaseNames]);
+  const catalog = releaseCatalog?.read === readReleaseNames ? releaseCatalog : null;
+  const releases = catalog?.names ?? props.data?.releases;
   const surfaces = props.data?.surfaces;
   const model = React.useMemo(
     () => buildProductConditionModel(breakdowns && releases ? { breakdowns, releases, surfaces } : null, filters),
@@ -393,15 +413,31 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     },
     [filters, onFiltersChange],
   );
+  const renderValuePicker = React.useCallback<HappierCollectionConditionValuePicker>(
+    ({ field, values, onChange, close, maxHeight }) => field.id === 'property' && readPropertyChoices ? (
+      <ProductPropertyPicker
+        read={readPropertyChoices}
+        active={readProductPropertySelection(values[0])}
+        label={t('deploymentTelemetry.product.cards.columns.property')}
+        labels={labels}
+        onSelect={(value) => { onChange([value]); close(); }}
+        close={close}
+        maxHeight={maxHeight}
+        testID={`${testID}.property-picker`}
+      />
+    ) : null,
+    [labels, readPropertyChoices, testID],
+  );
   const filter = React.useMemo<CollectionFilter>(
     () => ({
       model,
       labels,
       onChange: onConditionChange,
       statedFieldIds: PRODUCT_STATED_FILTER_DIMENSIONS,
+      renderValuePicker,
       testID: `${testID}.filter`,
     }),
-    [model, labels, onConditionChange, testID],
+    [model, labels, onConditionChange, renderValuePicker, testID],
   );
 
   const data = props.data;
@@ -500,7 +536,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         activeCount={filters.length}
         testID={`${testID}.filter-menu`}
       />
-      {ready.releases.length > 0 ? (
+      {readReleaseNames || release || (releases?.length ?? 0) > 0 ? (
         <SelectionListFilterChip
           filter={{
             id: `${testID}.release`,
@@ -510,9 +546,11 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
               ? `${release.operator === 'is_not' ? `${labels.operators.is_not} ` : ''}${release.value}`
               : allReleases,
             selectedId: release?.value ?? ALL_RELEASES,
+            onOpenChange: setReleaseMenuOpen,
+            ...(catalog?.failed ? { resultHint: t('deploymentTelemetry.product.unavailable') } : {}),
             options: [
               { id: ALL_RELEASES, label: allReleases },
-              ...ready.releases.map((version) => ({
+              ...[...new Set([...(releases ?? []), ...(release ? [release.value] : [])])].map((version) => ({
                 id: version,
                 label: version,
               })),
@@ -717,7 +755,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
               vsPrevious={vsPrevious}
               onVsPreviousChange={setVsPrevious}
               impact={impact}
-              onPressCluster={onPressCluster}
+              onPressRelease={onPressRelease}
               onCloseImpact={closeImpact}
               offlineSince={ready.offlineSince}
               now={props.now}
@@ -740,7 +778,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
               <ProductBreakdownCard
                 card={card}
                 breakdowns={ready.breakdowns}
-                segment={breakdownSegments[card.id] ?? card.segments[0]!}
+                segment={impact ? card.segments[0]! : breakdownSegments[card.id] ?? card.segments[0]!}
                 onSelectSegment={(segment) => setBreakdownSegments((current) => ({ ...current, [card.id]: segment }))}
                 readBreakdown={props.readBreakdown}
                 onCreateView={onCreateView && impactState.kind === 'closed' && ready.actorsAvailable ? createBreakdownView : undefined}
@@ -749,9 +787,9 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
                 onFilter={onFilter}
                 locale={locale}
                 impact={
-                  impact && eachSide && impact.rows[card.id]
+                  impact && eachSide
                     ? {
-                        rows: impact.rows[card.id]!,
+                        rows: impact.rows[card.id] ?? null,
                         eachSide,
                         devices: impact.devices,
                       }
@@ -768,7 +806,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
           funnel={ready.funnel}
           actorsAvailable={ready.actorsAvailable}
           windowLabel={props.window.label}
-          impact={impact?.funnel ? impact : null}
+          impact={impact}
           eachSide={eachSide}
           locale={locale}
           phone={phone}

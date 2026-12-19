@@ -192,6 +192,15 @@ describe('managed database attachment at the deployment owner', () => {
         stored.state.environment.environment.controllerMachineId = 'app-machine';
         stored.state.environment.environment.telemetryMachineId = stored.host.machineId;
         stored.state.environment.environment.dataAgentAccess = 'none';
+        const servingLinkId = stored.state.environment.environment.runtimeTargetLinkId;
+        stored.state.environment = {
+            ...stored.state.environment,
+            targetLinks: stored.state.environment.targetLinks.map(row => ({ ...row, targetLink: {
+                ...row.targetLink, activeDeploymentId: row.targetLink.id === servingLinkId ? 'serving-release' : 'different-release',
+            } })),
+        };
+        expect(servingLinkId).toBeTruthy();
+        expect(stored.state.environment.targetLinks.some(row => row.targetLink.id === servingLinkId)).toBe(true);
         const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
         const service = createDeploymentDatabasesServiceForHost({ seed: {
             plugin: { id: 'happier.telemetry', version: '0.0.0' }, contribution: { id: 'key-flows-read', qualifiedId: 'happier.telemetry/actions/key-flows-read' },
@@ -202,7 +211,7 @@ describe('managed database attachment at the deployment owner', () => {
         try {
             const input = { serverId: 'home', environmentId: stored.state.environment.environment.id };
             expect(await service.admitTelemetryRead!(input)).toMatchObject({ collectorMachineId: stored.host.machineId,
-                environment: { environmentId: input.environmentId } });
+                environment: { environmentId: input.environmentId }, servingDeploymentId: 'serving-release' });
             expect(stored.state.reads).toBe(1);
             stored.state.environment.environment.capabilities.read = false;
             await expect(service.admitTelemetryRead!(input)).rejects.toMatchObject({ code: 'deployment_access_denied' });

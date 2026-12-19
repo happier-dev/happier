@@ -116,6 +116,42 @@ function storeContract(open: () => Promise<StoreFixture>) {
             filters: [{ kind: 'path', operator: 'is_not', value: '' }] })).totalEvents).toBe(8);
     });
 
+    it('keeps Boolean, numeric and text property choices distinct through a selected filter', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, [
+            ...events,
+            { id: 'more-boolean', at: start + 75, name: 'buy', actorId: 'two', properties: { enabled: true } },
+            { id: 'third-boolean', at: start + 80, name: 'buy', actorId: 'three', properties: { enabled: true } },
+            { id: 'more-number', at: start + 85, name: 'buy', actorId: 'three', properties: { enabled: 1 } },
+        ]);
+        const unusualKey = 'amount."quoted"';
+        const amount = 0.12345678901234566;
+        await store.ingest(partition, [
+            { id: 'precise-value', at: start + 90, name: 'buy', properties: { [unusualKey]: amount } },
+        ]);
+        const choice = (offset: number) => store.queryBreakdown({
+            ...window(), dimension: { kind: 'property', key: 'enabled', scalarValues: true }, limit: 1, offset,
+        });
+        const boolean = await choice(0);
+        const numeric = await choice(1);
+        const text = await choice(2);
+        expect(boolean).toMatchObject({ rows: [{ propertyValue: true, events: 3 }], hasMore: true });
+        expect(numeric).toMatchObject({ rows: [{ propertyValue: 1, events: 2 }], hasMore: true });
+        expect(text).toMatchObject({ rows: [{ propertyValue: 'true', events: 1 }], hasMore: false });
+        expect(await store.queryBreakdown({
+            ...window(), dimension: { kind: 'property', key: unusualKey, scalarValues: true }, limit: 1,
+        })).toMatchObject({ rows: [{ propertyValue: amount, events: 1 }], hasMore: false });
+        for (const result of [boolean, numeric, text]) {
+            const row = result.rows[0]!;
+            const { propertyValue } = row;
+            if (propertyValue === undefined) throw new Error('Expected a typed property choice');
+            const selected = await store.queryTrend({
+                ...window(), bucketMs: minute, filters: [{ kind: 'property', key: 'enabled', operator: 'is', value: propertyValue }],
+            });
+            expect(selected.totalEvents).toBe(row.events);
+        }
+    });
+
     it('counts visits and one-page bounces at the entry time after 30 minutes of inactivity', async () => {
         const { store } = fixture;
         const since = now;

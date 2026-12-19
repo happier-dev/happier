@@ -1,3 +1,4 @@
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
@@ -238,6 +239,7 @@ export function createClickHouseAnalyticsStore(options: {
     const breakdown: AnalyticsStore['queryBreakdown'] = async input => {
         const { where, params } = selection(input);
         const dimension = input.dimension;
+        const typedProperty = dimension.kind === 'property' && dimension.scalarValues === true;
         let source: string;
         if (dimension.kind === 'entry' || dimension.kind === 'exit') {
             const endpointPath = dimension.kind === 'entry' ? 'argMin' : 'argMax';
@@ -246,11 +248,11 @@ export function createClickHouseAnalyticsStore(options: {
                 GROUP BY actor_id`;
         } else if (dimension.kind === 'property') {
             params.dimensionKey = dimension.key;
-            // Decode text for display. SQLite's JSON scalar projection exposes booleans as 0/1.
             const raw = storedProperty('dimensionKey');
-            source = `WITH ${raw} AS value
-                SELECT multiIf(startsWith(value, '"'), JSONExtractString(value), value = 'true', '1',
-                value = 'false', '0', value) AS key, actor_id
+            // Preserve the JSON scalar for filter choices. The display dimension keeps SQLite's existing 0/1 convention.
+            const key = typedProperty ? 'value' : `multiIf(startsWith(value, '"'), JSONExtractString(value),
+                value = 'true', '1', value = 'false', '0', value)`;
+            source = `WITH ${raw} AS value SELECT ${key} AS key, actor_id
                 FROM analytics_events FINAL WHERE ${where} AND value != ''`;
         } else {
             source = `SELECT ${columnByDimension[dimension.kind]} AS key, actor_id FROM analytics_events FINAL WHERE ${where}`;
@@ -260,8 +262,10 @@ export function createClickHouseAnalyticsStore(options: {
             GROUP BY key ORDER BY events DESC, key
             LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
         { ...params, limit: input.limit + 1, offset: input.offset ?? 0 }, input.signal);
-        return { rows: rows.slice(0, input.limit).map(({ key, events, actors }) => ({ key, events, uniqueActors: actors || null })),
-            hasMore: rows.length > input.limit };
+        return { rows: rows.slice(0, input.limit).map(({ key, events, actors }) => ({
+            key, events, uniqueActors: actors || null,
+            ...(typedProperty ? { propertyValue: TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.propertyValue.parse(JSON.parse(key)) } : {}),
+        })), hasMore: rows.length > input.limit };
     };
 
     async function listCatalog(input: CatalogWindow & { kind: 'names' }): Promise<CatalogNames>;

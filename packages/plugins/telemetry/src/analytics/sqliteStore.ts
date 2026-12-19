@@ -117,18 +117,39 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
         const { where, params } = selection(input);
         const kind = input.dimension.kind;
         const isEndpoint = kind === 'entry' || kind === 'exit';
-        const value = dimensionValue(input.dimension);
+        const dimension = input.dimension;
+        const typedProperty = dimension.kind === 'property' && dimension.scalarValues === true ? dimension : null;
+        const value = dimensionValue(dimension);
         const order = kind === 'exit' ? 'DESC' : 'ASC';
-        const source = isEndpoint ? `SELECT path AS key, actorId, ROW_NUMBER() OVER (PARTITION BY actorId ORDER BY at ${order}, rowid ${order}) AS position
-            FROM analyticsEvents WHERE ${where} AND name = '${pageview}' AND path IS NOT NULL AND actorId IS NOT NULL`
-            : `SELECT ${value.sql} AS key, actorId, 1 AS position FROM analyticsEvents WHERE ${where}`;
-        const rows = await database.query<Counts & { key: string }>(`
-            SELECT CAST(key AS TEXT) AS key, ${counts} FROM (${source})
-            WHERE position = 1 AND key IS NOT NULL GROUP BY CAST(key AS TEXT)
-            ORDER BY events DESC, key ASC LIMIT ? OFFSET ?`,
-        [...value.params, ...params, input.limit + 1, input.offset ?? 0]);
-        return { rows: rows.slice(0, input.limit).map(row => ({ key: row.key, events: row.events, uniqueActors: distinctActors(row.actors) })),
-            hasMore: rows.length > input.limit };
+        let source: string;
+        let bindings: DaemonDatabaseValue[];
+        if (typedProperty) {
+            source = `SELECT property.value AS key, property.type AS propertyType, actorId, 1 AS position
+                FROM (SELECT properties, actorId FROM analyticsEvents WHERE ${where}) scoped,
+                    json_each(scoped.properties) property WHERE property.key = ?`;
+            bindings = [...params, typedProperty.key];
+        } else {
+            source = isEndpoint ? `SELECT path AS key, actorId, ROW_NUMBER() OVER (PARTITION BY actorId ORDER BY at ${order}, rowid ${order}) AS position
+                FROM analyticsEvents WHERE ${where} AND name = '${pageview}' AND path IS NOT NULL AND actorId IS NOT NULL`
+                : `SELECT ${value.sql} AS key, actorId, 1 AS position FROM analyticsEvents WHERE ${where}`;
+            bindings = [...value.params, ...params];
+        }
+        // Keep SQLite's scalar type in the grouping. Read numbers as doubles, matching the ingest wire and avoiding unsafe SQLite integers.
+        const projection = typedProperty
+            ? "CASE WHEN propertyType IN ('integer', 'real') THEN CAST(key AS REAL) ELSE key END AS key, propertyType"
+            : 'CAST(key AS TEXT) AS key, NULL AS propertyType';
+        const group = typedProperty ? 'propertyType, key' : 'CAST(key AS TEXT)';
+        const rows = await database.query<Counts & { key: string | number; propertyType: string | null }>(`
+            SELECT ${projection}, ${counts} FROM (${source})
+            WHERE position = 1 AND key IS NOT NULL GROUP BY ${group}
+            ORDER BY events DESC, key ASC, propertyType ASC LIMIT ? OFFSET ?`,
+        [...bindings, input.limit + 1, input.offset ?? 0]);
+        return { rows: rows.slice(0, input.limit).map(({ key, events, actors, propertyType }) => {
+            const counts = { events, uniqueActors: distinctActors(actors) };
+            if (!typedProperty) return { key: String(key), ...counts };
+            const propertyValue = propertyType === 'true' || propertyType === 'false' ? propertyType === 'true' : key;
+            return { key: JSON.stringify(propertyValue), propertyValue, ...counts };
+        }), hasMore: rows.length > input.limit };
     };
 
     async function listCatalog(input: AnalyticsWindow & { kind: 'names'; limit: number; offset?: number }): Promise<{ events: { name: string; count: number }[]; hasMore: boolean }>;

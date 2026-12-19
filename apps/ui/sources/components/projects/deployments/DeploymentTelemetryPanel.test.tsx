@@ -4,7 +4,7 @@ import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GE
 import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
   TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
-  TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+  TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
@@ -2467,9 +2467,10 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       expect(calls.filter(call => call.actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1).at(-1)?.input).toMatchObject({ funnelId: upgrade.id });
       expect(funnelStep()).toBeNull();
-      expect(screen.findByTestId(`${productId}.unavailable`)).not.toBeNull();
+      expect(screen.findByTestId(`${productId}.funnel.unavailable`)).not.toBeNull();
+      expect(screen.findByTestId(`${productId}.kpi.pageviews`)).not.toBeNull();
       rejectUpgrade = false;
-      await screen.pressByTestIdAsync(`${productId}.unavailable-action`);
+      await screen.pressByTestIdAsync(`${productId}.funnel.unavailable-action`);
       await settle();
       expect(funnelStep()?.props.children).toBe('upgraded');
     } finally { await screen.unmount(); }
@@ -2523,7 +2524,8 @@ describe('Environment Telemetry capability views', () => {
       const request = HostedAnalyticsQueryInputV1Schema.parse(rawInput);
       hostedCalls.push(request);
       if (request.operation === 'retention') {
-        return { body: { ok: true, result: await analytics.queryRetention({ ...request.input, partition }) } };
+        const input = TELEMETRY_ANALYTICS_SCHEMAS_V1.retention.input.parse(request.input);
+        return { body: { ok: true, result: await analytics.queryRetention({ ...input, partition }) } };
       }
       const trend = { totalEvents: 12, uniqueActors: 5, buckets: [
         { at: now - 660_000, events: 3, uniqueActors: 2 },
@@ -2712,8 +2714,12 @@ describe('Environment Telemetry capability views', () => {
         serverId, projectSourceId: hostedDetail.environment.projectSourceId,
         deploymentEnvironment: hostedDetail.environment.id, deployment: previous.id,
       } });
+      const chooseServingRelease = async () => {
+        await screen.pressByTestIdAsync(`${testId}.trend.tag.${nonServing.id}`);
+        await screen.pressByTestIdAsync(`${testId}.trend.release.${receipt.id}`);
+      };
       exposePrevious = false;
-      await screen.pressByTestIdAsync(`${testId}.trend.tag.${nonServing.id}`);
+      await chooseServingRelease();
       await waitForHomeGovernance(() => {
         expect(screen.findAll(node => node.props.testID === `${testId}.inconclusive`
           && node.props.diagnosticCode === 'previous_deployment_required').length).toBeGreaterThan(0);
@@ -2721,7 +2727,7 @@ describe('Environment Telemetry capability views', () => {
       expect(hostedCalls.slice(beforeComparison).filter(call => call.operation !== 'retention')).toEqual([]);
       await screen.pressByTestIdAsync(`${testId}.inconclusive-action`);
       exposePrevious = true;
-      await screen.pressByTestIdAsync(`${testId}.trend.tag.${nonServing.id}`);
+      await chooseServingRelease();
       await waitForHomeGovernance(() => {
         const failures = screen.findAll(node => node.props.testID === `${testId}.impact-failed`
           && typeof node.props.diagnosticCode === 'string').map(node => node.props.diagnosticCode);
@@ -2730,7 +2736,12 @@ describe('Environment Telemetry capability views', () => {
         expect(screen.getTextContent()).toContain(`${previous.id} → ${receipt.id}`);
         expect(screen.findByTestId(`${testId}.events.row.subscribe`)).not.toBeNull();
         expect(screen.findByTestId(`${testId}.pages.row./checkout`)).not.toBeNull();
-        expect(screen.findByTestId(`${testId}.devices.row.Chrome`)).toBeNull();
+        const chrome = screen.findByTestId(`${testId}.devices.row.Chrome`);
+        expect(chrome).not.toBeNull();
+        const chromeValues = chrome?.findAll(node => node.children.some(child => typeof child === 'string'))
+          .flatMap(node => node.children.filter(child => typeof child === 'string'));
+        expect(chromeValues).toEqual(expect.arrayContaining(['5 → ', '—']));
+        expect(chromeValues?.some(value => value.includes('%'))).toBe(false);
         expect(screen.getTextContent()).toMatch(/0\s*→\s*21/);
         expect(screen.getTextContent()).toContain('−75%');
       });
@@ -2738,13 +2749,19 @@ describe('Environment Telemetry capability views', () => {
       expect(comparisonCalls.map(call => call.operation).sort()).toEqual(['funnel', 'funnel', 'overview', 'overview']);
       const windows = comparisonCalls.flatMap(call => call.operation === 'overview' ? [call.input] : []);
       expect(windows).toHaveLength(2);
-      const [before, after] = windows;
-      expect(before!.until).toBe(releaseStart);
-      expect(before!.until - before!.since).toBe(after!.until - after!.since);
+      const before = windows.find(window => window.until === releaseStart)!;
+      const after = windows.find(window => window.since === releaseStart)!;
+      expect(before.until - before.since).toBe(after.until - after.since);
       const measuredChart = screen.findAll(node => node.props.testID === `${testId}.trend.chart` && Array.isArray(node.props.series))[0];
-      expect(measuredChart?.props.series).toEqual(expect.arrayContaining([
-        expect.objectContaining({ points: expect.arrayContaining([expect.objectContaining({ y: 0.25 }), expect.objectContaining({ y: 0.75 })]) }),
-      ]));
+      const impactPoints = measuredChart?.props.series[0]?.points as Array<{ x: number; y: number | null }> | undefined;
+      expect(impactPoints?.map(point => point.x)).toEqual(expect.arrayContaining([before.since, before.until, after.since, after.until]));
+      expect(impactPoints?.every(point => point.y === null)).toBe(true);
+      const impactChart = screen.findAll(node => node.props.testID === `${testId}.trend.chart` && typeof node.props.onLayout === 'function')[0];
+      await act(async () => {
+        invokeTestInstanceHandler(impactChart, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 280 } } }, 'impact chart');
+      });
+      expect(screen.findByTestId(`${testId}.trend.impact.average.before`)).not.toBeNull();
+      expect(screen.findByTestId(`${testId}.trend.impact.average.after`)).not.toBeNull();
       expect(scmReads()).toHaveLength(0);
       await act(async () => applyProjectAccountRowsFixture(storage, { workspaceRefs: [managedCheckout] }));
       await screen.pressByTestIdAsync(`${testId}.kpi.impact.diff`);

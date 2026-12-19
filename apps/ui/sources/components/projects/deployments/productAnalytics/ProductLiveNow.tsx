@@ -53,7 +53,7 @@ export function ProductLiveNowButton(
   // A responsive layout change can replace the anchored surface.
   React.useEffect(() => () => onOpenChange?.(false), [onOpenChange]);
   const label = props.live
-    ? t('deploymentTelemetry.product.live.count', { count: formatProductCount(props.live.activeVisitors, props.locale) })
+    ? t('deploymentTelemetry.product.live.count', { count: formatProductCount(props.live.minutes.at(-1)?.visitors ?? 0, props.locale) })
     : t('deploymentTelemetry.product.live.title');
   return (
     <View style={styles.line}>
@@ -146,33 +146,27 @@ function LiveNowPanel(
   >(null);
   const incoming = pausedStream ?? live.incoming;
   const columnStyle = [styles.column, props.phone ? null : styles.columnDesktop];
-  const minuteStart = Math.floor(props.now / MINUTE_MS) * MINUTE_MS;
   const series = React.useMemo<readonly HappierSeries[]>(
     () => [
       {
         id: 'visitors',
         label: t('deploymentTelemetry.product.live.activeVisitors'),
-        points: live.minutes.map((value, index) => {
-          const at =
-            minuteStart - (live.minutes.length - 1 - index) * MINUTE_MS;
-          return {
-            id: String(index),
-            x: at,
-            y: value,
-            label: formatWithCachedDateTimeFormatter(at, locale, {
-              hour: 'numeric',
-              minute: '2-digit',
-            }),
-          };
-        }),
+        points: live.minutes.map(({ at, visitors }) => ({
+          id: String(at),
+          x: at,
+          y: visitors,
+          label: formatWithCachedDateTimeFormatter(at, locale, {
+            hour: 'numeric',
+            minute: '2-digit',
+          }),
+        })),
       },
     ],
-    [live.minutes, minuteStart, locale],
+    [live.minutes, locale],
   );
-  const index = selected ?? live.minutes.length - 1;
-  const readoutAt = minuteStart - (live.minutes.length - 1 - index) * MINUTE_MS;
-  const readoutValue =
-    selected === null ? live.activeVisitors : (live.minutes[index] ?? 0);
+  const last = live.minutes.at(-1);
+  const readout = (selected === null ? undefined : live.minutes.find(({ at }) => at === selected)) ?? last;
+  const readoutAt = readout?.at ?? Math.floor(props.now / MINUTE_MS) * MINUTE_MS;
   const halfway = Math.floor(live.minutes.length / 2);
   return (
     <View style={styles.panel} testID={props.testID}>
@@ -198,13 +192,13 @@ function LiveNowPanel(
       {/* Scrubbing rewrites this line, so nothing floats over the bars. */}
       <View style={styles.readout} testID={`${props.testID}.readout`}>
         <Text variant="title" style={styles.tabular}>
-          {formatProductCount(readoutValue, locale)}
+          {formatProductCount(readout?.visitors ?? 0, locale)}
         </Text>
         <Text variant="meta" style={styles.quiet}>
           {t('deploymentTelemetry.product.live.activeVisitors')}
         </Text>
         <Text variant="heading" style={[styles.tabular, styles.quietFigure]}>
-          {formatProductCount(live.eventsPerMinute, locale)}
+          {formatProductCount(readout?.events ?? 0, locale)}
         </Text>
         <Text variant="meta" style={styles.quiet}>
           {t('deploymentTelemetry.product.live.eventsPerMinute')}
@@ -215,7 +209,7 @@ function LiveNowPanel(
             hour: 'numeric',
             minute: '2-digit',
           })}
-          {selected === null || selected === live.minutes.length - 1 ? (
+          {readout === last ? (
             <Text
               variant="meta"
               style={styles.live}

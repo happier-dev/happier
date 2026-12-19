@@ -16,6 +16,7 @@ import type {
   ProductFunnelOption,
   ProductKpi,
   ProductLiveNow,
+  ProductPropertySelection,
   ProductReadiness,
   ProductRetention,
   ProductTrendBucket,
@@ -57,12 +58,9 @@ const FILTER_KIND: Readonly<
 
 export function toAnalyticsFilters(filters: readonly ProductFilter[]): Filters {
   return filters.map(
-    (filter) =>
-      ({
-        kind: FILTER_KIND[filter.dimension],
-        operator: filter.operator,
-        value: filter.value,
-      }) as Filters[number],
+    (filter): Filters[number] => filter.dimension === 'property'
+      ? { kind: 'property', key: filter.key, operator: filter.operator, value: filter.value }
+      : { kind: FILTER_KIND[filter.dimension], operator: filter.operator, value: filter.value } as Filters[number],
   );
 }
 
@@ -77,19 +75,25 @@ const actorsOf = (row: Breakdown['rows'][number]) =>
 function listOf(
   result: Breakdown,
   visitors: number | null,
-  exclude?: string,
+  isEventList: boolean,
+  offset: number,
 ): ProductBreakdownList {
-  const rows = result.rows
-    .filter((row) => row.key !== exclude)
-    .slice(0, ROWS)
-    .map((row) => ({
+  const visible = result.rows.filter(row => !isEventList || row.key !== PAGEVIEW);
+  const firstOmitted = visible[ROWS];
+  const nextRow = firstOmitted ? result.rows.indexOf(firstOmitted) : result.hasMore ? result.rows.length : 0;
+  const rows = visible.slice(0, ROWS).map(row => {
+    const rate = visitors && row.uniqueActors !== null ? row.uniqueActors / visitors : null;
+    return {
       key: row.key,
-      value: actorsOf(row),
-      share: visitors ? actorsOf(row) / visitors : null,
-      // The breakdown Action reads one window; a row's change needs the previous window's read (not in the contract yet).
+      value: row.uniqueActors,
+      share: isEventList ? null : rate,
+      ...(isEventList || row.uniqueActors === null ? { occurrences: row.events } : {}),
+      ...(isEventList ? { conversion: rate } : {}),
+      // This breakdown read covers one window.
       change: null,
-    }));
-  return { rows, total: result.hasMore ? null : rows.length };
+    };
+  });
+  return nextRow > 0 ? { rows, total: null, nextOffset: offset + nextRow } : { rows, total: rows.length };
 }
 
 const isDevice = (key: string): key is ProductDeviceKind =>
@@ -129,7 +133,7 @@ function funnelOf(
         conversionFromStart: step.conversionFromStart,
         dropoffFromPrevious: step.dropoffFromPrevious,
         medianSecondsFromPrevious: step.medianSecondsFromPrevious,
-        previousConversionFromStart: null,
+        previousConversionFromStart: result.previousStepConversions?.[step.index] ?? null,
       };
     }),
   };
@@ -141,13 +145,10 @@ export function readProductLiveSnapshot(bytes: Uint8Array): ProductLiveNow {
 }
 
 export function projectProductLive(result: TelemetryAnalyticsResult<'live'>): ProductLiveNow {
-  const last = result.buckets[result.buckets.length - 1];
   return {
-    activeVisitors: last ? (last.uniqueActors ?? last.events) : 0,
-    eventsPerMinute: last?.events ?? 0,
-    minutes: result.buckets
-      .slice(-30)
-      .map((bucket) => bucket.uniqueActors ?? bucket.events),
+    minutes: result.buckets.slice(-30).map(({ at, uniqueActors, events }) => ({
+      at, visitors: uniqueActors ?? events, events,
+    })),
     activePages: result.activePages.map((row) => ({
       key: row.key,
       value: actorsOf(row),
@@ -218,6 +219,78 @@ export function productViewBreakdownInput(input: ProductSelection, segment: Prod
 
 const EVENT_NAMES_LIMIT = Math.min(50, PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1);
 
+export async function readProductReleaseNames(
+  reads: TelemetryCaptureReads,
+  input: ProductSelection,
+  signal: AbortSignal,
+): Promise<readonly string[]> {
+  const result = await reads.analytics('breakdown', breakdownInput({
+    ...input,
+    filters: input.filters.filter(filter => filter.dimension !== 'release'),
+  }, { kind: 'release' }), signal);
+  return result.rows.map(row => row.key);
+}
+
+type ProductPropertyChoice = Readonly<{
+  id: string;
+  label: string;
+  selection?: ProductPropertySelection;
+}>;
+
+export type ReadProductPropertyChoices = (
+  key: string | null,
+  offset: number,
+  signal: AbortSignal,
+) => Promise<Readonly<{ choices: readonly ProductPropertyChoice[]; nextOffset: number | null }>>;
+
+function readProductPropertyKeys(
+  reads: TelemetryCaptureReads,
+  input: ProductSelection,
+  offset: number,
+  signal: AbortSignal,
+) {
+  const eventFilter = input.filters.find(filter => filter.dimension === 'event' && filter.operator === 'is');
+  return reads.analytics('properties', {
+    since: input.now - input.windowMs,
+    until: input.now,
+    limit: ROWS + 1,
+    ...(offset > 0 ? { offset } : {}),
+    ...(eventFilter ? { event: eventFilter.value } : {}),
+  }, signal);
+}
+
+export async function readProductPropertyChoices(
+  reads: TelemetryCaptureReads,
+  input: ProductSelection,
+  key: string | null,
+  offset: number,
+  signal: AbortSignal,
+): ReturnType<ReadProductPropertyChoices> {
+  if (key === null) {
+    const result = await readProductPropertyKeys(reads, input, offset, signal);
+    return {
+      choices: result.propertyKeys.map(id => ({ id, label: id })),
+      nextOffset: result.hasMore ? offset + result.propertyKeys.length : null,
+    };
+  }
+  const result = await reads.analytics('breakdown', {
+    ...breakdownInput({
+      ...input,
+      filters: input.filters.filter(filter => filter.dimension !== 'property'),
+    }, { kind: 'property', key, scalarValues: true }),
+    offset,
+  }, signal);
+  return {
+    choices: result.rows.flatMap(row => {
+      const value = row.propertyValue;
+      if (value === undefined) return [];
+      const id = JSON.stringify(value);
+      return [{ id, label: id, selection: { key, value } }];
+    }),
+    nextOffset: result.hasMore ? offset + result.rows.length : null,
+  };
+}
+
 export async function readProductEventNames(
   reads: TelemetryCaptureReads,
   selection: Pick<ProductSelection, 'now' | 'windowMs'>,
@@ -242,19 +315,10 @@ export async function readProductBreakdown(
   visitors: number | null,
   signal: AbortSignal,
   initialBreakdowns?: InitialBreakdowns,
+  offset = 0,
 ): Promise<ProductBreakdownList> {
   if (segment === 'properties') {
-    const eventFilter = input.filters.find((filter) => filter.dimension === 'event' && filter.operator === 'is');
-    const result = await reads.analytics(
-      'properties',
-      {
-        since: input.now - input.windowMs,
-        until: input.now,
-        limit: ROWS + 1,
-        ...(eventFilter ? { event: eventFilter.value } : {}),
-      },
-      signal,
-    );
+    const result = await readProductPropertyKeys(reads, input, offset, signal);
     const rows = result.propertyKeys.slice(0, ROWS).map((key) => ({
       key,
       value: null,
@@ -262,7 +326,9 @@ export async function readProductBreakdown(
       change: null,
     }));
     const hasMore = result.hasMore || result.propertyKeys.length > ROWS;
-    return { rows, total: hasMore ? null : rows.length };
+    return hasMore && rows.length > 0
+      ? { rows, total: null, nextOffset: offset + rows.length }
+      : { rows, total: rows.length };
   }
   const dimension = BREAKDOWN_DIMENSION[segment];
   if (!dimension) return EMPTY_BREAKDOWN;
@@ -270,17 +336,11 @@ export async function readProductBreakdown(
   if (initial === null) {
     throw new HappyError('analytics_store_unavailable', false, { code: 'analytics_store_unavailable' });
   }
-  const result = initial ?? await reads.analytics('breakdown', breakdownInput(input, dimension), signal);
-  const list = listOf(result, visitors, segment === 'events' ? PAGEVIEW : undefined);
-  if (segment !== 'events') return list;
-  return {
-    ...list,
-    rows: list.rows.map((row) => ({
-      ...row,
-      share: null,
-      conversion: visitors && row.value !== null ? row.value / visitors : null,
-    })),
-  };
+  const result = initial ?? await reads.analytics('breakdown', {
+    ...breakdownInput(input, dimension),
+    ...(offset > 0 ? { offset } : {}),
+  }, signal);
+  return listOf(result, visitors, segment === 'events', offset);
 }
 
 const bounceRate = (counts: { visits: number; bounces: number } | undefined) =>
@@ -319,7 +379,7 @@ export async function readProductAnalytics(
     {
       id: 'pageviews',
       value: pageviews.totalEvents,
-      previous: null,
+      previous: overview.previousPageviews?.totalEvents ?? null,
       spark: pageviews.buckets.map((bucket) => bucket.events),
     },
     ...(visitMetrics ? [{
@@ -332,27 +392,33 @@ export async function readProductAnalytics(
   const pageviewAt = new Map(
     pageviews.buckets.map((bucket) => [bucket.at, bucket.events]),
   );
+  const previousPageviewAt = new Map(overview.previousPageviews?.buckets.map(bucket => [bucket.at + input.windowMs, bucket.events]));
   const previousAt = new Map(previous.buckets.map(bucket => [bucket.at + input.windowMs, bucket.uniqueActors]));
   const visitsAt = new Map(visitMetrics?.current.buckets.map(bucket => [bucket.at, bucket]));
   const previousVisitsAt = new Map(visitMetrics?.previous.buckets.map(bucket => [bucket.at + input.windowMs, bucket]));
-  const buckets: ProductTrendBucket[] = trend.buckets.map(bucket => ({
-    at: bucket.at,
+  const visitorsAt = new Map(trend.buckets.map(bucket => [bucket.at, bucket.uniqueActors]));
+  const bucketTimes = overview.previousPageviews
+    ? [...new Set([...visitorsAt.keys(), ...pageviewAt.keys(), ...previousAt.keys(), ...previousPageviewAt.keys()])]
+      .sort((left, right) => left - right)
+    : [...visitorsAt.keys()];
+  const buckets: ProductTrendBucket[] = bucketTimes.map(at => ({
+    at,
     values: {
-      visitors: bucket.uniqueActors,
-      visits: visitMetrics ? visitsAt.get(bucket.at)?.visits ?? 0 : null,
-      pageviews: pageviewAt.get(bucket.at) ?? 0,
-      bounceRate: bounceRate(visitsAt.get(bucket.at)),
+      visitors: visitorsAt.get(at) ?? null,
+      visits: visitMetrics ? visitsAt.get(at)?.visits ?? 0 : null,
+      pageviews: pageviewAt.get(at) ?? 0,
+      bounceRate: bounceRate(visitsAt.get(at)),
       conversionRate: null,
     },
     previous: {
-      visitors: previousAt.get(bucket.at) ?? null,
-      visits: visitMetrics ? previousVisitsAt.get(bucket.at)?.visits ?? 0 : null,
-      pageviews: null,
-      bounceRate: bounceRate(previousVisitsAt.get(bucket.at)),
+      visitors: previousAt.get(at) ?? null,
+      visits: visitMetrics ? previousVisitsAt.get(at)?.visits ?? 0 : null,
+      pageviews: overview.previousPageviews ? previousPageviewAt.get(at) ?? 0 : null,
+      bounceRate: bounceRate(previousVisitsAt.get(at)),
       conversionRate: null,
     },
   }));
-  const deviceTotal = device.rows.reduce((sum, row) => sum + actorsOf(row), 0);
+  const deviceTotal = device.rows.reduce((sum, row) => sum + (row.uniqueActors ?? 0), 0);
   const data: Omit<ProductAnalyticsData, 'funnel' | 'offlineSince'> = {
     readiness: readiness(trend, input.lastEventAt, input.collectorReadiness),
     totalEvents: trend.totalEvents,
@@ -382,7 +448,8 @@ export async function readProductAnalytics(
           .filter((row) => isDevice(row.key))
           .map((row) => ({
             id: row.key as ProductDeviceKind,
-            share: deviceTotal ? actorsOf(row) / deviceTotal : 0,
+            share: row.uniqueActors === null || !deviceTotal ? null : row.uniqueActors / deviceTotal,
+            ...(row.uniqueActors === null ? { occurrences: row.events } : {}),
           })),
         browser: EMPTY_BREAKDOWN,
         os: EMPTY_BREAKDOWN,
@@ -420,6 +487,7 @@ export async function readProductFunnel(
     funnel,
     kpi,
     conversionBuckets,
+    previousConversionBuckets: result.previousConversionBuckets ?? [],
     revision: result.definition?.revision ?? 0,
     funnels,
     activeFunnelId: result.activeFunnelId ?? null,
@@ -508,19 +576,22 @@ export async function readProductImpact(
   ] as const;
   const beforeConversion = funnel?.status === 'comparable' ? funnel.before?.measurements : undefined;
   const afterConversion = funnel?.status === 'comparable' ? funnel.after?.measurements : undefined;
-  // The range reads measured one rate per window. The start of the first window only sets the chart's time axis.
-  const trend = beforeConversion?.value !== undefined && afterConversion?.value !== undefined ? [
-    { at: beforeConversion.window.since, value: null },
-    { at: beforeConversion.window.until, value: beforeConversion.value },
-    { at: afterConversion.window.until, value: afterConversion.value },
-  ] : [];
+  const beforeWindow = comparison.before?.measurements?.window;
+  const afterWindow = comparison.after?.measurements?.window;
+  const windows = beforeWindow && afterWindow ? { before: beforeWindow, after: afterWindow } : null;
+  // The two means are rendered as independent lines over their measured intervals.
+  const trend = windows && beforeConversion?.value !== undefined && afterConversion?.value !== undefined
+    ? [...new Set([windows.before.since, windows.before.until, marker.at, windows.after.since, windows.after.until])]
+        .sort((left, right) => left - right)
+        .map((at) => ({ at, value: null }))
+    : [];
   const repositoryComparison = productDetails?.repositoryComparison;
-  const window = comparison.after?.measurements?.window;
   return {
     kind: 'compared',
     before: { version: previous?.version ?? comparison.previousDeploymentId ?? '—', commit: repositoryComparison?.beforeSha ?? previous?.commit ?? null },
-    after: { ...marker, at: comparison.before?.measurements?.window.until ?? marker.at, commit: repositoryComparison?.afterSha ?? marker.commit },
-    windowMs: window ? window.until - window.since : windowMs,
+    after: { ...marker, commit: repositoryComparison?.afterSha ?? marker.commit },
+    windowMs: afterWindow ? afterWindow.until - afterWindow.since : windowMs,
+    windows,
     metrics: metrics.flatMap<ProductImpactMetric>(({ id, result }) => {
       if (result?.status !== 'comparable') return [];
       const before = result.before?.measurements?.value;
@@ -540,7 +611,7 @@ export async function readProductImpact(
     } : {},
     devices: productDetails?.deviceShares ?? [],
     funnel: productDetails?.funnel ?? null,
-    medianSecondsToConvert: null,
+    medianSecondsToConvert: productDetails?.medianSecondsToConvert ?? null,
   };
 }
 

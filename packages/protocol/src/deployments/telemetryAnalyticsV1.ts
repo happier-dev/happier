@@ -21,7 +21,7 @@ const AnalyticsFilterV1Schema = z.union([
 const AnalyticsBreakdownDimensionV1Schema = z.union([
     z.strictObject({ kind: z.enum(dimensions) }),
     z.strictObject({ kind: z.enum(['entry', 'exit']) }),
-    z.strictObject({ kind: z.literal('property'), key: text }),
+    z.strictObject({ kind: z.literal('property'), key: text, scalarValues: z.optional(z.literal(true)) }),
 ]);
 
 export const ANALYTICS_INGEST_LIMITS_V1 = Object.freeze({
@@ -99,7 +99,7 @@ const funnelSetInput = z.strictObject({
     return funnelId ? !!(steps || name) : !!steps && !name;
 }, { message: 'Provide steps, a named edit, a funnel to delete, or a full list' }));
 
-const breakdownRow = z.strictObject({ key: z.string(), events: integer, uniqueActors: nullableCount });
+const breakdownRow = z.strictObject({ key: z.string(), events: integer, uniqueActors: nullableCount, propertyValue: z.optional(scalar) });
 const bucket = z.strictObject({ at: integer, events: integer, uniqueActors: nullableCount });
 const trendResult = z.strictObject({ totalEvents: integer, uniqueActors: nullableCount, buckets: z.array(bucket) });
 const breakdownResult = z.strictObject({ rows: z.array(breakdownRow), hasMore: z.boolean() });
@@ -111,6 +111,7 @@ export const HostedAnalyticsOverviewResultV1Schema = projectZodProtocolSchema(z.
     trend: trendResult,
     previous: trendResult,
     pageviews: trendResult,
+    previousPageviews: z.optional(trendResult),
     visitMetrics: z.optional(z.strictObject({ current: visitMetrics, previous: visitMetrics })),
     breakdowns: z.strictObject({
         device: breakdownResult,
@@ -135,6 +136,7 @@ const liveResult = z.strictObject({
 });
 const funnelStep = z.strictObject({ index: integer, event: text, actors: integer,
     conversionFromStart: z.number(), dropoffFromPrevious: z.number(), medianSecondsFromPrevious: z.nullable(z.number()) });
+const funnelConversionBuckets = z.array(z.strictObject({ at: integer, conversionFromStart: z.number() }));
 const funnelReadResultFields = {
     definition: z.nullable(DeploymentTelemetryFunnelV1Schema),
     steps: z.array(funnelStep),
@@ -142,7 +144,9 @@ const funnelReadResultFields = {
     activeFunnelId: z.optional(text),
     funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
     previousConversionFromStart: z.optional(z.nullable(z.number())),
-    conversionBuckets: z.optional(z.array(z.strictObject({ at: integer, conversionFromStart: z.number() }))),
+    conversionBuckets: z.optional(funnelConversionBuckets),
+    previousConversionBuckets: z.optional(funnelConversionBuckets),
+    previousStepConversions: z.optional(z.array(z.nullable(z.number()))),
 };
 const funnelReadResult = z.strictObject(funnelReadResultFields);
 
@@ -188,7 +192,11 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
             rows: z.array(z.strictObject({ channel: z.enum(referralChannels), entries: positive })),
         })),
     },
-    breakdown: { input: projectZodProtocolSchema(breakdownInput), result: projectZodProtocolSchema(breakdownResult) },
+    breakdown: {
+        input: projectZodProtocolSchema(breakdownInput),
+        result: projectZodProtocolSchema(breakdownResult),
+        propertyValue: projectZodProtocolSchema(scalar),
+    },
     retention: { input: projectZodProtocolSchema(retentionInput), result: projectZodProtocolSchema(retentionResult) },
     live: { input: projectZodProtocolSchema(liveInput), result: projectZodProtocolSchema(liveResult) },
     export: {

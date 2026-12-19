@@ -112,6 +112,7 @@ export const telemetryRegressionActions = {
                 readSource: id => readDeploymentComparisonSource(context, address, id),
                 invokedAtMs: context.invokedAtMs,
                 windowMs: input.windowMs,
+                servingDeploymentId: admitted.servingDeploymentId,
             });
             if ('status' in resolved) return resolved;
             const { basis, windows } = resolved;

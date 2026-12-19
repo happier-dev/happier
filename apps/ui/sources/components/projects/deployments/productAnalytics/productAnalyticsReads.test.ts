@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as database from '@happier-dev/database-protocol';
 
+import { readAnalyticsOverview } from '../../../../../../../packages/plugins/telemetry/src/analytics/overview';
+import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from '../../../../../../../packages/plugins/telemetry/src/analytics/sqliteStore';
+import { createCaptureSqliteFixture } from '../../../../../../../packages/plugins/telemetry/src/testing/sqlite';
 import { createTelemetryCaptureReads } from '../telemetryCaptureReads';
 import {
   deleteProductFunnel,
@@ -59,6 +62,50 @@ const funnelStep = (event: string, index: number) => ({
 });
 
 describe('readProductAnalytics', () => {
+  it('keeps anonymous page, source and device occurrences separate from visitors', async () => {
+    const fixture = createCaptureSqliteFixture();
+    try {
+      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
+      const partition = 'distinct-actor-projection';
+      const at = NOW - 10_000;
+      expect(await store.ingest(partition, [
+        { id: 'known', name: '$pageview', at, actorId: 'one', path: '/known', referrer: 'https://known.test', device: 'desktop' },
+        ...Array.from({ length: 3 }, (_, index) => ({
+          id: `anonymous-${index}`, name: '$pageview', at, path: '/anonymous', referrer: 'https://anon.test', device: 'mobile',
+        })),
+      ])).toEqual({ accepted: 4 });
+      const query = { now: NOW, windowMs: 3_600_000, filters: [] as const };
+      const { reads } = readsFor(({ actionId, input }) => {
+        if (actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1) {
+          return readAnalyticsOverview(store, {
+            ...database.TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.parse(input), partition,
+          });
+        }
+        throw new Error(`Unexpected analytics read: ${actionId}`);
+      });
+      const { data, visitors, initialBreakdowns } = await readProductAnalytics(reads, {
+        ...query, lastEventAt: at, collectorReadiness: null,
+      });
+      expect(visitors).toBe(1);
+      const signal = new AbortController().signal;
+      const pages = await readProductBreakdown(reads, query, 'top', visitors, signal, initialBreakdowns);
+      const sources = await readProductBreakdown(reads, query, 'referrers', visitors, signal, initialBreakdowns);
+      expect.soft(pages.rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: '/anonymous', value: null, occurrences: 3, share: null }),
+        expect.objectContaining({ key: '/known', value: 1, share: 1 }),
+      ]));
+      expect.soft(sources.rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ key: 'https://anon.test', value: null, occurrences: 3, share: null }),
+        expect.objectContaining({ key: 'https://known.test', value: 1, share: 1 }),
+      ]));
+      expect(data.breakdowns.devices.kinds).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'mobile', share: null, occurrences: 3 }),
+        expect.objectContaining({ id: 'desktop', share: 1 }),
+      ]));
+    } finally { fixture.close(); }
+  });
+
   it('projects visit and bounce counts for sparse current and previous windows', async () => {
     const hour = 3_600_000;
     const now = Math.floor(NOW / hour) * hour;
@@ -91,7 +138,39 @@ describe('readProductAnalytics', () => {
     expect(data.trend.map(({ values, previous }) => [values.visits, previous.bounceRate])).toEqual([[2, 1], [1, null]]);
   });
 
-  it('aligns the previous visitors by the shifted bucket time when occupancy differs', async () => {
+  it('counts anonymous purchases as occurrences without inventing actor conversion', async () => {
+    const { reads } = readsFor(({ actionId }) => {
+      expect(actionId).toBe(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1);
+      const empty = { rows: [], hasMore: false };
+      return {
+        trend: { totalEvents: 6, uniqueActors: 1, buckets: [] },
+        previous: { totalEvents: 0, uniqueActors: null, buckets: [] },
+        pageviews: { totalEvents: 1, uniqueActors: 1, buckets: [] },
+        breakdowns: {
+          device: empty, service: empty, path: empty, referrer: empty, browser: empty,
+          event: { rows: [
+            { key: 'purchase', events: 3, uniqueActors: null },
+            { key: 'signed_up', events: 2, uniqueActors: 1 },
+            { key: '$pageview', events: 1, uniqueActors: 1 },
+          ], hasMore: false },
+        },
+      };
+    });
+    const selection = { now: NOW, windowMs: 3_600_000, filters: [] };
+    const { visitors, initialBreakdowns } = await readProductAnalytics(reads, {
+      ...selection, lastEventAt: null, collectorReadiness: null,
+    });
+    expect(visitors).toBe(1);
+    const events = await readProductBreakdown(
+      reads, selection, 'events', visitors, new AbortController().signal, initialBreakdowns,
+    );
+    expect(events.rows).toEqual([
+      { key: 'purchase', value: null, occurrences: 3, share: null, change: null, conversion: null },
+      { key: 'signed_up', value: 1, occurrences: 2, share: null, change: null, conversion: 1 },
+    ]);
+  });
+
+  it('aligns prior visitors and Pageviews by the shifted bucket time when occupancy differs', async () => {
     const hour = 3_600_000;
     const windowMs = 24 * hour;
     const since = NOW - windowMs;
@@ -102,16 +181,20 @@ describe('readProductAnalytics', () => {
       const trend = { totalEvents: 5, uniqueActors: 4, buckets: [bucket(since + 8 * hour, 2), bucket(since + 10 * hour, 3)] };
       const previous = { totalEvents: 14, uniqueActors: 10, buckets: [bucket(since - windowMs + 9 * hour, 6), bucket(since - windowMs + 10 * hour, 8)] };
       const empty = { rows: [], hasMore: false };
-      return { trend, previous, pageviews: trend, breakdowns: {
+      return { trend, previous, pageviews: trend, previousPageviews: {
+        totalEvents: 14, uniqueActors: 10, buckets: previous.buckets,
+      }, breakdowns: {
         device: empty, service: empty, path: empty, referrer: empty, event: empty, browser: empty,
       } };
     });
     const { data } = await readProductAnalytics(reads, {
       now: NOW, windowMs, filters: [], lastEventAt: null, collectorReadiness: null,
     });
-    expect(data.trend.map(({ at, previous }) => [at, previous.visitors])).toEqual([
-      [since + 8 * hour, null],
-      [since + 10 * hour, 8],
+    expect.soft(data.kpis.find(({ id }) => id === 'pageviews')?.previous).toBe(14);
+    expect.soft(data.trend.map(({ at, previous }) => [at, previous.visitors, previous.pageviews])).toEqual([
+      [since + 8 * hour, null, 0],
+      [since + 9 * hour, 6, 6],
+      [since + 10 * hour, 8, 8],
     ]);
   });
 
@@ -156,11 +239,15 @@ describe('named funnels', () => {
         definition: { revision: 1, steps: CHECKOUT.steps },
         steps: CHECKOUT.steps.map(({ event }, index) => funnelStep(event, index)),
         previousConversionFromStart: 0.25,
+        previousStepConversions: [1, 0.25],
+        previousConversionBuckets: [{ at: at - 86_400_000, conversionFromStart: 0.25 }],
         conversionBuckets: [{ at, conversionFromStart: 0.2 }, { at: at + 3_600_000, conversionFromStart: 0.6 }],
       };
     });
     const result = await readProductFunnel(reads, { now: NOW, windowMs: 86_400_000, filters: [] }, 'checkout',
       new AbortController().signal);
+    expect.soft(result.previousConversionBuckets).toEqual([{ at: at - 86_400_000, conversionFromStart: 0.25 }]);
+    expect.soft(result.funnel?.steps.map(step => step.previousConversionFromStart)).toEqual([1, 0.25]);
     expect(result.kpi).toEqual({ id: 'conversionRate', value: 0.5, previous: 0.25, spark: [0.2, 0.6] });
   });
 

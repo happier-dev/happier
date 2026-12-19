@@ -50,6 +50,9 @@ import {
   readProductImpact,
   readProductLiveSnapshot,
   readProductMarkers,
+  readProductPropertyChoices,
+  type ReadProductPropertyChoices,
+  readProductReleaseNames,
   readProductRetention,
   saveProductFunnel,
 } from './productAnalyticsReads';
@@ -304,9 +307,19 @@ export function ProductAnalyticsTab(
       : { kind: 'failed', code: retentionResult.failure.code };
   }, [retentionResult, retentionSelection]);
   const onRetentionRetry = React.useCallback(() => setRetentionAttempt((value) => value + 1), []);
-  const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal, retry?: boolean) =>
-    read ? readProductBreakdown(reads, read.query, segment, read.visitors, signal, retry ? undefined : read.initialBreakdowns) : null,
+  const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal, retry?: boolean, offset?: number) =>
+    read ? readProductBreakdown(reads, read.query, segment, read.visitors, signal,
+      retry || offset ? undefined : read.initialBreakdowns, offset) : null,
   [reads, read]);
+  const releaseSelection = read?.query;
+  const readReleaseNames = React.useCallback((signal: AbortSignal) =>
+    releaseSelection ? readProductReleaseNames(reads, releaseSelection, signal) : Promise.resolve([]),
+  [reads, releaseSelection]);
+  const readPropertyChoices = React.useCallback<ReadProductPropertyChoices>((key, offset, signal) =>
+    releaseSelection
+      ? readProductPropertyChoices(reads, releaseSelection, key, offset, signal)
+      : Promise.resolve({ choices: [], nextOffset: null }),
+  [reads, releaseSelection]);
   const readEventNames = React.useCallback((signal: AbortSignal) =>
     readProductEventNames(reads, { now: read?.query.now ?? Date.now(), windowMs }, signal),
   [reads, read, windowMs]);
@@ -419,12 +432,15 @@ export function ProductAnalyticsTab(
   ] : null, [read, conversion, overviewInterrupted, funnelInterrupted]);
   const trend = React.useMemo(() => {
     if (!read) return null;
-    if (!funnel?.conversionBuckets.length) return read.data.trend;
+    if (!funnel || (!funnel.conversionBuckets.length && !funnel.previousConversionBuckets.length)) return read.data.trend;
     const conversionAt = new Map(funnel.conversionBuckets.map(bucket => [bucket.at, bucket.conversionFromStart]));
+    const previousConversionAt = new Map(funnel.previousConversionBuckets.map(bucket => [bucket.at + windowMs, bucket.conversionFromStart]));
     return read.data.trend.map(bucket => ({
-      ...bucket, values: { ...bucket.values, conversionRate: conversionAt.get(bucket.at) ?? null },
+      ...bucket,
+      values: { ...bucket.values, conversionRate: conversionAt.get(bucket.at) ?? null },
+      previous: { ...bucket.previous, conversionRate: previousConversionAt.get(bucket.at) ?? null },
     }));
-  }, [read, funnel]);
+  }, [read, funnel, windowMs]);
   const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
   const data = React.useMemo<ProductAnalyticsData | null>(() => read && kpis && trend
@@ -448,6 +464,8 @@ export function ProductAnalyticsTab(
       renderCommitDiff={renderCommitDiff}
       readBreakdown={active ? readBreakdown : undefined}
       readEventNames={active ? readEventNames : undefined}
+      readReleaseNames={active ? readReleaseNames : undefined}
+      readPropertyChoices={active ? readPropertyChoices : undefined}
       onLiveOpenChange={liveReference || hasHostedUpdates ? setLiveOpen : undefined}
       liveFailure={hasHostedUpdates ? hostedLiveFailure : live?.error ? live.error.code ?? 'telemetry_unavailable' : null}
       onLiveRetry={hasHostedUpdates ? retryHostedLive : live?.refresh}

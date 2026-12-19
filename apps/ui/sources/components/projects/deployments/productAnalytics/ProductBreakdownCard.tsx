@@ -51,6 +51,7 @@ export type ReadProductBreakdown = (
   segment: ProductBreakdownSegment,
   signal: AbortSignal,
   retry?: boolean,
+  offset?: number,
 ) => Promise<ProductBreakdownList> | null;
 
 type CardDefinition = Readonly<{
@@ -134,7 +135,7 @@ export function ProductBreakdownCard(
     filters: readonly ProductFilter[];
     onFilter: (filter: ProductFilter) => void;
     impact: Readonly<{
-      rows: readonly ProductImpactRow[];
+      rows: readonly ProductImpactRow[] | null;
       eachSide: string;
       devices: readonly Readonly<{
         id: ProductDeviceKind;
@@ -195,6 +196,7 @@ export function ProductBreakdownCard(
       component: ProductBreakdownDrawer,
       props: {
         list,
+        readPage: readBreakdown ? (offset: number, signal: AbortSignal) => readBreakdown(segment, signal, false, offset) : undefined,
         mono: card.mono(segment),
         dimension,
         locale,
@@ -208,7 +210,7 @@ export function ProductBreakdownCard(
     });
   const impactRows = props.impact?.rows ?? null;
   const impactMax = impactRows
-    ? Math.max(1, ...impactRows.map((row) => Math.max(row.before, row.after)))
+    ? Math.max(1, ...impactRows.map((row) => Math.max(row.before ?? 0, row.after ?? 0)))
     : 1;
   return (
     <View style={styles.card} testID={props.testID}>
@@ -224,17 +226,19 @@ export function ProductBreakdownCard(
             </Text>
           ) : null}
         </View>
-        <SegmentedTabBar<ProductBreakdownSegment>
-          compact
-          segmentSizing="content"
-          testIDPrefix={`${props.testID}.segment`}
-          accessibilityLabel={t(`deploymentTelemetry.product.cards.${card.id}`)}
-          activeTabId={segment}
-          tabs={segmentTabs}
-          onSelectTab={props.onSelectSegment}
-        />
+        {compare ? null : (
+          <SegmentedTabBar<ProductBreakdownSegment>
+            compact
+            segmentSizing="content"
+            testIDPrefix={`${props.testID}.segment`}
+            accessibilityLabel={t(`deploymentTelemetry.product.cards.${card.id}`)}
+            activeTabId={segment}
+            tabs={segmentTabs}
+            onSelectTab={props.onSelectSegment}
+          />
+        )}
       </View>
-      {card.id === 'devices' ? (
+      {card.id === 'devices' && (props.impact === null || props.impact.devices.length > 0) ? (
         <DeviceMix
           kinds={props.breakdowns.devices.kinds}
           impact={props.impact?.devices ?? null}
@@ -246,6 +250,11 @@ export function ProductBreakdownCard(
         <Text variant="micro" style={[styles.quiet, styles.grow]}>
           {card.column(segment)}
         </Text>
+        {showConversion && !props.impact ? (
+          <Text variant="micro" style={[styles.quiet, styles.delta]}>
+            {t('deploymentTelemetry.product.cards.events')}
+          </Text>
+        ) : null}
         <Text variant="micro" style={styles.quiet}>
           {props.impact
             ? t('deploymentTelemetry.product.cards.columns.beforeAfter', {
@@ -275,7 +284,10 @@ export function ProductBreakdownCard(
                   testID={`${props.testID}.row.${row.key}`}
                 />
               ))
-          : failure?.segment === segment ? (
+          : compare ? (
+            <SurfaceStateCard kind="empty" size="line" title={t('deploymentTelemetry.measurement.unknown')}
+              testID={`${props.testID}.comparison-unavailable`} />
+          ) : failure?.segment === segment ? (
             <SurfaceStateCard kind="unavailable" size="line" title={t('deploymentTelemetry.product.unavailable')}
               diagnosticCode={failure.code} action={{ label: t('common.retry'), onPress: () => setRetry({ read: readBreakdown, segment }) }} />
           ) : pending ? (
@@ -358,6 +370,18 @@ const BreakdownRow = React.memo(function BreakdownRow(
   const { row, locale } = props;
   const tone = productRowDeltaTone(row.change);
   const fraction = row.value === null ? null : Math.max(0.02, row.value / props.max);
+  const count = row.value === null ? '—' : formatProductCount(row.value, locale);
+  const occurrences = row.occurrences === undefined ? null : formatProductCount(row.occurrences, locale);
+  const labelParts = [row.key];
+  if (props.showConversion && occurrences !== null) {
+    labelParts.push(`${t('deploymentTelemetry.product.cards.events')}: ${occurrences}`,
+      `${t('deploymentTelemetry.product.cards.columns.actors')}: ${count}`,
+      `${t('deploymentTelemetry.product.cards.columns.conversion')}: ${formatProductShare(row.conversion ?? null, locale)}`);
+  } else if (occurrences !== null) {
+    labelParts.push(`${t('deploymentTelemetry.product.cards.events')}: ${occurrences}`);
+  } else if (row.value !== null) {
+    labelParts.push(count);
+  }
   const label = (
     <View style={styles.rowLine}>
       <View style={styles.labelCell}>
@@ -391,6 +415,11 @@ const BreakdownRow = React.memo(function BreakdownRow(
         >
           {row.key}
         </Text>
+        {!props.showConversion && occurrences !== null ? (
+          <Text variant="micro" style={styles.quiet}>
+            {`${occurrences} ${t('deploymentTelemetry.product.cards.events')}`}
+          </Text>
+        ) : null}
       </View>
       <Text
         variant="micro"
@@ -403,7 +432,7 @@ const BreakdownRow = React.memo(function BreakdownRow(
               : styles.quiet,
         ]}
       >
-        {formatProductChange(row.change, locale)}
+        {props.showConversion ? occurrences : formatProductChange(row.change, locale)}
       </Text>
       <Text
         variant="body"
@@ -412,7 +441,7 @@ const BreakdownRow = React.memo(function BreakdownRow(
           props.state === 'sibling' ? styles.quiet : styles.ink,
         ]}
       >
-        {row.value === null ? '—' : formatProductCount(row.value, locale)}
+        {count}
       </Text>
       <Text testID={`${props.testID}.share`} variant="meta" style={[styles.quiet, styles.shareColumn]}>
         {formatProductShare(
@@ -428,7 +457,7 @@ const BreakdownRow = React.memo(function BreakdownRow(
       testID={props.testID}
       accessibilityRole="button"
       aria-pressed={props.state === 'chosen'}
-      accessibilityLabel={row.value === null ? row.key : `${row.key}: ${formatProductCount(row.value, locale)}`}
+      accessibilityLabel={labelParts.join(', ')}
       onPress={props.onPress}
       style={({ hovered }: Readonly<{ hovered?: boolean }>) => [
         styles.rowPress,
@@ -450,28 +479,25 @@ function ImpactRow(
   }>,
 ) {
   const { row, locale } = props;
+  const { before, after } = row;
   const tone = productRowDeltaTone(row.change);
   const regressed = tone !== 'quiet';
   return (
     <View style={styles.rowLine} testID={props.testID}>
       <View style={styles.labelCell}>
-        <View
-          pointerEvents="none"
-          style={[
-            styles.whisper,
-            { width: `${Math.max(0.02, row.after / props.max) * 100}%` },
-          ]}
-        />
+        {after !== null ? (
+          <View pointerEvents="none" style={[styles.whisper, { width: `${Math.max(0.02, after / props.max) * 100}%` }]} />
+        ) : null}
         {/* The part lost after the deploy reads as its own quieter stretch, amber when it regressed. */}
-        {row.before > row.after ? (
+        {before !== null && after !== null && before > after ? (
           <View
             pointerEvents="none"
             style={[
               styles.lost,
               regressed ? styles.lostRegressed : null,
               {
-                left: `${(row.after / props.max) * 100}%`,
-                width: `${((row.before - row.after) / props.max) * 100}%`,
+                left: `${(after / props.max) * 100}%`,
+                width: `${((before - after) / props.max) * 100}%`,
               },
             ]}
           />
@@ -488,8 +514,8 @@ function ImpactRow(
         <Text
           variant="body"
           style={styles.quiet}
-        >{`${formatProductCount(row.before, locale)} → `}</Text>
-        {formatProductCount(row.after, locale)}
+        >{`${before === null ? '—' : formatProductCount(before, locale)} → `}</Text>
+        {after === null ? '—' : formatProductCount(after, locale)}
       </Text>
       <View style={[styles.shareColumn, styles.pillCell]}>
         <Text
@@ -523,7 +549,7 @@ const DEVICE_TONES = [0.85, 0.5, 0.24] as const;
 /** Devices' summary row: one segmented distribution bar, then its legend (`66% Desktop · 31% Mobile · 3% Tablet`). */
 function DeviceMix(
   props: Readonly<{
-    kinds: readonly Readonly<{ id: ProductDeviceKind; share: number }>[];
+    kinds: ProductBreakdowns['devices']['kinds'];
     impact:
       | readonly Readonly<{
           id: ProductDeviceKind;
@@ -536,20 +562,21 @@ function DeviceMix(
   }>,
 ) {
   const { theme } = useUnistyles();
-  const shareOf = (id: ProductDeviceKind) =>
-    props.impact?.find((entry) => entry.id === id)?.after ??
-    props.kinds.find((entry) => entry.id === id)?.share ??
-    0;
+  const shares = DEVICE_KINDS.map((id) => {
+    const kind = props.kinds.find((entry) => entry.id === id);
+    const impact = props.impact?.find((entry) => entry.id === id);
+    return { id, share: impact ? impact.after : kind ? kind.share : 0, impact, occurrences: kind?.occurrences };
+  });
   return (
     <View style={styles.mix} testID={props.testID}>
       <View style={styles.mixBar}>
-        {DEVICE_KINDS.map((id, index) => (
+        {shares.map(({ id, share }, index) => share === null || share === 0 ? null : (
           <View
             key={id}
             style={[
               styles.mixSegment,
               {
-                flexGrow: Math.max(0.001, shareOf(id)),
+                flexGrow: share,
                 backgroundColor: theme.colors.text.link,
                 opacity: DEVICE_TONES[index],
               },
@@ -558,9 +585,7 @@ function DeviceMix(
         ))}
       </View>
       <View style={styles.mixLegend}>
-        {DEVICE_KINDS.map((id, index) => {
-          const impact = props.impact?.find((entry) => entry.id === id);
-          return (
+        {shares.map(({ id, share, impact, occurrences }, index) => (
             <View key={id} style={styles.mixKey}>
               <View
                 style={[styles.mixSwatch, { backgroundColor: theme.colors.text.link, opacity: DEVICE_TONES[index] }]}
@@ -568,14 +593,16 @@ function DeviceMix(
               <Text variant="micro" emphasis="semiBold" style={styles.ink}>
                 {impact
                   ? `${Math.round(impact.before * 100)} → ${formatProductShare(impact.after, props.locale)}`
-                  : formatProductShare(shareOf(id), props.locale)}
+                  : formatProductShare(share, props.locale)}
               </Text>
               <Text variant="micro" style={styles.quiet}>
                 {t(`deploymentTelemetry.product.cards.deviceKinds.${id}`)}
+                {!props.impact && occurrences !== undefined
+                  ? ` · ${formatProductCount(occurrences, props.locale)} ${t('deploymentTelemetry.product.cards.events')}`
+                  : null}
               </Text>
             </View>
-          );
-        })}
+          ))}
       </View>
     </View>
   );
@@ -585,6 +612,7 @@ function DeviceMix(
 function ProductBreakdownDrawer(
   props: Readonly<{
     list: ProductBreakdownList;
+    readPage?: (offset: number, signal: AbortSignal) => Promise<ProductBreakdownList> | null;
     mono: boolean;
     dimension: ProductFilterDimension | null;
     locale: string;
@@ -595,29 +623,56 @@ function ProductBreakdownDrawer(
   }>,
 ) {
   const [query, setQuery] = React.useState('');
+  const [list, setList] = React.useState(props.list);
+  const [loading, setLoading] = React.useState(false);
+  const [failure, setFailure] = React.useState<string | null>(null);
+  const inFlight = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => inFlight.current?.abort(), []);
+  const { nextOffset } = list;
+  const { readPage } = props;
+  const canLoad = readPage !== undefined && nextOffset !== undefined;
+  const loadMore = React.useCallback(() => {
+    if (!readPage || nextOffset === undefined || inFlight.current) return;
+    const controller = new AbortController();
+    const pending = readPage(nextOffset, controller.signal);
+    if (!pending) return;
+    inFlight.current = controller;
+    setLoading(true);
+    setFailure(null);
+    void pending.then((page) => {
+      if (controller.signal.aborted) return;
+      setList((current) => {
+        const existing = new Set(current.rows.map((row) => row.key));
+        return { ...page, rows: [...current.rows, ...page.rows.filter((row) => !existing.has(row.key))] };
+      });
+    }, (error: unknown) => {
+      if (!controller.signal.aborted) setFailure(telemetryCaptureFailure(error).code);
+    }).finally(() => {
+      if (controller.signal.aborted) return;
+      inFlight.current = null;
+      setLoading(false);
+    });
+  }, [nextOffset, readPage]);
   const needle = query.trim().toLocaleLowerCase();
   const rows = React.useMemo(
-    () =>
-      needle === ''
-        ? props.list.rows
-        : props.list.rows.filter((row) =>
-            row.key.toLocaleLowerCase().includes(needle),
-          ),
-    [needle, props.list.rows],
+    () => needle === '' ? list.rows : list.rows.filter((row) => row.key.toLocaleLowerCase().includes(needle)),
+    [needle, list.rows],
   );
-  const max = React.useMemo(
-    () => Math.max(1, ...props.list.rows.map((row) => row.value ?? 0)),
-    [props.list.rows],
-  );
+  const max = React.useMemo(() => Math.max(1, ...list.rows.map((row) => row.value ?? 0)), [list.rows]);
   const { dimension, onFilter, onClose, mono, locale, showConversion, testID } = props;
-  const listEmptyComponent = React.useMemo(
-    () => (
-      <Text variant="meta" style={styles.quiet}>
-        {t('deploymentTelemetry.product.cards.noMatch')}
-      </Text>
-    ),
-    [],
+  const listEmptyComponent = canLoad ? undefined : (
+    <Text variant="meta" style={styles.quiet}>
+      {t('deploymentTelemetry.product.cards.noMatch')}
+    </Text>
   );
+  const continuation = failure ? (
+    <SurfaceStateCard kind="unavailable" size="line" title={t('deploymentTelemetry.product.unavailable')}
+      diagnosticCode={failure} action={{ label: t('common.retry'), onPress: loadMore }} />
+  ) : loading ? (
+    <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />
+  ) : canLoad ? (
+    <TextLinkButton testID={`${testID}.more`} tone="quiet" size="meta" label={t('common.loadMore')} onPress={loadMore} />
+  ) : null;
   const renderBreakdownItem = React.useCallback(
     ({ item }: Readonly<{ item: typeof rows[number] }>) => (
       <BreakdownRow
@@ -656,6 +711,7 @@ function ProductBreakdownDrawer(
         ListEmptyComponent={listEmptyComponent}
         renderItem={renderBreakdownItem}
       />
+      {continuation}
     </View>
   );
 }
