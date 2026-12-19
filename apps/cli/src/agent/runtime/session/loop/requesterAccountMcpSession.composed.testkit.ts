@@ -51,7 +51,7 @@ export async function createRequesterMcpSessionTransport(input: Readonly<{
       onUserMessage: () => undefined, hasPendingProviderInput: () => false,
       readPendingQueueStateForLiveWork: async () => ({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 }),
       getPendingQueueState: () => ({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 }),
-      subscribeExecutionRunActivitySnapshots: () => () => undefined, setOwnerActivityDelivery: () => undefined,
+      subscribeExecutionRunActivitySnapshots: () => () => undefined,
       subscribeToSessionConnectionState: () => () => undefined,
       setSessionRuntimeControls: () => undefined, readRolePromptOrganization: async () => ({}),
     },

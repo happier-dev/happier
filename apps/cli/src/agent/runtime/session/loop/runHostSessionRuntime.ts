@@ -1320,7 +1320,6 @@ async function runHostedSessionRuntime(
   // Its durable Session changes (incl. workflow origin delivery) address it by id.
   const sessionFollowWake = createSessionFollowWakeSignal(() => session?.sessionId);
   disposeSessionFollowWake = sessionFollowWake.dispose;
-  let ownerActivityDelivery: 'rich_sender' | 'home_required' = 'home_required';
   const runtimeState = { thinking: false };
   let reconnectionHandle: { cancel: () => void } | null = null;
   let publishStartupSkillNotices: (() => Promise<void>) | undefined;
@@ -1406,7 +1405,6 @@ async function runHostedSessionRuntime(
     const previousSession = typeof session === 'undefined' ? null : session;
     const previousMcp = previousSession as import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionWithContext<ApiSessionClient> | null;
     const roleContext = previousMcp?.getSessionRoleContext;
-    newSession.setOwnerActivityDelivery(ownerActivityDelivery);
     if (previousSession && previousSession.sessionId !== newSession.sessionId) {
       latestSessionContextUsage = null;
       idleCompactionScheduler?.dispose();
@@ -2399,13 +2397,6 @@ async function runHostedSessionRuntime(
     };
   };
   const activityPushSender = api.push();
-  // Same rich-sender definition as the incumbent Activity owner
-  // (sendReadyWithPushNotification): null/absence means Home delivery.
-  ownerActivityDelivery = typeof activityPushSender?.sendToAllDevicesAsync === 'function'
-    || typeof activityPushSender?.sendToAllDevices === 'function'
-    ? 'rich_sender'
-    : 'home_required';
-  session.setOwnerActivityDelivery?.(ownerActivityDelivery);
   const roleAccountScopeKey = sessionOpenContext.scopeKey;
   const roleAccountLifetimeToken = sessionOpenContext.lifetimeToken;
   const readRoleAccountSnapshot = () => {

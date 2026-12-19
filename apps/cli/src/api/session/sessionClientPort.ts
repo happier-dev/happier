@@ -120,8 +120,6 @@ export interface SessionClientPort {
   updateMetadata(updater: (metadata: Metadata) => Metadata): void | Promise<void>;
   updateAgentStateRequestSettlement(updater: (state: AgentState) => AgentState): Promise<void>;
   updateAgentState(updater: (state: AgentState) => AgentState): void | Promise<void>;
-  /** Runtime-owned availability of the incumbent rich Activity alert sender. */
-  setOwnerActivityDelivery?(delivery: 'rich_sender' | 'home_required'): void;
   updateRuntimeActivityProjection?(projection: Readonly<{
     runtimeActivityState: 'active' | 'idle' | 'unknown';
     runtimeActivityActiveCount: number;

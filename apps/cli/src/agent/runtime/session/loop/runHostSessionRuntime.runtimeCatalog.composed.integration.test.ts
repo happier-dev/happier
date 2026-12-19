@@ -587,7 +587,6 @@ function createSessionFixture(sessionId: string, managedMcpSelection: HarnessMan
       },
     },
     setSessionRuntimeControls: vi.fn(),
-    setOwnerActivityDelivery: vi.fn(),
     sendAgentMessage: vi.fn(),
     enqueueAgentMessageCommitted: vi.fn(async () => ({ persisted: true, delivered: false })),
     sendSessionEvent: vi.fn(),
@@ -9307,7 +9306,7 @@ describe('runHostSessionRuntime', () => {
       }));
     };
 
-    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).resolves.toBeUndefined();
 
     expect(initialSession.getMetadataSnapshot()).not.toHaveProperty('fromRuntimeSession');
     expect(swappedSession.getMetadataSnapshot()).toMatchObject({ fromRuntimeSession: true });
@@ -12326,7 +12325,7 @@ describe('runHostSessionRuntime', () => {
       ]);
     };
 
-    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    await expect(runHostSessionRuntime(harness.opts, harness.config, harness.deps)).resolves.toBeUndefined();
   });
 
   it('exposes native activity through the production input consumer and activity RPC independently of child runs', async () => {
@@ -16210,7 +16209,7 @@ describe('runHostSessionRuntime', () => {
     expect(keysDuringRuntime).toEqual(settingsSecretsReadKeys);
   });
 
-  it('lets a restricted runtime truthfully declare that Activity owner delivery requires the Home', async () => {
+  it('passes the absence of a local push sender through a restricted runtime', async () => {
     const harness = createHarness();
     const createProviderEnforcedPermissionHandlerFn = vi.fn(() => ({
       setPermissionMode: () => undefined,
@@ -16225,7 +16224,6 @@ describe('runHostSessionRuntime', () => {
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
-    expect(harness.session.setOwnerActivityDelivery).toHaveBeenCalledWith('home_required');
     expect(createProviderEnforcedPermissionHandlerFn).toHaveBeenCalledWith(
       expect.objectContaining({ pushSender: null }),
     );
