@@ -3453,6 +3453,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/voice/voiceAgentRunMetadataContract',
     '@happier-dev/protocol/voice/voiceAgentRunMetadataV1',
     '@happier-dev/protocol/voice/voiceConversationBirthV1',
+    '@happier-dev/protocol/voice/voiceVisualFeatureContract',
     '@happier-dev/protocol/webAppCsp',
     '@happier-dev/protocol/widgets',
     '@happier-dev/protocol/widgets/actionIdsV1',

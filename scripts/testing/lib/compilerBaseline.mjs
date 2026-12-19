@@ -33,10 +33,13 @@ export class CompilerDiagnosticOutsideRepositoryError extends Error {
 
 export function compilerDiagnosticFromLine(line, cwd, rootDir) {
   const match = /^(.+)\((\d+),(\d+)\): error TS(\d+): (.+)$/u.exec(line);
-  if (!match) return null;
-  const file = portable(relative(rootDir, resolve(cwd, portable(match[1]))));
-  if (!path(file)) throw new CompilerDiagnosticOutsideRepositoryError(Number(match[4]), file, match[2], match[3]);
-  return { file, line: Number(match[2]), column: Number(match[3]), code: Number(match[4]), message: match[5] };
+  // The compiler names the rejected JavaScript root but has no line or column for it.
+  const fileError = match ? null : /^error TS6504: (File '(.+)' is a JavaScript file\..*)$/u.exec(line);
+  if (!match && !fileError) return null;
+  const [, source, sourceLine, column, code, message] = match ?? [null, fileError[2], '1', '1', '6504', fileError[1]];
+  const file = portable(relative(rootDir, resolve(cwd, portable(source))));
+  if (!path(file)) throw new CompilerDiagnosticOutsideRepositoryError(Number(code), file, sourceLine, column);
+  return { file, line: Number(sourceLine), column: Number(column), code: Number(code), message };
 }
 
 export function diagnosticsFromCompilerReport(report, rootDir) {

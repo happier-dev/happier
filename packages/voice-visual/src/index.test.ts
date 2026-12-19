@@ -1,0 +1,137 @@
+import { expect, it, vi } from 'vitest';
+
+import { createVoiceVisualFeature } from './index.js';
+
+function setup() {
+    const scope = { accountId: 'requester', serverId: 'home' };
+    const attempt = new AbortController();
+    const account = new AbortController();
+    const lifetime = {
+        scope,
+        isCurrent: () => !account.signal.aborted,
+        onRetire(cancel: () => void) {
+            account.signal.addEventListener('abort', cancel, { once: true });
+            return { dispose: () => account.signal.removeEventListener('abort', cancel) };
+        },
+    };
+    const first = { key: 'first', browserSessionId: 'browser', viewId: 'first', navigationGeneration: 1, title: 'First', url: null };
+    const second = { ...first, key: 'second', viewId: 'second', title: 'Second' };
+    const views = new Map([[first.key, first], [second.key, second]]);
+    const feature = createVoiceVisualFeature({
+        attemptId: 'attempt',
+        signal: attempt.signal,
+        readAccountScope: () => scope,
+        accountScopesEqual: (a, b) => a?.serverId === b.serverId && a.accountId === b.accountId,
+        mergeSignals: (signals) => ({ signal: AbortSignal.any(signals.filter((signal): signal is AbortSignal => !!signal)), dispose() {} }),
+        readBrowserAction(id) {
+            if (id === 'browser.automation.snapshot') return { id, kind: 'snapshot' };
+            if (id === 'browser.automation.setValue') return { id, kind: 'setValue' };
+            return null;
+        },
+    });
+    const pickerInput = {
+        accountLifetime: lifetime,
+        machineId: 'shared-machine',
+        processingDestination: 'Selected provider',
+        listViews: () => Array.from(views.values()),
+        readView: (key: string) => views.get(key) ?? null,
+    };
+    const readSelection = () => feature.readVoiceVisualSelection('attempt');
+    const disclose = (key = first.key, access: 'see' | 'use' = 'see') =>
+        feature.readVoiceBrowserPicker(pickerInput)?.disclose({ key, access });
+    return { feature, pickerInput, readSelection, disclose, scope, attempt, account, views, first, second };
+}
+
+it('discloses the selected tab, data and processing destination before allowing a share', () => {
+    const { disclose, readSelection, second } = setup();
+    const decision = disclose(second.key);
+    expect(decision?.disclosure).toMatchObject({
+        source: { key: second.key, title: 'Second' }, processingDestination: 'Selected provider',
+        data: ['page_text', 'page_structure'], access: 'see',
+    });
+    expect(readSelection()).toBeNull();
+    expect(decision?.share()).toBe(true);
+    expect(readSelection()).toMatchObject({ access: 'see', target: { viewId: 'second', navigationGeneration: 1 } });
+});
+
+it('closes native guidance when the Voice attempt ends while the source stays live', async () => {
+    const { feature, attempt } = setup();
+    const source = new AbortController();
+    const invoke = vi.fn(async () => {});
+    const release = vi.fn();
+    const shown = await feature.showDesktopGuidance(invoke, {
+        initial: { pictureKey: 'picture', bounds: [20, 40, 100, 200] },
+        signal: source.signal,
+        recordPoint: () => {},
+        subscribe: () => release,
+    }, { route: '/desktop/voice-guidance', releaseShortcut: 'Escape' });
+    if (!shown.ok) throw new Error('Expected native guidance to open');
+
+    attempt.abort();
+    await expect(shown.close()).resolves.toMatchObject({ code: 'picture_retired' });
+    expect(source.signal.aborted).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenLastCalledWith('desktop_native_overlay_close');
+});
+
+it('refuses cross-Account inventory and a tab that navigated after disclosure', () => {
+    const { feature, pickerInput, disclose, readSelection, first, views } = setup();
+    const listViews = vi.fn(pickerInput.listViews);
+    expect(feature.readVoiceBrowserPicker({ ...pickerInput, listViews, accountLifetime: {
+        ...pickerInput.accountLifetime, scope: { serverId: 'home', accountId: 'installed-custodian' },
+    } })).toBeNull();
+    expect(listViews).not.toHaveBeenCalled();
+    const decision = disclose();
+    views.set(first.key, { ...first, navigationGeneration: 2 });
+    expect(decision?.share()).toBe(false);
+    expect(readSelection()).toBeNull();
+});
+
+it('binds automation to the disclosed tab and requester with a null coding Session', async () => {
+    const { feature, disclose, readSelection } = setup();
+    const execute = vi.fn(async () => ({ ok: true as const }));
+    expect(disclose('second')?.share()).toBe(true);
+    const selection = readSelection();
+    const call = { actionId: 'browser.automation.snapshot', actionRequestId: 'read', operands: { timeoutMs: 1000 }, selection };
+    await expect(feature.executeBrowserAction(call, execute)).resolves.toEqual({ ok: true });
+    expect(execute).toHaveBeenLastCalledWith('browser.automation.snapshot', expect.objectContaining({
+        browserSessionId: 'browser', viewId: 'second', navigationGeneration: 1, requestedBy: 'agent',
+        requesterRef: { kind: 'account', id: 'requester' },
+    }), expect.objectContaining({
+        surface: 'voice', authority: 'account_automation', expectedAccountId: 'requester', serverId: 'home',
+        externalActionTarget: { kind: 'machine', machineId: 'shared-machine' }, defaultSessionId: null,
+    }));
+    const write = { ...call, actionId: 'browser.automation.setValue', actionRequestId: 'write',
+        operands: { timeoutMs: 1000, locator: 'input', value: 'Notes' } };
+    await expect(feature.executeBrowserAction(write, execute)).resolves.toMatchObject({ errorCode: 'access_denied' });
+    await expect(feature.executeBrowserAction({ ...call, operands: { viewId: 'first' } }, execute))
+        .resolves.toMatchObject({ errorCode: 'invalid_tool_call' });
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    expect(disclose('second', 'use')?.share()).toBe(true);
+    await expect(feature.executeBrowserAction(write, execute)).resolves.toMatchObject({ errorCode: 'tool_cancelled' });
+    await expect(feature.executeBrowserAction({ ...write, selection: readSelection() }, execute)).resolves.toEqual({ ok: true });
+    expect(execute).toHaveBeenLastCalledWith(write.actionId, expect.objectContaining({
+        viewId: 'second', actionKind: 'setValue', payload: { locator: 'input', value: 'Notes' },
+    }), expect.objectContaining({ authority: 'account_automation' }));
+});
+
+it.each(['attempt', 'account', 'stop sharing'] as const)('retires the share on %s and drops a late observation', async (boundary) => {
+    const { feature, disclose, readSelection, attempt, account } = setup();
+    const decision = disclose();
+    expect(decision?.share()).toBe(true);
+    const selection = readSelection();
+    let finish!: (result: { ok: true; result: string }) => void;
+    const pending = new Promise<{ ok: true; result: string }>(resolve => { finish = resolve; });
+    const result = feature.executeBrowserAction({
+        actionId: 'browser.automation.snapshot', actionRequestId: 'read', operands: { timeoutMs: 1000 }, selection,
+    }, () => pending);
+    if (boundary === 'stop sharing' && selection) feature.clearVoiceVisualTarget(selection);
+    if (boundary === 'attempt') attempt.abort();
+    if (boundary === 'account') account.abort();
+    expect(selection?.signal.aborted).toBe(true);
+    expect(readSelection()).toBeNull();
+    finish({ ok: true, result: 'private page text' });
+    await expect(result).resolves.toMatchObject({ errorCode: 'tool_cancelled' });
+    if (boundary !== 'stop sharing') expect(decision?.share()).toBe(false);
+});

@@ -40,6 +40,7 @@ packages:
   - packages/transfers
   - packages/model-packs
   - packages/voice-realtime-bridge
+  - packages/voice-visual
   - packages/audio-stream-native
   - packages/desktop-native
   - packages/sherpa-native

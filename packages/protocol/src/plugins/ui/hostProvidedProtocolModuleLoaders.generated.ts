@@ -3454,6 +3454,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/voice/voiceAgentRunMetadataContract': () => require('@happier-dev/protocol/voice/voiceAgentRunMetadataContract'),
     '@happier-dev/protocol/voice/voiceAgentRunMetadataV1': () => require('@happier-dev/protocol/voice/voiceAgentRunMetadataV1'),
     '@happier-dev/protocol/voice/voiceConversationBirthV1': () => require('@happier-dev/protocol/voice/voiceConversationBirthV1'),
+    '@happier-dev/protocol/voice/voiceVisualFeatureContract': () => require('@happier-dev/protocol/voice/voiceVisualFeatureContract'),
     '@happier-dev/protocol/webAppCsp': () => require('@happier-dev/protocol/webAppCsp'),
     '@happier-dev/protocol/widgets': () => require('@happier-dev/protocol/widgets'),
     '@happier-dev/protocol/widgets/actionIdsV1': () => require('@happier-dev/protocol/widgets/actionIdsV1'),

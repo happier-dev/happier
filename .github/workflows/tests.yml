@@ -679,6 +679,25 @@ jobs:
         run: |
           mkdir -p "$HAPPIER_TYPECHECK_REPORT_DIR"
           pnpm run typecheck:compiler --prepared-workspaces --compiler-partition=ui
+  voice-visual-mit-only:
+    name: Voice visual assistance — MIT-only UI
+    if: ${{ !inputs.select_jobs_explicitly || inputs.run_ui || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Exclude the optional source package from this checkout
+        run: mv packages/voice-visual "$RUNNER_TEMP/voice-visual"
+      - uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+      - name: Verify the Voice fallback, Metro bundle, and Voice seam types
+        run: bash scripts/testing/checkVoiceVisualRemovable.sh
+
   gate-unit:
     name: Gate — ${{ matrix.package }} tests (${{ matrix.part }}/${{ matrix.parts }})
     needs: [gate-prepare]
@@ -1160,7 +1179,7 @@ jobs:
   gate:
     name: Gate
     if: ${{ always() && !inputs.select_jobs_explicitly && ((github.event_name == 'push' && (github.ref_name == 'v0.3' || startsWith(github.ref_name, 'hotfix/'))) || (github.event_name == 'pull_request' && github.base_ref == 'v0.3')) }}
-    needs: [gate-source-policy, native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, release-contracts, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows, journey-select, journey-ui, journey-agents, journey-providers, e2e-core]
+    needs: [gate-source-policy, native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, voice-visual-mit-only, release-contracts, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows, journey-select, journey-ui, journey-agents, journey-providers, e2e-core]
     runs-on: ubuntu-24.04
     # Normally terminating aggregate: 6s; twice that sample rounded up.
     timeout-minutes: 1

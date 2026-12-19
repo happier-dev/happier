@@ -18,6 +18,7 @@ keeps its original licence.
 | [`packages/relay-server`](../packages/relay-server/LICENSE) | FSL-1.1-MIT | The server runner and its packaged server |
 | [`packages/voice-realtime-bridge`](../packages/voice-realtime-bridge/LICENSE) | FSL-1.1-MIT | The hosted voice bridge (added 18 December 2026) |
 | [`deploy/voice-realtime-bridge`](../deploy/voice-realtime-bridge/LICENSE) | FSL-1.1-MIT | Its deployment files (added 18 December 2026) |
+| [`packages/voice-visual`](../packages/voice-visual/LICENSE) | FSL-1.1-MIT | The optional voice visual assistance feature package |
 | [`packages/plugins/triage`](../packages/plugins/triage/LICENSE) | FSL-1.1-MIT | Triage feature pack (added 18 December 2026) |
 | [`packages/plugins/seo`](../packages/plugins/seo/LICENSE) | FSL-1.1-MIT | Search and growth feature pack (added 18 December 2026) |
 | [`packages/plugins/seo-dataforseo`](../packages/plugins/seo-dataforseo/LICENSE) | FSL-1.1-MIT | DataForSEO add-on for the growth pack (added 18 December 2026) |

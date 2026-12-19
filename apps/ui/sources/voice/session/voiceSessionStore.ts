@@ -1,7 +1,9 @@
 import { create } from 'zustand';
 
+import { randomUUID } from '@/platform/randomUUID';
 import type { VoiceSessionSnapshot } from './types';
 import { getVoiceSessionLifecycleController } from './voiceSessionLifecycleControllerStore';
+import { registerVoiceVisualFeature, type VoiceVisualFeatureRegistration } from '../visual/registerVoiceVisualFeature';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -37,8 +39,9 @@ const DEFAULT_SNAPSHOT: VoiceSessionSnapshot = {
 
 let cachedCanonicalSnapshot: VoiceSessionSnapshot = DEFAULT_SNAPSHOT;
 let runtimePreparation: VoiceSessionSnapshot | null = null;
-let attemptSequence = 0;
 let activeAttemptId: string | null = null;
+let activeAttemptLifetime: AbortController | null = null;
+let registeredVisualFeature: Promise<VoiceVisualFeatureRegistration | null> | null = null;
 let spokenActionConfirmation: SpokenActionConfirmation | null = null;
 let presentedAttemptId: string | null = null;
 let activeAttemptStartedAt: number | null = null;
@@ -105,9 +108,12 @@ function reconcileAttemptId(snapshot: VoiceSessionSnapshot, binding?: VoiceSessi
     && previousActive
     && (snapshot.sessionId !== lastAttemptSnapshot.sessionId || snapshot.adapterId !== lastAttemptSnapshot.adapterId);
   if (active && (!previousActive || sessionChanged)) {
+    activeAttemptLifetime?.abort();
+    activeAttemptLifetime = new AbortController();
+    registeredVisualFeature = null;
     spokenActionConfirmation?.clear();
     spokenActionConfirmation = createSpokenActionConfirmation();
-    activeAttemptId = `voice-attempt:${++attemptSequence}`;
+    activeAttemptId = `voice-attempt:${randomUUID()}`;
     presentedAttemptId = activeAttemptId;
     activeAttemptStartedAt = Date.now();
     activeAttemptBinding = null;
@@ -118,6 +124,9 @@ function reconcileAttemptId(snapshot: VoiceSessionSnapshot, binding?: VoiceSessi
     firstSuccessInputs = null;
     setEndedAttempt(null);
   } else if (!active) {
+    activeAttemptLifetime?.abort();
+    activeAttemptLifetime = null;
+    registeredVisualFeature = null;
     spokenActionConfirmation?.clear();
     spokenActionConfirmation = null;
     arrivedAttemptId = null;
@@ -154,7 +163,7 @@ function reconcileAttemptId(snapshot: VoiceSessionSnapshot, binding?: VoiceSessi
       || (!previousActive && (!canDismissVoiceSessionFailedAttempt(lastAttemptSnapshot)
         || snapshot.adapterId !== lastAttemptSnapshot.adapterId || snapshot.sessionId !== lastAttemptSnapshot.sessionId)))) {
       setEndedAttempt(null);
-      presentedAttemptId = `voice-attempt:${++attemptSequence}`;
+      presentedAttemptId = `voice-attempt:${randomUUID()}`;
     }
   }
   const admittedHome = activeAttemptConversationContext?.accountScope.serverId ?? context?.accountScope.serverId;
@@ -314,14 +323,19 @@ export function setVoiceSessionSnapshot(snapshot: VoiceSessionSnapshot, binding?
 
 /** Preparation is the beginning of this same attempt, before its lazy owner can publish. */
 export function beginVoiceSessionRuntimePreparation(snapshot: VoiceSessionSnapshot, context: VoiceSessionConversationContext | null): Readonly<{
+  visualFeature: ReturnType<typeof getRegisteredVoiceVisualFeature>;
   adopt: (snapshot: VoiceSessionSnapshot) => void;
   dispose: (failure?: VoiceSessionSnapshot) => void;
 }> {
   const preparation = normalizeVoiceSessionSnapshot(snapshot);
   runtimePreparation = preparation;
   reconcileAttemptId(preparation, null, context);
+  const attemptId = activeAttemptId;
   useVoiceSessionStore.getState().setSnapshot(preparation);
   return {
+    get visualFeature() {
+      return getRegisteredVoiceVisualFeature(attemptId);
+    },
     adopt: (snapshot: VoiceSessionSnapshot) => {
       if (runtimePreparation !== preparation) return;
       runtimePreparation = null;
@@ -411,6 +425,25 @@ export function getVoiceSessionAttemptId(): string | null {
   return activeAttemptId;
 }
 
+/** Surfaces preparing work for this attempt share its optional registration. */
+export function getRegisteredVoiceVisualFeature(expectedAttemptId = activeAttemptId): typeof registeredVisualFeature {
+  const attemptId = activeAttemptId;
+  const lifetime = activeAttemptLifetime;
+  if (!attemptId || attemptId !== expectedAttemptId || !lifetime || lifetime.signal.aborted) return null;
+  return registeredVisualFeature ??= registerVoiceVisualFeature({
+    attemptId,
+    signal: lifetime.signal,
+    readAccountScope: () => lifetime.signal.aborted ? null : activeAttemptConversationContext?.accountScope ?? null,
+  }).then(feature => lifetime.signal.aborted ? null : feature);
+}
+
+/** End and provider replacement retire participation before the adapter settles physical cleanup. */
+export function retireVoiceSessionAttempt(adapterId: string | null, controlSessionId: string | null): void {
+  if (lastAttemptSnapshot.adapterId === adapterId && lastAttemptSnapshot.sessionId === controlSessionId) {
+    activeAttemptLifetime?.abort();
+  }
+}
+
 /** One non-persisted read-back binding belongs to the existing live call. */
 export function getVoiceSessionSpokenActionConfirmation(): SpokenActionConfirmation | null {
   return spokenActionConfirmation;
@@ -484,10 +517,12 @@ export function subscribeToVoiceSessionSnapshot(listener: () => void): () => voi
 
 export function resetVoiceSessionStoreForTests(): void {
   runtimePreparation = null;
+  activeAttemptLifetime?.abort();
+  activeAttemptLifetime = null;
+  registeredVisualFeature = null;
   spokenActionConfirmation?.clear();
   spokenActionConfirmation = null;
   cachedCanonicalSnapshot = DEFAULT_SNAPSHOT;
-  attemptSequence = 0;
   activeAttemptId = null;
   presentedAttemptId = null;
   activeAttemptStartedAt = null;

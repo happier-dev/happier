@@ -228,6 +228,15 @@ test('global diagnostics remain visible; non-typecheck commands cannot replace a
   }
 });
 
+test('a JavaScript root rejected by the compiler has a file location', async t => {
+  const f = await fixture(t);
+  const path = 'packages/tests/scripts/extended-db-docker.plan.mjs';
+  const [report] = await f.finish(`error TS6504: File '${join(f.root, path)}' is a JavaScript file. Did you mean to enable the 'allowJs' option?\n`);
+  assert.equal(report.globalDiagnostics, 0);
+  const snapshot = JSON.parse(await readFile(report.path, 'utf8'));
+  assert.deepEqual(snapshot.diagnosticsByPath[path], [{ line: 1, column: 1, code: 6504 }]);
+});
+
 test('a preparation failure without a code is identified by its exit, signal or class and keeps its message', () => {
   const worker = Object.assign(new Error('Dependency declaration preparation failed'), { exitCode: 7, signal: null });
   assert.equal(typecheckDiagnosticFailureIdentifier(worker, 'declaration-preparation'), 'declaration-preparation:EXIT_7');
