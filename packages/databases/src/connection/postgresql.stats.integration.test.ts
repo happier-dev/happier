@@ -263,8 +263,13 @@ it('preserves user statement counts and Activity while excluding Workbench metad
 
         const statementPage = await connection.execute({ operation: 'stats.read', target, request: requests[1] });
         expect(statementPage).toMatchObject({ ok: true, observation: { group: 'statements', status: 'available',
-            data: expect.arrayContaining(['begin read only', 'set local statement_timeout', 'commit'].map(prefix =>
-                expect.objectContaining({ shape: expect.stringMatching(new RegExp(`^${prefix}\\b`)), calls: '1' }))) } });
+            data: expect.arrayContaining([
+                expect.objectContaining({ shape: expect.stringMatching(/^set local statement_timeout\b/u), calls: '1' }),
+            ]) } });
+        if (!statementPage.ok || statementPage.operation !== 'stats.read' || statementPage.observation.status !== 'available' || statementPage.observation.group !== 'statements') {
+            throw new Error('Statement statistics unavailable');
+        }
+        expect(statementPage.observation.data.filter(row => /^(begin|commit)\b/u.test(row.shape ?? ''))).toEqual([]);
 
         expect(await read('SHOW statement_timeout')).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: '20s' }] }] }] });
         expect(await read('SHOW search_path')).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'public' }] }] }] });
