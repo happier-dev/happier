@@ -254,6 +254,72 @@ describe('Vercel internal platform producer', () => {
     expect(await provider.prepareVercelProject({ ...selection, repository }, h.context))
       .toMatchObject({ code: 'unsupported_action', phase: 'link', retryable: false });
   });
+
+  it.each([
+    ['structured 404', { status: 404, body: { error: { code: 'not_found', message: 'Not Found' } } }],
+    ['empty 404', { status: 404, body: {} }],
+  ] as const)('reuses authoritative project.link when project-scoped search-repo returns %s', async (_label, searchResponse) => {
+    const h = boundary([{ body: project }, searchResponse]);
+    await expect(provider.prepareVercelProject(selection, h.context)).resolves.toMatchObject({
+      providerIdentity: identity,
+      providerEnvironment: environment,
+      projectName: project.name,
+      repositoryAccess: { status: 'ready', repository },
+      gitSource: { type: 'github', repoId: '123' },
+    });
+    expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+    ]);
+  });
+
+  it('passes namespaceId and installationId from project.link to search-repo when present', async () => {
+    const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/qa-delta-deploy-core-a-1211-public' };
+    const orgProject = {
+      id: 'prj_exact', accountId: 'team_exact', name: 'qa-delta',
+      link: { type: 'github', org: 'hapier-qa', repo: 'qa-delta-deploy-core-a-1211-public', repoId: 999, repoOwnerId: 777, installationId: 888 },
+    };
+    const h = boundary([
+      { body: orgProject },
+      { body: { repos: [{ id: 999, provider: 'github', namespace: 'hapier-qa', slug: 'qa-delta-deploy-core-a-1211-public' }] } },
+    ]);
+    const prepared = await provider.prepareVercelProject({ ...selection, repository: orgRepo }, h.context);
+    expect(prepared).toMatchObject({
+      repositoryAccess: { status: 'ready', repository: orgRepo },
+      gitSource: { type: 'github', repoId: '999' },
+    });
+    const searchUrl = new URL(h.requests[1]!.url);
+    expect(searchUrl.searchParams.get('query')).toBe('qa-delta-deploy-core-a-1211-public');
+    expect(searchUrl.searchParams.get('namespaceId')).toBe('777');
+    expect(searchUrl.searchParams.get('installationId')).toBe('888');
+  });
+
+  it('refuses cleanly with typed causes when project.link is unlinked or search-repo returns an explicit refusal', async () => {
+    const unlinked = boundary([{ body: { id: project.id, accountId: project.accountId, name: project.name } }, { status: 404, body: {} }]);
+    const unlinkedPrepared = await provider.prepareVercelProject(selection, unlinked.context);
+    expect(unlinkedPrepared).toMatchObject({
+      repositoryAccess: { status: 'needsGitAccess', repository, grantUrl: 'https://github.com/apps/vercel/installations/new' },
+    });
+    expect(unlinkedPrepared).not.toHaveProperty('gitSource');
+
+    const repoNotFound = boundary([
+      { body: project },
+      { status: 404, body: { error: { code: 'repo_not_found', message: 'Repository not found' } } },
+    ]);
+    await expect(provider.prepareVercelProject(selection, repoNotFound.context)).rejects.toMatchObject({
+      code: 'needsGitAccess',
+      data: { failureCause: { errorCode: 'repo_not_found', httpStatus: 404 } },
+    });
+
+    const forbidden = boundary([
+      { body: project },
+      { status: 403, body: { error: { code: 'forbidden', message: 'Forbidden' } } },
+    ]);
+    await expect(provider.prepareVercelProject(selection, forbidden.context)).rejects.toMatchObject({
+      code: 'deployment_access_denied',
+      data: { failureCause: { errorCode: 'forbidden', httpStatus: 403 } },
+    });
+  });
 });
 
 

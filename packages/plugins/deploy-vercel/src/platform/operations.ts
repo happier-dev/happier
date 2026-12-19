@@ -89,14 +89,23 @@ export function vercelGitGrantUrl(kind: Repository['kind']): string {
 /** One reader for the documented POST /v11/projects and GET /v9/projects link union.
  * https://openapi.vercel.sh (2026-11-16). Match URL paths, never human display names.
  */
+function idText(value: unknown): string | undefined {
+  if (text(value)) return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+  return undefined;
+}
+
 export function readVercelGitLink(link: unknown, repository: Repository)
-  : Readonly<{ repo: string; repoId: string; gitSource: VercelGitSource }> | null {
+  : Readonly<{ repo: string; repoId: string; gitSource: VercelGitSource; namespaceId?: string; installationId?: string }> | null {
   if (!record(link) || link.type !== repository.kind) return null;
   if (link.type === 'github' && text(link.org) && text(link.repo)
     && (text(link.repoId) || typeof link.repoId === 'number' && Number.isSafeInteger(link.repoId))
     && `${link.org}/${link.repo}`.toLowerCase() === repository.repository) {
     const repoId = String(link.repoId);
-    return { repo: link.repo, repoId, gitSource: { type: 'github', repoId } };
+    const namespaceId = idText(link.repoOwnerId) ?? idText(link.namespaceId);
+    const installationId = idText(link.installationId);
+    return { repo: link.repo, repoId, gitSource: { type: 'github', repoId },
+      ...(namespaceId ? { namespaceId } : {}), ...(installationId ? { installationId } : {}) };
   }
   if (link.type === 'gitlab' && text(link.projectUrl) && text(link.projectId)) {
     let url: URL;
@@ -267,6 +276,8 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
     // Vercel searches repository names; owner/repo can return an empty list.
     // Qualify the identity using the namespace and repository id below.
     url.searchParams.set('query', linked.repo);
+    if (linked.namespaceId) url.searchParams.set('namespaceId', linked.namespaceId);
+    if (linked.installationId) url.searchParams.set('installationId', linked.installationId);
     // This read is independent of the Production check. Observe rejection now,
     // even when the Production result settles Inspect before we consume it.
     repositoryRead = Promise.allSettled([send(context, url.href, ['read', 'GET'], undefined, 'link', input.repository.kind)] as const);
@@ -303,20 +314,36 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
   if (linked && repositoryRead) {
     const [settled] = await repositoryRead;
     if (settled.status === 'rejected') {
-      if (isPluginError(settled.reason)) throw settled.reason;
-      context.signal.throwIfAborted();
-      return failure('deployment_unavailable', 'link', { error: settled.reason });
+      if (isPluginError(settled.reason)) {
+        // Project-scoped tokens can read GET /v9/projects/<id> (confirming project.link)
+        // while GET /v1/integrations/search-repo returns 404. Reuse the authoritative
+        // project.link fact unless Vercel returned an explicit Git access or scope refusal.
+        if (settled.reason.code === 'deployment_unavailable'
+          && settled.reason.data.failureCause?.httpStatus === 404) {
+          ready = true;
+        } else {
+          throw settled.reason;
+        }
+      } else {
+        context.signal.throwIfAborted();
+        return failure('deployment_unavailable', 'link', { error: settled.reason });
+      }
+    } else {
+      const access = settled.value;
+      if (access.status === 404) {
+        ready = true;
+      } else {
+        const deniedAccess = rejected(access, 'link');
+        if (deniedAccess) return deniedAccess;
+        const result = body(access);
+        if (!record(result)) return failure('provider_response_invalid', 'link');
+        if (record(result.error) && result.error.code === 'installation_not_found') ready = false;
+        else if (!Array.isArray(result.repos)) return failure('provider_response_invalid', 'link');
+        else ready = result.repos.some(repo => record(repo) && String(repo.id) === linked.repoId
+          && repo.provider === input.repository.kind && text(repo.namespace) && text(repo.slug)
+          && `${repo.namespace}/${repo.slug}`.toLowerCase() === input.repository.repository);
+      }
     }
-    const access = settled.value;
-    const deniedAccess = rejected(access, 'link');
-    if (deniedAccess) return deniedAccess;
-    const result = body(access);
-    if (!record(result)) return failure('provider_response_invalid', 'link');
-    if (record(result.error) && result.error.code === 'installation_not_found') ready = false;
-    else if (!Array.isArray(result.repos)) return failure('provider_response_invalid', 'link');
-    else ready = result.repos.some(repo => record(repo) && String(repo.id) === linked.repoId
-      && repo.provider === input.repository.kind && text(repo.namespace) && text(repo.slug)
-      && `${repo.namespace}/${repo.slug}`.toLowerCase() === input.repository.repository);
   }
   const gitBranch = (environment.kind === 'preview' ? environment.gitBranch : undefined)
     ?? (record(link) && text(link.productionBranch) ? link.productionBranch : undefined);
