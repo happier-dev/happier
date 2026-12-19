@@ -499,6 +499,23 @@ function assertNotAborted(signal: AbortSignal): void {
   }
 }
 
+async function settleIngressReadsInDeclarationOrder<T, R>(
+  items: readonly T[],
+  signal: AbortSignal,
+  read: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  assertNotAborted(signal);
+  if (items.length === 0) return [];
+  const settled = await Promise.allSettled(items.map((item, index) => read(item, index)));
+  assertNotAborted(signal);
+  const results: R[] = [];
+  for (const outcome of settled) {
+    if (outcome.status === 'rejected') throw outcome.reason;
+    results.push(outcome.value);
+  }
+  return results;
+}
+
 function isJsonRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -5170,18 +5187,26 @@ async function ingestConversationObservationForInvocation(
   };
   if (admittedIngress !== null) {
     const missingValues: JsonRecord[] = [];
-    for (const member of members) {
-      const obligationId = await deriveIngressObligationRowId({
-        routingIdentityKey: connectionState.value.payload.routingIdentityKey,
-        connectionId: connectionState.value.id,
-        occurrenceId: shell.occurrenceId,
-        member,
-      });
+    const preparedMembers = await settleIngressReadsInDeclarationOrder(
+      members,
+      context.signal,
+      async (member) => {
+        const obligationId = await deriveIngressObligationRowId({
+          routingIdentityKey: connectionState.value.payload.routingIdentityKey,
+          connectionId: connectionState.value.id,
+          occurrenceId: shell.occurrenceId,
+          member,
+        });
+        assertNotAborted(context.signal);
+        const existing = asIngressObligation(readStateRow(await collection.get(
+          obligationId,
+          { signal: context.signal },
+        )) ?? null);
+        return { member, obligationId, existing };
+      },
+    );
+    for (const { member, obligationId, existing } of preparedMembers) {
       obligationIdByMember.set(member, obligationId);
-      const existing = asIngressObligation(readStateRow(await collection.get(
-        obligationId,
-        { signal: context.signal },
-      )) ?? null);
       if (existing !== undefined) {
         associations.set(obligationId, existing);
         continue;
@@ -5280,11 +5305,22 @@ async function ingestConversationObservationForInvocation(
         const result = await collection.batch([
           ...values.map((value) => ({ kind: 'put' as const, value, expectedRevision: 'absent' as const })),
         ], { signal: context.signal });
-        for (const value of values) {
+        const conflictedRows = result.status === 'conflict'
+          ? await settleIngressReadsInDeclarationOrder(
+            values,
+            context.signal,
+            async (value) => asIngressObligation(readStateRow(await collection.get(
+              String(value.id),
+              { signal: context.signal },
+            )) ?? null),
+          )
+          : undefined;
+        for (let index = 0; index < values.length; index += 1) {
+          const value = values[index]!;
           const written = result.status === 'conflict' ? undefined
-            : result.results.find(result => result.rowId === value.id && !result.deleted);
+            : result.results.find(entry => entry.rowId === value.id && !entry.deleted);
           const association = result.status === 'conflict'
-            ? asIngressObligation(readStateRow(await collection.get(String(value.id), { signal: context.signal })) ?? null)
+            ? conflictedRows?.[index]
             : written === undefined ? undefined : asIngressObligation({
             rowId: written.rowId, revision: written.revision, value,
           });
