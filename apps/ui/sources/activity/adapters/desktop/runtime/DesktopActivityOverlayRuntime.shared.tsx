@@ -58,7 +58,9 @@ import { resolveDesktopOverlayPolicy } from './resolveDesktopOverlayPolicy';
 import { buildDesktopActivityOverlayOverviewFromSource } from '../presentation/snapshot/buildDesktopActivityOverlayOverviewFromSource';
 import { useDesktopActivityOverlaySource } from './useDesktopActivityOverlaySource';
 import { useBotsHomeServerIds, useOrderedBots } from '@/components/sessions/bots/botsSummary';
-import { useMachineDisplaysByServerId, useSession, useSessionOrganizationProjections } from '@/sync/store/hooks';
+import { buildSessionActivitySignature } from '@/activity/source/createActivityAttentionStoreSourceSelector';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useMachineDisplaysByServerId, useSessionOrganizationProjections } from '@/sync/store/hooks';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { buildNotchBotFaces } from '../presentation/buildNotchBotFaces';
@@ -349,6 +351,25 @@ function DesktopActivityOverlayQuotaDemand({ onChange }: Readonly<{
     return null;
 }
 
+function arePinnedSessionActivitySnapshotsEqual(previous: Session | null, next: Session | null): boolean {
+    if (previous === next) return true;
+    if (!previous || !next) return false;
+    return buildSessionActivitySignature(previous) === buildSessionActivitySignature(next);
+}
+
+function usePinnedSessionActivitySnapshot(sessionId: string, serverId?: string | null): Session | null {
+    const normalizedSessionId = sessionId.trim();
+    const normalizedServerId = typeof serverId === 'string' ? serverId.trim() : '';
+    const activeServerId = useActiveServerSnapshot(Boolean(normalizedServerId)).serverId;
+    return useStorage(
+        (state) => normalizedSessionId
+            ? selectHomeQualifiedSession(state, normalizedSessionId, serverId, activeServerId)
+            : null,
+        { sessions: normalizedSessionId ? [normalizedSessionId] : [] },
+        arePinnedSessionActivitySnapshotsEqual,
+    );
+}
+
 function DesktopActivityOverlayProducer({ detailAddresses, contextRef, publishedRef, pinnedTarget, setPinnedTarget }: ProducerProps): React.ReactElement | null {
     const [qaModel, setQaModel] = React.useState<DesktopActivityOverlayQaModel | null>(null);
     React.useEffect(() => {
@@ -439,7 +460,7 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
             : null,
         [pinnedTarget, unfilteredOverview.candidates],
     );
-    const pinnedSession = useSession(
+    const pinnedSession = usePinnedSessionActivitySnapshot(
         pinnedTarget && !overviewPinnedCandidate ? pinnedTarget.sessionId : '',
         pinnedTarget && !overviewPinnedCandidate ? pinnedTarget.serverId : undefined,
     );

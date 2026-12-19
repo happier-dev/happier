@@ -1,4 +1,3 @@
-import type { HomeConsoleNavigationMode, HomeConsoleRailKind } from '@/components/settings/home/governance/HomeConsoleNavigation';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +13,10 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { NewSessionDraftProjection } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import type {
+    HomeConsoleNavigationMode,
+    HomeConsoleRailKind,
+} from '@/components/settings/home/governance/HomeConsoleNavigation';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

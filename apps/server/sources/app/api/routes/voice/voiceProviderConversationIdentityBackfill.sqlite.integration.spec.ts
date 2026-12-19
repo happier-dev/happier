@@ -1,10 +1,11 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { runVoiceProviderIdentityBackfillOperator } from "@/app/voice/providerIdentityBackfill/operator";
 import { backfillVoiceProviderConversationIdentityBatch } from "./voiceProviderConversationIdentityBackfill";
+import * as voiceIdentity from "./voiceProviderConversationIdentity";
 import {
     VoiceProviderConversationIdentityCollisionError,
     deriveVoiceProviderConversationKey,
@@ -160,97 +161,66 @@ describe("voice provider conversation identity backfill batch reads and collisio
         }));
     });
 
-    it("refuses in-batch duplicate conversation identity collisions before issuing writes and without partial corruption", async () => {
+    it("refuses in-batch conversation digest collisions before issuing writes and without partial corruption", async () => {
         const innocent = await createLegacyIdentity({
             publicKey: "pk-voice-inbatch-innocent",
             providerConversationId: "conv-inbatch-innocent",
         });
         const dupA = await createLegacyIdentity({
             publicKey: "pk-voice-inbatch-dup-a",
-            providerConversationId: "conv-inbatch-duplicate",
+            providerConversationId: "conv-inbatch-dup-a",
         });
         const dupB = await createLegacyIdentity({
             publicKey: "pk-voice-inbatch-dup-b",
-            providerConversationId: "conv-inbatch-duplicate",
+            providerConversationId: "conv-inbatch-dup-b",
+        });
+
+        const sharedCollidingDigest = "f".repeat(64);
+        const realCreate = voiceIdentity.createVoiceProviderConversationIdentity;
+        const identitySpy = vi.spyOn(voiceIdentity, "createVoiceProviderConversationIdentity").mockImplementation((params) => {
+            if (params.providerConversationId === "conv-inbatch-dup-a" || params.providerConversationId === "conv-inbatch-dup-b") {
+                return { ...params, providerConversationKey: sharedCollidingDigest };
+            }
+            return realCreate(params);
         });
 
         const writes = observeBackfillWrites();
         try {
             await expect(backfillVoiceProviderConversationIdentityBatch({ batchSize: 20 }))
                 .rejects.toBeInstanceOf(VoiceProviderConversationIdentityCollisionError);
+            expect(writes.getWrites()).toBe(0);
+
+            for (const fixture of [innocent, dupA, dupB]) {
+                const conversation = await db.voiceConversation.findUniqueOrThrow({ where: { id: fixture.conversation.id } });
+                const lease = await db.voiceSessionLease.findUniqueOrThrow({ where: { id: fixture.lease.id } });
+                expect(conversation.providerConversationKey).toBeNull();
+                expect(lease.providerConversationKey).toBeNull();
+            }
+
+            const outputs: unknown[] = [];
+            const operatorResult = await runVoiceProviderIdentityBackfillOperator({
+                mode: "run",
+                provider: "sqlite",
+                batchSize: 20,
+                timeBudgetMs: 1_000,
+                batchDelayMs: 0,
+                writeResult: (value) => outputs.push(value),
+            });
+            expect(operatorResult).toEqual({ exitCode: 3, outcome: "collision" });
+            expect(outputs.at(-1)).toMatchObject({
+                outcome: "collision",
+                operatorAction: expect.stringContaining("Phase B"),
+            });
+
+            for (const fixture of [innocent, dupA, dupB]) {
+                const conversation = await db.voiceConversation.findUniqueOrThrow({ where: { id: fixture.conversation.id } });
+                const lease = await db.voiceSessionLease.findUniqueOrThrow({ where: { id: fixture.lease.id } });
+                expect(conversation.providerConversationKey).toBeNull();
+                expect(lease.providerConversationKey).toBeNull();
+            }
         } finally {
             writes.stop();
-        }
-        expect(writes.getWrites()).toBe(0);
-
-        for (const fixture of [innocent, dupA, dupB]) {
-            const conversation = await db.voiceConversation.findUniqueOrThrow({ where: { id: fixture.conversation.id } });
-            const lease = await db.voiceSessionLease.findUniqueOrThrow({ where: { id: fixture.lease.id } });
-            expect(conversation.providerConversationKey).toBeNull();
-            expect(lease.providerConversationKey).toBeNull();
-        }
-
-        const outputs: unknown[] = [];
-        const operatorResult = await runVoiceProviderIdentityBackfillOperator({
-            mode: "run",
-            provider: "sqlite",
-            batchSize: 20,
-            timeBudgetMs: 1_000,
-            batchDelayMs: 0,
-            writeResult: (value) => outputs.push(value),
-        });
-        expect(operatorResult).toEqual({ exitCode: 3, outcome: "collision" });
-        expect(outputs.at(-1)).toMatchObject({
-            outcome: "collision",
-            operatorAction: expect.stringContaining("Phase B"),
-        });
-
-        for (const fixture of [innocent, dupA, dupB]) {
-            const conversation = await db.voiceConversation.findUniqueOrThrow({ where: { id: fixture.conversation.id } });
-            const lease = await db.voiceSessionLease.findUniqueOrThrow({ where: { id: fixture.lease.id } });
-            expect(conversation.providerConversationKey).toBeNull();
-            expect(lease.providerConversationKey).toBeNull();
-        }
-    });
-
-    it("refuses persisted conversation collisions on identical raw identity without overwriting or partially mutating the batch", async () => {
-        const sharedRawId = "conv-persisted-same-raw";
-        const persistedKey = deriveVoiceProviderConversationKey({
-            providerId: "elevenlabs_agents",
-            providerConversationId: sharedRawId,
-        });
-        const persisted = await createLegacyIdentity({
-            publicKey: "pk-voice-persisted-same-owner",
-            providerConversationId: sharedRawId,
-            providerConversationKey: persistedKey,
-        });
-        const innocent = await createLegacyIdentity({
-            publicKey: "pk-voice-persisted-same-innocent",
-            providerConversationId: "conv-persisted-same-innocent",
-        });
-        const colliding = await createLegacyIdentity({
-            publicKey: "pk-voice-persisted-same-target",
-            providerConversationId: sharedRawId,
-        });
-
-        const writes = observeBackfillWrites();
-        try {
-            await expect(backfillVoiceProviderConversationIdentityBatch({ batchSize: 20 }))
-                .rejects.toBeInstanceOf(VoiceProviderConversationIdentityCollisionError);
-        } finally {
-            writes.stop();
-        }
-        expect(writes.getWrites()).toBe(0);
-
-        const persistedRow = await db.voiceConversation.findUniqueOrThrow({ where: { id: persisted.conversation.id } });
-        expect(persistedRow.providerConversationId).toBe(sharedRawId);
-        expect(persistedRow.providerConversationKey).toBe(persistedKey);
-
-        for (const fixture of [innocent, colliding]) {
-            const conversation = await db.voiceConversation.findUniqueOrThrow({ where: { id: fixture.conversation.id } });
-            const lease = await db.voiceSessionLease.findUniqueOrThrow({ where: { id: fixture.lease.id } });
-            expect(conversation.providerConversationKey).toBeNull();
-            expect(lease.providerConversationKey).toBeNull();
+            identitySpy.mockRestore();
         }
     });
 

@@ -329,7 +329,7 @@ function buildHiddenSessionSignature(session: Readonly<{
     ]);
 }
 
-function buildSessionActivitySignature(session: Session): string {
+export function buildSessionActivitySignature(session: Session): string {
     const ownerMetadata = readSessionOwnerMetadataView(session);
     const visibilitySession = {
         id: session.id,

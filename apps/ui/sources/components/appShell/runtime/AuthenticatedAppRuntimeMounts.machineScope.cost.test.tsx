@@ -12,8 +12,8 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 const host = vi.hoisted(() => ({
     platform: 'web',
     desktop: true,
-    windowLabel: 'main',
-    responderWindowId: 'main' as string | null,
+    windowLabel: 'destination_responder',
+    responderWindowId: 'responder' as string | null,
 }));
 const nativeListeners = vi.hoisted(() => new Map<string, Set<(event: unknown) => void>>());
 
@@ -152,8 +152,8 @@ function emittedMethods(event: string): string[] {
 beforeEach(async () => {
     host.platform = 'web';
     host.desktop = true;
-    host.windowLabel = 'main';
-    host.responderWindowId = 'main';
+    host.windowLabel = 'destination_responder';
+    host.responderWindowId = 'responder';
     emissions.length = 0;
     nativeTasks.clear();
     nativeListeners.clear();
@@ -207,14 +207,16 @@ describe('AuthenticatedAppRuntimeMounts desktop reverse-capture machine scope co
         const localMachine2 = 'machine-local-capture-2';
         const remoteMachine = 'machine-remote-capture';
 
-        if (typeof window === 'undefined') {
-            vi.stubGlobal('window', {
-                location: new URL('https://runtime-machine-scope.example.test/'),
-                addEventListener() {},
-                removeEventListener() {},
-            });
-        }
-        Object.assign(window, { crypto: globalThis.crypto });
+        // Mount in the real secondary-full desktop realm so unrelated primary-only
+        // AppWideRuntimeMounts deferred imports do not race Profiler commits while
+        // AuthenticatedAppRuntimeMounts still mounts the real AppReverseRuntimeMounts
+        // (DesktopBrowserRecordingReverseCaptureRuntimeMount + ClientActionReverseRuntime).
+        vi.stubGlobal('window', {
+            location: new URL('https://runtime-machine-scope.example.test/desktop/app-window'),
+            crypto: globalThis.crypto,
+            addEventListener() {},
+            removeEventListener() {},
+        });
         const { mockIPC } = await import('@tauri-apps/api/mocks');
         mockIPC((command, args) => invokeNative(command, args as Record<string, unknown> | undefined));
         const nativeWindow = window as unknown as { __TAURI_INTERNALS__: {
@@ -335,7 +337,7 @@ describe('AuthenticatedAppRuntimeMounts desktop reverse-capture machine scope co
                 await flushHookEffects();
                 expect(emittedMethods(SOCKET_RPC_EVENTS.REGISTER)).toContain(captureMethod);
             });
-            await flushHookEffects();
+            await flushHookEffects({ cycles: 8, turns: 6 });
             expect(capturedMachinePaths.length).toBeGreaterThan(0);
 
             // 1. Unrelated store mutations -> 0 owner wakes and 0 re-renders on mounted component.

@@ -255,7 +255,7 @@ describe("Team Group contribution batching & broker withdrawal real SQLite cost 
 
         // Exact persisted outcomes & deduplicated broker revision state.
         expect(results.slice(0, 6).every((entry) => entry.outcome === "removed" && !entry.membershipRetained)).toBe(true);
-        expect(results[6]).toEqual({ outcome: "removed", membershipRetained: true });
+        expect(results[6]).toEqual({ outcome: "contribution_removed", membershipRetained: true });
 
         expect(await db.teamGroupMembershipExternalContribution.count({
             where: { teamMembershipId: memberMembership.id },

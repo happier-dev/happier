@@ -495,6 +495,45 @@ describe('Native credential policy Account-scope index seeks, collation isolatio
         const mChunk2First = await createManaged(chunk2FirstCustodian.id);
         const mChunk2Last = await createManaged(chunk2LastCustodian.id);
         const mResourceArm = await createManaged(resourceArmCustodian.id);
+        const mNoise = await createManaged(foreignAccount.id);
+
+        // Seed 9,000 unrelated bindings across 9,000 distinct noise Sessions and 30 distinct noise
+        // TeamCredentialResources so post-ANALYZE sqlite_stat1 reflects a realistic multi-tenant Home
+        // where a 950-key IN(...) chunk is selective (<11% of table) and both sessionId/resourceId
+        // arms deterministically choose exact index seeks over full table SCAN.
+        const noiseResources = Array.from({ length: 30 }, (_, i) => ({
+            id: `np-chunk-noise-res-${String(i).padStart(2, '0')}-${suffix}`,
+            teamId: team.id,
+            custodianAccountId: foreignAccount.id,
+            displayName: `Chunk Noise Resource ${i}`,
+            disclosureCeiling: 'broker_only' as const,
+            sessionUsePolicy: 'personal_allowed' as const,
+            sourceBindingJson: '{}',
+        }));
+        await db.teamCredentialResource.createMany({ data: noiseResources });
+
+        const noiseSessions = Array.from({ length: 9_000 }, (_, i) => ({
+            id: `np-chunk-noise-sess-${String(i).padStart(4, '0')}-${suffix}`,
+            accountId: foreignAccount.id,
+            tag: `np-chunk-noise-${i}-${suffix}`,
+            encryptionMode: 'plain' as const,
+            metadata: '{}',
+        }));
+        for (const chunk of portableQueryChunks({ values: noiseSessions, bindingsPerValue: 5 })) {
+            await db.session.createMany({ data: [...chunk] });
+        }
+
+        const noiseBindings = noiseSessions.map((session, i) => ({
+            sessionId: session.id,
+            slotKind: 'provider_model',
+            slotKey: new Uint8Array([30, i & 0xff, (i >> 8) & 0xff]),
+            resourceId: noiseResources[i % noiseResources.length]!.id,
+            resourceRevision: 1,
+            nativeManagedId: mNoise.id,
+        }));
+        for (const chunk of portableQueryChunks({ values: noiseBindings, bindingsPerValue: 6 })) {
+            await db.sessionTeamCredentialBinding.createMany({ data: [...chunk] });
+        }
 
         // 960 Sessions cross PORTABLE_SQL_MAX_BOUND_PARAMETERS (950) into 2 chunks (950 + 10).
         const sessionRows = Array.from({ length: 960 }, (_, i) => ({
@@ -600,5 +639,5 @@ describe('Native credential policy Account-scope index seeks, collation isolatio
                 `chunked seek must use exact index:\nSQL: ${stmt.query}\nPLAN:\n${details.join('\n')}`,
             ).toBe(true);
         }
-    });
+    }, 60_000);
 });

@@ -168,7 +168,7 @@ async function computeUnbatchedExpectedOccurrences(params: Readonly<{
             sourceSessionId: params.sourceSessionId,
             serverId: params.serverId,
             ownerAccountId: params.ownerAccountId,
-            origin: { kind: 'direct' },
+            origin: null,
             row,
             opened: opened.value,
         });
@@ -242,7 +242,6 @@ async function prepareEncryptedSource(params: Readonly<{
         id: `foreign-e2ee-${params.accountMode}`,
         serverId,
         ownerAccountId: 'bob',
-        origin: { kind: 'direct' },
         seq: params.messageCount,
         encryptionMode: 'e2ee',
         access: createSessionAccessFixture('view'),
@@ -439,7 +438,6 @@ async function preparePlainSource(params: Readonly<{
         id: 'foreign-plain-source',
         serverId,
         ownerAccountId: 'bob',
-        origin: { kind: 'direct' },
         seq: params.rows.length,
         encryptionMode: 'plain',
         access: createSessionAccessFixture('view'),
@@ -672,14 +670,14 @@ describe('visitSessionFollowPersonalReceiverOriginals batch decrypt & loaded cry
         expect(decryptMessagesSpy).toHaveBeenCalledTimes(0);
         expect(decryptRawSpy).toHaveBeenCalledTimes(0);
 
-        // Also refuse a malformed plain envelope (missing required `v`) mid-page.
+        // Also refuse a malformed plain payload mid-page without admitting later rows.
         const malformedRow = SessionMessageV1Schema.parse({
             id: 'malformed-plain-2',
             localId: 'malformed-plain-local-2',
             seq: 2,
             createdAt: 12,
             messageRole: 'agent',
-            content: { t: 'plain' },
+            content: { t: 'plain', v: { malformed: true } },
         });
         const rowsWithMalformed = [makePlainRow(1), malformedRow, makePlainRow(3)];
         homes.answer(fixture.serverId, `/v1/sessions/${fixture.source.id}/messages`, {
@@ -696,6 +694,36 @@ describe('visitSessionFollowPersonalReceiverOriginals batch decrypt & loaded cry
             },
         });
         expect(malformedVisited).toEqual([1]);
+
+        // Wire-level malformed plain envelope (missing required `v`) is rejected at the page schema boundary.
+        homes.answer(fixture.serverId, `/v1/sessions/${fixture.source.id}/messages`, {
+            body: {
+                messages: [
+                    makePlainRow(1),
+                    {
+                        id: 'malformed-wire-plain-2',
+                        localId: 'malformed-wire-plain-local-2',
+                        seq: 2,
+                        createdAt: 12,
+                        messageRole: 'agent',
+                        content: { t: 'plain' },
+                    },
+                ],
+                hasMore: false,
+                nextAfterSeq: null,
+            },
+        });
+        const malformedWireVisited: number[] = [];
+        await expect(visitSessionFollowPersonalReceiverOriginals({
+            lifetime: fixture.lifetime,
+            snapshot: fixture.snapshot,
+            sourceSessionIds: [fixture.source.id],
+            onOccurrence: async value => {
+                if ('sourceMessage' in value.original) malformedWireVisited.push(value.original.sourceMessage.seq);
+                return true;
+            },
+        })).rejects.toThrow(/Invalid Session batch response/);
+        expect(malformedWireVisited).toEqual([]);
 
         // Pre-flight abort in plain mode performs zero additional message reads or admissions.
         const pageReadsBeforeAbort = fixture.getMessagePageRequests();

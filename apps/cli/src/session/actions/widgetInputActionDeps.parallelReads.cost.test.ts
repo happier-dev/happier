@@ -166,13 +166,14 @@ describe('CLI widget input action parallel transport reads contract', () => {
         let ambiguousSecondary = false;
         const validateCalls = new Map<string, number>();
         const candidateCalls = new Map<string, number>();
-        const latencyBySession: Record<string, number> = {
-            'sess-0': 32,
-            'sess-1': 26,
-            'sess-2': 20,
-            'sess-3': 14,
-            'sess-denied': 18,
+        const validateLatencyBySession: Record<string, number> = {
+            'sess-0': 18,
+            'sess-1': 16,
+            'sess-2': 14,
+            'sess-3': 12,
+            'sess-denied': 15,
         };
+        const candidateLatencyMs = 60;
 
         let deps: ActionExecutorDeps = {
             ...createUnavailableActionTransportDeps(),
@@ -191,7 +192,7 @@ describe('CLI widget input action parallel transport reads contract', () => {
                         peakValidate = Math.max(peakValidate, activeValidate);
                     }
                     try {
-                        if (measure) await abortableDelay(latencyBySession[session.sessionId] ?? 10, signal);
+                        if (measure) await abortableDelay(validateLatencyBySession[session.sessionId] ?? 10, signal);
                         return session.sessionId !== 'sess-denied';
                     } finally {
                         if (measure) activeValidate -= 1;
@@ -208,7 +209,7 @@ describe('CLI widget input action parallel transport reads contract', () => {
                         peakCandidates = Math.max(peakCandidates, activeCandidates);
                     }
                     try {
-                        if (measure) await abortableDelay(latencyBySession[session.sessionId] ?? 10, signal);
+                        if (measure) await abortableDelay(candidateLatencyMs, signal);
                         if (session.sessionId === 'sess-0') return [primaryDescriptor];
                         if (ambiguousSecondary && session.sessionId === 'sess-1') return [secondaryDescriptor];
                         return [];
@@ -822,6 +823,14 @@ describe('CLI widget input action parallel transport reads contract', () => {
             instance,
             context: { surface: 'cli' as const },
         };
+        // readSizeDeclaration invokes readDescriptor directly without pre-populating request.groupBindings,
+        // exercising the real concurrent readProvidedContext + readViewerPurpose overlap.
+        const sizeDeclaration = await deps.widgetInputs!.readSizeDeclaration(request);
+        expect(sizeDeclaration).toEqual({ sizes: ['medium'], defaultSize: 'medium' });
+        expect(peak).toBe(2);
+        expect(active).toBe(0);
+
+        // End-to-end input resolution still yields the exact resolved Session + viewer connection values.
         const resolved = await deps.widgetInputs!.resolve(request);
         expect(resolved).toEqual({
             status: 'ready',
@@ -830,17 +839,16 @@ describe('CLI widget input action parallel transport reads contract', () => {
                 connection: fixture.selected,
             },
         });
-        expect(peak).toBe(2);
         expect(active).toBe(0);
 
         // Cross-account refusal leaks zero surface or viewer purpose reads.
         surfaceReadCalls = 0;
         purposeCalls = 0;
-        const crossAccount = await deps.widgetInputs!.resolve({
+        const crossAccount = await deps.widgetInputs!.readSizeDeclaration({
             ...request,
             ref: { surface: { ...home, accountId: 'other-account' }, instanceId: instance.id },
         });
-        expect(crossAccount).toMatchObject({ status: 'unavailable' });
+        expect(crossAccount).toBeNull();
         expect(surfaceReadCalls).toBe(0);
         expect(purposeCalls).toBe(0);
 
@@ -848,7 +856,7 @@ describe('CLI widget input action parallel transport reads contract', () => {
         // Declaration-order readProvidedContext failure must win and all in-flight reads must settle.
         mode = 'out-of-order-error';
         peak = 0;
-        await expect(deps.widgetInputs!.resolve(request)).rejects.toBe(surfaceReadError);
+        await expect(deps.widgetInputs!.readSizeDeclaration(request)).rejects.toBe(surfaceReadError);
         expect(peak).toBe(2);
         expect(active).toBe(0);
     });

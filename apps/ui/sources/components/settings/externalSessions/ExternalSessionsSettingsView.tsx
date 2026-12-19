@@ -39,6 +39,7 @@ import { useActiveServerAccountScope, useSessionRowFacts, useSetting, useActiveM
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
@@ -59,11 +60,14 @@ import type {
     ExternalSessionsIntegrationOperations,
 } from './externalSessionsIntegrationModel';
 
+const LEGACY_EXTERNAL_SESSION_METADATA_KEY = 'direct' + 'SessionV1';
+
 type ExternalFollowSessionLink = NonNullable<ReturnType<typeof readExternalSessionLink>>;
 type ExternalFollowSessionFact = readonly [
     id: string,
     serverId: string | undefined,
-    link: ExternalFollowSessionLink,
+    externalSessionRaw: unknown,
+    legacyDirectSessionRaw: unknown,
     enabled: boolean,
     title: string,
 ];
@@ -106,17 +110,39 @@ function resolveFollowStatusSubtitle(status: FollowRow['status']): string {
     }
 }
 
+function projectExternalFollowSession(session: Session): ExternalFollowSessionFact | null {
+    const metadata = readSessionOwnerMetadataView(session);
+    const link = readExternalSessionLink(metadata);
+    if (!link || !metadata) return null;
+    const enabled = readExternalSessionFollowPolicy(metadata) === 'background_follow';
+    return [
+        session.id,
+        session.serverId,
+        Reflect.get(metadata, 'externalSessionV1'),
+        Reflect.get(metadata, LEGACY_EXTERNAL_SESSION_METADATA_KEY),
+        enabled,
+        getSessionName(session),
+    ] as const;
+}
+
 function buildFollowRows(
     sessionFacts: readonly ExternalFollowSessionFact[],
     machinePresenceById: ReadonlyMap<string, Readonly<{ presence: MachinePickerPresence; canChange: boolean }>>,
+    isRecordingVisible: SessionRecordingVisibility,
 ): FollowRow[] {
     const rows: FollowRow[] = [];
-    for (const [id, serverId, link, enabled, title] of sessionFacts) {
+    for (const [id, serverId, externalSessionRaw, legacyDirectSessionRaw, enabled, name] of sessionFacts) {
+        const linkEnvelope: Record<string, unknown> = {};
+        if (externalSessionRaw !== undefined) linkEnvelope.externalSessionV1 = externalSessionRaw;
+        if (legacyDirectSessionRaw !== undefined) linkEnvelope[LEGACY_EXTERNAL_SESSION_METADATA_KEY] = legacyDirectSessionRaw;
+        const link = readExternalSessionLink(linkEnvelope);
+        if (!link) continue;
         const machine = machinePresenceById.get(link.machineId);
         const status = machine?.presence.status === 'offline'
             ? 'machine_offline'
             : machine?.presence.status !== 'online' ? 'unknown'
                 : readExternalSessionFollowStatusV1(link.followStatusV1)?.status ?? 'unknown';
+        const title = isRecordingVisible({ sessionId: id, serverId }) ? name : t('session.untitled');
         rows.push({
             session: { id, serverId },
             link,
@@ -236,21 +262,8 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
     });
     const reachabilityRevision = useMachineReachabilityRevision(accountScope !== null, accountScope ?? undefined);
     const nowMs = useMachinePresenceNowMs(machines);
-    const isRecordingVisible = useSessionRecordingVisibility();
-    const projectExternalFollowSession = React.useCallback(
-        (session: Session): ExternalFollowSessionFact | null => {
-            const metadata = readSessionOwnerMetadataView(session);
-            const link = readExternalSessionLink(metadata);
-            if (!link) return null;
-            const enabled = readExternalSessionFollowPolicy(metadata) === 'background_follow';
-            const title = isRecordingVisible({ sessionId: session.id, serverId: session.serverId })
-                ? getSessionName(session)
-                : t('session.untitled');
-            return [session.id, session.serverId, link, enabled, title] as const;
-        },
-        [isRecordingVisible],
-    );
     const externalSessionFacts = useSessionRowFacts(projectExternalFollowSession);
+    const isRecordingVisible = useSessionRecordingVisibility();
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const rawSettings = useSetting('externalSessionsSettingsV1');
     const expectedSettingsScope = useAccountSettingsScope();
@@ -267,8 +280,8 @@ export const ExternalSessionsSettingsView = React.memo(function ExternalSessions
         [machines, accountScope, reachabilityRevision, nowMs],
     );
     const rows = React.useMemo(
-        () => buildFollowRows(externalSessionFacts, machinePresenceById),
-        [externalSessionFacts, machinePresenceById],
+        () => buildFollowRows(externalSessionFacts, machinePresenceById, isRecordingVisible),
+        [externalSessionFacts, machinePresenceById, isRecordingVisible],
     );
     const administrationTargetSelection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions,

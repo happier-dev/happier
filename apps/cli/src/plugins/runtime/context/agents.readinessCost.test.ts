@@ -224,6 +224,8 @@ describe('Agent CLI readiness concurrency, env-sort cost, and custody-before-rea
                 ].join('\n'),
                 'utf8',
             );
+            // POSIX override checks require X_OK when an agent does not set acceptsJavaScriptFileOverride (codex, gemini).
+            await chmod(scriptPath, 0o755);
             return scriptPath;
         };
 

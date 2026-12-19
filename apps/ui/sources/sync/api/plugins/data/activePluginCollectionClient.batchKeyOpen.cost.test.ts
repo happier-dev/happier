@@ -437,8 +437,7 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
                 if (path === '/v1/plugins/data/get') {
                     inFlightGets += 1;
                     maxConcurrentGets = Math.max(maxConcurrentGets, inFlightGets);
-                    await Promise.resolve();
-                    await Promise.resolve();
+                    await new Promise<void>((resolve) => setTimeout(resolve, 15));
                     inFlightGets -= 1;
                     const body = JSON.parse(String(init.body ?? '{}')) as { rowId?: string };
                     const wireRow = body.rowId ? fixtureByRowId.get(body.rowId)?.wireRow ?? null : null;
@@ -795,8 +794,7 @@ describe('activePluginCollectionClient composed E2EE batch key-open, rotated cre
                 if (path === '/v1/plugins/data/get') {
                     inFlightGets += 1;
                     maxConcurrentGets = Math.max(maxConcurrentGets, inFlightGets);
-                    await Promise.resolve();
-                    await Promise.resolve();
+                    await new Promise<void>((resolve) => setTimeout(resolve, 15));
                     inFlightGets -= 1;
                     const body = JSON.parse(String(init.body ?? '{}')) as { rowId?: string };
                     if (failRowIdWith503 && body.rowId === failRowIdWith503) {

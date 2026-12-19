@@ -764,7 +764,7 @@ describe("Account catalog, polling, and supporter ETag / 304 (real SQLite + real
                 expect(revokedRes.headers.etag).toBeUndefined();
             }
 
-            // 403 refusal before 304 on inactive account for delivery presence.
+            // 401 auth refusal before 304 on suspended/inactive account for delivery presence.
             const freshTokenB = await auth.createToken(accountB.id, undefined, {
                 kind: "account",
                 authority: "present_user",
@@ -785,8 +785,9 @@ describe("Account catalog, polling, and supporter ETag / 304 (real SQLite + real
                 url: ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1,
                 headers: { authorization: `Bearer ${freshTokenB}`, "if-none-match": presenceBEtag },
             });
-            expect(inactiveRes.statusCode).toBe(403);
+            expect(inactiveRes.statusCode, "suspended account must be refused with 401 before 304").toBe(401);
             expect(inactiveRes.headers.etag).toBeUndefined();
+            expect(inactiveRes.json()).toEqual(expect.objectContaining({ error: expect.any(String) }));
 
             console.info(
                 `ACCOUNT_CATALOGS_ETAG_V2_BYTES ${byteReport.map((r) => `${r.url}:${r.bytes200}->${r.bytes304}`).join(" ")}`,

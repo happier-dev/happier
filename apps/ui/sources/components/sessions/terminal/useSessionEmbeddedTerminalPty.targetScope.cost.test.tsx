@@ -87,12 +87,14 @@ describe('useSessionEmbeddedTerminalPty target subscription scope cost contract'
             id: 'machine-session-pty-a',
             active: true,
             activeAt: now,
+            presenceProtocolVersion: 1,
             seq: 1,
         });
         let explicitMachineA = createMachineFixture({
             id: 'machine-explicit-pty-a',
             active: true,
             activeAt: now,
+            presenceProtocolVersion: 1,
             seq: 1,
         });
         let sessionA = createSessionFixture({
@@ -110,12 +112,14 @@ describe('useSessionEmbeddedTerminalPty target subscription scope cost contract'
             id: 'machine-session-pty-b',
             active: true,
             activeAt: now,
+            presenceProtocolVersion: 1,
             seq: 1,
         });
         let explicitMachineB = createMachineFixture({
             id: 'machine-explicit-pty-b',
             active: true,
             activeAt: now,
+            presenceProtocolVersion: 1,
             seq: 1,
         });
         let sessionB = createSessionFixture({
@@ -328,9 +332,7 @@ describe('useSessionEmbeddedTerminalPty target subscription scope cost contract'
 
             commits = 0;
             await act(async () => {
-                const remaining = { ...storage.getState().sessions };
-                delete remaining[sessionA.id];
-                storage.setState({ sessions: remaining });
+                storage.getState().deleteSession(sessionA.id, serverIdA);
             });
             expect(commits).toBeGreaterThan(0);
             expect(capturedTerminalSessionArgs.current?.machineId).toBeNull();

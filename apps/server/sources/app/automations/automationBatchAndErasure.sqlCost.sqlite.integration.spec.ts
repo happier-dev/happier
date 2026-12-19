@@ -360,6 +360,7 @@ describe("Automations DB batching & erasure SQL cost contracts (sqlite)", () => 
                                 sourceSelectorId: `sel-${i}`,
                                 sourceContractVersion: 1,
                                 observationTransport: "checkpointedPull",
+                                definitionEnvelope: JSON.stringify({ t: "plain", v: { selector: `sel-${i}` } }),
                                 watcherMachineId: oldControllerMachineId,
                                 watcherMachineInstallationId: "install-old",
                                 watcherPluginId: "happier.github",
@@ -519,6 +520,7 @@ describe("Automations DB batching & erasure SQL cost contracts (sqlite)", () => 
                                 sourceSelectorId: `sel-${i}`,
                                 sourceContractVersion: 1,
                                 observationTransport: "checkpointedPull",
+                                definitionEnvelope: JSON.stringify({ t: "plain", v: { selector: `sel-${i}` } }),
                             },
                         ],
                     },
@@ -560,8 +562,16 @@ describe("Automations DB batching & erasure SQL cost contracts (sqlite)", () => 
                         originKind: "automation",
                         causeKind: "conversation",
                         causeOccurredAt: now,
+                        occurrenceKey: `occ-suppress-${i}-${randomUUID()}`,
+                        triggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: { seq: i } }),
                         state: "succeeded",
+                        replyContextEnvelope: JSON.stringify({ t: "plain", v: { threadId: `thread-suppress-${i}` } }),
+                        replyHandoffActionPluginId: "happier.channel.telegram",
+                        replyHandoffActionLocalId: "reply",
                         replyHandoffTargetMachineId: machineId,
+                        replyHandoffTargetMachineInstallationId: `install-suppress-${i}`,
+                        replyHandoffTargetMaterializationId: `mat-suppress-${i}`,
+                        replyHandoffId: `handoff-suppress-${i}-${randomUUID()}`,
                         replyHandoffState: "ready",
                         replyHandoffAttempt: 0,
                         scheduledAt: now,
@@ -582,8 +592,16 @@ describe("Automations DB batching & erasure SQL cost contracts (sqlite)", () => 
                         originKind: "automation",
                         causeKind: "conversation",
                         causeOccurredAt: now,
+                        occurrenceKey: `occ-block-${i}-${randomUUID()}`,
+                        triggerEvidenceEnvelope: JSON.stringify({ t: "plain", v: { seq: i } }),
                         state: "succeeded",
+                        replyContextEnvelope: JSON.stringify({ t: "plain", v: { threadId: `thread-block-${i}` } }),
+                        replyHandoffActionPluginId: "happier.channel.telegram",
+                        replyHandoffActionLocalId: "reply",
                         replyHandoffTargetMachineId: machineId,
+                        replyHandoffTargetMachineInstallationId: `install-block-${i}`,
+                        replyHandoffTargetMaterializationId: `mat-block-${i}`,
+                        replyHandoffId: `handoff-block-${i}-${randomUUID()}`,
                         replyHandoffState: "handingOff",
                         replyHandoffAttempt: 1,
                         scheduledAt: now,
@@ -659,8 +677,8 @@ describe("Automations DB batching & erasure SQL cost contracts (sqlite)", () => 
         // 2) Revoked-machine reply handoff discovery: 1 batched findMany across all 8 accounts (was 8).
         expect(replyHandoffDiscoveryReads).toBe(1);
 
-        // 3) Multi-account run summary AccountChange publications: 2 batched writes (1 stranded + 1 reply handoffs) instead of 14.
-        expect(runSummaryAccountChangeCreateManys).toBe(2);
+        // 3) Multi-account run summary AccountChange publications: coalesced into 1 batched write (all 14 summary rows) instead of 14 per-account writes.
+        expect(runSummaryAccountChangeCreateManys).toBe(1);
         expect(runSummaryAccountChangeRowsWritten).toBe(14);
 
         // Verify exact persisted DB state parity.
@@ -860,6 +878,7 @@ describe("Automations DB batching & erasure SQL cost contracts (sqlite)", () => 
                 attempt: 1,
                 startedAt: now,
                 workflowCustodyState: "pending",
+                executionInputEnvelope: JSON.stringify({ t: "plain", v: {} }),
                 scheduledAt: now,
                 dueAt: now,
                 revision: 2,

@@ -1,5 +1,6 @@
+import Module, { createRequire } from 'node:module';
 import { MMKV } from 'react-native-mmkv';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionStatus } from 'expo-modules-core';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -7,12 +8,6 @@ import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage'
 import * as homes from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storageStore';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
-import {
-    clearLastRegisteredExpoPushToken,
-    loadRegisteredExpoPushTokenState,
-    saveExpoPushTokenGeneration,
-    saveLastRegisteredExpoPushToken,
-} from '@/sync/domains/state/pushTokenRegistration';
 import { resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -61,7 +56,24 @@ vi.mock('expo-constants', () => ({
     default: { expoConfig: { extra: { eas: { projectId: 'test-project' } } } },
 }));
 
+// `pushTokenRegistration.ts` opens MMKV via a lazy CJS `require('react-native-mmkv')`.
+// Bridge Node's CJS cache to Vitest's shared `reactNativeMmkvStub` so legacy scalar
+// (`lastExpoPushTokenV1`) writes share the same backing store as production reads.
+const requireForTest = createRequire(import.meta.url);
+const mmkvModuleId = requireForTest.resolve('react-native-mmkv');
+const previousMmkvModule = requireForTest.cache[mmkvModuleId];
+const mmkvBridge = new Module(mmkvModuleId);
+mmkvBridge.exports = { MMKV };
+mmkvBridge.loaded = true;
+requireForTest.cache[mmkvModuleId] = mmkvBridge;
+
 const Notifications = await import('expo-notifications');
+const {
+    clearLastRegisteredExpoPushToken,
+    loadRegisteredExpoPushTokenState,
+    saveExpoPushTokenGeneration,
+    saveLastRegisteredExpoPushToken,
+} = await import('@/sync/domains/state/pushTokenRegistration');
 const { registerPushTokenIfAvailable, stopPushTokenReconciliation } = await import('./syncAccount');
 
 type PushRequest = {
@@ -91,6 +103,17 @@ function credentialsFor(accountId: string): AuthCredentials {
     };
 }
 
+async function readColdCredentialLayout(serverUrl: string, serverId: string) {
+    // A miss is never cached in TokenStorage's in-memory credential cache, so
+    // writing the returned keys directly into SecureStore models a cold app boot.
+    deviceStorage.readKeys.length = 0;
+    expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toBeNull();
+    const [primaryKey, ...legacyKeys] = [...deviceStorage.readKeys];
+    expect(primaryKey).toBeDefined();
+    deviceStorage.readKeys.length = 0;
+    return { primaryKey: primaryKey!, legacyKeys };
+}
+
 async function addHome(serverUrl: string, accountId: string) {
     const home = await homes.upsertServerProfile({ serverUrl, name: accountId });
     const serverId = homes.resolveServerProfileScopeId(home);
@@ -100,19 +123,29 @@ async function addHome(serverUrl: string, accountId: string) {
     return { home, credentials, serverId };
 }
 
-async function addLegacyKeychainHome(serverUrl: string, accountId: string) {
-    // Store credentials before registering the Home profile so TokenStorage writes
-    // them under the legacy anonymous URL-hash Keychain key rather than serverId.
-    const credentials = credentialsFor(accountId);
-    const keysBefore = new Set(deviceStorage.values.keys());
-    expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, {}, credentials)).toBe(true);
-    const addedKeys = [...deviceStorage.values.keys()].filter((key) => !keysBefore.has(key));
-    expect(addedKeys).toHaveLength(1);
+async function addColdHome(serverUrl: string, accountId: string) {
     const home = await homes.upsertServerProfile({ serverUrl, name: accountId });
     const serverId = homes.resolveServerProfileScopeId(home);
     createdHomeScopes.push({ serverUrl, serverId });
-    const legacyKey = addedKeys[0]!;
+    const { primaryKey } = await readColdCredentialLayout(serverUrl, serverId);
+    const credentials = credentialsFor(accountId);
+    deviceStorage.values.set(primaryKey, JSON.stringify(credentials));
+    return { home, credentials, serverId, primaryKey };
+}
+
+async function addColdLegacyKeychainHome(serverUrl: string, accountId: string) {
+    // Seed credentials directly under the legacy anonymous URL-hash Keychain key
+    // without warming TokenStorage's in-memory cache so the test exercises real
+    // native SecureStore bridge reads and legacy -> primary migration.
+    const home = await homes.upsertServerProfile({ serverUrl, name: accountId });
+    const serverId = homes.resolveServerProfileScopeId(home);
+    createdHomeScopes.push({ serverUrl, serverId });
+    const { legacyKeys } = await readColdCredentialLayout(serverUrl, serverId);
+    expect(legacyKeys.length).toBeGreaterThanOrEqual(1);
+    const legacyKey = legacyKeys[0]!;
     expect(legacyKey.endsWith(`__srv_${serverId.toLowerCase()}`)).toBe(false);
+    const credentials = credentialsFor(accountId);
+    deviceStorage.values.set(legacyKey, JSON.stringify(credentials));
     return { home, credentials, serverId, legacyKey };
 }
 
@@ -230,12 +263,17 @@ afterEach(async () => {
     vi.clearAllMocks();
 });
 
+afterAll(() => {
+    if (previousMmkvModule) requireForTest.cache[mmkvModuleId] = previousMmkvModule;
+    else delete requireForTest.cache[mmkvModuleId];
+});
+
 describe('registerPushTokenIfAvailable denied-permission native Keychain bridge cost contract', () => {
     it('skips all native SecureStore reads across saved Homes (including legacy Keychain entries) when authoritatively no push token is registered', async () => {
         for (let index = 1; index <= 4; index += 1) {
-            await addHome(`https://home-${index}.example.test`, `account-${index}`);
+            await addColdHome(`https://home-${index}.example.test`, `account-${index}`);
         }
-        await addLegacyKeychainHome('https://home-legacy.example.test', 'account-legacy');
+        await addColdLegacyKeychainHome('https://home-legacy.example.test', 'account-legacy');
         clearLastRegisteredExpoPushToken();
         deviceStorage.readKeys.length = 0;
         clearActivityNotificationContextSpy.mockClear();
@@ -313,15 +351,17 @@ describe('registerPushTokenIfAvailable denied-permission native Keychain bridge 
     });
 
     it('preserves revoked-token cleanup for old Keychain URL-hash state and legacy MMKV scalar push tokens across saved Homes', async () => {
-        const primaryHome = await addHome('https://primary-home.example.test', 'account-primary');
-        const legacyKeychainHome = await addLegacyKeychainHome('https://legacy-keychain.example.test', 'account-legacy');
+        const primaryHome = await addColdHome('https://primary-home.example.test', 'account-primary');
+        const legacyKeychainHome = await addColdLegacyKeychainHome('https://legacy-keychain.example.test', 'account-legacy');
         const legacyPushToken = 'ExponentPushToken[legacy-scalar-token]';
         seedLegacyScalarPushToken(legacyPushToken);
+        expect(loadRegisteredExpoPushTokenState()).toEqual({ current: legacyPushToken, cleanupPending: null });
         deviceStorage.readKeys.length = 0;
 
         vi.mocked(Notifications.getPermissionsAsync).mockResolvedValue(permission(PermissionStatus.DENIED));
         await registerPushTokenIfAvailable({ log: { log: () => {} } });
 
+        expect(deviceStorage.readKeys).toContain(primaryHome.primaryKey);
         expect(deviceStorage.readKeys).toContain(legacyKeychainHome.legacyKey);
         const deletes = pushRequests.filter((entry) => entry.method === 'DELETE');
         expect(deletes).toHaveLength(2);

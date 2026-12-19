@@ -137,6 +137,7 @@ function createLinkedSession(params: Readonly<{
         metadata: {
             path: '/tmp/project',
             host: params.machineId,
+            machineId: params.machineId,
             summary: {
                 text: params.title,
                 updatedAt: 20,
@@ -250,6 +251,27 @@ async function warmMachineProjection(machineId: string) {
     expect(result).toMatchObject({ kind: 'ready' });
 }
 
+async function settleExternalSessionsView(readCommits: () => number) {
+    let stableTurns = 0;
+    let lastCommits = readCommits();
+    let lastRequestCount = account.home.requests.length;
+    for (let attempt = 0; attempt < 25 && stableTurns < 3; attempt += 1) {
+        await act(async () => {
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        });
+        await flushHookEffects();
+        const currentCommits = readCommits();
+        const currentRequestCount = account.home.requests.length;
+        if (currentCommits === lastCommits && currentRequestCount === lastRequestCount) {
+            stableTurns += 1;
+        } else {
+            lastCommits = currentCommits;
+            lastRequestCount = currentRequestCount;
+            stableTurns = 0;
+        }
+    }
+}
+
 await import('./ExternalSessionsSettingsView');
 
 describe('ExternalSessionsSettingsView row-facts cost contract', () => {
@@ -333,6 +355,7 @@ describe('ExternalSessionsSettingsView row-facts cost contract', () => {
             await flushHookEffects();
             expect(screen.findRow('settings-external-sessions-follow-item-linked-cost-1')).toBeTruthy();
             expect(screen.getTextContent()).toContain('Linked Claude session');
+            await settleExternalSessionsView(() => commits);
 
             // 1. Unrelated store mutations (ordinary session churn + linked streaming heartbeats) -> 0 re-renders.
             commits = 0;
@@ -411,32 +434,39 @@ describe('ExternalSessionsSettingsView row-facts cost contract', () => {
                     machines: [machine2],
                     settings: baseSettings,
                 });
+                await account.selectMachine(
+                    account.serverId,
+                    'machine-2',
+                    preferences.MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions,
+                );
+                await warmMachineProjection('machine-2');
+                await publishSessionFixtures([
+                    createLinkedSession({
+                        id: 'linked-cost-2',
+                        machineId: 'machine-2',
+                        title: 'Account Two Linked Session',
+                        policy: 'attached_only',
+                        status: 'paused',
+                    }),
+                    createOrdinarySession({
+                        id: 'ordinary-cost-2',
+                        title: 'Account Two Ordinary',
+                    }),
+                ]);
             });
-            await account.selectMachine(
-                account.serverId,
-                'machine-2',
-                preferences.MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.externalSessions,
-            );
-            await warmMachineProjection('machine-2');
-            await publishSessionFixtures([
-                createLinkedSession({
-                    id: 'linked-cost-2',
-                    machineId: 'machine-2',
-                    title: 'Account Two Linked Session',
-                    policy: 'background_follow',
-                    status: 'active',
-                }),
-                createOrdinarySession({
-                    id: 'ordinary-cost-2',
-                    title: 'Account Two Ordinary',
-                }),
-            ]);
-            await flushHookEffects();
-            await waitForHomeGovernance(() => {
+            // Wait until ExternalSessionFollowItem's credential-scope & daemon projection settlement completes
+            // (loading === false && disabled === false on an attached_only row) before measuring churn commits.
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
                 expect(screen.findRow('settings-external-sessions-follow-item-linked-cost-1')).toBeFalsy();
-                expect(screen.findRow('settings-external-sessions-follow-item-linked-cost-2')).toBeTruthy();
+                const row2 = screen.findRow('settings-external-sessions-follow-item-linked-cost-2');
+                expect(row2).toBeTruthy();
+                expect(row2?.props.loading).toBe(false);
+                expect(row2?.props.disabled).toBe(false);
+                expect(row2?.props.subtitle).toContain('Build Box');
                 expect(screen.getTextContent()).toContain('Account Two Linked Session');
             });
+            await settleExternalSessionsView(() => commits);
 
             commits = 0;
             for (let step = 1; step <= 5; step += 1) {
@@ -466,8 +496,7 @@ describe('ExternalSessionsSettingsView row-facts cost contract', () => {
             }
             expect(commits).toBe(0);
 
-            // 4. Recovery control -> deleting linked session shows empty state; re-applying recovers updated row and stays quiet on churn.
-            const liveLinkedBeforeDelete = storage.getState().sessions['linked-cost-2']!;
+            // 4. Recovery control -> deleting linked session shows empty state; re-hydrating recovers updated row and stays quiet on churn.
             await act(async () => {
                 storage.getState().deleteSession('linked-cost-2', account.serverId);
             });
@@ -476,28 +505,36 @@ describe('ExternalSessionsSettingsView row-facts cost contract', () => {
             expect(screen.findRow('settings-external-sessions-follow-empty')).toBeTruthy();
 
             await act(async () => {
-                storage.getState().applySessions([
-                    withUpdatedMetadata(
-                        liveLinkedBeforeDelete,
-                        (current) => ({
-                            ...current,
-                            summary: { text: 'Recovered Account Two Linked Session', updatedAt: 2000 },
-                        }),
-                        {
-                            seq: 80,
-                            updatedAt: 2000,
-                            activeAt: 2000,
-                        },
-                    ),
+                await publishSessionFixtures([
+                    createLinkedSession({
+                        id: 'linked-cost-2',
+                        machineId: 'machine-2',
+                        title: 'Recovered Account Two Linked Session',
+                        policy: 'attached_only',
+                        status: 'paused',
+                    }),
+                    createOrdinarySession({
+                        id: 'ordinary-cost-2',
+                        title: 'Account Two Ordinary',
+                    }),
                 ]);
             });
-            await flushHookEffects();
-            expect(screen.findRow('settings-external-sessions-follow-empty')).toBeFalsy();
-            expect(screen.findRow('settings-external-sessions-follow-item-linked-cost-2')).toBeTruthy();
-            expect(screen.getTextContent()).toContain('Recovered Account Two Linked Session');
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.findRow('settings-external-sessions-follow-empty')).toBeFalsy();
+                const recoveredRow = screen.findRow('settings-external-sessions-follow-item-linked-cost-2');
+                expect(recoveredRow).toBeTruthy();
+                expect(recoveredRow?.props.loading).toBe(false);
+                expect(recoveredRow?.props.disabled).toBe(false);
+                expect(recoveredRow?.props.subtitle).toContain('Build Box');
+                expect(screen.getTextContent()).toContain('Recovered Account Two Linked Session');
+            });
+            await settleExternalSessionsView(() => commits);
 
             commits = 0;
+            const recoveryStepCommits: number[] = [];
             for (let step = 1; step <= 5; step += 1) {
+                const beforeStep = commits;
                 await act(async () => {
                     const recovered = storage.getState().sessions['linked-cost-2']!;
                     storage.getState().applySessions([{
@@ -508,8 +545,12 @@ describe('ExternalSessionsSettingsView row-facts cost contract', () => {
                         seq: 80 + step,
                     }]);
                 });
+                recoveryStepCommits.push(commits - beforeStep);
             }
-            expect(commits).toBe(0);
+            expect({ commits, recoveryStepCommits }).toEqual({
+                commits: 0,
+                recoveryStepCommits: [0, 0, 0, 0, 0],
+            });
         } finally {
             setScreenSharingPrivacyActive(false);
             await screen.unmount();
