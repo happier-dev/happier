@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { ArtifactSharedFolderCreateInputV1, ArtifactSharedFolderFailureV1, ArtifactSharedFolderGrantsV1, ArtifactSharedFolderKeyPreparationV1, ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
-import { decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { withdrawBoundApiTokenGrantsInTx } from '@/app/auth/apiTokenProfileBindings';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { getArtifactGrantInspectionPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -20,7 +21,7 @@ import { storageSql } from '@/storage/storageSql';
 import { acquireArtifactPublicationLocksInTx } from './artifactAccessService';
 import { artifactVisibleWhere } from './artifactClassification';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
-import { artifactAccessFactsSelect, artifactGrantFacts, resolveArtifactInheritedAudienceAccessFromFacts,
+import { artifactAccessFactsSelect, artifactFactsAllowForeignWrites, artifactGrantFacts, resolveArtifactInheritedAudienceAccessFromFacts,
     withArtifactAccessFactsInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
 import { artifactFolderDescendantIdsSql, readArtifactSharedFolderPathsInTx, readReadableArtifactFolderIdsInTx, resolveArtifactSharedFolderAccess,
     type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
@@ -28,6 +29,8 @@ import { artifactFolderDescendantIdsSql, readArtifactSharedFolderPathsInTx, read
 type FolderResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: ArtifactSharedFolderFailureV1['error'] }>;
 type FolderActor = Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication }>;
 type KeyPreparation = ArtifactSharedFolderKeyPreparationV1;
+/** Folder changes also decide whether a profile is open to someone else's writes, so they carry who has written it. */
+type FolderItemFacts = ArtifactAccessFacts & Readonly<{ writtenByOthers: boolean }>;
 
 function projectFolder(path: ArtifactSharedFolderPath, access: ResourceGrantAccess, actorAccountId: string): ArtifactSharedFolderV1 {
     const [folder, parent, ...ancestors] = path;
@@ -65,8 +68,14 @@ export async function createArtifactSharedFolderInTx(tx: Tx, input: FolderActor 
 
 /** Each changed folder audience publishes using the existing Artifact recipient and notification owners. */
 async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActor & Readonly<{
-    before: readonly ArtifactAccessFacts[]; after: readonly ArtifactAccessFacts[];
+    before: readonly ArtifactAccessFacts[]; after: readonly FolderItemFacts[];
 }>): Promise<KeyPreparation[]> {
+    // A profile this change opens to someone else's writes stops deciding its owner's API keys in the same transaction.
+    for (const row of input.after) {
+        if (decodeArtifactKindV1(row.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1 && artifactFactsAllowForeignWrites(row)) {
+            await withdrawBoundApiTokenGrantsInTx(tx, { accountId: row.accountId, profileId: row.id, cause: 'shared', now: new Date() });
+        }
+    }
     const old = new Map(input.before.map(row => [row.id, row]));
     const preparation: KeyPreparation[] = [];
     const recipientsByArtifactId = new Map<string, readonly string[]>();
@@ -136,7 +145,7 @@ async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActo
     return preparation;
 }
 
-async function readFolderItemAccessInTx(tx: Tx, folderId: string): Promise<ArtifactAccessFacts[]> {
+async function readFolderItemAccessInTx(tx: Tx, folderId: string): Promise<FolderItemFacts[]> {
     const { sql, identifier: name } = storageSql();
     const descendants = artifactFolderDescendantIdsSql(sql.sql`SELECT ${name('id')} FROM ${name('ArtifactSharedFolder')}
         WHERE ${name('id')} = ${folderId}`);
@@ -145,7 +154,7 @@ async function readFolderItemAccessInTx(tx: Tx, folderId: string): Promise<Artif
             AND a.${name('deletedAt')} IS NULL`);
     const rows = [];
     for (const ids of portableQueryChunks({ values: identities.map(row => row.id), bindingsPerValue: 1, fixedBindings: 0 })) {
-        rows.push(...await tx.artifact.findMany({ where: { ...artifactVisibleWhere, id: { in: [...ids] } }, select: artifactAccessFactsSelect() }));
+        rows.push(...await tx.artifact.findMany({ where: { ...artifactVisibleWhere, id: { in: [...ids] } }, select: { ...artifactAccessFactsSelect(), writtenByOthers: true } }));
     }
     return withArtifactAccessFactsInTx(tx, rows.filter(row => artifactKindAllowsFolderInheritance(row.kind)));
 }
@@ -289,7 +298,7 @@ export async function mutateArtifactSharedFolderGrantInTx(tx: Tx, input: FolderA
 }
 
 async function readPlacementArtifactInTx(tx: Tx, artifactId: string) {
-    const row = await tx.artifact.findFirst({ where: { ...artifactVisibleWhere, id: artifactId }, select: artifactAccessFactsSelect() });
+    const row = await tx.artifact.findFirst({ where: { ...artifactVisibleWhere, id: artifactId }, select: { ...artifactAccessFactsSelect(), writtenByOthers: true } });
     return row ? (await withArtifactAccessFactsInTx(tx, [row]))[0]! : null;
 }
 
@@ -304,7 +313,7 @@ export async function readArtifactSharedFolderPlacementInTx(tx: Tx, input: Folde
 }
 
 async function admitArtifactPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null }>): Promise<FolderResult<{
-    before: ArtifactAccessFacts; after: ArtifactAccessFacts;
+    before: FolderItemFacts; after: FolderItemFacts;
 }>> {
     const row = await readPlacementArtifactInTx(tx, input.artifactId);
     const access = row && resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), input.actorAccountId);

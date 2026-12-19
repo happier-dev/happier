@@ -78,7 +78,7 @@ function processSpec<const Id extends MachineProcessesActionId>([id, title, desc
     inputSchema: MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS[id], outputSchema: MACHINE_PROCESSES_ACTION_OUTPUT_SCHEMAS[id],
     invocationServerIdForInput: actionInputServerId<(typeof MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS)[MachineProcessesActionId]>(MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS[id], input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'processes', command], visibility: 'canonical' }] },
-    inputHints: { fields: [
+    inputHints: { description, fields: [
       { path: 'serverId', title: 'Home ID', widget: 'text', required: false },
       { path: 'machineId', title: 'Machine ID', widget: 'text', description: 'Defaults to the calling session Machine; required outside a session.' },
       ...MACHINE_PROCESS_INPUT_FIELDS[id],

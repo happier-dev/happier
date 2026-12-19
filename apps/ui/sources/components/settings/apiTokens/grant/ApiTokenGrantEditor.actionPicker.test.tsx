@@ -33,8 +33,9 @@ afterEach(() => { standardCleanup(); });
 const PICKER = 'api-token-grant-actions-picker';
 const row = (id: string) => `action-picker.action:${id}`;
 
-async function mountPicker(actions: NonNullable<ApiTokenGrantV1['actions']>) {
-    let grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions };
+async function mountPicker(actions: NonNullable<ApiTokenGrantV1['actions']>,
+    profile?: Pick<ApiTokenGrantV1, 'approvalProfile' | 'actionPolicy' | 'approvalProfileUnavailable'>) {
+    let grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions, ...profile };
     const changes: ApiTokenGrantV1[] = [];
     function Host() {
         const [value, setValue] = React.useState(grant);
@@ -53,6 +54,16 @@ async function mountPicker(actions: NonNullable<ApiTokenGrantV1['actions']>) {
 }
 
 describe('choosing a token’s Actions', () => {
+    it('replaces stopped Profile rules with only the Action picked by hand', async () => {
+        const picker = await mountPicker({ families: [], ids: ['artifact.list'] }, {
+            approvalProfile: { profileId: 'profile-1', profileRevision: { headerVersion: 1, bodyVersion: 1 } },
+            actionPolicy: { 'artifact.list': { approvalRequiredSurfaces: ['mcp'] } },
+            approvalProfileUnavailable: 'deleted',
+        });
+        await picker.screen.pressByTestIdAsync(row('session.list'));
+        expect(picker.changes).toEqual([{ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } }]);
+    });
+
     it('follows a committed language change in the open token Action picker', async () => {
         await Promise.all([preloadTranslations('en'), preloadTranslations('de')]);
         const original = getPreferredLanguage();

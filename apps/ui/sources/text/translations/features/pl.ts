@@ -3825,6 +3825,15 @@ const translated = Shared_apiTokenSettingsTranslations.translated;
 
 const apiTokenSettingsTranslations = { pl: translated({
         settingsApiTokens: {
+            encryptedContentConsent: {
+                title: "Zezwól na zaszyfrowane treści",
+                body: ({ home }: { home: string }) => "Prośby tej aplikacji i odpowiedzi Happier, w tym zaszyfrowane treści, przechodzą przez " + home + ". Obejmuje to zaszyfrowane treści udostępnione ci przez inne osoby. Serwer może je odczytać po drodze, ale nie zapisuje ani nie loguje twoich zaszyfrowanych treści.",
+                refusedBody: ({ home }: { home: string }) => "Zaszyfrowane treści są odrzucane, dopóki tego nie włączysz. Potem prośby tej aplikacji i odpowiedzi Happier, w tym zaszyfrowane treści, przechodzą przez " + home + ". Obejmuje to zaszyfrowane treści udostępnione ci przez inne osoby. Serwer może je odczytać po drodze, ale nie zapisuje ani nie loguje twoich zaszyfrowanych treści.",
+                operatorHappier: "Ten serwer prowadzi Happier.",
+                operatorHost: ({ host }: { host: string }) => "Ten serwer prowadzi ten, kto hostuje " + host + ", a nie Happier.",
+                computer: "Pliki, wyniki poleceń i wyniki kontroli wersji z twojego komputera też przechodzą przez niego w czytelnej postaci, gdy zezwolisz na te działania, nawet gdy to jest wyłączone.",
+                failed: "Nie udało się tego zmienić. Spróbuj ponownie.",
+            },
             encryption: {
                 choice: "Dostęp do szyfrowania",
                 consequence: "Ten token może odczytać wszystkie zaszyfrowane treści na tym koncie, w tym utworzone później. Unieważnienie tokenu nie pozwala odzyskać odszyfrowanych już treści. Zmień klucz odzyskiwania, aby chronić przyszłe treści w razie ujawnienia klucza.",
@@ -3849,6 +3858,8 @@ const apiTokenSettingsTranslations = { pl: translated({
             title: 'Tokeny API',
             entrySubtitle: 'Pozwól skryptom, serwerom i osadzonym aplikacjom działać w Twoim imieniu, tylko z dostępem, który im dasz.',
             tokens: 'Tokeny API',
+            unnamed: 'Token bez nazwy',
+            namesUnavailable: 'Nie można otworzyć nazw na tym urządzeniu',
             refreshing: 'Odświeżanie…',
             emptyTitle: 'Nie masz jeszcze tokenów API',
             embedOnlyTitle: "Brak innych tokenów API",
@@ -3927,6 +3938,7 @@ const apiTokenSettingsTranslations = { pl: translated({
             },
             errors: {
                 labelRequired: 'Wprowadź etykietę przed utworzeniem tokenu.',
+                encryptionMaterialUnavailable: 'To urządzenie nie może teraz otworzyć kluczy szyfrowania Twojego konta. Nadal możesz przejrzeć i wycofać każdy token.',
                 accountChanged: 'Twoje aktywne konto lub Home się zmieniło, więc nic nie zostało zmienione. Otwórz to ponownie, aby kontynuować.',
                 presentUserRequired: 'Potwierdź swoją tożsamość w monicie logowania, a potem spróbuj ponownie.',
                 offline: 'Happier nie mógł połączyć się z Twoim kontem. Sprawdź połączenie i spróbuj ponownie.',
@@ -4002,7 +4014,7 @@ const apiTokenSettingsTranslations = { pl: translated({
                     loadMoreFailed: 'Nie udało się wczytać więcej. Spróbuj ponownie',
                 },
                 approve: {
-                    title: 'Zatwierdzanie próśb',
+                    title: 'Zatwierdzanie próśb o uprawnienia',
                     on: 'Może zatwierdzać użycie narzędzi i prośby w powyższych sesjach — również te, które sam uruchomił. Nigdy nie może zmieniać tokenów, zabezpieczeń ani wtyczek.',
                     off: 'Prośby czekają na Ciebie w Happier.',
                 },

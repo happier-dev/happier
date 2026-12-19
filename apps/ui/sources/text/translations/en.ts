@@ -66,8 +66,10 @@ import { actionSettingsResourcesTranslations } from './actionSettingsResourcesTr
 import { resourceProposalTranslations } from './resourceProposalTranslations.shared';
 import { machineResourceUiTranslations } from './machineResourceUiTranslations.shared';
 import { machineSharing } from './features/machineSharing.en';
+import { approvalProfileConnections } from './features/approvalProfileConnections.en';
 import { sideQuestion } from './features/sideQuestion.en';
 import { sessionHooks } from './features/sessionHooks.en';
+import { mcpOAuthConsent } from './features/mcpOAuthConsent.en';
 import { managedMachines } from './features/managedMachines.en';
 import { projectWorkers } from './features/projectWorkers.en';
 import { actionPicker } from './features/actionPicker.en';
@@ -27127,8 +27129,10 @@ export const en: TranslationStructure = {
     actionPresentation: actionPresentationTranslations.en,
     conversationSearch: enConversationSearch,
   ...machineSharing,
+  ...approvalProfileConnections,
   ...sideQuestion,
   sessionHooks,
+  ...mcpOAuthConsent,
   sideChat: enSideChat,
   machineResources: { ask: machineResourceUiTranslations.en.ask, askSuggestions: machineResourceUiTranslations.en.askSuggestions },
   machines: { ...machineSharing.machines, widgets: machineResourceUiTranslations.en.widgets },
@@ -28234,7 +28238,7 @@ type EnglishNamespaces28 = TranslationOverlay<
 
 type EnglishNamespaces29 = TranslationOverlay<
   EnglishNamespaces28,
-  typeof projectWorkers & typeof actionPicker
+  typeof projectWorkers & typeof actionPicker & typeof approvalProfileConnections
 >;
 
 type EnglishNamespaces30 = TranslationOverlay<
@@ -28249,7 +28253,9 @@ type EnglishNamespaces32 = TranslationOverlay<
   typeof sideQuestion & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
 >;
 
-export type TranslationsEn = EnglishNamespaces32 & Readonly<{
+type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAuthConsent>;
+
+export type TranslationsEn = EnglishNamespaces33 & Readonly<{
   alwaysOnLookAfter: typeof alwaysOnLookAfterTranslations.en;
   planInterval: typeof planIntervalTranslations.en;
   machineMaintenance: typeof machineMaintenanceTranslations.en;

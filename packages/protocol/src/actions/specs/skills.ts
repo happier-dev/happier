@@ -129,7 +129,11 @@ function machineSkillSpec<TId extends Exclude<SkillMachineActionIdV1, 'skills.fo
     requiredAuthority: 'account_automation', executionPlacement: 'machine', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') },
-    inputSchema: machineInputs[id], outputSchema: machineOutputs[id], inputHints: { fields: [
+    inputSchema: machineInputs[id], outputSchema: machineOutputs[id], inputHints: {
+      description: id === 'skills.machine.install'
+        ? 'Copy this library Skill to the Agent’s native folders on the selected Machine.'
+        : 'Remove the copies of this library Skill that Happier installed on the selected Machine.',
+      fields: [
       { path: 'skillId', title: 'Skill', widget: 'text', required: true },
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
       ...(id === 'skills.machine.install' ? [{ path: 'agents', title: 'Agents', widget: 'text_list' as const, listSeparator: 'comma' as const }]
@@ -149,7 +153,7 @@ function createSkillActionSpecsV1() {
     requiredAuthority: 'account_automation', executionPlacement: 'machine', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
     bindings: { rpcMethod: 'skills.found.list', mcpToolName: 'skills_found_list' },
-    inputSchema: machineInputs['skills.found.list'], outputSchema: machineOutputs['skills.found.list'], inputHints: { fields: [] },
+    inputSchema: machineInputs['skills.found.list'], outputSchema: machineOutputs['skills.found.list'], inputHints: { description: 'See the Agent skill folders Happier found on the Machine.', fields: [] },
     cli: { acceptsServerId: true, flagAliases: [{ path: 'machineId', aliases: ['--machine'] }, { path: 'directory', aliases: ['--dir'] }],
       commands: [{ path: ['skills', 'found', 'list'], visibility: 'canonical' }] } },
   { ...skillSpec('skills.found.read', 'Read a skill found on a machine',
@@ -193,7 +197,7 @@ function createSkillActionSpecsV1() {
     approval: { result: 'none' }, approvalPolicy: {}, safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account', executionPlacements: ['account', 'session'],
     executionPlacementForInput: (raw: unknown) => SkillReadInputV1Schema.parse(raw).sessionId ? 'session' : 'account', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false }, bindings: { rpcMethod: 'skills.read', mcpToolName: 'skills_read' },
-    toolExposure: { cli: 'direct' }, inputSchema: SkillReadInputV1Schema, outputSchema: SkillReadResultV1Schema, inputHints: { fields: [] },
+    toolExposure: { cli: 'direct' }, inputSchema: SkillReadInputV1Schema, outputSchema: SkillReadResultV1Schema, inputHints: { description: 'Read the selected Skill and its instructions.', fields: [] },
     cli: { acceptsServerId: true, inputSchema: z.strictObject({ itemId: z.string(), file: z.optional(z.string()) }),
       bindInput: (raw: unknown) => { const input = readRecord(raw); return { skillId: input.itemId, ...(input.file ? { file: input.file } : {}) }; },
       commands: [{ path: ['skills', 'show'], positionals: ['itemId'], visibility: 'canonical' }, { path: ['skills', 'read'], visibility: 'alias' }] } },

@@ -262,7 +262,7 @@ const voiceExamples = {
   'workspace.resize': '{"splitId":"split-main","ratio":0.5}',
 } satisfies Record<WorkspaceActionId, string>;
 
-function row<const TId extends WorkspaceActionId>(actionId: TId, title: string,
+function row<const TId extends WorkspaceActionId>(actionId: TId, title: string, personDescription: string,
   description = 'Operate on the mounted client workspace in its current Home, Account and window. A headless host without that workspace returns unsupported_action.') {
   const addressedSchema = actionId === 'workspace.tabs.activate' ? WORKSPACE_ACTION_INPUT_SCHEMAS['workspace.tabs.activate']
     : actionId === 'workspace.tabs.close' ? WORKSPACE_ACTION_INPUT_SCHEMAS['workspace.tabs.close']
@@ -279,26 +279,26 @@ function row<const TId extends WorkspaceActionId>(actionId: TId, title: string,
     cli: { acceptsServerId: true, commands: [] },
     bindings: { mcpToolName: actionId.replaceAll('.', '_'), voiceClientToolName: actionId.replaceAll('.', '_') },
     inputSchema: WORKSPACE_ACTION_INPUT_SCHEMAS[actionId], outputSchema: WORKSPACE_ACTION_OUTPUT_SCHEMAS[actionId],
-    inputHints: { title, fields: inputFields[actionId] },
+    inputHints: { title, description: personDescription, fields: inputFields[actionId] },
     examples: { voice: { argsExample: voiceExamples[actionId] } },
   } satisfies PreNormalizedActionSpec;
 }
 
 function createWorkspaceActionSpecs() {
   return [
-  row('workspace.files.link.get', 'Get workspace file link'),
-  row('workspace.tabs.list', 'List workspace tabs'), row('workspace.tabs.open', 'Open workspace tab'),
-  row('workspace.tabs.activate', 'Activate workspace tab'), row('workspace.tabs.close', 'Close workspace tab'),
-  row('workspace.tabs.close_others', 'Close other workspace tabs', 'Close unpinned tabs in the named tab\'s pane, keeping that tab and respecting unsaved-draft guards.'),
-  row('workspace.tabs.close_left', 'Close workspace tabs to the left', 'Close unpinned tabs before the named tab in its pane, respecting unsaved-draft guards.'),
-  row('workspace.tabs.close_right', 'Close workspace tabs to the right', 'Close unpinned tabs after the named tab in its pane, respecting unsaved-draft guards.'),
-  row('workspace.tabs.close_all', 'Close all workspace tabs in a pane', 'Close unpinned tabs in the specified pane, or the focused pane when omitted, respecting unsaved-draft guards.'),
-  row('workspace.tabs.closed.list', 'List recently closed workspace tabs'), row('workspace.tabs.reopen', 'Reopen workspace tab'),
-  row('workspace.tabs.pin', 'Pin or unpin workspace tab'), row('workspace.tabs.move', 'Move workspace tab'),
-  row('workspace.tabs.reorder', 'Reorder workspace tab'),
-  row('workspace.groups.focus', 'Focus workspace group'), row('workspace.groups.maximize', 'Maximize workspace group'),
-  row('workspace.groups.restore', 'Restore workspace groups'), row('workspace.split', 'Split workspace'),
-  row('workspace.resize', 'Resize workspace split'),
+  row('workspace.files.link.get', 'Get workspace file link', 'Get a link to a workspace file, optionally pointing to a line or range.'),
+  row('workspace.tabs.list', 'List workspace tabs', 'See the tabs and panes open in this workspace window.'), row('workspace.tabs.open', 'Open workspace tab', 'Open a destination, file or source-control resource in a workspace tab.'),
+  row('workspace.tabs.activate', 'Activate workspace tab', 'Bring a workspace tab or window to the front.'), row('workspace.tabs.close', 'Close workspace tab', 'Close the selected tab, subject to its unsaved-draft checks.'),
+  row('workspace.tabs.close_others', 'Close other workspace tabs', 'Keep the selected and pinned tabs while closing the other tabs in this pane.', 'Close unpinned tabs in the named tab\'s pane, keeping that tab and respecting unsaved-draft guards.'),
+  row('workspace.tabs.close_left', 'Close workspace tabs to the left', 'Close unpinned tabs to the left of the selected tab, subject to unsaved-draft checks.', 'Close unpinned tabs before the named tab in its pane, respecting unsaved-draft guards.'),
+  row('workspace.tabs.close_right', 'Close workspace tabs to the right', 'Close unpinned tabs to the right of the selected tab, subject to unsaved-draft checks.', 'Close unpinned tabs after the named tab in its pane, respecting unsaved-draft guards.'),
+  row('workspace.tabs.close_all', 'Close all workspace tabs in a pane', 'Close unpinned tabs in the selected or focused pane, subject to unsaved-draft checks.', 'Close unpinned tabs in the specified pane, or the focused pane when omitted, respecting unsaved-draft guards.'),
+  row('workspace.tabs.closed.list', 'List recently closed workspace tabs', 'See tabs closed recently in this workspace.'), row('workspace.tabs.reopen', 'Reopen workspace tab', 'Reopen a recently closed workspace tab.'),
+  row('workspace.tabs.pin', 'Pin or unpin workspace tab', 'Keep the selected tab pinned in the pane or remove its pin.'), row('workspace.tabs.move', 'Move workspace tab', 'Move the selected tab to another pane at the chosen position.'),
+  row('workspace.tabs.reorder', 'Reorder workspace tab', 'Change where the selected tab sits among tabs in its pane.'),
+  row('workspace.groups.focus', 'Focus workspace group', 'Bring the selected workspace pane into focus.'), row('workspace.groups.maximize', 'Maximize workspace group', 'Expand the selected pane to use the available workspace.'),
+  row('workspace.groups.restore', 'Restore workspace groups', 'Show the other panes again after maximizing one.'), row('workspace.split', 'Split workspace', 'Divide the selected pane and open a new pane on the chosen side.'),
+  row('workspace.resize', 'Resize workspace split', 'Change the proportion of space used by the two panes in a split.'),
 ] as const;
 }
 

@@ -231,6 +231,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     id: 'scm.suggestion.apply',
     title: 'Apply review suggestions',
     description: 'Apply commit-bound suggestions to the selected Session checkout without committing.',
+    inputHints: { description: 'Apply selected review suggestions to the Session’s checkout without creating a commit.', fields: [], },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     executionPlacement: 'session',
     workspaceWrite: true,
@@ -256,6 +257,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmBackendDescribeRequestSchema,
     outputSchema: scm.ScmBackendDescribeResponseSchema,
     inputHints: {
+      description: 'See which source-control system is in use and what operations it supports.',
       title: 'Backend describe',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -276,6 +278,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: SessionScmStatusInputSchema,
     outputSchema: scm.ScmStatusSnapshotResponseSchema,
     inputHints: {
+      description: 'See the current branch and working changes in the selected checkout.',
       title: 'Status snapshot',
       fields: [
         { path: 'sessionId', title: 'Session', widget: 'text' },
@@ -296,6 +299,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmWorktreesEnrichmentRequestSchema,
     outputSchema: scm.ScmWorktreesEnrichmentResponseSchema,
     inputHints: {
+      description: 'Get current information about the repository’s linked worktrees.',
       title: 'Worktrees enrichment',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -315,6 +319,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmDiffFileActionRequestSchema,
     outputSchema: scm.ScmDiffFileResponseSchema,
     inputHints: {
+      description: 'Compare changes to the selected file across the relevant revisions or working areas.',
       title: 'Diff file',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -333,7 +338,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     sideEffectClass: 'read', localRepository: 'read',
     inputSchema: scm.ScmFileAtRevisionRequestSchema,
     outputSchema: scm.ScmFileReadResponseSchema,
-    inputHints: { title: 'Read file at revision', fields: [
+    inputHints: { description: 'Read a file at a selected revision or from either side of a source-control comparison.', title: 'Read file at revision', fields: [
       { path: 'cwd', title: 'cwd', widget: 'text' },
       { path: 'path', title: 'path', widget: 'text' },
       { path: 'selector.blobId', title: 'Blob ID', widget: 'text' },
@@ -355,6 +360,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmBlameFileRequestSchema,
     outputSchema: scm.ScmBlameFileResponseSchema,
     inputHints: {
+      description: 'See which commits last changed each line and which lines are still uncommitted.',
       title: 'Blame file',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -375,6 +381,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmDiffCommitRequestSchema,
     outputSchema: scm.ScmDiffCommitResponseSchema,
     inputHints: {
+      description: 'See the changes introduced by a selected commit.',
       title: 'Diff commit',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -397,6 +404,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmChangeApplyRequestSchema,
     outputSchema: scm.ScmChangeApplyResponseSchema,
     inputHints: {
+      description: 'Include selected changes in the next commit.',
       title: 'Change include',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -420,6 +428,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmChangeApplyRequestSchema,
     outputSchema: scm.ScmChangeApplyResponseSchema,
     inputHints: {
+      description: 'Remove selected changes from the next commit and keep them in the working tree.',
       title: 'Change exclude',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -447,6 +456,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmChangeDiscardRequestSchema,
     outputSchema: scm.ScmChangeDiscardResponseSchema,
     inputHints: {
+      description: 'Remove selected working-tree changes and restore the corresponding source-control content.',
       title: 'Discard changes',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -469,6 +479,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: ScmCommitCreateActionInputSchema,
     outputSchema: scm.ScmCommitCreateResponseSchema,
     inputHints: {
+      description: 'Create a commit from the selected changes with the chosen message.',
       title: 'Commit create',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -493,7 +504,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     cli: { commands: [{ path: ['scm', 'commit', 'resolve-outcome'], visibility: 'canonical' }] },
     inputSchema: scm.ScmCommitResolveOutcomeRequestSchema,
     outputSchema: scm.ScmCommitResolveOutcomeResponseSchema,
-    inputHints: { title: 'Resolve commit outcome', fields: [
+    inputHints: { description: 'Check whether the known candidate reached its target history without trying the commit again.', title: 'Resolve commit outcome', fields: [
       { path: 'cwd', title: 'cwd', widget: 'text' },
       { path: 'candidateOid', title: 'Known candidate commit', widget: 'text' },
       { path: 'expectedHeadOid', title: 'Expected parent', widget: 'text' },
@@ -515,6 +526,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmCommitUndoLastRequestSchema,
     outputSchema: scm.ScmCommitUndoLastResponseSchema,
     inputHints: {
+      description: 'Undo the latest unpushed commit and keep its changes staged.',
       title: 'Undo last commit',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -537,6 +549,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmCommitBackoutRequestSchema,
     outputSchema: scm.ScmCommitBackoutResponseSchema,
     inputHints: {
+      description: 'Create a new commit that reverses the selected commit’s changes.',
       title: 'Commit backout',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -556,7 +569,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     // The catalog needs classic Zod composition; parsing stays at the one Mini owner.
     inputSchema: z.lazy(() => ScmHistoryEntriesInputV1Schema),
     outputSchema: z.lazy(() => ScmHistoryEntriesResponseSchema),
-    inputHints: { title: 'Entry history', fields: [
+    inputHints: { description: 'See the last commit that touched each selected repository entry.', title: 'Entry history', fields: [
       { path: 'cwd', title: 'Working directory', widget: 'text' },
       { path: 'folder', title: 'Folder', widget: 'text' },
       { path: 'paths', title: 'Entries', widget: 'text_list', listSeparator: 'newline' },
@@ -575,6 +588,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmLogListRequestSchema,
     outputSchema: scm.ScmLogListResponseSchema,
     inputHints: {
+      description: 'Read commit history for the selected repository.',
       title: 'Log list',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -597,6 +611,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: branches.ScmBranchListRequestSchema,
     outputSchema: branches.ScmBranchListResponseSchema,
     inputHints: {
+      description: 'See the branches available in the selected repository.',
       title: 'Branch list',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -619,6 +634,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: branches.ScmBranchCreateRequestSchema,
     outputSchema: branches.ScmBranchCreateResponseSchema,
     inputHints: {
+      description: 'Create a branch from the selected starting point.',
       title: 'Branch create',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -643,6 +659,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: branches.ScmBranchCheckoutRequestSchema,
     outputSchema: branches.ScmBranchCheckoutResponseSchema,
     inputHints: {
+      description: 'Switch the selected worktree to another branch or revision.',
       title: 'Branch checkout',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -667,6 +684,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmBranchIntegrationRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
     inputHints: {
+      description: 'Merge changes from the selected branch into the current branch.',
       title: 'Merge branch',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -689,6 +707,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmBranchIntegrationRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
     inputHints: {
+      description: 'Replay the current branch’s commits on top of the selected base.',
       title: 'Rebase branch',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -711,6 +730,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmBranchOperationControlRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
     inputHints: {
+      description: 'Resume the paused merge, rebase or other branch operation.',
       title: 'Branch operation continue',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -733,6 +753,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmBranchOperationControlRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
     inputHints: {
+      description: 'Skip the current step of the paused operation and proceed to the next.',
       title: 'Skip this step',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -755,6 +776,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmBranchOperationControlRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
     inputHints: {
+      description: 'Abort the in-progress branch operation and return it to its starting state where supported.',
       title: 'Abort in-progress operation',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -776,6 +798,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmConflictAcceptSideRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
     inputHints: {
+      description: 'Use the selected side to resolve a conflict in this file.',
       title: 'Conflict accept Side',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -798,6 +821,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmConflictMarkResolvedRequestSchema,
     outputSchema: scm.ScmBranchIntegrationResponseSchema,
     inputHints: {
+      description: 'Mark the edited file resolved so the current branch operation can continue.',
       title: 'Conflict mark Resolved',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -819,6 +843,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: worktrees.ScmWorktreeCreateRequestSchema,
     outputSchema: worktrees.ScmWorktreeCreateResponseSchema,
     inputHints: {
+      description: 'Create a separate checkout for the selected repository branch or revision.',
       title: 'Worktree create',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -844,6 +869,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: worktrees.ScmWorktreeRemoveRequestSchema,
     outputSchema: worktrees.ScmWorktreeRemoveResponseSchema,
     inputHints: {
+      description: 'Remove the selected linked worktree after reviewing its local changes.',
       title: 'Remove worktree',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -868,6 +894,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: worktrees.ScmWorktreePruneRequestSchema,
     outputSchema: worktrees.ScmWorktreePruneResponseSchema,
     inputHints: {
+      description: 'Remove stale source-control records for worktrees that are gone.',
       title: 'Prune worktrees',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -888,6 +915,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmRemoteAddRequestSchema,
     outputSchema: scm.ScmRemoteManagementResponseSchema,
     inputHints: {
+      description: 'Add a named remote address to the repository.',
       title: 'Remote add',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -911,6 +939,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmRemoteSetUrlRequestSchema,
     outputSchema: scm.ScmRemoteManagementResponseSchema,
     inputHints: {
+      description: 'Change where the selected remote points.',
       title: 'Remote set Url',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -934,6 +963,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmRemoteRemoveRequestSchema,
     outputSchema: scm.ScmRemoteManagementResponseSchema,
     inputHints: {
+      description: 'Remove the named remote from this repository’s configuration.',
       title: 'Remote remove',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -956,6 +986,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: scm.ScmRemoteRequestSchema,
     outputSchema: scm.ScmRemoteResponseSchema,
     inputHints: {
+      description: 'Download current refs and commits from the selected remote.',
       title: 'Remote fetch',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -982,6 +1013,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     inputSchema: SessionScmPullInputSchema,
     outputSchema: scm.ScmRemoteResponseSchema,
     inputHints: {
+      description: 'Fetch changes from the upstream remote and integrate them into the current branch.',
       title: 'Remote pull',
       fields: [
         { path: 'sessionId', title: 'Session', widget: 'text' },
@@ -1029,6 +1061,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     inputSchema: ScmRemotePushActionInputSchema,
     outputSchema: scm.ScmRemoteResponseSchema,
     inputHints: {
+      description: 'Send local commits to the selected remote branch.',
       title: 'Remote push',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -1053,6 +1086,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     inputSchema: branches.ScmRemotePublishRequestSchema,
     outputSchema: branches.ScmRemotePublishResponseSchema,
     inputHints: {
+      description: 'Publish the current branch to a remote and set its upstream.',
       title: 'Remote publish',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -1072,6 +1106,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     inputSchema: stash.ScmStashListRequestSchema,
     outputSchema: stash.ScmStashListResponseSchema,
     inputHints: {
+      description: 'See the saved stashes in the selected repository.',
       title: 'Stash list',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -1091,6 +1126,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     inputSchema: stash.ScmStashShowRequestSchema,
     outputSchema: stash.ScmStashShowResponseSchema,
     inputHints: {
+      description: 'See the file changes stored in the selected stash.',
       title: 'Stash show',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -1113,6 +1149,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     inputSchema: stash.ScmStashCreateRequestSchema,
     outputSchema: stash.ScmStashCreateResponseSchema,
     inputHints: {
+      description: 'Set aside the selected working changes in a stash.',
       title: 'Stash create',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -1134,6 +1171,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     inputSchema: stash.ScmStashApplyRequestSchema,
     outputSchema: stash.ScmStashApplyResponseSchema,
     inputHints: {
+      description: 'Reapply the selected stash and keep it available for later.',
       title: 'Stash apply',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -1155,6 +1193,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     inputSchema: stash.ScmStashPopRequestSchema,
     outputSchema: stash.ScmStashPopResponseSchema,
     inputHints: {
+      description: 'Reapply the selected stash and remove it from the stash list if applying succeeds.',
       title: 'Stash pop',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -1176,6 +1215,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     inputSchema: stash.ScmStashDropRequestSchema,
     outputSchema: stash.ScmStashDropResponseSchema,
     inputHints: {
+      description: 'Delete the selected saved stash.',
       title: 'Delete stash',
       fields: [
         { path: 'cwd', title: 'cwd', widget: 'text' },
@@ -1205,6 +1245,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     outputSchema: ScmPullRequestListResponseSchema,
     inputSchema: ScmPullRequestListRequestSchema,
     inputHints: {
+      description: 'See pull requests for the current repository.',
       title: 'List pull requests',
       fields: [
         { path: 'cwd', title: 'Repository directory', widget: 'text' },
@@ -1251,6 +1292,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     outputSchema: ScmPullRequestGetResponseSchema,
     inputSchema: SessionScmPullRequestGetInputSchema,
     inputHints: {
+      description: 'Read a pull request by number, URL or the branch it proposes to merge.',
       title: 'Get pull request',
       fields: [
         { path: 'cwd', title: 'Repository directory', widget: 'text' },
@@ -1284,6 +1326,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     outputSchema: ScmPullRequestOpenOrReuseResponseSchema,
     inputSchema: ScmPullRequestOpenOrReuseRequestSchema,
     inputHints: {
+      description: 'Open a pull request for the current branch or reuse the one that already exists.',
       title: 'Open or reuse pull request',
       fields: [
         { path: 'cwd', title: 'Repository directory', widget: 'text' },
@@ -1319,6 +1362,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     outputSchema: ScmPullRequestOpenComposeResponseSchema,
     inputSchema: ScmPullRequestOpenComposeRequestSchema,
     inputHints: {
+      description: 'Prepare a link to the hosting provider’s pull-request form for this branch.',
       title: 'Open pull-request compose URL',
       fields: [
         { path: 'cwd', title: 'Repository directory', widget: 'text' },
@@ -1351,6 +1395,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     outputSchema: ScmPullRequestCheckoutResponseSchema,
     inputSchema: ScmPullRequestCheckoutRequestSchema,
     inputHints: {
+      description: 'Check out the selected pull request in the current repository.',
       title: 'Check out pull request',
       fields: [
         { path: 'cwd', title: 'Repository directory', widget: 'text' },
@@ -1383,6 +1428,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     outputSchema: ScmPullRequestPrepareWorktreeResponseSchema,
     inputSchema: ScmPullRequestPrepareWorktreeRequestSchema,
     inputHints: {
+      description: 'Prepare a separate local worktree for the selected pull request.',
       title: 'Prepare pull-request worktree',
       fields: [
         { path: 'cwd', title: 'Repository directory', widget: 'text' },
@@ -1460,6 +1506,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
     outputSchema: ScmPullRequestRunStackedResponseSchema,
     inputSchema: ScmPullRequestRunStackedRequestSchema,
     inputHints: {
+      description: 'Run the reviewed branch, commit and push steps for a stack of pull requests.',
       title: 'Run stacked pull-request workflow',
       fields: [
         { path: 'cwd', title: 'Repository directory', widget: 'text' },
@@ -1522,7 +1569,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmRepositoryDiscoverRequestSchema,
     outputSchema: ScmRepositoryDiscoverResponseSchema,
-    inputHints: { title: 'Find existing clones', fields: [
+    inputHints: { description: 'Look in the selected directory for existing clones that match a repository origin.', title: 'Find existing clones', fields: [
       { path: 'cwd', title: 'Folder to search', widget: 'text', required: true },
       { path: 'repositories', title: 'Repository identities', widget: 'json', required: true },
     ] },
@@ -1550,6 +1597,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     outputSchema: ScmRepositoryCloneOutputSchema,
     inputSchema: ScmRepositoryCloneInputSchema,
     inputHints: {
+      description: 'Clone the selected repository into a local destination.',
       title: 'Clone source-control repository',
       fields: [
         { path: 'provider', title: 'Hosting provider (json)', widget: 'textarea', required: true },
@@ -1595,6 +1643,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     outputSchema: ScmRepositoryInitResponseSchema,
     inputSchema: ScmRepositoryInitRequestSchema,
     inputHints: {
+      description: 'Initialize source control in the selected directory.',
       title: 'Initialize source-control repository',
       fields: [
         { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
@@ -1626,6 +1675,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     outputSchema: ScmRepositoryRemoveIndexLockResponseSchema,
     inputSchema: ScmRepositoryRemoveIndexLockRequestSchema,
     inputHints: {
+      description: 'Remove the selected repository’s index lock after confirming it is stale.',
       title: 'Remove stale source-control index lock',
       fields: [
         { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
@@ -1646,7 +1696,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     cli: { commands: [{ path: ['scm', 'hosting-repository', 'resolve-address'], visibility: 'canonical' }] },
     inputSchema: ScmHostingRepositoryResolveAddressRequestV1Schema,
     outputSchema: ScmHostingRepositoryResolveAddressResponseV1Schema,
-    inputHints: { title: 'Resolve repository address', fields: [{ path: 'address', title: 'Repository address', widget: 'text', required: true }] },
+    inputHints: { description: 'Identify the hosting provider and repository from an address without embedded credentials.', title: 'Resolve repository address', fields: [{ path: 'address', title: 'Repository address', widget: 'text', required: true }] },
   }),
   defineScmActionSpec({
     id: 'scm.hostingRepository.get', approval: {result: 'required'},
@@ -1658,7 +1708,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     cli: { commands: [{ path: ['scm', 'hosting-repository', 'get'], visibility: 'canonical' }] },
     inputSchema: ScmHostingRepositoryGetRequestV1Schema,
     outputSchema: ScmHostingRepositoryGetResponseV1Schema,
-    inputHints: { title: 'Read hosting repository', fields: [{ path: 'selector', title: 'Repository selector', widget: 'json', required: true }] },
+    inputHints: { description: 'Read the repository’s public details from its hosting provider.', title: 'Read hosting repository', fields: [{ path: 'selector', title: 'Repository selector', widget: 'json', required: true }] },
   }),
   defineScmActionSpec({
     id: 'scm.hostingRepository.describePublishTargets', approval: {result: 'required'},
@@ -1682,6 +1732,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     outputSchema: ScmHostingRepositoryDescribePublishTargetsResponseSchema,
     inputSchema: ScmHostingRepositoryDescribePublishTargetsRequestSchema,
     inputHints: {
+      description: 'See which destinations your hosting Account can publish a repository to.',
       title: 'Describe hosting repository publish targets',
       fields: [
         { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
@@ -1724,6 +1775,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     outputSchema: ScmHostingRepositoryPublishResponseSchema,
     inputSchema: ScmHostingRepositoryPublishRequestSchema,
     inputHints: {
+      description: 'Create or link a hosted repository and publish the selected source-control state.',
       title: 'Publish repository to hosting provider',
       fields: [
         { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
@@ -1800,7 +1852,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     sideEffectClass: 'read',
     inputSchema: SessionScmComparisonCaptureInputSchema,
     outputSchema: ScmComparisonCaptureActionOutputSchema,
-    inputHints: { title: 'Capture comparison', fields: [
+    inputHints: { description: 'Capture the changes and supporting evidence for a comparison.', title: 'Capture comparison', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
       { path: 'source.kind', title: 'Comparison source', widget: 'text' },
@@ -1819,7 +1871,7 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     cli: { commands: [{ path: ['scm', 'diff-summary', 'draft-pull-request'], visibility: 'canonical' }] },
     inputSchema: ScmDiffSummaryGenerateInputSchema,
     outputSchema: ScmDiffSummaryGenerateOutputSchema,
-    inputHints: { title: 'Draft pull request description', fields: [
+    inputHints: { description: 'Draft an editable pull-request description from the captured comparison and repository template.', title: 'Draft pull request description', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'sessionId', title: 'Testing context Session', widget: 'text' },
       { path: 'source.kind', title: 'Comparison source', widget: 'text', required: true },
@@ -1907,7 +1959,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmDiffSummaryResultListInputSchema, outputSchema: ScmDiffSummaryResultListResponseSchema,
     examples: { voice: { argsExample: '{}' } },
-    inputHints: { title: 'List saved change explanations', fields: [] },
+    inputHints: { description: 'See saved change explanations, how much storage they use and recent analysis costs when known.', title: 'List saved change explanations', fields: [] },
   }),
   defineScmActionSpec({
     id: 'scm.diffSummary.result.clear', approval: {result: 'required'}, title: 'Clear selected saved change explanations',
@@ -1918,7 +1970,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmDiffSummaryResultClearInputSchema, outputSchema: ScmDiffSummaryResultClearResponseSchema,
     examples: { voice: { argsExample: '{"results":[{"cwd":"/repo","resultId":"saved-result","expectedRevision":1,"comparisonId":"saved-comparison"}]}' } },
-    inputHints: { title: 'Clear selected saved change explanations', fields: [
+    inputHints: { description: 'Delete the chosen explanations and their edits. Reviewed marks clear only when no saved result remains for that comparison.', title: 'Clear selected saved change explanations', fields: [
       { path: 'results', title: 'Exact saved result revisions', widget: 'json', required: true },
     ] },
   }),
@@ -1931,7 +1983,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     inputSchema: ScmCommitPlanAcceptInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
     cli: { commands: [{ path: ['scm', 'diff-summary', 'commit-plan', 'accept'], visibility: 'canonical' }] },
     examples: { voice: { argsExample: '{"cwd":"/repo","resultId":"saved-result","expectedRevision":0,"acceptance":{"comparisonId":"pending-comparison","repositoryRootPath":"/repo","expectedHeadOid":null,"expectedRef":"refs/heads/main","groups":[{"id":"first","message":"fix: selected changes","rationale":"Related correction","changeRefs":["change-1"]}],"leftOutChangeRefs":[]}}' } },
-    inputHints: { title: 'Accept commit proposals', fields: [
+    inputHints: { description: 'Accept the displayed proposal and apply its commits in order to the reviewed checkout.', title: 'Accept commit proposals', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Expected revision', widget: 'text', required: true },
@@ -1947,7 +1999,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     inputSchema: ScmCommitPlanControlInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
     cli: { commands: [{ path: ['scm', 'diff-summary', 'commit-plan', 'stop'], visibility: 'canonical' }] },
     examples: { voice: { argsExample: '{"cwd":"/repo","resultId":"saved-result","expectedRevision":1}' } },
-    inputHints: { title: 'Stop commit proposals', fields: [
+    inputHints: { description: 'Let the current commit finish before stopping the remaining commit groups.', title: 'Stop commit proposals', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Expected revision', widget: 'text', required: true },
@@ -1962,7 +2014,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     inputSchema: ScmCommitPlanIncludeHookChangesInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
     cli: { commands: [{ path: ['scm', 'diff-summary', 'commit-plan', 'include-hook-changes'], visibility: 'canonical' }] },
     examples: { voice: { argsExample: '{"cwd":"/repo","resultId":"saved-result","expectedRevision":2,"groupId":"first","beforeTreeOid":"1111111111111111111111111111111111111111","afterTreeOid":"2222222222222222222222222222222222222222"}' } },
-    inputHints: { title: 'Include hook changes', fields: [
+    inputHints: { description: 'Include the displayed hook changes in the paused commit and continue.', title: 'Include hook changes', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Expected revision', widget: 'text', required: true },
@@ -1980,7 +2032,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     inputSchema: ScmCommitPlanControlInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
     cli: { commands: [{ path: ['scm', 'diff-summary', 'commit-plan', 'cancel'], visibility: 'canonical' }] },
     examples: { voice: { argsExample: '{"cwd":"/repo","resultId":"saved-result","expectedRevision":1}' } },
-    inputHints: { title: 'Cancel commit proposals', fields: [
+    inputHints: { description: 'Cancel the remaining proposals while keeping completed commits and working changes.', title: 'Cancel commit proposals', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Expected revision', widget: 'text', required: true },
@@ -1995,7 +2047,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     inputSchema: ScmCommitPlanControlInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
     cli: { commands: [{ path: ['scm', 'diff-summary', 'commit-plan', 'recover'], visibility: 'canonical' }] },
     examples: { voice: { argsExample: '{"cwd":"/repo","resultId":"saved-result","expectedRevision":1}' } },
-    inputHints: { title: 'Reconcile commit outcome', fields: [
+    inputHints: { description: 'Check the recorded publication outcome of a commit without retrying it.', title: 'Reconcile commit outcome', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Expected revision', widget: 'text', required: true },
@@ -2010,7 +2062,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     cli: { commands: [{ path: ['scm', 'diff-summary', 'reviewed', 'mark'], visibility: 'canonical' }] },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmReviewedMarkInputSchema, outputSchema: ScmReviewedMarkResponseSchema,
-    inputHints: { title: 'Mark changes reviewed', fields: [
+    inputHints: { description: 'Mark the selected changes reviewed in your personal Account.', title: 'Mark changes reviewed', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'v', title: 'Selector version', widget: 'integer' },
       { path: 'resultId', title: 'Saved result', widget: 'text' },
@@ -2030,7 +2082,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     cli: { commands: [{ path: ['scm', 'diff-summary', 'reviewed', 'unmark'], visibility: 'canonical' }] },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmReviewedUnmarkInputSchema, outputSchema: ScmReviewedMarkResponseSchema,
-    inputHints: { title: 'Unmark reviewed changes', fields: [
+    inputHints: { description: 'Remove your reviewed marks from the selected changes.', title: 'Unmark reviewed changes', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'v', title: 'Selector version', widget: 'integer' },
       { path: 'resultId', title: 'Saved result', widget: 'text' },
@@ -2051,7 +2103,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     cli: { commands: [{ path: ['scm', 'diff-summary', 'result', 'read'], visibility: 'canonical' }] },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmDiffSummaryResultReadInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
-    inputHints: { title: 'Read saved change explanation', fields: [
+    inputHints: { description: 'Open the saved explanation of the selected changes from the Machine that holds it.', title: 'Read saved change explanation', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
     ] },
@@ -2065,7 +2117,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     cli: { commands: [{ path: ['scm', 'diff-summary', 'result', 'edit'], visibility: 'canonical' }] },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmDiffSummaryResultEditInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
-    inputHints: { title: 'Edit saved change explanation', fields: [
+    inputHints: { description: 'Edit the selected saved change explanation.', title: 'Edit saved change explanation', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Expected revision', widget: 'text', required: true },
@@ -2081,7 +2133,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     cli: { commands: [{ path: ['scm', 'diff-summary', 'result', 'undo'], visibility: 'canonical' }] },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmDiffSummaryResultRevisionInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
-    inputHints: { title: 'Undo change explanation edit', fields: [
+    inputHints: { description: 'Restore the previous revision of the saved change explanation.', title: 'Undo change explanation edit', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Expected revision', widget: 'text', required: true },
@@ -2097,7 +2149,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     cli: { commands: [{ path: ['scm', 'diff-summary', 'result', 'delete'], visibility: 'canonical' }] },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmDiffSummaryResultRevisionInputSchema, outputSchema: ScmDiffSummaryResultDeleteResponseSchema,
-    inputHints: { title: 'Delete saved change explanation', fields: [
+    inputHints: { description: 'Delete the saved change explanation and its edits.', title: 'Delete saved change explanation', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Expected revision', widget: 'text', required: true },
@@ -2112,7 +2164,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     cli: { commands: [{ path: ['scm', 'diff-summary', 'refine'], visibility: 'canonical' }] },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmDiffSummaryRefineInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
-    inputHints: { title: 'Refine change explanation', fields: [
+    inputHints: { description: 'Ask for a focused revision to a saved explanation while preserving newer edits.', title: 'Refine change explanation', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Expected revision', widget: 'text', required: true },
@@ -2130,7 +2182,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     cli: { commands: [{ path: ['scm', 'diff-summary', 'add-outputs'], visibility: 'canonical' }] },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmDiffSummaryAddOutputsInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
-    inputHints: { title: 'Add change explanation outputs', fields: [
+    inputHints: { description: 'Generate more outputs from the saved comparison, such as a requested explanation or draft.', title: 'Add change explanation outputs', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Expected revision', widget: 'text', required: true },
@@ -2146,7 +2198,7 @@ const SCM_DIFF_SUMMARY_RESULT_ACTION_SPECS: readonly [
     cli: { commands: [{ path: ['scm', 'diff-summary', 'discuss'], visibility: 'canonical' }] },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ScmDiffSummaryDiscussInputSchema, outputSchema: ScmDiffSummaryResultResponseSchema,
-    inputHints: { title: 'Discuss change explanation', fields: [
+    inputHints: { description: 'Ask a follow-up about a saved explanation in its original conversation or a new conversation with that context.', title: 'Discuss change explanation', fields: [
       { path: 'cwd', title: 'Repository directory', widget: 'text', required: true },
       { path: 'resultId', title: 'Saved result', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Expected revision', widget: 'text', required: true },

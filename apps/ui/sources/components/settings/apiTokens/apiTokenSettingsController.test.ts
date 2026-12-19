@@ -14,6 +14,7 @@ vi.mock('@/modal', async () => {
 const uuid = vi.hoisted(() => ({ next: '11111111-1111-4111-8111-111111111111' }));
 vi.mock('@/platform/randomUUID', () => ({ randomUUID: () => uuid.next }));
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 import {
@@ -175,6 +176,56 @@ describe('createApiTokenSettingsController', () => {
         expect(harness.controller.getState()).toMatchObject({ tokens: [TOKEN_A, TOKEN_B], isRefreshing: false });
         expect(harness.requests.filter((request) => request.path.endsWith('/list'))).toHaveLength(2);
         harness.controller.retire();
+    });
+
+    it('coalesces concurrent refreshes until the same list is published', async () => {
+        let reply!: () => void;
+        let arrive!: () => void;
+        const held = new Promise<void>(resolve => { reply = resolve; });
+        const reached = new Promise<void>(resolve => { arrive = resolve; });
+        const harness = await createRealHarness({ rows: [apiTokenReadWireFixture(TOKEN_A)], onListRequest: () => { arrive(); return held; } });
+        const first = harness.controller.refresh();
+        await reached;
+        let secondState: ReturnType<typeof harness.controller.getState> | undefined;
+        const second = harness.controller.refresh().then(() => { secondState = harness.controller.getState(); });
+        try {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(secondState).toBeUndefined();
+        } finally {
+            reply();
+            await Promise.all([first, second]);
+        }
+        expect(secondState?.tokens).toEqual([TOKEN_A]);
+        expect(harness.requests.filter(request => request.path === '/v1/auth/api-tokens/list')).toHaveLength(1);
+    });
+
+    it('keeps the acknowledged grant after a pending list returns the old grant', async () => {
+        const list = createDeferred<void>();
+        const reached = createDeferred<void>();
+        const acknowledged = {
+            ...TOKEN_A,
+            grant: {
+                ...TOKEN_A.grant,
+                approvalProfile: { profileId: 'external-assistants', profileRevision: { headerVersion: 1, bodyVersion: 2 } },
+            },
+        };
+        const stopped = { ...acknowledged, grant: { ...acknowledged.grant, approvalProfileUpdating: true as const } };
+        const harness = await createRealHarness({
+            rows: [apiTokenReadWireFixture(stopped), apiTokenReadWireFixture(TOKEN_B)],
+            onListRequest: () => { reached.resolve(); return list.promise; },
+        });
+
+        const reading = harness.controller.refresh();
+        await reached.promise;
+        const adopting = harness.controller.adoptUpdatedTokens(harness.scope, [apiTokenReadWireFixture(acknowledged)]);
+        try {
+            await new Promise<void>(resolve => setImmediate(resolve));
+        } finally {
+            list.resolve();
+            await reading;
+        }
+        await expect(adopting).resolves.toBe(true);
+        expect(harness.controller.getState().tokens).toEqual([acknowledged, TOKEN_B]);
     });
 
     it('keeps last-known content available when a background refresh fails', async () => {

@@ -1,3 +1,4 @@
+import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { createHash, randomBytes } from "node:crypto";
 import { getEventListeners } from "node:events";
 import Fastify from "fastify";
@@ -165,6 +166,7 @@ describe("w87 Server lifecycle memory leak closure pass #5", () => {
                         redirect_uri: VALID_REDIRECT_URI,
                         code_challenge: codeChallenge,
                         code_challenge_method: "S256",
+                        grant: API_TOKEN_FULL_GRANT_V1,
                     },
                 });
                 expect(res.statusCode).toBe(200);

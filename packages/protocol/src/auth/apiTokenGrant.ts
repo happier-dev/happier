@@ -1,6 +1,6 @@
 import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmissionV1Schema,
   ApiTokenGrantOriginV1Schema, isApiTokenDeploymentGrantV1,
-  hasApiTokenUsageAppCallsScopeV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
+  readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
 export * from './apiTokenGrantSchemaV1.js';
 import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
 export { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
@@ -9,6 +9,8 @@ export { ApiTokenGrantDenialReasonV1Schema, type ApiTokenGrantDenialReasonV1 } f
 import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 export { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionIdFamilyV1 } from '../actions/actionIds.js';
+import type { ActionSurfaceKey } from '../actions/actionSettings.js';
+import { projectApprovalProfileCredentialRulesV1 } from '../actions/approvalProfileArtifactV1.js';
 import type { ExternalActionTargetV1 } from '../actions/externalActionApi.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -33,7 +35,7 @@ import type { ManagedAcquireInputV1 } from '../machines/managed/actionsV1.js';
 import type { UsageQueryBatchInput } from '../inputs/usageQuery.js';
 import { usageAppCallsSourceId } from '../usage/usageVocabularyV1.js';
 import { isUsagePrivateRecapActionIdV1, USAGE_EXPORT_ACTION_ID_V1, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
-import { getBuiltInApprovalProfileV1, resolveApprovalProfileActionDefaultV1 } from '../actions/approvalProfiles.js';
+import { getBuiltInApprovalProfileV1, resolveApprovalProfileActionDefaultV1, type ReadableApprovalProfileV1 } from '../actions/approvalProfiles.js';
 import { isActionAllowedByProfileDefaultV1, type ReadOnlyActionDefinitionV1 } from '../actions/actionReadOnlyProfile.js';
 
 export function projectApiTokenSessionSpawnAdmissionV1(input: unknown,
@@ -72,6 +74,15 @@ export function resolveApiTokenDeploymentGrantV1(grant: ApiTokenGrantV1,
   const { deployApproval: _previous, ...base } = grant;
   return deployment?.deployApproval === 'automatic' ? { ...base, deployApproval: 'automatic' } : base;
 }
+/** Trusted Account clients attach the selected policy to the exact approved Artifact revision. */
+export function materializeApiTokenApprovalProfileGrantV1(
+  grant: ApiTokenGrantV1,
+  { id: profileId, profile, revision: profileRevision }: Pick<ReadableApprovalProfileV1, 'id' | 'profile' | 'revision'>,
+): ApiTokenGrantV1 {
+  const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldRows, ...base } = grant;
+  return { ...base, approvalProfile: { profileId, profileRevision }, ...projectApprovalProfileCredentialRulesV1(profile) };
+}
+
 const modelKey = (ref: ProviderBoundModelRef) => JSON.stringify([ref.agentTargetKey, ref.providerConnectionId, ref.modelId]);
 
 /** Applies the admitted credential's Environment scope before any usage operands are read. */
@@ -103,15 +114,29 @@ export function projectApiTokenUsageQueryV1(
 }
 
 const DISCOVERY_IDS: ReadonlySet<string> = new Set(API_TOKEN_DISCOVERY_ACTION_IDS_V1);
+
+/**
+ * Actions every key holds by other means, never chosen one by one: discovery, the plugin-Action gate (implied by the
+ * plugin Actions chosen), and deciding or watching approvals (the Approve setting).
+ */
+export function isApiTokenGrantImplicitActionV1(actionId: string): boolean {
+  return DISCOVERY_IDS.has(actionId) || APPROVAL_OBSERVATION_IDS.has(actionId) || actionId === ACTION_INVOKE_ACTION_ID_V1
+    || (DECISION_ACTION_IDS as readonly string[]).includes(actionId);
+}
 const APPROVAL_OBSERVATION_IDS: ReadonlySet<string> = new Set(API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1);
 function actionGranted(grant: ApiTokenGrantV1, actionId: string, contributedQualifiedId?: string,
-  contributedActionAdmission?: 'pre_open', contributedDefinition?: ReadOnlyActionDefinitionV1 | null): boolean {
+  contributedActionAdmission?: 'pre_open', contributedDefinition?: ReadOnlyActionDefinitionV1 | null,
+  surface: ActionSurfaceKey | null = grant.oauth ? 'mcp' : 'api'): boolean {
   // Send includes answering agent questions; exact answer grants remain narrower.
-  if (actionId === 'session.user_action.answer' && actionGranted(grant, SESSION_MESSAGE_SEND_ACTION_ID_V1)) return true;
+  if (actionId === 'session.user_action.answer' && actionGranted(grant, SESSION_MESSAGE_SEND_ACTION_ID_V1, undefined, undefined, undefined, surface)) return true;
   if (DISCOVERY_IDS.has(actionId)) return true;
   if ((DECISION_ACTION_IDS as readonly string[]).includes(actionId)) return grant.approve;
   if (APPROVAL_OBSERVATION_IDS.has(actionId)) return grant.approve;
-  if (grant.approvalProfile) {
+  const effectiveActionId = contributedQualifiedId ?? actionId;
+  const policy = grant.actionPolicy;
+  const row = policy && Object.hasOwn(policy, effectiveActionId) ? policy[effectiveActionId] : undefined;
+  if (row?.enabled === false || (surface !== null && row?.disabledSurfaces?.includes(surface))) return false;
+  if (grant.approvalProfile && !('profileRevision' in grant.approvalProfile)) {
     const profile = getBuiltInApprovalProfileV1(grant.approvalProfile.profileId);
     if (!profile) return false;
     const qualifiedId = actionId === ACTION_INVOKE_ACTION_ID_V1 ? contributedQualifiedId
@@ -135,8 +160,8 @@ function actionGranted(grant: ApiTokenGrantV1, actionId: string, contributedQual
 
 /** Whether the grant lets a token call this Action at all (operand restrictions are checked separately). */
 export function isApiTokenGrantActionAllowedV1(grant: ApiTokenGrantV1, actionId: string, contributedQualifiedId?: string,
-  contributedDefinition?: ReadOnlyActionDefinitionV1 | null): boolean {
-  return actionGranted(grant, actionId, contributedQualifiedId, undefined, contributedDefinition);
+  contributedDefinition?: ReadOnlyActionDefinitionV1 | null, surface?: ActionSurfaceKey): boolean {
+  return actionGranted(grant, actionId, contributedQualifiedId, undefined, contributedDefinition, surface);
 }
 
 export function isApiTokenGrantTargetMemberV1(grant: ApiTokenGrantV1, target?: ExternalActionTargetV1 | null, targetMachineId?: string | null): boolean {
@@ -171,6 +196,7 @@ function connectedServiceBindingsEqual(
 export function evaluateApiTokenGrantV1(input: Readonly<{
   grant: ApiTokenGrantV1;
   actionId: string;
+  surface?: ActionSurfaceKey;
   contributedQualifiedId?: string;
   contributedDefinition?: ReadOnlyActionDefinitionV1 | null;
   /** Host-only opaque ingress/currentness stage. Execution must supply the resolved identity. */
@@ -189,7 +215,9 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   targetMachineId?: string | null;
 }>): { ok: true } | { ok: false; reason: ApiTokenGrantDenialReasonV1; deniedActionId?: string } {
   const { grant, actionId, target } = input;
-  if (!actionGranted(grant, actionId, input.contributedQualifiedId, input.contributedActionAdmission, input.contributedDefinition)) {
+  const availability = readApiTokenGrantAvailabilityV1(grant);
+  if (availability) return { ok: false, reason: availability };
+  if (!actionGranted(grant, actionId, input.contributedQualifiedId, input.contributedActionAdmission, input.contributedDefinition, input.surface)) {
     return { ok: false, reason: 'action_not_granted' };
   }
   // Scope Usage evidence before dispatch, including Actions that run on a
@@ -311,6 +339,18 @@ export function isApiTokenGrantWithinV1(child: ApiTokenGrantV1, parent: ApiToken
     || !subset(child.models?.map(modelKey) ?? null, parent.models?.map(modelKey) ?? null)
     || !subset(child.permissionModes?.map((mode) => parseAgentPermissionIntentV1Alias(mode)!) ?? null,
       parent.permissionModes?.map((mode) => parseAgentPermissionIntentV1Alias(mode)!) ?? null)) return false;
+  if (readApiTokenGrantAvailabilityV1(parent) || readApiTokenGrantAvailabilityV1(child)) return false;
+  if (parent.approvalProfile && 'profileRevision' in parent.approvalProfile
+    && (!child.approvalProfile || !('profileRevision' in child.approvalProfile)
+      || child.approvalProfile.profileId !== parent.approvalProfile.profileId
+      || child.approvalProfile.profileRevision.headerVersion !== parent.approvalProfile.profileRevision.headerVersion
+      || child.approvalProfile.profileRevision.bodyVersion !== parent.approvalProfile.profileRevision.bodyVersion)) return false;
+  for (const [actionId, row] of Object.entries(parent.actionPolicy ?? {})) {
+    const childRow = child.actionPolicy?.[actionId];
+    if (!actionGranted(child, actionId, undefined, undefined, undefined, null)) continue;
+    if (row.enabled === false || row.approvalRequiredSurfaces?.some(surface => !childRow?.approvalRequiredSurfaces?.includes(surface))
+      || row.disabledSurfaces?.some(surface => !childRow?.disabledSurfaces?.includes(surface))) return false;
+  }
   if (parent.actions !== null || parent.approvalProfile !== undefined) {
     if (child.actions === null && (!child.approvalProfile
       || child.approvalProfile.profileId !== parent.approvalProfile?.profileId)) return false;
@@ -318,7 +358,7 @@ export function isApiTokenGrantWithinV1(child: ApiTokenGrantV1, parent: ApiToken
     const ordinaryIdWithin = (id: string) => id === ACTION_INVOKE_ACTION_ID_V1
       || (DECISION_ACTION_IDS as readonly string[]).includes(id)
       || APPROVAL_OBSERVATION_IDS.has(id)
-      || actionGranted(parent, id);
+      || actionGranted(parent, id, undefined, undefined, undefined, null);
     if (child.actions && (!child.actions.ids.every(ordinaryIdWithin)
       || !child.actions.families.every((family: ActionIdFamilyV1) => parent.actions?.families.includes(family)
         || (ACTION_ID_FAMILIES_V1[family] as readonly string[]).every(ordinaryIdWithin)))) return false;
@@ -391,6 +431,7 @@ export function isOriginAllowedByApiTokenGrantV1(grant: ApiTokenGrantV1, origin:
   return ApiTokenGrantOriginV1Schema.safeParse(origin).success && grant.origins.includes(origin);
 }
 export function resolveApiTokenSessionCapabilityCeilingV1(grant: ApiTokenGrantV1): ReadonlySet<SocketRpcSessionWriteAuthorityV1> {
+  if (readApiTokenGrantAvailabilityV1(grant)) return new Set();
   const capabilities = new Set<SocketRpcSessionWriteAuthorityV1>(['readTranscript']);
   if (actionGranted(grant, SESSION_MESSAGE_SEND_ACTION_ID_V1) || actionGranted(grant, 'session.turn.cancel')
     || actionGranted(grant, 'session.compact')) capabilities.add('submitAgentInput');

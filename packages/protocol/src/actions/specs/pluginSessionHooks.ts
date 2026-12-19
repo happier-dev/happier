@@ -120,7 +120,7 @@ function createPluginSessionHookManagementActionSpecsV1() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: ManagedSessionHookActionInputV1Schema,
     outputSchema: ManagedSessionHookResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'List the current Agent hooks for a managed Session or enable or disable one reported hook.', fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'operation', title: 'Operation', widget: 'select', required: true, options: [
         { value: 'list', label: 'List' }, { value: 'set_enabled', label: 'Set enabled' },
@@ -157,7 +157,7 @@ function createPluginSessionHookManagementActionSpecsV1() {
     sideEffectClass: 'read',
     outputSchema: PluginSessionHookStatusResponseV1Schema,
     inputSchema: PluginSessionHookStatusActionInputV1Schema,
-    inputHints: { fields: PLUGIN_SESSION_HOOK_STATUS_INPUT_FIELDS },
+    inputHints: { description: 'See the status of portable Session hooks installed for Agents.', fields: PLUGIN_SESSION_HOOK_STATUS_INPUT_FIELDS },
   },
   {
     id: PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},

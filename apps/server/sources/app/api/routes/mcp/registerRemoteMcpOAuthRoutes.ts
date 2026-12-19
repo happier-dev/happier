@@ -3,57 +3,58 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
 
-import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import {
+    MCP_OAUTH_APPROVAL_PROFILE_ELIGIBILITY_PATH,
+    MCP_OAUTH_AUTHORIZE_PATH,
+    McpOAuthWebConsentEncryptedContentV1Schema,
+    type McpOAuthWebConsentInfoV1,
+    type McpOAuthWebConsentRefusalReasonV1,
+} from "@happier-dev/protocol/mcp/mcpOAuthWebConsentV1";
 import {
     PrivateLabelStoredV1Schema,
-    sealPrivateLabelV1,
     type PrivateLabelStoredV1,
 } from "@happier-dev/protocol/crypto/privateLabelV1";
-import { sealSavedSecretResourceRecipientEnvelopesV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
-import { ApiTokenGrantV1Schema, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
-import { AccountRecipientKeyUnavailableError } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { ApiTokenGrantV1Schema, readApiTokenGrantAvailabilityV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
-import { verifyRequestPrincipal } from "@/app/api/utils/verifyRequestPrincipal";
 import { auth, ApiTokenOperationError } from "@/app/auth/auth";
-import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
-import { readPrivateLabelRecipientEnvelopeCensusInTx } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
-import { readRequestHomeEnv, readRequestHomeLoginEligibilityEnv } from "@/app/home/settings/requestHomeEnv";
-import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { readApiTokenApprovalProfileEligibility, readApiTokenApprovalProfileRefusal } from "@/app/auth/apiTokenApprovalProfile";
+import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { normalizeHttpUrl, resolveConfiguredPublicServerUrl, resolveEffectiveWebappBaseUrl } from "@/app/serverUrls/effectiveServerUrls";
-import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
 
 import {
-    fetchAndValidateMcpOAuthCimd,
-    isRedirectUriRegistered,
+    CIMD_MAX_RESPONSE_BYTES,
     PKCE_CODE_CHALLENGE_PATTERN,
     verifyPkceS256,
     type FetchMcpOAuthClientMetadata,
 } from "./mcpOAuthCimd";
+import { parseMcpOAuthCallback } from "./mcpOAuthCallback";
+import { registerMcpOAuthClient, resolveMcpOAuthClient } from "./mcpOAuthClient";
 
 export const OAUTH_PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource" as const;
 export const OAUTH_PROTECTED_RESOURCE_MCP_PATH = "/.well-known/oauth-protected-resource/mcp" as const;
 export const OAUTH_AUTHORIZATION_SERVER_PATH = "/.well-known/oauth-authorization-server" as const;
-export const MCP_OAUTH_AUTHORIZE_PATH = "/oauth/mcp/authorize" as const;
-const MCP_OAUTH_CONTINUE_PATH = "/oauth/mcp/authorize/continue" as const;
+export { MCP_OAUTH_AUTHORIZE_PATH };
 export const MCP_OAUTH_TOKEN_PATH = "/oauth/mcp/token" as const;
+export const MCP_OAUTH_REGISTRATION_PATH = "/oauth/mcp/register" as const;
 
 export const MCP_OAUTH_DEFAULT_SCOPE = "mcp:tools" as const;
-export const MCP_OAUTH_SESSION_COOKIE_NAME = "happier_mcp_oauth_session" as const;
 const MCP_OAUTH_AUTH_CODE_TTL_MS = 5 * 60 * 1000;
 const MCP_OAUTH_MAX_PENDING_CODES = 1024;
-const MCP_OAUTH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
+const MCP_OAUTH_TOKEN_TTL_DAYS = 30;
+const MCP_OAUTH_TOKEN_TTL_SECONDS = MCP_OAUTH_TOKEN_TTL_DAYS * 24 * 60 * 60;
+/**
+ * The shipped web image's nginx answers a bare 414 above one 8 KiB header buffer, request line
+ * included. Node's own 16 KiB header limit comes later. The consent landing address is the longest
+ * request of the flow, because it carries the whole authorization request inside `returnTo`.
+ */
+const MCP_OAUTH_LANDING_REQUEST_LINE_MAX_BYTES = 8192;
+const REQUEST_LINE_OVERHEAD_BYTES = "GET  HTTP/1.1\r\n".length;
 
 interface PendingMcpOAuthConsentSession {
     readonly accountId: string;
-    readonly signedCredential: Readonly<{
-        tokenEpoch?: number;
-        signInId?: string;
-        legacySignIn?: true;
-    }>;
     readonly clientId: string;
     readonly clientName: string;
     readonly redirectUri: string;
@@ -103,23 +104,10 @@ const AuthorizeQuerySchema = z.object({
     resume: z.optional(z.literal("1")),
 });
 
-const AuthorizeConsentBodySchema = z.object({
-    decision: z.union([z.literal("approve"), z.literal("deny")]),
-    consent_token: z.optional(z.string().check(z.minLength(1))),
-    response_type: z.optional(z.string()),
-    client_id: z.string().check(z.minLength(1)),
-    redirect_uri: z.string().check(z.minLength(1)),
-    code_challenge: z.string().check(z.minLength(1)),
-    code_challenge_method: z.string().check(z.minLength(1)),
-    state: z.optional(z.string()),
-    scope: z.optional(z.string()),
-    resource: z.optional(z.string()),
-    grant: z.optional(ApiTokenGrantV1Schema),
-    /** The person's separate approval to relay their encrypted content; `grant` never carries it. */
-    encrypted_content: z.optional(z.literal("via_home")),
-    /** The app proves the consent for the connection id it chose; both come with `encrypted_content`. */
-    encrypted_content_proof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
-    token_id: z.optional(z.string().check(z.uuid())),
+const AuthorizeChoiceSchema = z.object({
+    decision: z.enum(["approve", "deny"]),
+    grant: z.optional(z.unknown()),
+    ...z.partial(McpOAuthWebConsentEncryptedContentV1Schema).shape,
     label: z.optional(PrivateLabelStoredV1Schema),
 });
 
@@ -164,6 +152,7 @@ function sendOAuthError(
     statusCode: number,
     error: string,
     errorDescription?: string,
+    reason?: McpOAuthWebConsentRefusalReasonV1,
 ): FastifyReply {
     return reply
         .code(statusCode)
@@ -172,6 +161,7 @@ function sendOAuthError(
         .header("content-type", "application/json; charset=utf-8")
         .send({
             error,
+            ...(reason ? { reason } : {}),
             ...(errorDescription ? { error_description: errorDescription } : {}),
         });
 }
@@ -205,6 +195,18 @@ function appendQueryParams(baseUri: string, params: Record<string, string | unde
     return url.toString();
 }
 
+/** The web address that shows the consent page, or null when the web app's server would refuse it. */
+async function buildConsentLandingUrl(
+    request: FastifyRequest, publicBaseUrl: string, query: Record<string, string | undefined>,
+): Promise<string | null> {
+    const returnTo = appendQueryParams(`${publicBaseUrl}${MCP_OAUTH_AUTHORIZE_PATH}`, query);
+    const webapp = new URL(resolveEffectiveWebappBaseUrl(await readRequestHomeEnv(request)));
+    if (!webapp.pathname.endsWith("/")) webapp.pathname += "/";
+    const landing = new URL(appendQueryParams(webapp.href, { server: publicBaseUrl, returnTo }));
+    const requestLineBytes = landing.pathname.length + landing.search.length + REQUEST_LINE_OVERHEAD_BYTES;
+    return requestLineBytes <= MCP_OAUTH_LANDING_REQUEST_LINE_MAX_BYTES ? landing.href : null;
+}
+
 function deleteExpiredEntries<T extends Readonly<{ expiresAtMs: number }>>(store: Map<string, T>, nowMs: number): void {
     for (const [key, entry] of store) {
         if (entry.expiresAtMs <= nowMs) {
@@ -225,33 +227,6 @@ function pruneExpiredCodes(store: Map<string, PendingMcpOAuthAuthorizationCode>,
  * verification, scope enforcement, and next-request revocation share the exact
  * canonical Account API token owner with zero split-brain.
  */
-function readCookieValue(cookieHeader: string | undefined, name: string): string | null {
-    if (!cookieHeader) return null;
-    for (const part of cookieHeader.split(";")) {
-        const eqIdx = part.indexOf("=");
-        if (eqIdx === -1) continue;
-        const key = part.slice(0, eqIdx).trim();
-        if (key !== name) continue;
-        const rawValue = part.slice(eqIdx + 1).trim();
-        if (!rawValue) return null;
-        try {
-            return decodeURIComponent(rawValue);
-        } catch {
-            return rawValue;
-        }
-    }
-    return null;
-}
-
-function escapeHtml(raw: string): string {
-    return raw
-        .replace(/&/gu, "&amp;")
-        .replace(/</gu, "&lt;")
-        .replace(/>/gu, "&gt;")
-        .replace(/"/gu, "&quot;")
-        .replace(/'/gu, "&#39;");
-}
-
 function prefersJsonResponse(request: FastifyRequest): boolean {
     const accept = typeof request.headers.accept === "string" ? request.headers.accept.toLowerCase() : "";
     if (!accept) return false;
@@ -260,68 +235,6 @@ function prefersJsonResponse(request: FastifyRequest): boolean {
     if (jsonIndex === -1) return false;
     if (htmlIndex === -1) return true;
     return jsonIndex < htmlIndex;
-}
-
-function renderMcpOAuthConsentHtml(params: Readonly<{
-    clientId: string;
-    clientName: string;
-    redirectUri: string;
-    scope: string;
-    state?: string;
-    codeChallenge: string;
-    resource: string;
-    consentEndpoint: string;
-    consentToken?: string;
-    signInUrl?: string;
-}>): string {
-    const hiddenField = (name: string, value: string | undefined) =>
-        value === undefined ? "" : `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`;
-    const signInBridge = params.signInUrl === undefined
-        ? ""
-        : `\n  <section data-auth-required="true">\n    <p>Sign in to your Happier account to authorize this connection.</p>\n    <p><a href="${escapeHtml(params.signInUrl)}" rel="noopener">Sign in to Happier</a></p>\n  </section>`;
-    return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Authorize ${escapeHtml(params.clientName)} — Happier</title>
-</head>
-<body>
-<main>
-  <h1>Authorize ${escapeHtml(params.clientName)}</h1>${signInBridge}
-  <p>Client ID: <code>${escapeHtml(params.clientId)}</code></p>
-  <p>Requested scope: <code>${escapeHtml(params.scope)}</code></p>
-  <p>Resource: <code>${escapeHtml(params.resource)}</code></p>
-  <p>Redirect URI: <code>${escapeHtml(params.redirectUri)}</code></p>
-  <form method="post" action="${escapeHtml(params.consentEndpoint)}">
-    ${hiddenField("consent_token", params.consentToken)}
-    ${hiddenField("response_type", "code")}
-    ${hiddenField("client_id", params.clientId)}
-    ${hiddenField("redirect_uri", params.redirectUri)}
-    ${hiddenField("code_challenge", params.codeChallenge)}
-    ${hiddenField("code_challenge_method", "S256")}
-    ${hiddenField("scope", params.scope)}
-    ${hiddenField("resource", params.resource)}
-    ${hiddenField("state", params.state)}
-    <button type="submit" name="decision" value="approve">Approve</button>
-    <button type="submit" name="decision" value="deny">Deny</button>
-  </form>
-</main>
-</body>
-</html>`;
-}
-
-function sendMcpOAuthConsentHtml(reply: FastifyReply, params: Parameters<typeof renderMcpOAuthConsentHtml>[0]) {
-    // Browsers can apply form-action to redirects from the same-Home decision POST.
-    // The consent token already binds the exact registered redirect URI.
-    const formTargets = params.consentToken ? "'self' " + new URL(params.redirectUri).origin : "'self'";
-    return reply
-        .code(200)
-        .header("cache-control", "no-store")
-        .header("x-frame-options", "DENY")
-        .header("content-security-policy", "default-src 'none'; form-action " + formTargets + "; frame-ancestors 'none'")
-        .header("content-type", "text/html; charset=utf-8")
-        .send(renderMcpOAuthConsentHtml(params));
 }
 
 function pruneExpiredEntries<T extends Readonly<{ expiresAtMs: number }>>(store: Map<string, T>, nowMs: number): void {
@@ -339,12 +252,13 @@ export function registerRemoteMcpOAuthRoutes(
 ): void {
     const pendingCodes = new Map<string, PendingMcpOAuthAuthorizationCode>();
     const pendingConsentSessions = new Map<string, PendingMcpOAuthConsentSession>();
-    const mintConsentToken = (session: Omit<PendingMcpOAuthConsentSession, "expiresAtMs">): string => {
+    const mintConsentToken = (session: Omit<PendingMcpOAuthConsentSession, "expiresAtMs">) => {
         const nowMs = Date.now();
         pruneExpiredEntries(pendingConsentSessions, nowMs);
         const token = randomBytes(32).toString("base64url");
-        pendingConsentSessions.set(digestAuthCode(token), { ...session, expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS });
-        return token;
+        const expiresAtMs = nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS;
+        pendingConsentSessions.set(digestAuthCode(token), { ...session, expiresAtMs });
+        return { token, expiresAtMs };
     };
     app.addHook("onClose", async () => {
         pendingCodes.clear();
@@ -384,6 +298,7 @@ export function registerRemoteMcpOAuthRoutes(
                 issuer: publicBaseUrl,
                 authorization_endpoint: `${publicBaseUrl}${MCP_OAUTH_AUTHORIZE_PATH}`,
                 token_endpoint: `${publicBaseUrl}${MCP_OAUTH_TOKEN_PATH}`,
+                registration_endpoint: `${publicBaseUrl}${MCP_OAUTH_REGISTRATION_PATH}`,
                 response_types_supported: ["code"],
                 grant_types_supported: ["authorization_code"],
                 code_challenge_methods_supported: ["S256"],
@@ -393,362 +308,219 @@ export function registerRemoteMcpOAuthRoutes(
             });
     });
 
-    app.get(
-        MCP_OAUTH_AUTHORIZE_PATH,
-        {
-            config: {
-                rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.read"),
-            },
+    app.post(MCP_OAUTH_REGISTRATION_PATH, {
+        // The same client metadata budget as a fetched Client ID Metadata Document. Ignored fields may use it.
+        bodyLimit: CIMD_MAX_RESPONSE_BYTES,
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
+        errorHandler: (error, _request, reply) => {
+            // Body parsing refusals (size, media type, JSON) use the registration error shape. Others keep their owner's.
+            const unreadable = error.code?.startsWith("FST_ERR_CTP_") || error instanceof SyntaxError;
+            if (!unreadable) throw error;
+            return sendOAuthError(reply, error.statusCode ?? 400, "invalid_client_metadata", "The client registration could not be read");
         },
-        async (request, reply) => {
-            const parsedQuery = AuthorizeQuerySchema.safeParse(request.query);
-            if (!parsedQuery.success) {
-                return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization query");
-            }
-            const query = parsedQuery.data;
-
-            if (query.response_type !== "code") {
-                return sendOAuthError(reply, 400, "unsupported_response_type", "Only response_type=code is supported");
-            }
-            if (!query.client_id) {
-                return sendOAuthError(reply, 400, "invalid_client", "Missing client_id");
-            }
-            if (!query.redirect_uri) {
-                return sendOAuthError(reply, 400, "invalid_request", "Missing redirect_uri");
-            }
-            if (query.code_challenge_method !== "S256") {
-                return sendOAuthError(reply, 400, "invalid_request", "PKCE code_challenge_method=S256 is required");
-            }
-            if (!query.code_challenge || !PKCE_CODE_CHALLENGE_PATTERN.test(query.code_challenge)) {
-                return sendOAuthError(reply, 400, "invalid_request", "Invalid PKCE code_challenge");
-            }
-
-            const resource = normalizeOptionalResource(query.resource);
-            if (query.resource !== undefined && resource === null) {
-                return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
-            }
-
-            const [cimd, publicBaseUrl] = await Promise.all([
-                fetchAndValidateMcpOAuthCimd(query.client_id, dependencies.fetchClientMetadata),
-                resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl),
-            ]);
-            if (!cimd.ok) {
-                return sendOAuthError(reply, 400, cimd.error, cimd.description);
-            }
-            if (!isRedirectUriRegistered(cimd.metadata, query.redirect_uri)) {
-                return sendOAuthError(reply, 400, "invalid_request", "redirect_uri is not registered in client metadata");
-            }
-            if (query.resource !== undefined && !isMcpOAuthResourceAllowedForHome(resource, publicBaseUrl)) {
-                return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
-            }
-
-            const consent = {
-                clientId: query.client_id,
-                clientName: cimd.clientName,
-                redirectUri: query.redirect_uri,
-                scope: query.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE,
-                ...(query.state !== undefined ? { state: query.state } : {}),
-                codeChallenge: query.code_challenge,
-                resource: resource ?? `${publicBaseUrl}/mcp`,
-            };
-            if (query.resume) {
-                await app.authenticate(request, reply);
-                if (reply.sent) return;
-                await requireNonMachinePresentUserSignIn(request, reply);
-                if (reply.sent) return;
-                const consentToken = mintConsentToken({
-                    ...consent,
-                    accountId: request.userId,
-                    signedCredential: {
-                        tokenEpoch: request.authTokenEpoch,
-                        signInId: request.authSignInId,
-                        legacySignIn: request.authLegacySignIn,
-                    },
-                });
-                return reply.code(200).header("cache-control", "no-store").send({ consentToken });
-            }
-            if (!prefersJsonResponse(request)) {
-                let consentToken: string | undefined;
-                const sessionCookieToken = readCookieValue(
-                    typeof request.headers.cookie === "string" ? request.headers.cookie : undefined,
-                    MCP_OAUTH_SESSION_COOKIE_NAME,
-                );
-                const rawAuthHeader =
-                    typeof request.headers.authorization === "string" && request.headers.authorization.length > 0
-                        ? request.headers.authorization
-                        : undefined;
-                const browserAuthHeader =
-                    rawAuthHeader
-                    ?? (sessionCookieToken ? `Bearer ${sessionCookieToken}` : undefined);
-                let mintedSessionCookie: string | undefined;
-                if (browserAuthHeader) {
-                    const verification = await verifyRequestPrincipal({
-                        request,
-                        authorizationHeader: browserAuthHeader,
-                        allowLegacyHomeToken: true,
-                        readEnv: () => readRequestHomeLoginEligibilityEnv(request),
-                    });
-                    if (
-                        verification.status === "verified"
-                        && verification.principal.kind === "account"
-                        && verification.principal.authority === "present_user"
-                    ) {
-                        consentToken = mintConsentToken({
-                            ...consent,
-                            accountId: verification.principal.accountId,
-                            signedCredential: {
-                                tokenEpoch: verification.principal.tokenEpoch,
-                                signInId: verification.principal.signIn?.id,
-                                legacySignIn: verification.principal.legacySignIn,
-                            },
-                        });
-                        if (rawAuthHeader && rawAuthHeader.toLowerCase().startsWith("bearer ")) {
-                            const bearerToken = rawAuthHeader.slice("bearer ".length).trim();
-                            if (bearerToken.length > 0) {
-                                const isHttps = publicBaseUrl.startsWith("https://");
-                                const maxAgeSeconds = Math.floor(MCP_OAUTH_AUTH_CODE_TTL_MS / 1000);
-                                mintedSessionCookie = `${MCP_OAUTH_SESSION_COOKIE_NAME}=${encodeURIComponent(bearerToken)}; Path=${MCP_OAUTH_AUTHORIZE_PATH}; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${isHttps ? "; Secure" : ""}`;
-                            }
-                        }
-                    }
-                }
-                let signInUrl: string | undefined;
-                if (!consentToken) {
-                    const authorizeReturnUrl = appendQueryParams(`${publicBaseUrl}${MCP_OAUTH_AUTHORIZE_PATH}`, {
-                        response_type: "code",
-                        client_id: query.client_id,
-                        redirect_uri: query.redirect_uri,
-                        code_challenge: query.code_challenge,
-                        code_challenge_method: "S256",
-                        scope: consent.scope,
-                        resource: consent.resource,
-                        ...(query.state !== undefined ? { state: query.state } : {}),
-                    });
-                    const webappBaseUrl = resolveEffectiveWebappBaseUrl(await readRequestHomeEnv(request));
-                    signInUrl = appendQueryParams(webappBaseUrl, { server: publicBaseUrl, returnTo: authorizeReturnUrl });
-                }
-                if (mintedSessionCookie) {
-                    reply.header("set-cookie", mintedSessionCookie);
-                }
-                return sendMcpOAuthConsentHtml(reply, {
-                    ...consent,
-                    consentEndpoint: MCP_OAUTH_AUTHORIZE_PATH,
-                    ...(consentToken !== undefined ? { consentToken } : {}),
-                    ...(signInUrl !== undefined ? { signInUrl } : {}),
-                });
-            }
-
-            return reply
-                .code(200)
-                .header("cache-control", "no-store")
-                .header("content-type", "application/json; charset=utf-8")
-                .send({
-                    ...consent,
-                    codeChallengeMethod: "S256",
-                    consentEndpoint: MCP_OAUTH_AUTHORIZE_PATH,
-                });
-        },
-    );
-
-    // Scoped plugin for POST /oauth/mcp/authorize so browser form submissions
-    // (`application/x-www-form-urlencoded`) and JSON API callers share one owner.
-    app.register(async (consentScope) => {
-        consentScope.addContentTypeParser(
-            "application/x-www-form-urlencoded",
-            { parseAs: "string" },
-            (_request, body, done) => {
-                try {
-                    const params = new URLSearchParams(body);
-                    const record: Record<string, string> = {};
-                    for (const [key, value] of params.entries()) {
-                        record[key] = value;
-                    }
-                    done(null, record);
-                } catch (error) {
-                    done(error instanceof Error ? error : new Error("Invalid form body"), undefined);
-                }
-            },
-        );
-
-        consentScope.post(MCP_OAUTH_CONTINUE_PATH, {
-            config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.read") },
-        }, async (request, reply) => {
-            const body = request.body as { consent_token?: unknown } | undefined;
-            const token = typeof body?.consent_token === "string" ? body.consent_token : "";
-            const session = token ? pendingConsentSessions.get(digestAuthCode(token)) : undefined;
-            if (!session || session.expiresAtMs <= Date.now()) {
-                return reply.code(401).header("cache-control", "no-store").send({ error: "Invalid or expired consent session" });
-            }
-            return sendMcpOAuthConsentHtml(reply, { ...session, consentEndpoint: MCP_OAUTH_AUTHORIZE_PATH, consentToken: token });
+    }, async (request, reply) => {
+        const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
+        const registration = registerMcpOAuthClient(request.body, publicBaseUrl);
+        if (!registration.ok) return sendOAuthError(reply, 400, registration.error, registration.description);
+        const { client } = registration;
+        // The longest request this client can make before choosing its state: its longest callback with a
+        // five-digit native port, this Home's resource and scope, and the longest PKCE challenge. Authorize
+        // checks the real request again, including the state.
+        const presented = (uri: string) => parseMcpOAuthCallback(uri)?.loopbackKey === undefined
+            ? uri : uri.replace(/^(http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]))(?::[0-9]+)?/u, "$1:65535");
+        // Measure each callback once: the longest is compared, never re-encoded.
+        const longest = client.redirect_uris.map(presented)
+            .map(uri => ({ uri, length: encodeURIComponent(encodeURIComponent(uri)).length }))
+            .reduce((longest, next) => next.length > longest.length ? next : longest).uri;
+        const landingUrl = await buildConsentLandingUrl(request, publicBaseUrl, {
+            response_type: "code", client_id: client.client_id,
+            redirect_uri: longest,
+            code_challenge: "A".repeat(128), code_challenge_method: "S256",
+            scope: MCP_OAUTH_DEFAULT_SCOPE, resource: `${publicBaseUrl}/mcp`,
         });
+        if (!landingUrl) return sendOAuthError(reply, 400, "invalid_client_metadata", "The client registration is too long");
+        return reply.code(201).header("cache-control", "no-store").header("pragma", "no-cache").send(client);
+    });
 
-        consentScope.post(
-            MCP_OAUTH_AUTHORIZE_PATH,
-            {
-                config: {
-                    rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate"),
-                },
-                preHandler: [
-                    async (request, reply) => {
-                        if (typeof request.headers.authorization === "string" && request.headers.authorization.length > 0) {
-                            await app.authenticate(request, reply);
-                            if (reply.sent) return;
-                            await requireNonMachinePresentUserSignIn(request, reply);
-                            return;
-                        }
-                        const rawBody = request.body as { consent_token?: unknown } | undefined;
-                        const consentToken = typeof rawBody?.consent_token === "string" ? rawBody.consent_token : "";
-                        if (!consentToken) {
-                            return reply.code(401).send({ error: "Missing authorization header" });
-                        }
-                        const nowMs = Date.now();
-                        deleteExpiredEntries(pendingConsentSessions, nowMs);
-                        const tokenKey = digestAuthCode(consentToken);
-                        const session = pendingConsentSessions.get(tokenKey);
-                        // Single-use: consume immediately to prevent replay.
-                        pendingConsentSessions.delete(tokenKey);
-                        if (!session || session.expiresAtMs <= nowMs) {
-                            return reply.code(401).send({ error: "Invalid or expired consent session" });
-                        }
-                        const parsedConsentBody = AuthorizeConsentBodySchema.safeParse(request.body);
-                        if (!parsedConsentBody.success) {
-                            return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization consent payload");
-                        }
-                        const consentBody = parsedConsentBody.data;
-                        const submittedScope = consentBody.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE;
-                        const submittedResource = normalizeOptionalResource(consentBody.resource) ?? session.resource;
-                        if (
-                            consentBody.client_id !== session.clientId
-                            || consentBody.redirect_uri !== session.redirectUri
-                            || consentBody.code_challenge !== session.codeChallenge
-                            || submittedScope !== session.scope
-                            || submittedResource !== session.resource
-                            || (consentBody.state ?? undefined) !== session.state
-                        ) {
-                            return sendOAuthError(reply, 400, "invalid_request", "Consent session parameters do not match");
-                        }
-                        request.userId = session.accountId;
-                        request.authTokenEpoch = session.signedCredential.tokenEpoch;
-                        request.authSignInId = session.signedCredential.signInId;
-                        request.authLegacySignIn = session.signedCredential.legacySignIn;
-                    },
-                ],
+    const requireConsentSignIn = async (request: FastifyRequest, reply: FastifyReply) => {
+        await app.authenticate(request, reply);
+        if (!reply.sent) await requireNonMachinePresentUserSignIn(request, reply);
+    };
+
+    function refuseConsent(reply: FastifyReply, reason: McpOAuthWebConsentRefusalReasonV1) {
+        return sendOAuthError(reply, 400, "invalid_request", undefined, reason);
+    }
+
+    async function resolveConsent(request: FastifyRequest, reply: FastifyReply, query: z.infer<typeof AuthorizeQuerySchema>) {
+        if (query.response_type !== undefined && query.response_type !== "code") {
+            sendOAuthError(reply, 400, "unsupported_response_type", "Only response_type=code is supported");
+            return;
+        }
+        if (!query.client_id || !query.redirect_uri || !query.code_challenge
+            || query.code_challenge_method !== "S256" || !PKCE_CODE_CHALLENGE_PATTERN.test(query.code_challenge)) {
+            sendOAuthError(reply, 400, !query.client_id ? "invalid_client" : "invalid_request");
+            return;
+        }
+        const resource = normalizeOptionalResource(query.resource);
+        if (query.resource !== undefined && resource === null) {
+            sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
+            return;
+        }
+        const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
+        const client = await resolveMcpOAuthClient({
+            clientId: query.client_id, redirectUri: query.redirect_uri,
+            issuer: publicBaseUrl, fetchClientMetadata: dependencies.fetchClientMetadata,
+        });
+        if (!client.ok) {
+            sendOAuthError(reply, 400, client.error, client.description);
+            return;
+        }
+        if (query.resource !== undefined && !isMcpOAuthResourceAllowedForHome(resource, publicBaseUrl)) {
+            sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
+            return;
+        }
+        return {
+            callback: client.callback,
+            consent: {
+                clientId: query.client_id,
+                clientName: client.clientName,
+                redirectUri: query.redirect_uri,
+                codeChallenge: query.code_challenge,
+                scope: query.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE,
+                resource: resource ?? `${publicBaseUrl}/mcp`,
+                state: query.state,
             },
-            async (request, reply) => {
-                const parsedBody = AuthorizeConsentBodySchema.safeParse(request.body);
-                if (!parsedBody.success) {
-                    return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization consent payload");
-                }
-                const body = parsedBody.data;
-                // The consent, its proof and the connection id it proves come together or not at all.
-                const consentParts = [body.encrypted_content, body.encrypted_content_proof, body.token_id]
-                    .filter(part => part !== undefined).length;
-                if (consentParts !== 0 && consentParts !== 3) {
-                    return sendOAuthError(reply, 400, "invalid_request", "encrypted_content needs encrypted_content_proof and token_id");
-                }
-                const isFormRedirect =
-                    (typeof request.headers["content-type"] === "string"
-                        && request.headers["content-type"].toLowerCase().includes("application/x-www-form-urlencoded"))
-                    || (typeof request.headers.accept === "string"
-                        && request.headers.accept.toLowerCase().includes("text/html")
-                        && !prefersJsonResponse(request));
-                if (body.response_type !== undefined && body.response_type !== "code") {
-                    return sendOAuthError(reply, 400, "unsupported_response_type", "Only response_type=code is supported");
-                }
-                if (body.code_challenge_method !== "S256") {
-                    return sendOAuthError(reply, 400, "invalid_request", "PKCE code_challenge_method=S256 is required");
-                }
-                if (!PKCE_CODE_CHALLENGE_PATTERN.test(body.code_challenge)) {
-                    return sendOAuthError(reply, 400, "invalid_request", "Invalid PKCE code_challenge");
-                }
+        };
+    }
 
-                const resource = normalizeOptionalResource(body.resource);
-                if (body.resource !== undefined && resource === null) {
-                    return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
-                }
+    app.get(MCP_OAUTH_APPROVAL_PROFILE_ELIGIBILITY_PATH, {
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.read") },
+        preHandler: requireConsentSignIn,
+    }, async (request, reply) => {
+        const eligibility = await readApiTokenApprovalProfileEligibility(request.userId);
+        return reply.header("cache-control", "no-store").send(eligibility);
+    });
 
-                const [cimd, publicBaseUrl] = await Promise.all([
-                    fetchAndValidateMcpOAuthCimd(body.client_id, dependencies.fetchClientMetadata),
-                    resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl),
-                ]);
-                if (!cimd.ok) {
-                    return sendOAuthError(reply, 400, cimd.error, cimd.description);
-                }
-                if (!isRedirectUriRegistered(cimd.metadata, body.redirect_uri)) {
-                    return sendOAuthError(reply, 400, "invalid_request", "redirect_uri is not registered in client metadata");
-                }
-                if (body.resource !== undefined && !isMcpOAuthResourceAllowedForHome(resource, publicBaseUrl)) {
-                    return sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
-                }
+    app.get(MCP_OAUTH_AUTHORIZE_PATH, {
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.read") },
+    }, async (request, reply) => {
+        const parsed = AuthorizeQuerySchema.safeParse(request.query);
+        if (!parsed.success) return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization query");
+        const { resume, ...query } = parsed.data;
+        if (resume) {
+            await requireConsentSignIn(request, reply);
+            if (reply.sent) return;
+        } else if (!prefersJsonResponse(request)) {
+            const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(request, dependencies.resolvePublicBaseUrl);
+            const landingUrl = await buildConsentLandingUrl(request, publicBaseUrl, query);
+            if (!landingUrl) return sendOAuthError(reply, 400, "invalid_request", "The authorization request is too long");
+            return reply.code(302).header("cache-control", "no-store").header("location", landingUrl).send();
+        }
+        if (query.response_type !== "code") {
+            return sendOAuthError(reply, 400, "unsupported_response_type", "Only response_type=code is supported");
+        }
+        const admitted = await resolveConsent(request, reply, query);
+        if (!admitted) return;
+        const { consent, callback } = admitted;
+        if (!resume) {
+            return reply.code(200).header("cache-control", "no-store").send({
+                ...consent, codeChallengeMethod: "S256", consentEndpoint: MCP_OAUTH_AUTHORIZE_PATH,
+            });
+        }
+        const { token, expiresAtMs } = mintConsentToken({ ...consent, accountId: request.userId });
+        const info: McpOAuthWebConsentInfoV1 = {
+            clientName: consent.clientName,
+            nameOrigin: "app",
+            returnsTo: { host: callback.host, loopback: callback.loopback },
+            resource: consent.resource,
+            expiresAt: new Date(expiresAtMs).toISOString(),
+            tokenLifetimeDays: MCP_OAUTH_TOKEN_TTL_DAYS,
+        };
+        return reply.code(200).header("cache-control", "no-store").send({ ...info, consentToken: token });
+    });
 
-                if (body.decision === "deny") {
-                    const redirectUrl = appendQueryParams(body.redirect_uri, {
-                        error: "access_denied",
-                        ...(body.state !== undefined ? { state: body.state } : {}),
-                    });
-                    if (isFormRedirect) {
-                        return reply
-                            .code(302)
-                            .header("cache-control", "no-store")
-                            .header("location", redirectUrl)
-                            .send();
-                    }
-                    return reply
-                        .code(200)
-                        .header("cache-control", "no-store")
-                        .send({
-                            ...(body.state !== undefined ? { state: body.state } : {}),
-                            redirectUrl,
-                        });
-                }
+    app.post(MCP_OAUTH_AUTHORIZE_PATH, {
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.apiTokens.mutate") },
+        preHandler: requireConsentSignIn,
+    }, async (request, reply) => {
+        const rawBody = request.body;
+        const usesSession = !!rawBody && typeof rawBody === "object" && Object.hasOwn(rawBody, "consent_token");
+        const token = usesSession && "consent_token" in rawBody && typeof rawBody.consent_token === "string"
+            ? digestAuthCode(rawBody.consent_token) : undefined;
+        const session = token === undefined ? undefined : pendingConsentSessions.get(token);
+        if (usesSession) {
+            if (!token || !session) return refuseConsent(reply, "consent_expired");
+            if (session.expiresAtMs <= Date.now()) {
+                pendingConsentSessions.delete(token);
+                return refuseConsent(reply, "consent_expired");
+            }
+            if (session.accountId !== request.userId) return refuseConsent(reply, "consent_expired");
+        }
 
-                const nowMs = Date.now();
-                pruneExpiredCodes(pendingCodes, nowMs);
+        const choice = AuthorizeChoiceSchema.safeParse(rawBody);
+        if (!choice.success) return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization choice");
+        const {
+            decision, grant: rawGrant, label,
+            encrypted_content: encryptedContent, encrypted_content_proof: encryptedContentProof, token_id: tokenId,
+        } = choice.data;
+        // The consent, its proof and the connection id it proves come together or not at all. A denial ignores them.
+        const contentParts = [encryptedContent, encryptedContentProof, tokenId].filter(part => part !== undefined).length;
+        const hasContentChoice = contentParts === 3;
+        if (contentParts !== 0 && !hasContentChoice) {
+            return sendOAuthError(reply, 400, "invalid_request",
+                "encrypted_content needs encrypted_content_proof and token_id", "invalid_access_selection");
+        }
+        let grant: ApiTokenGrantV1 | undefined;
+        if (decision === "approve") {
+            if (rawGrant === undefined) return refuseConsent(reply, "access_selection_required");
+            const parsedGrant = ApiTokenGrantV1Schema.safeParse(rawGrant);
+            if (!parsedGrant.success || parsedGrant.data.oauth || readApiTokenGrantAvailabilityV1(parsedGrant.data)) return refuseConsent(reply, "invalid_access_selection");
+            grant = parsedGrant.data;
+        }
+        const direct = usesSession ? undefined : AuthorizeQuerySchema.safeParse(rawBody);
+        if (direct && !direct.success) return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization request");
+        const admitted = direct?.success ? await resolveConsent(request, reply, direct.data) : undefined;
+        const consent = session ?? admitted?.consent;
+        if (!consent) return;
+        if (grant) {
+            const refusal = await readApiTokenApprovalProfileRefusal(request.userId, grant);
+            if (refusal) return refuseConsent(reply, refusal);
+        }
 
-                const code = randomBytes(32).toString("base64url");
-                const effectiveResource = resource ?? `${publicBaseUrl}/mcp`;
-                const effectiveScope = body.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE;
-                pendingCodes.set(digestAuthCode(code), {
-                    accountId: request.userId,
-                    signedCredential: {
-                        tokenEpoch: request.authTokenEpoch,
-                        signInId: request.authSignInId,
-                        legacySignIn: request.authLegacySignIn,
-                    },
-                    clientId: body.client_id,
-                    clientName: cimd.clientName,
-                    redirectUri: body.redirect_uri,
-                    codeChallenge: body.code_challenge,
-                    scope: effectiveScope,
-                    resource: effectiveResource,
-                    grant: body.grant ?? API_TOKEN_FULL_GRANT_V1,
-                    ...(body.encrypted_content !== undefined ? { encryptedContent: body.encrypted_content,
-                        encryptedContentProof: body.encrypted_content_proof, tokenId: body.token_id } : {}),
-                    ...(body.label !== undefined ? { label: body.label } : {}),
-                    expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS,
-                });
-
-                const redirectUrl = appendQueryParams(body.redirect_uri, {
-                    code,
-                    ...(body.state !== undefined ? { state: body.state } : {}),
-                });
-                if (isFormRedirect) {
-                    return reply
-                        .code(302)
-                        .header("cache-control", "no-store")
-                        .header("location", redirectUrl)
-                        .send();
-                }
-                return reply
-                    .code(200)
-                    .header("cache-control", "no-store")
-                    .send({
-                        code,
-                        ...(body.state !== undefined ? { state: body.state } : {}),
-                        redirectUrl,
-                    });
+        // The fallible admission is complete. Claim a live session synchronously with settlement.
+        const nowMs = Date.now();
+        if (token && session) {
+            if (pendingConsentSessions.get(token) !== session) return refuseConsent(reply, "consent_expired");
+            pendingConsentSessions.delete(token);
+            if (session.expiresAtMs <= nowMs) return refuseConsent(reply, "consent_expired");
+        }
+        const { state, redirectUri } = consent;
+        if (!grant) {
+            const redirectUrl = appendQueryParams(redirectUri, { error: "access_denied", state });
+            return reply.code(200).header("cache-control", "no-store").send({ state, redirectUrl });
+        }
+        pruneExpiredCodes(pendingCodes, nowMs);
+        const code = randomBytes(32).toString("base64url");
+        pendingCodes.set(digestAuthCode(code), {
+            clientId: consent.clientId,
+            clientName: consent.clientName,
+            redirectUri,
+            codeChallenge: consent.codeChallenge,
+            scope: consent.scope,
+            resource: consent.resource,
+            accountId: request.userId,
+            signedCredential: {
+                tokenEpoch: request.authTokenEpoch,
+                signInId: request.authSignInId,
+                legacySignIn: request.authLegacySignIn,
             },
-        );
+            grant,
+            ...(hasContentChoice ? { encryptedContent, encryptedContentProof, tokenId } : {}),
+            label,
+            expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS,
+        });
+        const redirectUrl = appendQueryParams(redirectUri, { code, state });
+        return reply.code(200).header("cache-control", "no-store").send({ code, state, redirectUrl });
     });
 
     // Scoped plugin so `application/x-www-form-urlencoded` parsing applies strictly
@@ -821,88 +593,22 @@ export function registerRemoteMcpOAuthRoutes(
                 const now = new Date(nowMs);
                 const expiresAt = new Date(nowMs + MCP_OAUTH_TOKEN_TTL_SECONDS * 1000);
                 const tokenId = pending.tokenId ?? randomUUID();
-                let effectiveLabel = pending.label;
-                if (!effectiveLabel) {
-                    const defaultLabelValue = `MCP OAuth: ${pending.clientName}`.slice(0, 120);
-                    const binding = {
-                        entity: "account_api_token" as const,
-                        field: "label" as const,
-                        id: tokenId,
-                    };
-                    const accountRow = await db.account.findUnique({
-                        where: { id: pending.accountId },
-                        select: { encryptionMode: true },
-                    });
-                    const encryption = accountRow ? resolveEffectiveAccountEncryptionModeFromAccountRow(accountRow) : null;
-                    if (!accountRow || encryption?.status !== "ready") {
-                        return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
-                    }
-                    if (encryption.mode === "e2ee") {
-                        const { recipients, homeId } = await inTx(async tx => ({
-                            recipients: await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: pending.accountId }),
-                            homeId: await readCurrentServerIdentityId(process.env, tx),
-                        }), { readOnly: true });
-                        if (recipients.length === 0) {
-                            return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
-                        }
-                        const random = (length: number) => new Uint8Array(randomBytes(length));
-                        const dataKey = random(32);
-                        try {
-                            const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
-                                recipients,
-                                resourceDataKey: dataKey,
-                                purpose: "private-label",
-                                randomBytes: random,
-                                homeId,
-                                actor: null,
-                                freshKey: true,
-                            });
-                            if (prepared.length !== recipients.length) {
-                                return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
-                            }
-                            effectiveLabel = sealPrivateLabelV1({
-                                mode: "e2ee",
-                                binding,
-                                value: defaultLabelValue,
-                                dataKey,
-                                recipients: prepared.map(recipient => ({
-                                    accountId: recipient.recipientAccountId,
-                                    envelope: {
-                                        encryptedDataKey: recipient.encryptedDataKey,
-                                        recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
-                                    },
-                                })),
-                                randomBytes: random,
-                            });
-                        } catch (error) {
-                            if (error instanceof AccountRecipientKeyUnavailableError) {
-                                return sendOAuthError(reply, 400, "invalid_grant", "api_token_encryption_not_ready");
-                            }
-                            throw error;
-                        } finally {
-                            dataKey.fill(0);
-                        }
-                    } else {
-                        effectiveLabel = sealPrivateLabelV1({
-                            mode: "plain",
-                            binding,
-                            value: defaultLabelValue,
-                        });
-                    }
-                }
                 try {
                     const created = await auth.createApiToken(
                         {
                             accountId: pending.accountId,
                             tokenId,
                             signedCredential: pending.signedCredential,
-                            label: effectiveLabel,
+                            ...(pending.label
+                                ? { label: pending.label }
+                                : { oauthDefaultLabel: pending.clientName }),
                             expiresAt,
                             grant: {
                                 ...pending.grant,
                                 oauth: {
                                     resource: pending.resource,
                                     scope: pending.scope,
+                                    labelSource: pending.label ? "person" : "app",
                                 },
                             },
                             ...(pending.encryptedContent ? { oauthEncryptedContent: pending.encryptedContent,

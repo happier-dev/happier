@@ -421,6 +421,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       },
     },
     inputHints: {
+      description: 'Start an execution run with the selected Agent and options.',
       title: 'Start a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -494,6 +495,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_LIST, voiceClientToolName: 'listExecutionRuns', mcpToolName: 'execution_run_list' },
     sideEffectClass: 'read',
     inputHints: {
+      description: 'See execution runs in the selected Session or detached scope.',
       title: 'List execution runs',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -553,6 +555,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       },
     cli: EXECUTION_RUN_GET_CLI_PROJECTION,
     inputHints: {
+      description: 'See the current state and details of the selected execution run.',
       title: 'Get a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -582,6 +585,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       rpc: true,
       },
     inputHints: {
+      description: 'Send input to a detached run or resume a supported Session run with input.',
       title: 'Send to execution run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -613,6 +617,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'run', 'ensure'], visibility: 'canonical' }] },
     inputHints: {
+      description: 'Make sure an existing execution run is active or ready to resume.',
       title: 'Ensure a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -649,6 +654,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       rpc: true,
     },
     inputHints: {
+      description: 'Make sure an existing run is ready, or start a new one when no run is selected.',
       title: 'Ensure or start a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -679,6 +685,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     },
     cli: EXECUTION_RUN_STREAM_START_CLI_PROJECTION,
     inputHints: {
+      description: 'Start a streaming turn for the selected execution run.',
       title: 'Start a run stream',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -710,6 +717,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     },
     cli: EXECUTION_RUN_STREAM_READ_CLI_PROJECTION,
     inputHints: {
+      description: 'Read new output from the selected run’s stream.',
       title: 'Read a run stream',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -741,6 +749,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     },
     cli: EXECUTION_RUN_STREAM_CANCEL_CLI_PROJECTION,
     inputHints: {
+      description: 'Cancel the run’s current streaming turn.',
       title: 'Cancel a run stream',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -777,6 +786,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
 	      },
 	    cli: EXECUTION_RUN_STOP_CLI_PROJECTION,
 	    inputHints: {
+	      description: 'Stop the selected execution run.',
 	      title: 'Stop a run',
 	      fields: [
           EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -797,6 +807,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     sideEffectClass: 'write',
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: {
+      description: 'Cancel the run’s current response and leave the run available.',
       title: 'Cancel this response',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -838,6 +849,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       rpc: true,
       },
     inputHints: {
+      description: 'Apply the selected operation to an existing execution run.',
       title: 'Run action',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
@@ -893,6 +905,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     },
     cli: EXECUTION_RUN_WAIT_CLI_PROJECTION,
     inputHints: {
+      description: 'Wait for an execution run to finish, need attention or change state.',
       title: 'Wait for a run',
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,

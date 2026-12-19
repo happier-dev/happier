@@ -38,7 +38,8 @@ import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_BROWSER_NON_LISTED_KINDS_V1, artifactKindRequiresSharedAudienceV1, getArtifactGrantInspectionPolicyV1,
     projectArtifactReadAudienceV1, type ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+import { withdrawBoundApiTokenGrantsInTx } from '@/app/auth/apiTokenProfileBindings';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1,
     type ArtifactCoarseKindV1, type ArtifactKindCoverageV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantAccessSqlPredicate,
     resourceGrantSharedPageSqlPredicate } from '@/app/teams/resourceGrantAccess';
@@ -1607,6 +1608,10 @@ export async function setArtifactAccessGrantInTx(tx: Tx, input: ArtifactAccessGr
     const previousAudience = changed ? await resolveArtifactAudienceInTx(tx, input.artifactId) : [];
     if (changed) await mutation.upsert();
     if (changed) {
+        // Only an edit grant can open a profile to someone else's writes. Any earlier one already stopped its keys.
+        if (decodeArtifactKindV1(admission.row.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1 && hasResourceAccessLevelV1(input.accessLevel, 'edit')) {
+            await withdrawBoundApiTokenGrantsInTx(tx, { accountId: access.ownerAccountId, profileId: input.artifactId, cause: 'shared', now: new Date() });
+        }
         const audience = await resolveArtifactAudienceInTx(tx, input.artifactId);
         const recipients = await markAccountsChanged(tx, { accountIds: audience, kind: "artifact", entityId: input.artifactId });
         await publishWorkflowActionIndexChangedInTx(tx, { workflowId: input.artifactId, recipients,

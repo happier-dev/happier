@@ -40,6 +40,7 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 import {
     addApiTokenGrantOrigin,
     apiTokenGrantModelKey,
+    API_TOKEN_LIMITED_GRANT_START_V1,
     apiTokenGrantOffersAutomations,
     readApiTokenGrantOriginInput,
     reconcileApiTokenGrantDeployApproval,
@@ -62,6 +63,8 @@ import {
     useApiTokenGrantModelMachine,
     useApiTokenGrantNativeModels,
     useApiTokenGrantNames,
+    useApiTokenGrantProfileLabel,
+    useApiTokenGrantProfileName,
     useApiTokenGrantProviderModelGroups,
     type ApiTokenGrantModelAgent,
 } from './useApiTokenGrantCatalogs';
@@ -221,9 +224,10 @@ const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSectio
     const environmentIds = props.value.targets?.environments ?? [];
     const environment = useApiTokenGrantEnvironmentName(environmentIds.length === 1 ? environmentIds[0]! : null);
     const issues = resolveApiTokenGrantDraftIssues(props.value);
-    const { actions, approvalProfile, targets, models } = props.value;
-    const actionsSummary = approvalProfile
-        ? t('settingsApiTokens.detail.readOnlyActions')
+    const { actions, targets, models } = props.value;
+    const profile = useApiTokenGrantProfileLabel(props.value);
+    const actionsSummary = profile !== null
+        ? profile
         : actions === null
         ? t('settingsApiTokens.grant.actions.all')
         : issues.includes('actions_required')
@@ -341,6 +345,8 @@ function summarizeNames(names: readonly string[]): string {
 export const ApiTokenGrantApproveRow = React.memo(function ApiTokenGrantApproveRow(props: GrantPartProps & Readonly<{
     /** The consequence while approving is on, in the words of the surface that owns the token (an embed). */
     onDescription?: string;
+    /** `false` when the host restates the choice in its own announced line (the consent sheet's summary). */
+    announceChange?: boolean;
 }>) {
     return (
         <Item
@@ -348,8 +354,8 @@ export const ApiTokenGrantApproveRow = React.memo(function ApiTokenGrantApproveR
             title={t('settingsApiTokens.grant.approve.title')}
             subtitle={props.value.approve ? props.onDescription ?? t('settingsApiTokens.grant.approve.on') : t('settingsApiTokens.grant.approve.off')}
             subtitleLines={0}
-            // The consequence changes with the switch; a screen reader hears it.
-            accessibilityLiveRegion="polite"
+            // The consequence changes with the switch; a screen reader hears it once, here or in the host's own line.
+            accessibilityLiveRegion={props.announceChange === false ? undefined : 'polite'}
             rightElement={(
                 <Switch
                     testID="api-token-grant-approve-switch"
@@ -459,10 +465,11 @@ export const ApiTokenGrantWebsitesSection = React.memo(function ApiTokenGrantWeb
 function ApiTokenGrantReview(props: Readonly<{ value: ApiTokenGrantV1; label: string; expiresAt: string | null }>) {
     const styles = stylesheet;
     const names = useApiTokenGrantNames(props.value.automationIds?.length === 1);
+    const approvalProfileName = useApiTokenGrantProfileName(props.value);
     const summary = formatApiTokenAccessSummary(buildApiTokenAccessSummaryParts({
         token: { grant: props.value, expiresAt: props.expiresAt, hasEncryptionAccess: false },
         nowMs: Date.now(),
-        names,
+        names: { ...names, approvalProfileName },
     }));
     const label = props.label.trim() || t('settingsApiTokens.grant.reviewUnnamed');
     return (
@@ -556,10 +563,11 @@ const ScopeChoice = React.memo(function ScopeChoice(props: Readonly<{
 const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicker(props: GrantPartProps) {
     const { value, onChange } = props;
     const { actions } = value;
+    const profile = useApiTokenGrantProfileLabel(value);
     usePreferredLanguage(actions !== null);
     const setAllActions = useEventCallback((all: boolean) => onChange(setApiTokenGrantAllActions(value, all)));
     const setActions = useEventCallback((next: ActionPickerSelection) => {
-        onChange({ ...value, actions: { families: [...next.families], ids: [...next.ids] } });
+        onChange({ ...setApiTokenGrantAllActions(value, false), actions: { families: [...next.families], ids: [...next.ids] } });
     });
     return (
         <>
@@ -568,8 +576,8 @@ const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicke
                 allTitle={t('settingsApiTokens.grant.actions.all')}
                 onlyTitle={t('settingsApiTokens.grant.onlyThese')}
                 onlySubtitle={null}
-                all={props.value.approvalProfile ? null : actions === null}
-                currentTitle={props.value.approvalProfile ? t('settingsApiTokens.detail.readOnlyActions') : undefined}
+                all={profile !== null ? null : actions === null}
+                currentTitle={profile ?? undefined}
                 disabled={props.disabled}
                 onChange={setAllActions}
             />
@@ -577,7 +585,7 @@ const ApiTokenGrantActionsPicker = React.memo(function ApiTokenGrantActionsPicke
                 <ActionPicker
                     testID="api-token-grant-actions-picker"
                     catalog={readApiTokenGrantActionCatalog()}
-                    value={actions}
+                    value={value.approvalProfile ? API_TOKEN_LIMITED_GRANT_START_V1.actions : actions}
                     onChange={setActions}
                     disabled={props.disabled}
                     renderResult={renderAccountResult}

@@ -149,7 +149,7 @@ function createMemoryActionSpecs() {
     bindings: { mcpToolName: 'search_settings_get', sdkMethod: 'conversationSearch.settings.get' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: MemoryMachineInputSchema, outputSchema: MemorySettingsV1Schema,
-    inputHints: { title: 'Read Search settings', fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }] },
+    inputHints: { description: 'See the settings for memory and conversation search on this Machine.', title: 'Read Search settings', fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'search.settings.set', approval: {result: 'required'}, title: 'Save Search settings',
@@ -159,7 +159,7 @@ function createMemoryActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: SearchSettingsSetInputSchema, outputSchema: MemorySettingsV1Schema,
     surfaceBindings: { plugin: { inputSchema: SearchSettingsReplaceInputSchema } },
-    inputHints: { title: 'Save Search settings', fields: [
+    inputHints: { description: 'Change how this Machine indexes memory and searches conversations.', title: 'Save Search settings', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
       { path: 'settings', title: 'Settings replacement', widget: 'json' },
       { path: 'patch', title: 'Hint runner patch', widget: 'json' },
@@ -172,7 +172,7 @@ function createMemoryActionSpecs() {
     bindings: { voiceClientToolName: 'memory_status', mcpToolName: 'memory_status' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: MemoryMachineInputSchema, outputSchema: MemoryStatusV1Schema,
-    inputHints: { title: 'Read memory index status', fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }] },
+    inputHints: { description: 'See whether memory is ready and how much has been indexed on this Machine.', title: 'Read memory index status', fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'memory.clear_index', approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'none'}, title: 'Clear memory index',
@@ -182,7 +182,7 @@ function createMemoryActionSpecs() {
     bindings: { voiceClientToolName: 'memory_clear_index', mcpToolName: 'memory_clear_index' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: MemoryMachineInputSchema, outputSchema: MemoryClearIndexOutputSchema,
-    inputHints: { title: 'Clear memory index', fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }] },
+    inputHints: { description: 'Clear this Machine’s search index for memory.', title: 'Clear memory index', fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'search.conversations', returnsContent: 'none', approval: {result: 'required'}, title: 'Search conversations across machines',
@@ -192,7 +192,7 @@ function createMemoryActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     cli: { acceptsServerId: true, commands: [] },
     inputSchema: SearchConversationsInputV1Schema, outputSchema: SearchConversationsResultV1Schema,
-    inputHints: { title: 'Search conversations across machines', fields: [
+    inputHints: { description: 'Find matching conversations on the Machines you choose.', title: 'Search conversations across machines', fields: [
       { path: 'query', title: 'Memory search query', widget: 'json', required: true },
       { path: 'machineIds', title: 'Machine ids', widget: 'json' },
       { path: 'retryUnreachableMachines', title: 'Retry unreachable machines', widget: 'boolean' },

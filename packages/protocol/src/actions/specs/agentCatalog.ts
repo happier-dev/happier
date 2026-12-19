@@ -272,7 +272,7 @@ function createAgentCatalogActionSpecs() {
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: MachinesAgentsSignInStartInputSchema,
     outputSchema: MachinesAgentsSignInStartOutputSchema,
-    inputHints: { title: 'Sign in to an agent', fields: [
+    inputHints: { description: 'Connect a supported Account or open the Agent’s own sign-in on the selected Machine.', title: 'Sign in to an agent', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text' },
       { path: 'agentId', title: 'Agent id', widget: 'text' },
       { path: 'method', title: 'Method (connected or native)', widget: 'text' },
@@ -355,6 +355,7 @@ function createAgentCatalogActionSpecs() {
         { path: ['install', 'provider'], positionals: ['agentId'], visibility: 'alias' },
       ] },
     inputHints: {
+      description: 'Start installing or updating the chosen Agent on the selected Machine.',
       title: 'Install or update an agent',
       fields: [
         { path: 'machineId', title: 'Machine', widget: 'text' },
@@ -380,7 +381,7 @@ function createAgentCatalogActionSpecs() {
       agentId: z.string().check(z.minLength(1)), definitionId: z.optional(z.string().check(z.minLength(1))) })),
       flagAliases: [{ path: 'machineId', aliases: ['--machine'] }],
       commands: [{ path: ['agents', 'remove'], positionals: ['agentId'], visibility: 'canonical' }] },
-    inputHints: { title: 'Remove an agent from a machine', fields: [
+    inputHints: { description: 'Remove the chosen Happier-managed Agent from the selected Machine.', title: 'Remove an agent from a machine', fields: [
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
       { path: 'agentId', title: 'Agent', widget: 'text', required: true },
       { path: 'definitionId', title: 'Custom agent', widget: 'text' },
@@ -397,7 +398,7 @@ function createAgentCatalogActionSpecs() {
     inputSchema: lazyZodSchema(() => z.strictObject({ machineId: NonBlankOpaqueIdentifierSchema })),
     outputSchema: DaemonAgentInstallListResponseSchema,
     cli: { acceptsServerId: true, commands: [{ path: ['agents', 'install', 'list'], visibility: 'canonical' }] },
-    inputHints: { fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }] },
+    inputHints: { description: 'See your recent Agent installations on the selected Machine and whether they succeeded.', fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'machines.agents.install.status', executionPlacement: 'machine', approval: {result: 'required'},
@@ -417,7 +418,7 @@ function createAgentCatalogActionSpecs() {
       jobId: z.string().check(z.minLength(1)), cursor: z.optional(z.number().check(z.int(), z.nonnegative())) })),
       flagAliases: [{ path: 'machineId', aliases: ['--machine'] }],
       commands: [{ path: ['agents', 'install', 'status'], positionals: ['jobId'], visibility: 'canonical' }] },
-    inputHints: { title: 'Read an agent install job', fields: [
+    inputHints: { description: 'See the current steps, progress and outcome of an Agent installation.', title: 'Read an agent install job', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text' },
       { path: 'jobId', title: 'Job id', widget: 'text' },
       { path: 'cursor', title: 'Event cursor', widget: 'text' },
@@ -462,6 +463,7 @@ function createAgentCatalogActionSpecs() {
       rpc: false,
       },
     inputHints: {
+      description: 'See the models available for an Agent or the Agent and model a background task would use.',
       title: 'List agent models',
       fields: [
         { path: 'agentId', title: 'Runtime agent id', widget: 'text' },
@@ -495,6 +497,7 @@ function createAgentCatalogActionSpecs() {
       rpc: false,
       },
     inputHints: {
+      description: 'See an Agent’s available settings and allowed values without reading the current settings.',
       title: 'List agent config options',
       fields: [
         { path: 'agentId', title: 'Runtime agent id', description: 'For an external Agent, retain the runtime agentId returned by backend inventory alongside its qualified backendTargetKey.', widget: 'text' },
@@ -527,6 +530,7 @@ function createAgentCatalogActionSpecs() {
       rpc: false,
       },
     inputHints: {
+      description: 'See which Session modes the chosen Agent supports.',
       title: 'List agent session modes',
       fields: [
         { path: 'agentId', title: 'Runtime agent id', widget: 'text' },
@@ -559,6 +563,7 @@ function createAgentCatalogActionSpecs() {
       rpc: false,
       },
     inputHints: {
+      description: 'See available launch profiles for new Sessions without revealing secrets from those profiles.',
       title: 'List spawn profiles',
       fields: [
         { path: 'agentId', title: 'Runtime agent id (optional filter)', widget: 'text' },
@@ -590,6 +595,7 @@ function createAgentCatalogActionSpecs() {
       rpc: false,
       },
     inputHints: {
+      description: 'List connected-service references available for new sessions without exposing credentials. Omit serverId; the authenticated host binds the Home.',
       title: 'List spawn connected services',
       fields: [
         { path: 'agentId', title: 'Runtime agent id', widget: 'text' },
@@ -622,6 +628,7 @@ function createAgentCatalogActionSpecs() {
       rpc: false,
       },
     inputHints: {
+      description: 'Preview MCP servers that would be available to a new session.',
       title: 'Preview spawn MCP servers',
       fields: [
         { path: 'agentId', title: 'Runtime agent id', widget: 'text' },
@@ -665,6 +672,7 @@ function createAgentInventoryActionSpecs() {
       rpc: false,
       },
     inputHints: {
+      description: 'See which Agents are available to start new Sessions.',
       title: 'List agent backends',
       fields: [
         { path: 'includeDisabled', title: 'Include disabled', widget: 'boolean' },
@@ -688,6 +696,7 @@ function createAgentInventoryActionSpecs() {
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'agents', 'list'], visibility: 'canonical' }] },
     inputHints: {
+      description: 'See the Agents installed on a Machine, their sign-in state and available updates.',
       title: 'List agents on a machine',
       fields: [
         { path: 'machineId', title: 'Machine id', widget: 'text' },
@@ -717,7 +726,7 @@ function createAcpBackendActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: AgentsAcpBackendsInstallFromRegistryInputV1Schema,
     outputSchema: AgentsAcpBackendsInstallFromRegistryOutputV1Schema,
-    inputHints: { title: 'Install registry ACP agent', fields: [
+    inputHints: { description: 'Add or update a registry Agent and optionally install it on selected Machines.', title: 'Install registry ACP agent', fields: [
       { path: 'fromRegistry.sourceId', title: 'Registry source', widget: 'text', required: true },
       { path: 'fromRegistry.itemId', title: 'Agent id', widget: 'text', required: true },
       { path: 'fromRegistry.version', title: 'Version', widget: 'text', required: true },
@@ -764,7 +773,7 @@ function createAcpBackendActionSpecs() {
       const parsed = AgentsAcpBackendsGetOutputV1Schema.safeParse(output);
       return parsed.success ? { backendId: parsed.data.backend.id, revision: parsed.data.revision } : undefined;
     },
-    inputHints: { title: 'Read custom ACP agent', fields: [
+    inputHints: { description: 'Read the private catalog entry for a custom Agent that uses the Agent Client Protocol.', title: 'Read custom ACP agent', fields: [
       { path: 'backendId', title: 'Id', widget: 'text', required: true },
     ] },
   } satisfies PreNormalizedActionSpec,
@@ -790,6 +799,7 @@ function createAcpBackendActionSpecs() {
       inputSchema: AcpBackendApprovalInputSchema, retainInputOnSettlement: true },
     cli: { acceptsServerId: true, commands: [{ path: ['agents', 'acp', 'backends', 'upsert'], visibility: 'canonical' }] },
     inputHints: {
+      description: 'Add a custom Agent Client Protocol command to your Account catalog, or replace its existing entry.',
       title: 'Save custom ACP agent',
       fields: [
         { path: 'backend.id', title: 'Id', widget: 'text', required: true },
@@ -834,6 +844,7 @@ function createAcpBackendActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['agents', 'delete'], positionals: ['backendId'], visibility: 'canonical' },
       { path: ['agents', 'acp', 'backends', 'delete'], positionals: ['backendId'], visibility: 'alias' }] },
     inputHints: {
+      description: 'Remove the selected custom Agent from your Account catalog.',
       title: 'Delete custom ACP agent',
       fields: [
         { path: 'backendId', title: 'Agent', widget: 'text', required: true },

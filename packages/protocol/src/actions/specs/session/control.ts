@@ -45,7 +45,7 @@ function createSessionLifetimeControlActionSpecs() {
     safety: 'safe', sideEffectClass: 'write', placements: ['session_action_menu', 'command_palette'],
     bindings: { voiceClientToolName: 'session_compact', mcpToolName: 'session_compact', rpcMethod: SESSION_RPC_METHODS.SESSION_COMPACT },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    inputHints: { title: 'Compact conversation', fields: [
+    inputHints: { description: 'Ask the current Agent to condense the Session’s conversation history.', title: 'Compact conversation', fields: [
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
       { path: 'instructions', title: 'What the summary must keep', widget: 'textarea' },
     ] },
@@ -67,6 +67,7 @@ function createSessionLifetimeControlActionSpecs() {
     bindings: { voiceClientToolName: 'session_turn_cancel', mcpToolName: 'session_turn_cancel', rpcMethod: 'abort' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: {
+      description: 'Request cancellation of the current turn while keeping the session process available.',
       title: 'Stop current turn',
       fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true }],
     },
@@ -88,7 +89,7 @@ function createSessionLifetimeControlActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: SessionRunnerRuntimeRefreshActionInputV1Schema,
     outputSchema: RestartSessionRunnerResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Check the selected Session’s current runtime again.', fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'machineId', title: 'Hosting machine id', widget: 'text', required: true },
       { path: 'serverId', title: 'Home id', widget: 'text' },
@@ -232,6 +233,7 @@ function createSessionRecoveryActionSpecs() {
     bindings: { mcpToolName: 'session_read_state_set', voiceClientToolName: 'session_read_state_set' },
     sideEffectClass: 'write',
     inputHints: {
+      description: 'Move your private read position in this Session while keeping approvals and mentions pending.',
       title: 'Mark a session read',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'select', required: true,
@@ -453,7 +455,7 @@ function createSessionPendingActionSpecs() {
     bindings: { mcpToolName: 'session_pending_send_now' },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'pending', 'send-now'], visibility: 'canonical' }] },
     inputSchema: SessionPendingSendNowInputSchema, outputSchema: SessionPendingSendNowResultSchema,
-    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },
+    inputHints: { description: 'Try sending the selected queued message immediately.', fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'localId', title: 'Pending message id', widget: 'text', required: true },
       { path: 'deliveryIntent', title: 'Delivery intent', widget: 'select', required: true, options: [
         { value: 'steer_now', label: 'Steer' }, { value: 'interrupt_and_send', label: 'Send now' },
@@ -469,7 +471,7 @@ function createSessionPendingActionSpecs() {
     serverTransport: { method: 'POST', path: '/v2/sessions/:sessionId/pending/:localId/restore' },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'pending', 'requeue'], visibility: 'canonical' }] },
     inputSchema: SessionPendingDeliveryRecoveryInputV1Schema, outputSchema: SessionPendingDeliveryRecoveryResultV1Schema,
-    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },
+    inputHints: { description: 'Return a discarded message to the selected Session’s queue.', fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'localId', title: 'Pending message id', widget: 'text', required: true }] },
   } satisfies PreNormalizedActionSpec,
   {

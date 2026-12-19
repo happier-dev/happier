@@ -210,6 +210,7 @@ export type ArtifactUpdateResponse =
         success: true;
         headerVersion?: number;
         bodyVersion?: number;
+        approvalProfileConnectionsNeedUpdate?: boolean;
     }
     | {
         success: false;

@@ -6,6 +6,12 @@ import { io as ioClient } from "socket.io-client";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1, type ApprovalProfileArtifactV1 } from "@happier-dev/protocol/actions/approvalProfileArtifactV1";
+import { materializeApiTokenApprovalProfileGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
+
+import { createArtifact, updateArtifact } from "@/app/artifacts/artifactWriteService";
 import { auth } from "@/app/auth/auth";
 import { eventRouter, type UpdatePayload } from "@/app/events/eventRouter";
 import { db } from "@/storage/db";
@@ -22,13 +28,13 @@ describe("API-token Session viewer", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
-            tempDirPrefix: "happier-api-token-viewer-", initAuth: true,
+            tempDirPrefix: "happier-api-token-viewer-", initAuth: true, initEncrypt: true,
             env: { AUTH_REQUIRED_LOGIN_PROVIDERS: "", HAPPIER_SOCKET_ADAPTER: "memory" },
         });
     }, 120_000);
     afterAll(async () => harness.close());
 
-    it.each(["revoke", "narrow"] as const)("isolates Session delivery and evicts the credential on %s (B4)", async mutation => {
+    it.each(["revoke", "narrow", "profile change"] as const)("isolates Session delivery and evicts the credential on %s (B4)", async mutation => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const session = await db.session.create({ data: {
             accountId: account.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
@@ -36,15 +42,22 @@ describe("API-token Session viewer", () => {
         const otherSession = await db.session.create({ data: {
             accountId: account.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
         } });
+        const plain = (value: unknown) => Buffer.from(encodePlainArtifactStoredContent(value), "base64");
+        const readsTranscripts = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: "Viewer", unlistedDefault: "off",
+            actions: { [SESSION_TRANSCRIPT_GET_ACTION_ID_V1]: { enabled: true } } } } satisfies ApprovalProfileArtifactV1;
+        const profile = await createArtifact({ actorUserId: account.id, artifactId: randomUUID(), header: plain(buildApprovalProfileArtifactHeaderV1(readsTranscripts)),
+            body: plain({ body: JSON.stringify(readsTranscripts) }), dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64") });
+        if (!profile.ok) throw new Error(`Could not create the profile: ${profile.error}`);
+        const access = { v: 1 as const, actions: { families: ["session_transcripts" as const], ids: [] },
+            targets: { sessions: [session.id, otherSession.id], machines: [] }, approve: false,
+            origins: [], models: null, permissionModes: null, create: null };
         const parentToken = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "viewer"),
             expiresAt: new Date(Date.now() + 60_000), embedConfig: {
                 v: 1, ui: { attachments: true }, newChat: null,
                 organization: { folderId: null, tagIds: [] }, style: null,
-            }, grant: {
-                v: 1, actions: { families: ["session_transcripts"], ids: [] },
-                targets: { sessions: [session.id, otherSession.id], machines: [] }, approve: false,
-                origins: [], models: null, permissionModes: null, create: null,
-            } });
+            }, grant: mutation !== "profile change" ? access
+                : materializeApiTokenApprovalProfileGrantV1(access, { id: profile.artifact.id, profile: { ...readsTranscripts.profile, id: profile.artifact.id },
+                    revision: { headerVersion: profile.artifact.headerVersion, bodyVersion: profile.artifact.bodyVersion } }) });
         const app = Fastify({ logger: false }) as AppFastify;
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -93,13 +106,13 @@ describe("API-token Session viewer", () => {
             expect(admitted.rooms.has(`api-token-revocation:${token.tokenId}`)).toBe(true);
             const updates: unknown[] = [];
             client.on("update", update => updates.push(update));
-            const access = { v: 1 as const, level: "owner" as const, sources: [{ kind: "owner" as const }], capabilities: {}, audienceContext: null };
-            const payload = { id: "viewer-update", seq: 1, createdAt: Date.now(), body: { t: "update-session" as const, id: session.id, access } } satisfies UpdatePayload;
+            const sessionAccess = { v: 1 as const, level: "owner" as const, sources: [{ kind: "owner" as const }], capabilities: {}, audienceContext: null };
+            const payload = { id: "viewer-update", seq: 1, createdAt: Date.now(), body: { t: "update-session" as const, id: session.id, access: sessionAccess } } satisfies UpdatePayload;
             await eventRouter.emitUpdate({ userId: account.id, payload,
                 recipientFilter: { type: "all-interested-in-session", sessionId: session.id } });
             await vi.waitFor(() => expect(updates).toHaveLength(1));
             expect(updates[0]).toEqual({ ...payload, body: { t: "update-session", id: session.id } });
-            expect(payload.body.access).toBe(access);
+            expect(payload.body.access).toBe(sessionAccess);
             await eventRouter.emitUpdate({ userId: account.id, payload: { ...payload, id: "other-update", body: { ...payload.body, id: otherSession.id } },
                 recipientFilter: { type: "all-interested-in-session", sessionId: otherSession.id } });
             const ping = await client.timeout(5_000).emitWithAck("ping");
@@ -130,6 +143,11 @@ describe("API-token Session viewer", () => {
                 const narrowed = await edit({ tokenId: parentToken.tokenId,
                     grant: { ...parentToken.grant, targets: { sessions: [otherSession.id], machines: [] } } });
                 expect(narrowed.statusCode, narrowed.body).toBe(200);
+            } else if (mutation === 'profile change') {
+                // The rules save alone closes the embed's socket. Nobody has touched the key yet.
+                const changedRules = { ...readsTranscripts, profile: { ...readsTranscripts.profile, actions: {} } };
+                expect(await updateArtifact({ actorUserId: account.id, artifactId: profile.artifact.id, body: {
+                    expectedVersion: profile.artifact.bodyVersion, bytes: plain({ body: JSON.stringify(changedRules) }) } })).toMatchObject({ ok: true });
             } else {
                 const revoked = await auth.revokeApiToken({ accountId: account.id, tokenId: parentToken.tokenId });
                 expect(revoked.revoked).toBe(true);

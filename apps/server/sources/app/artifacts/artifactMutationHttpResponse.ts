@@ -162,6 +162,7 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
     mutationGuard?: ArtifactMutationTransactionGuard,
     /** The request's verified credential kind (never request input). */
     writerAuthTokenKind?: unknown,
+    approvalProfileRulesUnchanged?: true,
 ) {
         const id = artifactId;
         const { header, expectedHeaderVersion, body, expectedBodyVersion, blob } = input;
@@ -194,9 +195,11 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
 
             // The nonce distinguishes independent claims even when their content is identical.
             // Bind it to the entire admitted request; uploaded bytes already belong to blobId.
-            const updateOperationKey = deriveArtifactUpdateOperationKey(input);
+            const operationInput = approvalProfileRulesUnchanged ? { ...input, approvalProfileRulesUnchanged } : input;
+            const updateOperationKey = deriveArtifactUpdateOperationKey(operationInput);
             const result = await updateArtifact({
                 updateOperationKey,
+                approvalProfileRulesUnchanged,
                 transcriptVisualPublication: input.transcriptVisualPublication,
                 actorUserId: userId,
                 artifactId: id,
@@ -254,6 +257,9 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
             return { statusCode: 200 as const, body: {
                 success: true as const,
                 ...(headerUpdate && { headerVersion: headerUpdate.version }),
+                ...(result.approvalProfileConnectionsNeedUpdate === undefined ? {} : {
+                    approvalProfileConnectionsNeedUpdate: result.approvalProfileConnectionsNeedUpdate,
+                }),
                 ...(bodyUpdate && { bodyVersion: bodyUpdate.version }),
             } };
         } catch (error) {

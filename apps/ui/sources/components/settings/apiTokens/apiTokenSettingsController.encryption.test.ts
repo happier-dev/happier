@@ -12,6 +12,8 @@ import {
 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { decodeBase64 } from '@/encryption/base64';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import {
@@ -48,13 +50,65 @@ describe('trusted token UI encryption lifecycle', () => {
         };
         const { controller } = await harness({ mode, rows: [row] });
         await controller.refresh();
-        if (mode === 'plain') {
-            expect(controller.getState()).toMatchObject({ phase: 'ready', tokens: [{ ...row, label: 'Build runner' }] });
-        } else {
-            expect(controller.getState().tokens).toEqual([]);
-            expect(controller.getState().listError).toBe('unavailable');
-        }
+        // An encrypted Account never shows a plain label's text; the connection stays listed, unnamed.
+        expect(controller.getState()).toMatchObject({
+            phase: 'ready', listError: null, tokens: [{ ...row, label: mode === 'plain' ? 'Build runner' : '' }],
+        });
         expect(controller.getState().encryptionAvailability).toBe('unchecked');
+        controller.retire();
+    }, 180_000);
+
+    it('keeps a connection whose encrypted label cannot be opened, unnamed, so the person can still withdraw it', async () => {
+        const base = {
+            displayPrefix: 'hap_v1_22222222', createdAt: '2026-09-06T00:00:00.000Z',
+            expiresAt: null, lastUsedAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+            grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+        };
+        const unreadable = {
+            ...base, tokenId: '22222222-2222-4222-8222-222222222222',
+            // Well-formed, but sealed to no key this device holds.
+            label: {
+                content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(7), 'base64') },
+                recipientEnvelope: {
+                    encryptedDataKey: encodeBase64(new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES).fill(9), 'base64'),
+                    recipientContentPublicKeyFingerprint: 'a'.repeat(64),
+                },
+            },
+        };
+        const { controller } = await harness({ mode: 'e2ee', rows: [unreadable] });
+        await controller.refresh();
+        expect(controller.getState()).toMatchObject({
+            phase: 'ready', listError: null, tokens: [{ tokenId: unreadable.tokenId, label: '' }],
+        });
+        await expect(controller.revokeToken(unreadable.tokenId)).resolves.toBe(true);
+        expect(controller.getState().tokens).toEqual([]);
+        controller.retire();
+    }, 180_000);
+
+    it('keeps listed rows unnamed and carries the typed reason when the Account context cannot open labels', async () => {
+        const row = {
+            tokenId: '33333333-3333-4333-8333-333333333333',
+            label: {
+                content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(7), 'base64') },
+                recipientEnvelope: {
+                    encryptedDataKey: encodeBase64(new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES).fill(9), 'base64'),
+                    recipientContentPublicKeyFingerprint: 'a'.repeat(64),
+                },
+            },
+            displayPrefix: 'hap_v1_33333333', createdAt: '2026-09-06T00:00:00.000Z',
+            expiresAt: null, lastUsedAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+            grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+        };
+        const { controller, withdrawCurrentness, setReadiness, requests } = await harness({ mode: 'e2ee', rows: [row] });
+        // The Home withdraws the Account's currentness at the HTTP boundary.
+        withdrawCurrentness();
+        setReadiness('unavailable');
+        await controller.refresh();
+        const state = controller.getState();
+        expect(state, JSON.stringify({ labelFailure: state.labelFailure, paths: requests.map(request => request.path) }))
+            .toMatchObject({ phase: 'ready', listError: null, tokens: [{ tokenId: row.tokenId, label: '' }] });
+        expect(state.labelFailure, JSON.stringify(requests.map(request => request.path))).toBeTruthy();
+        expect(['cancelled', 'scope-retired']).not.toContain(state.labelFailure);
         controller.retire();
     }, 180_000);
 

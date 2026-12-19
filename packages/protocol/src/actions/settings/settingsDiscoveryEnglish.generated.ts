@@ -534,6 +534,7 @@ export const SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES: Readonly<Record<string, s
   "settingsActions.spawnPolicy.toggles.allowPermissionModeOverride.title": "Permissions",
   "settingsActions.spawnPolicy.toggles.allowProfileOverride.title": "Launch profile",
   "settingsAgents.cliSourcePreference.title": "CLI source preference",
+  "settingsApiTokens.grant.approve.title": "Approve permission requests",
   "settingsAppearance.glassControls.atmospherePlanetDigits": "Planet characters",
   "settingsKeyboard.commands.filesEditorSave": "Save file edits",
   "settingsKeyboard.commands.mediaNext": "Next media item",

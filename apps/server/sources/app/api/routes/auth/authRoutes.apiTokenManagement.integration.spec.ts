@@ -27,7 +27,17 @@ import {
     ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
     MACHINE_PLAIN_DATA_KEY_MARKER,
     encodePlainMachineStoredContent,
+    FeaturesResponseSchema,
+    readServerEnabledBit,
 } from "@happier-dev/protocol";
+import {
+    executeApprovalProfileArtifactChangeV1,
+    type ApprovalProfileArtifactChangeV1,
+    type ApprovalProfileArtifactStoreV1,
+} from "@happier-dev/protocol/actions/approvalProfileArtifactV1";
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, decodeArtifactKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
+import { materializeApiTokenApprovalProfileGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { USAGE_PRICE_ACTION_IDS } from "@happier-dev/protocol/usage/usageActionIdsV1";
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
@@ -37,7 +47,7 @@ import { openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV2 } from "
 
 import { auth } from "@/app/auth/auth";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
-import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { getOrCreateServerIdentityId, initializeServerIdentityCache } from "@/app/serverIdentity/serverIdentity";
 import { resolveCurrentSessionPublishersFromServer } from "@/app/api/socket/externalActionDispatcher";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { getAccountSessionSocketRoom } from "@/app/api/socketRooms";
@@ -56,6 +66,23 @@ import { registerSessionMessageRoutes } from "../session/registerSessionMessageR
 import { createSessionMessage } from "@/app/session/sessionWriteService";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { plainPrivateLabel, prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { registerAccountEncryptionRoutes } from "../account/registerAccountEncryptionRoutes";
+import { registerAccountUsageRoutes } from "../account/registerAccountUsageRoutes";
+import { registerExternalActionRoutes } from "../actions/registerExternalActionRoutes";
+import { artifactsRoutes } from "../artifacts/artifactsRoutes";
+import { resolveFeaturesFromEnvReadOnly } from "@/app/features/registry";
+
+type RotatedProfileCredentials = Readonly<{
+    token: string;
+    encryption: Readonly<{ type: "rotatedContent"; contentRoot: Uint8Array; recoveryLocator: Uint8Array }>;
+}>;
+
+async function importWorkspaceSource<T>(specifier: string): Promise<T> {
+    // Resolve real CLI transport at runtime while keeping Server typechecking rooted in this package.
+    return import(specifier) as Promise<T>;
+}
 
 function createTestApp() {
     const app = Fastify({ logger: false });
@@ -89,6 +116,7 @@ describe("authRoutes (API-token management) (integration)", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-auth-api-token-management-",
             initAuth: true,
+            initEncrypt: true,
             env: {
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
                 AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
@@ -256,6 +284,106 @@ describe("authRoutes (API-token management) (integration)", () => {
             expect((await auth.verifyPat(fresh.json().token)).ok).toBe(false);
         } finally {
             await app.close();
+        }
+    });
+
+    it("keeps the same root and child usable after an encrypted approval profile rename", async () => {
+        const owner = await createRotatedE2eeAccount();
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        await initializeServerIdentityCache();
+        const app = createTestApp();
+        artifactsRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        registerExternalActionRoutes(app);
+        registerAccountUsageRoutes(app);
+
+        try {
+            const serverHttpBaseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+            const { publicKey } = await db.account.findUniqueOrThrow({ where: { id: owner.accountId }, select: { publicKey: true } });
+            if (!publicKey) throw new Error("Missing recovery locator on the encrypted Account");
+            const signed = await auth.createToken(owner.accountId, undefined, {
+                signIn: { replaces: { tokenEpoch: owner.tokenEpoch } }, kind: "account", authority: "present_user",
+            });
+
+            // Supply the Home's negotiated feature snapshot without booting its unrelated public status services.
+            const features = FeaturesResponseSchema.parse(resolveFeaturesFromEnvReadOnly(process.env));
+            expect(readServerEnabledBit(features, "artifacts.queryHints")).toBe(true);
+            const { createCredentialedAccountArtifactStore } = await importWorkspaceSource<{
+                createCredentialedAccountArtifactStore(
+                    credentials: RotatedProfileCredentials,
+                    options: {
+                        serverIdentityId: string;
+                        resolveServerFeaturesSnapshot: () => { status: "ready"; features: typeof features };
+                    },
+                ): ApprovalProfileArtifactStoreV1;
+            }>("../../../../../../cli/src/api/artifacts/accountArtifactStore");
+            const { runWithServerHttpBaseUrl } = await importWorkspaceSource<{
+                runWithServerHttpBaseUrl<T>(url: string, operation: () => T): T;
+            }>("../../../../../../cli/src/api/client/serverHttpBaseUrl");
+            const store = createCredentialedAccountArtifactStore({ token: signed, encryption: {
+                type: "rotatedContent", contentRoot: owner.rotatedRoot,
+                recoveryLocator: Buffer.from(publicKey, "hex"),
+            } }, { serverIdentityId, resolveServerFeaturesSnapshot: () => ({ status: "ready", features }) });
+            // The profile owner produces the edit; the real CLI transport seals
+            // and sends it to the fixture Home with its actual identity and URL.
+            const save = async (profileChange: ApprovalProfileArtifactChangeV1) => {
+                const result = await runWithServerHttpBaseUrl(serverHttpBaseUrl,
+                    () => executeApprovalProfileArtifactChangeV1(store, profileChange));
+                if (!result.ok) throw new Error(`Profile save failed: ${result.errorCode}`);
+                return result;
+            };
+            const profile = { name: "Original profile", unlistedDefault: "off" as const, actions: {
+                [USAGE_PRICE_ACTION_IDS.get]: { enabled: true },
+            } };
+            const saved = await save({ kind: "create", profile });
+            const { id, revision } = saved.result.profileChange;
+            const row = await db.artifact.findUniqueOrThrow({ where: { id }, select: {
+                accountId: true, kind: true, headerVersion: true, bodyVersion: true,
+            } });
+            expect(row).toMatchObject({ accountId: owner.accountId, ...revision });
+            expect(decodeArtifactKindV1(row.kind).kindHint).toBe(APPROVAL_PROFILE_ARTIFACT_KIND_V1);
+            if (!saved.profile) throw new Error("Missing saved approval profile");
+            const grant = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, saved.profile);
+
+            const tokenId = randomUUID();
+            const label = await prepareCurrentE2eeAccountApiTokenLabel(owner.accountId, tokenId, "Named grant");
+            const created = await app.inject({ method: "POST", url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+                headers: bearer(signed), payload: { tokenId, label, grant } });
+            expect(created.statusCode, created.body).toBe(200);
+            const root = AccountApiTokensCreateActionOutputV1Schema.parse(created.json());
+
+            const childId = randomUUID();
+            const childLabel = await prepareCurrentE2eeAccountApiTokenLabel(owner.accountId, childId, "Embed child");
+            const childResponse = await app.inject({ method: "POST", url: "/v1/auth/api-tokens/children/create",
+                headers: bearer(root.token), payload: { tokenId: childId, label: childLabel, grant,
+                    expiresAt: new Date(Date.now() + 60_000).toISOString() } });
+            expect(childResponse.statusCode, childResponse.body).toBe(200);
+            const child = AccountApiTokensCreateActionOutputV1Schema.parse(childResponse.json());
+
+            const readUsage = (token: string) => app.inject({ method: "POST", url: `/v1/actions/${USAGE_PRICE_ACTION_IDS.get}`,
+                headers: bearer(token), payload: { v: 1, requestId: randomUUID(), input: {} } });
+            for (const token of [root.token, child.token]) {
+                const before = await readUsage(token);
+                expect(before.statusCode, before.body).toBe(200);
+                expect(before.json()).toMatchObject({ execution: { ok: true } });
+            }
+            const renamed = await save({ kind: "update", id, expectedRevision: revision, profile: {
+                ...profile, name: "Renamed profile",
+            } });
+            expect(renamed.profile).toMatchObject({ id, profile: { name: "Renamed profile" } });
+            expect(renamed.result.profileChange.revision).not.toEqual(revision);
+            for (const [kind, token] of [["root", root.token], ["embed", child.token]] as const) {
+                const after = await readUsage(token);
+                const outcome = `${kind} bearer after the acknowledged rename`;
+                expect.soft(after.statusCode, `${outcome}: ${after.body}`).toBe(200);
+                expect.soft(after.json(), outcome).toMatchObject({ execution: { ok: true } });
+            }
+        } finally {
+            owner.retiredContent.secretKey.fill(0);
+            owner.currentRecipient.secretKey.fill(0);
+            owner.rotatedRoot.fill(0);
+            await app.close();
+            await db.artifact.deleteMany({ where: { accountId: owner.accountId } });
         }
     });
 

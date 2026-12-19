@@ -1,3 +1,5 @@
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { withdrawBoundApiTokenGrantsInTx } from '@/app/auth/apiTokenProfileBindings';
 import { removeHostedDataViewsForArtifactInTx } from '@/app/dataViews/hostedDataViewRemovalService';
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { InvalidReviewRoundStateError, linkReviewWorkflowRunInTx, writeReviewRoundState } from '@/app/reviews/reviewRecordService';
@@ -1337,6 +1339,7 @@ export type UpdateArtifactResult =
         legacySocketPublication: boolean;
         cursor?: Cursor;
         persisted?: Readonly<{ seq: number; updatedAt: number }>;
+        approvalProfileConnectionsNeedUpdate?: boolean;
         recipientUpdates: readonly Readonly<{
             accountId: string;
             cursor: Cursor;
@@ -1371,6 +1374,7 @@ type ArtifactReviewWorkflowLink = Omit<Parameters<typeof linkReviewWorkflowRunIn
 export async function updateArtifact(params: {
     reviewWorkflowLink?: ArtifactReviewWorkflowLink;
     updateOperationKey?: string;
+    approvalProfileRulesUnchanged?: true;
     transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1;
     actorUserId: string;
     artifactId: string;
@@ -1450,6 +1454,7 @@ export async function updateArtifact(params: {
                 expectedHeaderVersion: params.expectedHeaderVersion,
                 header,
                 body,
+                approvalProfileRulesUnchanged: params.approvalProfileRulesUnchanged,
                 provenance: params.provenance,
                 provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
                 expectedOwnerContentPublicKeyFingerprint: params.expectedOwnerContentPublicKeyFingerprint,
@@ -1496,6 +1501,7 @@ const artifactUpdateRevisionSelect = (includeBody: boolean) => ({
 type ArtifactUpdateParams = {
     reviewWorkflowLink?: ArtifactReviewWorkflowLink;
     hostedDeploymentContent?: true;
+    approvalProfileRulesUnchanged?: true;
     updateOperationKey?: string;
     transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1;
     actorUserId: string;
@@ -1972,7 +1978,13 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         artifactId: current.id, ownerAccountId, headerVersion: current.headerVersion, currentKind: current.kind, next: nextKind,
         approvalSessionId: current.approvalSessionId, legacySocketPublication,
     } : undefined;
+    // A relabelled Artifact is no longer a profile, so nothing could ever update the keys bound to it.
+    const leavingProfileKind = currentKind === APPROVAL_PROFILE_ARTIFACT_KIND_V1 && nextKind !== undefined
+        && decodeArtifactKindV1(nextKind.kind).kindHint !== currentKind;
     if (batch && admittedHint && !batch.writeOneAtATime) {
+        if (leavingProfileKind) {
+            await withdrawBoundApiTokenGrantsInTx(tx, { accountId: ownerAccountId, profileId: current.id, cause: 'deleted', now: new Date() });
+        }
         batch.admitted.push(admittedHint);
         return { ok: true, didWrite: true, legacySocketPublication, recipientUpdates: [] };
     }
@@ -2037,6 +2049,17 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         };
     }
 
+    let approvalProfileConnectionsNeedUpdate: boolean | undefined;
+    if (leavingProfileKind) {
+        await withdrawBoundApiTokenGrantsInTx(tx, { accountId: ownerAccountId, profileId: current.id, cause: 'deleted', now: new Date() });
+    } else if (currentKind === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
+        // A signed-in owner can classify only the exact header and body write it compared.
+        const rulesUnchanged = params.approvalProfileRulesUnchanged && access.level === 'owner'
+            && params.authentication?.verifiedPresentAccountCredential && params.header && params.body;
+        if (params.body && !rulesUnchanged) {
+            approvalProfileConnectionsNeedUpdate = await withdrawBoundApiTokenGrantsInTx(tx, { accountId: ownerAccountId, profileId: current.id, cause: 'updating', now: new Date() });
+        }
+    }
     if (params.body) await invalidateHostedDataViewsForArtifactInTx(tx, current.id, params.body.expectedVersion + 1);
     if (batch && admittedHint) {
         batch.admitted.push(admittedHint);
@@ -2109,6 +2132,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     if (ownerCursor === undefined) throw new Error("Artifact owner is missing from its authorized audience");
     return { ok: true, didWrite: true, legacySocketPublication, cursor, recipientUpdates,
         persisted: { seq: updateData.seq, updatedAt: updateData.updatedAt.getTime() },
+        ...(approvalProfileConnectionsNeedUpdate === undefined ? {} : { approvalProfileConnectionsNeedUpdate }),
         ...(headerUpdate ? { header: headerUpdate } : {}), ...(bodyUpdate ? { body: bodyUpdate } : {}) };
 }
 
@@ -2153,6 +2177,7 @@ export async function deleteArtifact(params: {
                     id: true,
                     dataEncryptionKey: true,
                     deletedAt: true,
+                    kind: true,
                     approvalSessionId: true,
                     headerVersion: true,
                     bodyVersion: true,
@@ -2206,6 +2231,9 @@ export async function deleteArtifact(params: {
                     ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
                 }, data: { deletedAt } });
                 if (retired.count !== 1) throw new ArtifactDeleteVersionConflictError();
+                if (decodeArtifactKindV1(artifact.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
+                    await withdrawBoundApiTokenGrantsInTx(tx, { accountId: actorUserId, profileId: artifactId, cause: 'deleted', now: deletedAt });
+                }
                 await removeHostedDataViewsForArtifactInTx(tx, { viewArtifactId: artifactId, accountId: actorUserId });
                 afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId }));
                 await publishWorkflowActionIndexChangedInTx(tx, { workflowId: artifactId,

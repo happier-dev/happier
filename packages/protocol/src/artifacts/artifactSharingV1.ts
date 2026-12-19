@@ -91,12 +91,16 @@ export function projectArtifactReadAudienceV1(access: ArtifactCallerAccessV1, ro
   publicAudience?: ArtifactPublicAudienceV1): ArtifactReadAudienceV1 {
   if (access !== 'owner') return { shared: true, othersCanWrite: true };
   if (!roster) throw artifactContentUnavailable();
-  const othersCanWrite = roster.access !== 'owner' || roster.writtenByOthers !== false
-    || hasResourceAccessLevelV1(roster.inheritedAudienceAccess ?? null, 'edit')
-    || roster.grants.some(grant => hasResourceAccessLevelV1(grant.accessLevel, 'edit'));
+  const othersCanWrite = artifactAudienceAllowsForeignWritesV1(roster);
   if (hasArtifactPeopleAudience(roster) || publicAudience === 'retained') return { shared: true, othersCanWrite };
   if (publicAudience === 'none') return { shared: false, othersCanWrite };
   throw artifactContentUnavailable();
+}
+
+export function artifactAudienceAllowsForeignWritesV1(audience: ArtifactReadRosterFactsV1): boolean {
+  return audience.access !== 'owner' || audience.writtenByOthers !== false
+    || hasResourceAccessLevelV1(audience.inheritedAudienceAccess ?? null, 'edit')
+    || audience.grants.some(grant => hasResourceAccessLevelV1(grant.accessLevel, 'edit'));
 }
 
 function hasArtifactPeopleAudience(audience: ArtifactReadRosterFactsV1): boolean {

@@ -3708,6 +3708,15 @@ const translated = Shared_apiTokenSettingsTranslations.translated;
 
 const apiTokenSettingsTranslations = { es: translated({
         settingsApiTokens: {
+            encryptedContentConsent: {
+                title: "Permitir contenido cifrado",
+                body: ({ home }: { home: string }) => "Las solicitudes de esta app y las respuestas de Happier, incluido el contenido cifrado, pasan por " + home + ". Eso incluye contenido cifrado que otras personas compartieron contigo. El servidor puede leerlos de paso, pero no guarda ni registra tu contenido cifrado.",
+                refusedBody: ({ home }: { home: string }) => "El contenido cifrado se rechaza hasta que actives esto. Después, las solicitudes de esta app y las respuestas de Happier, incluido el contenido cifrado, pasan por " + home + ". Eso incluye contenido cifrado que otras personas compartieron contigo. El servidor puede leerlos de paso, pero no guarda ni registra tu contenido cifrado.",
+                operatorHappier: "Happier gestiona este servidor.",
+                operatorHost: ({ host }: { host: string }) => "Este servidor lo gestiona quien aloja " + host + ", no Happier.",
+                computer: "Los archivos, la salida de comandos y los resultados del control de versiones de tu ordenador también pasan legibles por él cuando permites esas acciones, aunque esto esté desactivado.",
+                failed: "No se pudo cambiar. Inténtalo de nuevo.",
+            },
             encryption: {
                 choice: "Acceso al cifrado",
                 consequence: "Este token puede leer todo el contenido cifrado de esta cuenta, incluido el que se cree más adelante. Revocarlo no permite recuperar el contenido que ya abrió. Rota tu clave de recuperación para proteger el contenido futuro de una clave expuesta.",
@@ -3732,6 +3741,8 @@ const apiTokenSettingsTranslations = { es: translated({
             title: 'Tokens de API',
             entrySubtitle: 'Permite que scripts, servidores y apps insertadas actúen por ti, solo con el acceso que les des.',
             tokens: 'Tokens de API',
+            unnamed: 'Token sin nombre',
+            namesUnavailable: 'Los nombres no se pueden abrir en este dispositivo',
             refreshing: 'Actualizando…',
             emptyTitle: 'Aún no hay tokens de API',
             embedOnlyTitle: "Aún no hay otros tokens de API",
@@ -3810,6 +3821,7 @@ const apiTokenSettingsTranslations = { es: translated({
             },
             errors: {
                 labelRequired: 'Introduce una etiqueta antes de crear el token.',
+                encryptionMaterialUnavailable: 'Este dispositivo no puede abrir ahora las claves de cifrado de tu cuenta. Aún puedes revisar y retirar cada token.',
                 accountChanged: 'Tu cuenta o Home activo cambió, así que no se cambió nada. Vuelve a abrirlo para continuar.',
                 presentUserRequired: 'Confirma tu identidad en el aviso de inicio de sesión y vuelve a intentarlo.',
                 offline: 'Happier no pudo acceder a tu Cuenta. Comprueba la conexión y vuelve a intentarlo.',
@@ -3885,7 +3897,7 @@ const apiTokenSettingsTranslations = { es: translated({
                     loadMoreFailed: 'No se pudieron cargar más. Inténtalo de nuevo',
                 },
                 approve: {
-                    title: 'Aprobar solicitudes',
+                    title: 'Aprobar solicitudes de permiso',
                     on: 'Puede aprobar el uso de herramientas y las solicitudes en las sesiones anteriores, incluidas las que haya iniciado él mismo. Nunca puede cambiar tokens, la seguridad ni los plugins.',
                     off: 'Las solicitudes te esperan en Happier.',
                 },

@@ -94,7 +94,7 @@ const closeSummaries = {
   'session.terminals.close_tab': 'Close this terminal tab. Anything running in it stops.',
   'session.terminals.close_others': 'Close the other terminal tabs. Anything running in them stops.',
 } as const;
-function row<const T extends SessionTerminalActionId>(actionId: T, title: string) {
+function row<const T extends SessionTerminalActionId>(actionId: T, title: string, personDescription: string) {
   // Creation and restart request pane/controller intents. The physical Machine
   // Action admits every launch with the original verified caller provenance.
   const mutatesProcess = actionId === 'session.terminals.close' || actionId === 'session.terminals.close_tab'
@@ -110,20 +110,20 @@ function row<const T extends SessionTerminalActionId>(actionId: T, title: string
     bindings: { mcpToolName: actionId.replaceAll('.', '_'), voiceClientToolName: actionId.replaceAll('.', '_') },
     cli: { commands: [{ path: actionId.split('.'), visibility: 'canonical' }] },
     inputSchema: SESSION_TERMINAL_ACTION_INPUT_SCHEMAS[actionId], outputSchema: SESSION_TERMINAL_ACTION_OUTPUT_SCHEMAS[actionId],
-    inputHints: { title, fields: inputFields[actionId] },
+    inputHints: { title, description: personDescription, fields: inputFields[actionId] },
     examples: { voice: { argsExample: voiceExamples[actionId] } },
   } satisfies PreNormalizedActionSpec;
 }
 function createSessionTerminalActionSpecs() {
   return [
-  row('session.terminals.list', 'List session terminal tabs'), row('session.terminals.open', 'Open session terminal tab'),
-  row('session.terminals.split', 'Split session terminal tab'), row('session.terminals.focus', 'Focus session terminal'),
-  row('session.terminals.restart', 'Restart mounted session terminal'), row('session.terminals.open_in_details', 'Open session terminal in Details'),
-  row('session.terminals.close', 'Close session terminal'), row('session.terminals.close_others', 'Close other terminal tabs'),
-  row('session.terminals.close_tab', 'Close terminal tab'), row('session.terminals.resize', 'Resize terminal split'),
-  row('session.terminals.rename', 'Rename session terminal'), row('session.terminals.list_view', 'Show terminal list'),
-  row('session.terminals.run_script', 'Run package script in a new terminal tab'),
-  row('session.terminals.detach', 'Move split terminal to its own tab'), row('session.terminals.reorder', 'Reorder terminal tab'),
+  row('session.terminals.list', 'List session terminal tabs', 'See open tabs and splits in the selected terminal pane.'), row('session.terminals.open', 'Open session terminal tab', 'Open a terminal tab for the selected Session or Project.'),
+  row('session.terminals.split', 'Split session terminal tab', 'Open a terminal alongside the selected split.'), row('session.terminals.focus', 'Focus session terminal', 'Focus the selected terminal.'),
+  row('session.terminals.restart', 'Restart mounted session terminal', 'Request a restart for the selected terminal shell.'), row('session.terminals.open_in_details', 'Open session terminal in Details', 'Open the terminal pane in the Session’s Details.'),
+  row('session.terminals.close', 'Close session terminal', 'Close the selected terminal in the pane. Owned shells stop and attached views are removed.'), row('session.terminals.close_others', 'Close other terminal tabs', 'Close the other tabs while keeping the selected terminal tab open.'),
+  row('session.terminals.close_tab', 'Close terminal tab', 'Close the selected terminal tab and its splits.'), row('session.terminals.resize', 'Resize terminal split', 'Change the space used by the selected terminal split.'),
+  row('session.terminals.rename', 'Rename session terminal', 'Change the selected terminal’s label.'), row('session.terminals.list_view', 'Show terminal list', 'Show the terminal list for this Session or Project.'),
+  row('session.terminals.run_script', 'Run package script in a new terminal tab', 'Open a new terminal tab and run the selected package script.'),
+  row('session.terminals.detach', 'Move split terminal to its own tab', 'Move the selected split into a separate terminal tab.'), row('session.terminals.reorder', 'Reorder terminal tab', 'Move the selected terminal tab to a new position.'),
 ] as const;
 }
 

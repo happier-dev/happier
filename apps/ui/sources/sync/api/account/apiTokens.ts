@@ -1,6 +1,13 @@
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, AccountApiTokensUpdateHttpInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensCreateActionOutputV1, type AccountApiTokensListActionInputV1, type AccountApiTokensListActionOutputV1, type AccountApiTokensRevokeActionInputV1, type AccountApiTokensRevokeActionOutputV1, type AccountApiTokensRevokeAllActionInputV1, type AccountApiTokensRevokeAllActionOutputV1, type AccountApiTokensUpdateHttpInputV1, type AccountApiTokensUpdateActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { z } from 'zod/mini';
+
+import { resolveTerminalProvisioningMaterial } from '@/auth/terminal/resolveProvisioningMaterial';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+
+import { fetchAccountEncryptionCurrentness } from './apiAccountEncryptionMode';
 
 import { demoUnavailableResult, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { apiSocket } from '@/sync/api/session/apiSocket';
@@ -210,6 +217,52 @@ export async function revokeAllCurrentAccountApiTokens(
         options,
         'write',
     );
+}
+
+/** Write the person's encrypted-content consent for one OAuth token using this Account's current content root. */
+export async function createCurrentAccountApiTokenEncryptedContentProof(
+    tokenId: string,
+    options?: Readonly<{ lifetime?: ActiveServerAccountScopeLifetime; signal?: AbortSignal }>,
+): Promise<string> {
+    const lifetime = options?.lifetime ?? captureActiveAccountApiTokens()?.lifetime;
+    if (!lifetime?.isCurrent()) return unavailable();
+    const scope = lifetime.scope;
+    const serverIdentityId = resolvePortableServerIdentityForRoutingId(scope.serverId);
+    if (!serverIdentityId) return unavailable();
+
+    const retired = new AbortController();
+    const retirement = lifetime.onRetire(() => retired.abort());
+    const signal = options?.signal ? AbortSignal.any([retired.signal, options.signal]) : retired.signal;
+    let authority: ServerAccountRequestAuthority | undefined;
+    try {
+        signal.throwIfAborted();
+        authority = await captureServerRequestAuthorityForServerAccountScope({
+            scope,
+            signal,
+            activeRequest: (path, init) => apiSocket.request(path, init),
+        });
+        const credentials = authority.context.credentials;
+        if (!credentials) return unavailable();
+        const currentness = await fetchAccountEncryptionCurrentness(credentials, { request: authority.request, signal });
+        const material = await resolveTerminalProvisioningMaterial(credentials, currentness);
+        if (material.type !== 'dataKey' && material.type !== 'rotatedContent') return unavailable();
+        try {
+            signal.throwIfAborted();
+            if (!lifetime.isCurrent()) return unavailable();
+            return createRemoteAssistantConsentProofV1({
+                accountContentRoot: material.contentRoot,
+                serverIdentityId,
+                accountId: scope.accountId,
+                tokenId,
+            });
+        } finally {
+            material.contentRoot.fill(0);
+            if (material.type === 'dataKey') material.key.fill(0);
+        }
+    } finally {
+        retirement.dispose();
+        fireAndForget(authority?.release(), { tag: 'release API token consent authority', logError: false });
+    }
 }
 
 export async function updateCurrentAccountApiToken(

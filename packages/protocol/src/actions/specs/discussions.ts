@@ -132,6 +132,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: {
+      description: 'List the human discussions in the captured Home, newest activity first. Titles are opened locally; unread and mention counts are the caller’s own private facts.',
       title: 'List discussions',
       fields: [
         { path: 'state', title: 'State', widget: 'text' },
@@ -158,6 +159,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: {
+      description: 'Read one human discussion’s opened title, activity, capabilities and the caller’s private unread facts. It returns no message bodies.',
       title: 'Read a discussion',
       fields: [
         { path: 'discussionId', title: 'Discussion id', widget: 'text' },
@@ -182,6 +184,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: {
+      description: 'Read messages from the selected Discussion.',
       title: 'Read discussion messages',
       fields: [
         { path: 'discussionId', title: 'Discussion id', widget: 'text' },
@@ -208,6 +211,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     serverTransport: { method: 'GET', path: DISCUSSION_HTTP_PATHS_V1.attachment },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: {
+      description: 'Read the selected attachment from the Discussion.',
       title: 'Read a Discussion attachment',
       fields: [
         { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
@@ -275,6 +279,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: {
+      description: 'Send a new message to the Discussion.',
       title: 'Post to a discussion',
       fields: [
         { path: 'discussionId', title: 'Discussion id', widget: 'text' },
@@ -393,7 +398,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     bindings: { mcpToolName: 'discussion_reply', voiceClientToolName: 'discussion_reply' },
     serverTransport: { method: 'POST', path: DISCUSSION_HTTP_PATHS_V1.messages },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { title: 'Reply in a discussion', fields: [
+    inputHints: { description: 'Reply to the selected Discussion message.', title: 'Reply in a discussion', fields: [
       { path: 'discussionId', title: 'Discussion id', widget: 'text' },
       { path: 'anchorTask', title: 'Task reference', widget: 'json' },
       { path: 'content', title: 'Reply', widget: 'json', required: true },
@@ -426,7 +431,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     bindings: { mcpToolName: 'discussion_participants_list', voiceClientToolName: 'discussion_participants_list' },
     serverTransport: { method: 'GET', path: DISCUSSION_HTTP_PATHS_V1.participants },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [{ path: 'discussionId', title: 'Discussion id', widget: 'text', required: true }] },
+    inputHints: { description: 'Inspect the authorized Discussion roster through its current grants. Membership and private Follow choices remain separate.', fields: [{ path: 'discussionId', title: 'Discussion id', widget: 'text', required: true }] },
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.participants.list'],
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.participants.list'],
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'participants', 'list'], positionals: ['discussionId'], visibility: 'canonical' }] },
@@ -438,7 +443,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     safety: 'safe', sideEffectClass: 'read', placements: [],
     bindings: { mcpToolName: 'discussion_candidates_list', voiceClientToolName: 'discussion_candidates_list' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Find people or Sessions you can invite to the Discussion.', fields: [
       { path: 'source', title: 'Candidate source', widget: 'text', required: true },
       { path: 'discussionId', title: 'Existing discussion', widget: 'text' },
       { path: 'query', title: 'People search', widget: 'text' },
@@ -458,7 +463,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     examples: { mcp: { argsExample: '{"discussionId":"discussion-1"}' }, voice: { argsExample: '{"discussionId":"discussion-1"}' } },
     serverTransport: { method: 'GET', path: DISCUSSION_HTTP_PATHS_V1.settings },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [{ path: 'discussionId', title: 'Discussion id', widget: 'text', required: true }] },
+    inputHints: { description: 'Read the Discussion check-in override. An absent override inherits the Account setting; null never pauses.', fields: [{ path: 'discussionId', title: 'Discussion id', widget: 'text', required: true }] },
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.settings.get'],
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.settings.get'],
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'settings', 'get'], positionals: ['discussionId'], visibility: 'canonical' }] },
@@ -473,7 +478,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
       voice: { argsExample: '{"discussionId":"discussion-1","settings":{"coordination":{"autonomousCheckIn":{"afterTurns":null}}}}' } },
     serverTransport: { method: 'PUT', path: DISCUSSION_HTTP_PATHS_V1.settings },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [{ path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
+    inputHints: { description: 'Set this Discussion’s check-in override through its current owner or admin authority. Empty settings restore Account inheritance; null never pauses.', fields: [{ path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
       { path: 'settings', title: 'Discussion settings', widget: 'json', required: true }] },
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.settings.set'],
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.settings.set'],
@@ -488,7 +493,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     bindings: { mcpToolName: 'discussion_invite', voiceClientToolName: 'discussion_invite' },
     serverTransport: { method: 'POST', path: DISCUSSION_HTTP_PATHS_V1.invite },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Invite the selected participant to the Discussion.', fields: [
       { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
       { path: 'participant', title: 'Participant to invite', widget: 'json', required: true },
       { path: 'answerPolicy', title: 'Session answer policy', widget: 'text' },
@@ -507,7 +512,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     bindings: { mcpToolName: 'discussion_participant_policy_set', voiceClientToolName: 'discussion_participant_policy_set' },
     serverTransport: { method: 'PUT', path: DISCUSSION_HTTP_PATHS_V1.participantPolicy },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Change when the selected Discussion participant should answer.', fields: [
       { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
       { path: 'participant', title: 'Agent participant', widget: 'json', required: true },
       { path: 'answerPolicy', title: 'Answer policy', widget: 'text', required: true },
@@ -525,7 +530,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     bindings: { mcpToolName: 'discussion_participant_remove', voiceClientToolName: 'discussion_participant_remove' },
     serverTransport: { method: 'DELETE', path: DISCUSSION_HTTP_PATHS_V1.participant },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Remove the selected invitation from the Discussion.', fields: [
       { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
       { path: 'participant', title: 'Participant to remove', widget: 'json', required: true },
     ] },
@@ -572,7 +577,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     bindings: { mcpToolName: 'discussion_access_grants_list', voiceClientToolName: 'discussion_access_grants_list' },
     serverTransport: { method: 'GET', path: DISCUSSION_HTTP_PATHS_V1.grants },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [{ path: 'discussionId', title: 'Discussion id', widget: 'text', required: true }] },
+    inputHints: { description: 'See who can access this Discussion.', fields: [{ path: 'discussionId', title: 'Discussion id', widget: 'text', required: true }] },
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.access.grants.list'],
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.access.grants.list'],
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'access', 'grants', 'list'], positionals: ['discussionId'], visibility: 'canonical' }] },
@@ -585,7 +590,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     bindings: { mcpToolName: 'discussion_access_grants_set', voiceClientToolName: 'discussion_access_grants_set' },
     serverTransport: { method: 'PUT', path: DISCUSSION_HTTP_PATHS_V1.grants },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Set an explicit resource grant using the shared PrincipalRef and view/edit/admin policy. Source grants remain separate.', fields: [
       { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
       { path: 'principal', title: 'Account, Team or Group', widget: 'json', required: true },
       { path: 'accessLevel', title: 'Access level', widget: 'text', required: true },
@@ -603,7 +608,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     bindings: { mcpToolName: 'discussion_access_grants_remove', voiceClientToolName: 'discussion_access_grants_remove' },
     serverTransport: { method: 'DELETE', path: DISCUSSION_HTTP_PATHS_V1.grants },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Remove the selected sharing grant from this Discussion.', fields: [
       { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
       { path: 'principal', title: 'Account, Team or Group', widget: 'json', required: true },
     ] },

@@ -2,16 +2,20 @@ import { randomUUID } from "node:crypto";
 import tweetnacl from "tweetnacl";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
-import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1, type ApprovalProfileArtifactV1 } from "@happier-dev/protocol/actions/approvalProfileArtifactV1";
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 
+import { createArtifact, updateArtifact } from "@/app/artifacts/artifactWriteService";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 
 import { auth } from "./auth";
-import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 const PUBLIC_KEY_PREFIX = "api-token-mint-contention-";
 
@@ -28,6 +32,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
             vi.stubEnv("AUTH_REQUIRED_LOGIN_PROVIDERS", "");
             vi.stubEnv("HANDY_MASTER_SECRET", "api-token-mint-postgres-secret");
             vi.stubEnv("HAPPIER_DB_TX_MAX_RETRIES", "0");
+            vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST", "none");
             initDbPostgres();
             await db.$connect();
             await auth.init();
@@ -35,9 +40,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
         });
 
         afterEach(async () => {
-            await db.account.deleteMany({
-                where: { publicKey: { startsWith: PUBLIC_KEY_PREFIX } },
-            });
+            const fixtureAccounts = { publicKey: { startsWith: PUBLIC_KEY_PREFIX } };
+            await db.artifact.deleteMany({ where: { account: fixtureAccounts } });
+            await db.account.deleteMany({ where: fixtureAccounts });
         });
 
         afterAll(async () => {
@@ -46,20 +51,27 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
         });
 
         it("keeps child inventory and exact update readback within the authenticated Account", async () => {
+            const recoverySecret = tweetnacl.randomBytes(32);
+            const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
             const account = await db.account.create({
-                data: { publicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey), encryptionMode: "e2ee" },
+                data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(undefined, signing) },
             });
+            await enrollE2eeFixtureAccount(account.id, recoverySecret);
             const foreign = await db.account.create({
                 data: { publicKey: `${PUBLIC_KEY_PREFIX}${randomUUID()}`, encryptionMode: "plain" },
             });
             const keyChallengeEnabled = process.env.HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED;
             vi.stubEnv("HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED", "1");
             try {
-                const root = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "CI root") });
+                const rootId = randomUUID();
+                const root = await auth.createApiToken({ accountId: account.id, tokenId: rootId,
+                    label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, rootId, "CI root") });
                 await auth.createApiToken({ accountId: foreign.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(foreign.id, "Foreign CI") });
                 const principal = await auth.verifyPat(root.token);
                 if (!principal.ok) throw new Error("Expected verified parent API token");
-                const child = await auth.createChildApiToken({ principal, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(principal.accountId, "CI child"),
+                const childId = randomUUID();
+                const child = await auth.createChildApiToken({ principal, tokenId: childId,
+                    label: await prepareCurrentE2eeAccountApiTokenLabel(principal.accountId, childId, "CI child"),
                     expiresAt: new Date(Date.now() + 3_600_000), grant: API_TOKEN_FULL_GRANT_V1 });
 
                 expect((await auth.listApiTokens(account.id)).map(token => token.tokenId)).toEqual([root.tokenId]);
@@ -221,6 +233,74 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
                 .toMatchObject({ accountId: account.id, parentTokenId: parent.tokenId });
             expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } }))
                 .toEqual({ seq: 1 });
+        });
+
+        it("leaves no child with the old rules when a profile change overlaps its mint", async () => {
+            const account = await db.account.create({
+                data: { publicKey: `${PUBLIC_KEY_PREFIX}${randomUUID()}`, encryptionMode: "plain" },
+            });
+            const profileId = randomUUID();
+            const plain = (value: unknown) => Buffer.from(encodePlainArtifactStoredContent(value), "base64");
+            const content = (actions: ApprovalProfileArtifactV1["profile"]["actions"]): ApprovalProfileArtifactV1 => ({
+                kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: "Assistant", unlistedDefault: "off", actions } });
+            const opened = content({ [SESSION_MESSAGE_SEND_ACTION_ID_V1]: { enabled: true } });
+            const created = await createArtifact({ actorUserId: account.id, artifactId: profileId, header: plain(buildApprovalProfileArtifactHeaderV1(opened)),
+                body: plain({ body: JSON.stringify(opened) }), dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64") });
+            if (!created.ok) throw new Error(`Could not create the profile: ${created.error}`);
+            const revision = { headerVersion: created.artifact.headerVersion, bodyVersion: created.artifact.bodyVersion };
+            const parent = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(account.id, "Assistant"),
+                grant: materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1,
+                    { id: profileId, revision, profile: { ...opened.profile, id: profileId } }) });
+            const principal = await auth.verifyPat(parent.token);
+            if (!principal.ok) throw new Error("Expected the parent API token to verify");
+
+            let releaseMint!: () => void;
+            let signalParentRead!: () => void;
+            const parentRead = new Promise<void>((resolve) => { signalParentRead = resolve; });
+            const mintRelease = new Promise<void>((resolve) => { releaseMint = resolve; });
+            const transaction = db.$transaction;
+            db.$transaction = new Proxy(transaction, {
+                apply(target, receiver, args: unknown[]) {
+                    const callback = args[0];
+                    if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
+                    return Reflect.apply(target, receiver, [(tx: Tx) => callback(new Proxy(tx, {
+                        get(inner, property, innerReceiver) {
+                            if (property !== "accountApiToken") return Reflect.get(inner, property, innerReceiver);
+                            return new Proxy(inner.accountApiToken, { get(tokens, method) {
+                                const run = Reflect.get(tokens, method);
+                                if (method !== "findFirst") return typeof run === "function" ? run.bind(tokens) : run;
+                                return async (...query: unknown[]) => {
+                                    const row = await Reflect.apply(run, tokens, query);
+                                    signalParentRead();
+                                    await mintRelease;
+                                    return row;
+                                };
+                            } });
+                        },
+                    })), ...args.slice(1)]);
+                },
+            });
+            const childId = randomUUID();
+            const minting = auth.createChildApiToken({ principal, tokenId: childId,
+                label: await preparePlainAccountApiTokenLabel(account.id, "Embed child"),
+                expiresAt: new Date(Date.now() + 60_000), grant: principal.grant });
+            await parentRead;
+            db.$transaction = transaction;
+
+            let saved = false;
+            const saving = updateArtifact({ actorUserId: account.id, artifactId: profileId,
+                body: { expectedVersion: revision.bodyVersion, bytes: plain({ body: JSON.stringify(content({})) }) } })
+                .then(result => { saved = true; return result; });
+            const waiting = async () => (await db.$queryRawUnsafe<unknown[]>("SELECT 1 FROM pg_locks WHERE NOT granted")).length > 0;
+            while (!saved && !await waiting()) await new Promise(resolve => setTimeout(resolve, 10));
+            releaseMint();
+            const [, narrowed] = await Promise.all([minting, saving]);
+            expect(narrowed).toMatchObject({ ok: true });
+
+            expect(await db.accountApiToken.findUnique({ where: { id: childId } })).toBeNull();
+            expect((await db.accountApiToken.findUniqueOrThrow({ where: { id: parent.tokenId } })).accessGrant)
+                .toMatchObject({ approvalProfileUpdating: true });
         });
 
         it("does not mint a live credential after a waiting Account disable commits", async () => {

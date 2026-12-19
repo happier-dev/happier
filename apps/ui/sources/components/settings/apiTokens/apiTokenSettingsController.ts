@@ -7,7 +7,7 @@ import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { encodeBase64 } from '@/encryption/base64';
 import { holdsAccountE2eeMaterial } from '@/auth/storage/tokenStorage';
 import { randomUUID } from '@/platform/randomUUID';
@@ -24,6 +24,7 @@ import {
     createPrivateLabelClientForActionAccountContext,
 } from '@/sync/ops/privateLabels/privateLabelClient';
 import type { PrivateLabelReadPolicyV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { classifyAccountStorageReadFailure, type AccountStorageReadFailureReason } from '@/sync/encryption/accountStorageReadFailure';
 
 export type ApiTokenExpiryPreset = '30d' | '90d' | '1y' | 'none';
 
@@ -79,7 +80,11 @@ export function canMintDeploymentCiToken(availability: ApiTokenEncryptionAvailab
     return availability === 'plain' || availability === 'ready';
 }
 
-/** A token becomes presentational only after the Account-owned label client opens its reader projection. */
+/**
+ * A token becomes presentational only after the Account-owned label client opens its reader projection.
+ * `label` is empty when that projection cannot be opened here: the row stays listed, unnamed, so the
+ * person can still inspect and withdraw it (Home never stores an empty label).
+ */
 export type ApiTokenSettingsToken = Omit<AccountApiTokenSummaryV1, 'label'> & Readonly<{ label: string }>;
 
 /** Callers provide cleartext only at the UI boundary; this controller seals it before the Action boundary. */
@@ -97,6 +102,8 @@ export type ApiTokenSettingsState = Readonly<{
     recoveryTokenId: string | null;
     isRefreshing: boolean;
     listError: ApiTokenSettingsErrorCode | null;
+    /** The Account owner's typed reason when no label could be opened here; the rows stay listed, unnamed. */
+    labelFailure?: AccountStorageReadFailureReason | null;
     createDraft: Readonly<{
         label: string;
         expiryPreset: ApiTokenExpiryPreset;
@@ -141,6 +148,12 @@ export type ApiTokenSettingsController = Readonly<{
     getState(): ApiTokenSettingsState;
     subscribe(listener: () => void): () => void;
     refresh(): Promise<void>;
+    /**
+     * Reads the list again after something else changed the tokens. A read already under way may answer from before that
+     * change, so it is let finish first. True once the list was read; false leaves the list as it was.
+     */
+    refreshAfterChange(scope?: ServerAccountScope): Promise<boolean>;
+    adoptUpdatedTokens(scope: ServerAccountScope, tokens: readonly AccountApiTokenSummaryV1[], removedTokenIds?: readonly string[]): Promise<boolean>;
     refreshEncryptionAvailability(): Promise<void>;
     setCreateDraft(draft: ApiTokenSettingsState['createDraft']): void;
     resetCreateDraft(): void;
@@ -191,6 +204,7 @@ const INITIAL_STATE: ApiTokenSettingsState = Object.freeze({
     recoveryTokenId: null,
     isRefreshing: false,
     listError: null,
+    labelFailure: null,
     createDraft: DEFAULT_DRAFT,
     createPending: false,
     createError: null,
@@ -275,6 +289,8 @@ export function createApiTokenSettingsController(
         : INITIAL_STATE;
     let retired = false;
     let activeRequest: AbortController | null = null;
+    let listRead: Promise<boolean> | null = null;
+    let reconciliation: Promise<boolean> | null = null;
     // The optional encryption-availability read is not a mutation and must not
     // occupy the mutation slot: holding `activeRequest` made ordinary token
     // creation return silently while it was in flight.
@@ -287,7 +303,6 @@ export function createApiTokenSettingsController(
     const publish = (next: ApiTokenSettingsState): void => {
         if (retired) return;
         state = Object.freeze(next);
-        if (state.phase === 'ready' && activeLifetime?.isCurrent()) lastKnownTokensByScope.set(activeLifetime, state.tokens);
         for (const listener of [...listeners]) listener();
     };
 
@@ -301,6 +316,8 @@ export function createApiTokenSettingsController(
         retirement?.dispose();
         retirement = null;
         activeLifetime = null;
+        listRead = null;
+        reconciliation = null;
         if (!retired) publish(INITIAL_STATE);
     };
 
@@ -388,15 +405,15 @@ export function createApiTokenSettingsController(
         const label = await labels.open({
             binding: labelBindingForToken(apiToken.tokenId), label: apiToken.label, readPolicy, signal,
         });
-        return !lifetime.isCurrent() || signal?.aborted || label === null ? null : { ...apiToken, label };
+        return !lifetime.isCurrent() || signal?.aborted ? null : { ...apiToken, label: label ?? '' };
     };
 
     const openApiTokens = async (
         lifetime: ActiveServerAccountScopeLifetime,
         tokens: readonly AccountApiTokenSummaryV1[],
-    ): Promise<readonly ApiTokenSettingsToken[] | null> => {
+    ): Promise<Readonly<{ tokens: readonly ApiTokenSettingsToken[]; labelFailure: AccountStorageReadFailureReason | null }> | null> => {
         if (retired || !lifetime.isCurrent()) return null;
-        if (tokens.length === 0) return [];
+        if (tokens.length === 0) return { tokens: [], labelFailure: null };
         const controller = new AbortController();
         activeRequest = controller;
         let account: Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>> | null = null;
@@ -411,9 +428,15 @@ export function createApiTokenSettingsController(
             const opened = await Promise.all(tokens.map((token) => openApiToken(lifetime, labels, token, readPolicy, controller.signal)));
             return retired || activeRequest !== controller || !lifetime.isCurrent() || opened.some((token) => token === null)
                 ? null
-                : opened as readonly ApiTokenSettingsToken[];
-        } catch {
-            return null;
+                : { tokens: opened as readonly ApiTokenSettingsToken[], labelFailure: null };
+        } catch (error) {
+            // Labels cannot be opened here, but the Home listed these rows: keep them, unnamed,
+            // and carry the Account owner's typed reason to the list.
+            const labelFailure = classifyAccountStorageReadFailure(error, controller.signal);
+            return retired || activeRequest !== controller || !lifetime.isCurrent()
+                || labelFailure === 'cancelled' || labelFailure === 'scope-retired'
+                ? null
+                : { tokens: tokens.map((token) => ({ ...token, label: '' })), labelFailure };
         } finally {
             account?.dispose();
             if (activeRequest === controller) activeRequest = null;
@@ -456,10 +479,36 @@ export function createApiTokenSettingsController(
         });
         if (result.error === 'scope_retired' || retired) return 'scope_retired';
         if (!result.value) return result.error ?? 'invalid_response';
-        const updated = await openApiTokens(lifetime, [result.value.apiToken]);
-        if (updated === null) return lifetime.isCurrent() && !retired ? 'unavailable' : 'scope_retired';
-        publish({ ...state, tokens: state.tokens.map((row) => (row.tokenId === updated[0]!.tokenId ? updated[0]! : row)) });
-        return null;
+        const adopted = await adoptUpdatedTokens(lifetime.scope, [result.value.apiToken]);
+        return adopted ? null : lifetime.isCurrent() && !retired ? 'unavailable' : 'scope_retired';
+    };
+    const adoptUpdatedTokens = async (
+        scope: ServerAccountScope,
+        summaries: readonly AccountApiTokenSummaryV1[],
+        removedTokenIds: readonly string[] = [],
+    ) => {
+        if (retired) return false;
+        const lifetime = captureLifetime();
+        if (!lifetime || !areServerAccountScopesEqual(scope, lifetime.scope)) return false;
+        // A list admitted before the acknowledgement may still hold the previous grant.
+        while (listRead && lifetime.isCurrent()) await listRead;
+        if (!lifetime.isCurrent() || retired) return false;
+        if (summaries.length === 0 && removedTokenIds.length === 0) return true;
+        const opened = await openApiTokens(lifetime, summaries);
+        if (opened === null || !lifetime.isCurrent() || retired) return false;
+        const fullList = lastKnownTokensByScope.get(lifetime);
+        const byId = new Map(opened.tokens.map(row => [row.tokenId, row]));
+        const removed = new Set(removedTokenIds);
+        const tokens = (fullList ?? state.tokens).filter(row => !removed.has(row.tokenId)).map(row => {
+            const updated = byId.get(row.tokenId);
+            byId.delete(row.tokenId);
+            return updated ?? row;
+        });
+        tokens.push(...byId.values());
+        if (fullList) lastKnownTokensByScope.set(lifetime, tokens);
+        publish({ ...state, phase: fullList ? 'ready' : state.phase, tokens,
+            labelFailure: opened.labelFailure ?? state.labelFailure });
+        return true;
     };
     const parseWith = <T>(schema: Readonly<{ safeParse(value: unknown): { success: boolean; data?: T } }>) => (
         result: ActionExecuteResult,
@@ -475,9 +524,15 @@ export function createApiTokenSettingsController(
             && parseAccountApiTokenBearerV1(parsed.data.token)?.tokenId === tokenId
             ? parsed.data : null;
     };
+    const updateKnownTokens = (update: (tokens: readonly ApiTokenSettingsToken[]) => readonly ApiTokenSettingsToken[]) => {
+        const fullList = activeLifetime && lastKnownTokensByScope.get(activeLifetime);
+        const tokens = update(fullList ?? state.tokens);
+        if (fullList && activeLifetime) lastKnownTokensByScope.set(activeLifetime, tokens);
+        return tokens;
+    };
     const revealCreatedToken = (value: Readonly<{ token: string; apiToken: ApiTokenSettingsToken }>, token = value.token): void => {
         publish({ ...state, phase: 'ready',
-            tokens: [value.apiToken, ...state.tokens.filter(row => row.tokenId !== value.apiToken.tokenId)],
+            tokens: updateKnownTokens(rows => [value.apiToken, ...rows.filter(row => row.tokenId !== value.apiToken.tokenId)]),
             createPending: false, createError: null,
             reveal: { token, apiToken: value.apiToken, acknowledged: false },
         });
@@ -524,6 +579,72 @@ export function createApiTokenSettingsController(
         });
     };
 
+    const readList = async (lifetime: ActiveServerAccountScopeLifetime): Promise<boolean> => {
+        if (!lifetime.isCurrent() || retired || activeRequest || creation) return false;
+        if (state.phase !== 'ready') {
+            const retained = lastKnownTokensByScope.get(lifetime);
+            if (retained) publish({ ...state, phase: 'ready', tokens: retained });
+        }
+        const hadContent = state.phase === 'ready';
+        publish({
+            ...state,
+            phase: hadContent ? 'ready' : 'loading',
+            isRefreshing: hadContent,
+            listError: null,
+        });
+        const result = await run({
+            actionId: 'account.apiTokens.list',
+            input: {},
+            parse: parseWith(AccountApiTokensListActionOutputV1Schema),
+        });
+        if (result.error === 'scope_retired' || retired) return false;
+        if (!result.value) {
+            publish({
+                ...state,
+                phase: hadContent ? 'ready' : 'error',
+                isRefreshing: false,
+                listError: result.error,
+            });
+            return false;
+        }
+        // Reconcile the request selector from the authoritative structural
+        // list even when another row's private label cannot be opened.
+        const recoveryTokenId = state.recoveryTokenId
+            && result.value.tokens.some((token) => token.tokenId === state.recoveryTokenId)
+            ? state.recoveryTokenId : null;
+        const opened = await openApiTokens(lifetime, result.value.tokens);
+        if (opened === null) {
+            if (retired || !lifetime.isCurrent()) return false;
+            publish({
+                ...state,
+                phase: hadContent ? 'ready' : 'error',
+                isRefreshing: false,
+                listError: 'unavailable',
+                recoveryTokenId,
+            });
+            return false;
+        }
+        lastKnownTokensByScope.set(lifetime, opened.tokens);
+        publish({
+            ...state,
+            phase: 'ready',
+            tokens: opened.tokens,
+            labelFailure: opened.labelFailure,
+            recoveryTokenId,
+            isRefreshing: false,
+            listError: null,
+        });
+        return true;
+    };
+    const startListRead = (lifetime: ActiveServerAccountScopeLifetime): Promise<boolean> => {
+        if (listRead) return listRead;
+        const read = Promise.resolve().then(() => readList(lifetime)).finally(() => {
+            if (listRead === read) listRead = null;
+        });
+        listRead = read;
+        return read;
+    };
+
     const controller: ApiTokenSettingsController = {
         getState: () => state,
         subscribe(listener) {
@@ -531,61 +652,21 @@ export function createApiTokenSettingsController(
             return () => listeners.delete(listener);
         },
         async refresh() {
-            if (retired || activeRequest || creation) return;
+            if (retired) return;
             const lifetime = captureLifetime();
-            if (!lifetime) return;
-            if (state.phase !== 'ready') {
-                const retained = lastKnownTokensByScope.get(lifetime);
-                if (retained) publish({ ...state, phase: 'ready', tokens: retained });
-            }
-            const hadContent = state.phase === 'ready';
-            publish({
-                ...state,
-                phase: hadContent ? 'ready' : 'loading',
-                isRefreshing: hadContent,
-                listError: null,
-            });
-            const result = await run({
-                actionId: 'account.apiTokens.list',
-                input: {},
-                parse: parseWith(AccountApiTokensListActionOutputV1Schema),
-            });
-            if (result.error === 'scope_retired' || retired) return;
-            if (!result.value) {
-                publish({
-                    ...state,
-                    phase: hadContent ? 'ready' : 'error',
-                    isRefreshing: false,
-                    listError: result.error,
-                });
-                return;
-            }
-            // Reconcile the request selector from the authoritative structural
-            // list even when another row's private label cannot be opened.
-            const recoveryTokenId = state.recoveryTokenId
-                && result.value.tokens.some((token) => token.tokenId === state.recoveryTokenId)
-                ? state.recoveryTokenId : null;
-            const tokens = await openApiTokens(lifetime, result.value.tokens);
-            if (tokens === null) {
-                if (retired || !lifetime.isCurrent()) return;
-                publish({
-                    ...state,
-                    phase: hadContent ? 'ready' : 'error',
-                    isRefreshing: false,
-                    listError: 'unavailable',
-                    recoveryTokenId,
-                });
-                return;
-            }
-            publish({
-                ...state,
-                phase: 'ready',
-                tokens,
-                recoveryTokenId,
-                isRefreshing: false,
-                listError: null,
-            });
+            if (lifetime) await startListRead(lifetime);
         },
+        async refreshAfterChange(scope) {
+            if (retired) return false;
+            const lifetime = captureLifetime();
+            if (!lifetime || scope && !areServerAccountScopesEqual(scope, lifetime.scope)) return false;
+            if (reconciliation) return reconciliation;
+            const read = Promise.resolve(listRead).then(() => lifetime.isCurrent() && !retired && startListRead(lifetime))
+                .finally(() => { if (reconciliation === read) reconciliation = null; });
+            reconciliation = read;
+            return read;
+        },
+        adoptUpdatedTokens,
         async refreshEncryptionAvailability() {
             if (retired || creation) return;
             const lifetime = captureLifetime();
@@ -720,7 +801,7 @@ export function createApiTokenSettingsController(
                     ...binding, contentPublicKey: prepared.encryptionAccess.contentPublicKey,
                     ...(prepared.encryptionAccess.v === 2 ? { accountXWingPublicKey: prepared.encryptionAccess.accountXWingPublicKey } : {}),
                 }) : created.token;
-                revealCreatedToken({ token: created.token, apiToken: opened[0]! }, token);
+                revealCreatedToken({ token: created.token, apiToken: opened.tokens[0]! }, token);
             } catch (error) {
                 if (attempt.cancelled || retired || !lifetime.isCurrent()) return;
                 if (attempt.dismissed) {
@@ -753,7 +834,7 @@ export function createApiTokenSettingsController(
             // encryption wrapping secret is not reconstructed on the deciding device.
             const opened = await openApiTokens(target, [created.apiToken]);
             if (opened === null || retired || !target.isCurrent()) return false;
-            revealCreatedToken({ token: created.token, apiToken: opened[0]! });
+            revealCreatedToken({ token: created.token, apiToken: opened.tokens[0]! });
             return true;
         },
         acknowledgeReveal() {
@@ -792,7 +873,7 @@ export function createApiTokenSettingsController(
             }
             publish({
                 ...state,
-                tokens: state.tokens.filter((token) => token.tokenId !== tokenId),
+                tokens: updateKnownTokens(rows => rows.filter(token => token.tokenId !== tokenId)),
                 operation: null,
                 operationTokenId: null,
                 operationError: null,
@@ -817,7 +898,7 @@ export function createApiTokenSettingsController(
             }
             publish({
                 ...state,
-                tokens: [],
+                tokens: updateKnownTokens(() => []),
                 operation: null,
                 operationError: null,
                 operationNotice: 'revokedAll',

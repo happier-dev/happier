@@ -9,6 +9,21 @@ export function projectPluginActionReadOnlySideEffectClass(
     return readOnly === true ? 'read' : 'external';
 }
 
+/** What a plugin Action does, from its declaration: discovery, Read only and the Action picker all read this. */
+export function projectPluginActionSideEffectClass(
+    declaration: Partial<Pick<PluginActionContributionV2, 'readOnly' | 'dangerLevel'>>,
+): 'read' | 'write' | 'external' | 'danger' | undefined {
+    const declared = projectPluginActionReadOnlySideEffectClass(declaration.readOnly);
+    if (declared) return declared;
+    switch (declaration.dangerLevel) {
+        case 'writesLocal':
+        case 'writesRemote': return 'write';
+        case 'externalSideEffect': return 'external';
+        case 'destructive': return 'danger';
+        default: return undefined;
+    }
+}
+
 /** Read authority is explicit and input-sensitive; `safe` also covers non-read effects. */
 export function pluginActionDeclarationIsReadOnlyForInput(
     declaration: Pick<PluginActionContributionV2, 'readOnly'>,

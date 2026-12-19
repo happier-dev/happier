@@ -8,6 +8,15 @@ export function translated(value: typeof english): typeof english {
 
 export const english = {
     settingsApiTokens: {
+        encryptedContentConsent: {
+            title: "Allow encrypted content",
+            body: ({ home }: { home: string }) => "This app’s requests and Happier’s answers, including encrypted content, pass through " + home + ". That includes encrypted content other people shared with you. The server can read them on the way, but doesn’t store or log your encrypted content.",
+            refusedBody: ({ home }: { home: string }) => "Encrypted content is refused until you turn this on. Then this app’s requests and Happier’s answers, including encrypted content, pass through " + home + ". That includes encrypted content other people shared with you. The server can read them on the way, but doesn’t store or log your encrypted content.",
+            operatorHappier: "Happier runs this server.",
+            operatorHost: ({ host }: { host: string }) => "This server is run by whoever hosts " + host + ", not by Happier.",
+            computer: "Files, command output and source-control results from your computer also pass through it readable when you allow those actions, even with this off.",
+            failed: "Couldn’t change this. Try again.",
+        },
         encryption: {
             choice: "Encryption access",
             consequence: "This token can read all encrypted content in this Account, including content created later. Revoking the token cannot take back content it already opened. Rotate your recovery key to protect future content from an exposed key.",
@@ -32,6 +41,8 @@ export const english = {
         title: 'API tokens',
         entrySubtitle: 'Let scripts, servers and embedded apps act for you, with only the access you give them.',
         tokens: 'Tokens',
+        unnamed: 'Unnamed token',
+        namesUnavailable: 'Names can’t be opened on this device',
         refreshing: 'Refreshing…',
         emptyTitle: 'No API tokens yet',
         embedOnlyTitle: 'No other API tokens yet',
@@ -110,6 +121,7 @@ export const english = {
         },
         errors: {
             labelRequired: 'Enter a label before creating the token.',
+            encryptionMaterialUnavailable: 'This device can’t open your Account’s encryption keys right now. You can still inspect and withdraw each token.',
             accountChanged: 'Your active Account or Home changed, so nothing was changed. Open this again to continue.',
             presentUserRequired: 'Confirm your identity in the sign-in prompt, then try again.',
             offline: 'Happier could not reach your Account. Check your connection and try again.',
@@ -185,7 +197,7 @@ export const english = {
                 loadMoreFailed: 'Couldn’t load more. Try again',
             },
             approve: {
-                title: 'Approve requests',
+                title: 'Approve permission requests',
                 on: 'It can approve tool use and requests in the sessions above — including requests it started itself. It can never change tokens, security or plugins.',
                 off: 'Requests wait for you in Happier.',
             },

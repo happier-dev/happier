@@ -2,6 +2,7 @@ import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Tag } from 
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import { projectResourceGrantRows, resourceGrantArmWheres } from '@/app/teams/resourceGrantAccess';
 import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { artifactAudienceAllowsForeignWritesV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
@@ -169,6 +170,28 @@ export function resolveArtifactInheritedAudienceAccessFromFacts(row: ArtifactWit
         if (level !== 'owner' && (strongest === undefined || hasResourceAccessLevelV1(level, strongest))) strongest = level;
     }
     return strongest;
+}
+
+/** The facts that decide whether anyone besides its owner can write, or has written, an Artifact. */
+export const artifactForeignWriteFactsSelect = { id: true, kind: true, accountId: true, sharedFolderId: true, writtenByOthers: true,
+    grants: { select: { accessLevel: true } } } as const;
+type ArtifactForeignWriteFacts = Readonly<{ id: string; kind: string | null; accountId: string; sharedFolderId: string | null;
+    writtenByOthers: boolean; grants: readonly Readonly<{ accessLevel: ResourceContributedAccessLevelV1 }>[] }>;
+
+/**
+ * A Team or group grant counts as it stands, whoever its members are today: joining a Team writes no Artifact, so a
+ * decision that depends on this one could not react to a later member.
+ */
+export async function artifactsWithForeignWritersInTx(tx: Tx, rows: readonly ArtifactForeignWriteFacts[]): Promise<ReadonlySet<string>> {
+    return new Set((await withArtifactFoldersInTx(tx, rows)).filter(artifactFactsAllowForeignWrites).map(row => row.id));
+}
+
+/** The same decision on facts a caller already loaded with every grant and its folder path. */
+export function artifactFactsAllowForeignWrites(row: Readonly<Pick<ArtifactForeignWriteFacts, 'accountId' | 'kind' | 'writtenByOthers' | 'grants'>
+    & Pick<ArtifactAccessFacts, 'folderPath'>>): boolean {
+    const inherited = inheritedArtifactGrantFacts(row);
+    return artifactAudienceAllowsForeignWritesV1({ access: 'owner', writtenByOthers: row.writtenByOthers, grants: [...row.grants,
+        ...inherited.accountGrants.filter(grant => grant.accountId !== row.accountId), ...inherited.teamGrants, ...inherited.groupGrants] });
 }
 
 export function artifactAccessSqlPredicate(actorAccountId: string, admittedFolder?: ArtifactSharedFolderPath): ReturnType<typeof prismaRuntime.sql> {

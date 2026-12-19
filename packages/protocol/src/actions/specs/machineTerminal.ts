@@ -77,7 +77,7 @@ function describeMachineTerminalApprovalSummary(actionId: MachineTerminalActionI
     default: return null;
   }
 }
-function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, rpcMethod: string, read = false): MachineTerminalSpec<TId> {
+function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, rpcMethod: string, read = false, personDescription?: string): MachineTerminalSpec<TId> {
   return {
     id: actionId, approval: isMachineTerminalOpenOrRestartActionIdV1(actionId) ? { result: 'required', flow: 'deferred' } : { result: 'required' },
     ...(actionId === 'machines.terminal.close' ? { confirmVerb: { key: 'common.close', fallback: 'Close' } }
@@ -115,7 +115,7 @@ function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, 
     ...(actionId === 'machines.terminal.read' || actionId === 'machines.terminal.write'
       ? { outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const } : {}),
     invocationServerIdForInput: actionInputServerId<(typeof MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS)[MachineTerminalActionId]>(MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS[actionId], input => input.serverId),
-    inputHints: { fields: [
+    inputHints: { description: personDescription, fields: [
       { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
       ...(isMachineTerminalOpenOrRestartActionIdV1(actionId) ? [
@@ -139,12 +139,12 @@ function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, 
 }
 function createMachineTerminalActionSpecs() {
   return [
-  row('machines.terminal.open', 'Open machine terminal', RPC_METHODS.DAEMON_TERMINAL_ENSURE),
+  row('machines.terminal.open', 'Open machine terminal', RPC_METHODS.DAEMON_TERMINAL_ENSURE, false, 'Open a terminal on the selected Machine for the reviewed workspace.'),
   row('machines.terminal.list', 'List machine terminals', RPC_METHODS.DAEMON_TERMINAL_LIST, true),
   row('machines.terminal.read', 'Read machine terminal', RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES, true),
   row('machines.terminal.write', 'Write machine terminal', RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT),
   row('machines.terminal.close', 'Close machine terminal', RPC_METHODS.DAEMON_TERMINAL_CLOSE),
-  row('machines.terminal.restart', 'Restart machine terminal', RPC_METHODS.DAEMON_TERMINAL_RESTART),
+  row('machines.terminal.restart', 'Restart machine terminal', RPC_METHODS.DAEMON_TERMINAL_RESTART, false, 'Restart the selected terminal on its Machine in the same workspace.'),
 ] as const;
 }
 

@@ -58,34 +58,34 @@ const presetReadApprovalCustody = {
   },
 } as const satisfies Pick<PreNormalizedActionSpec, 'approvalResultCustody' | 'projectObservationOutput'>;
 
-const titles: Record<ManagedMachineActionIdV1, string> = {
-  'machines.provisioners.list': 'List machine provisioners',
-  'machines.provisioners.check': 'Check machine provisioner',
-  'machines.provisioners.options': 'Get machine provisioner choices',
-  'machines.managed.acquire': 'Create managed machine',
-  'machines.managed.credentials.install': 'Install credential delivery',
-  'machines.managed.list': 'List managed machines',
-  'machines.managed.get': 'Get managed machine',
-  'machines.managed.birth.get': 'Read managed machine creation source',
-  'machines.managed.references.get': 'Review managed machine dependencies',
-  'machines.managed.inspect': 'Check managed machine now',
-  [MANAGED_EXEC_ACTION_ID_V1]: 'Run command on managed machine',
-  'machines.managed.bootstrap.retry': 'Retry Happier installation',
-  'machines.managed.setup.skip': 'Continue without setup',
-  'machines.setup.plan': 'Review machine setup',
-  'machines.setup.apply': 'Apply machine setup',
-  'machines.setup.remove': 'Remove machine setup items',
-  'machines.setup.updates.apply': 'Apply machine package changes',
-  'machines.setup.updates.rollout': 'Update a fleet of Machines',
-  'machines.managed.cancel': 'Cancel managed machine creation',
-  'machines.managed.power.set': 'Change machine power',
-  'machines.managed.rebuild': 'Rebuild Dev Container',
-  'machines.managed.resize': 'Resize managed machine',
-  'machines.managed.retention.update': 'Change when a machine stops',
-  'machines.managed.delete': 'Delete managed machine',
-  'machines.managed.controller.update': 'Move machine management',
-  'machines.managed.retire': 'Hide managed machine with manual responsibility',
-};
+const managedMachineCopy = {
+  'machines.provisioners.list': ['List machine provisioners', 'See the providers offered for creating a managed Machine on this Home.'],
+  'machines.provisioners.check': ['Check machine provisioner', 'Check whether the selected provider is ready to create a managed Machine.'],
+  'machines.provisioners.options': ['Get machine provisioner choices', 'See configuration choices for the selected provider before creating a Machine.'],
+  'machines.managed.acquire': ['Create managed machine', 'Create a managed Machine with the reviewed provider, price and lifetime, and install Happier.'],
+  'machines.managed.credentials.install': ['Install credential delivery', 'Request installation of credential delivery on the selected managed Machine.'],
+  'machines.managed.list': ['List managed machines', 'See your managed Machines without starting them.'],
+  'machines.managed.get': ['Get managed machine', 'Read the saved information for a managed Machine without waking it.'],
+  'machines.managed.birth.get': ['Read managed machine creation source', 'See how a managed Machine was originally created.'],
+  'machines.managed.references.get': ['Review managed machine dependencies', 'See which resources depend on this managed Machine before changing or removing it.'],
+  'machines.managed.inspect': ['Check managed machine now', 'Check the current state of a managed Machine without waking it. Its owner can choose to include redacted diagnostics.'],
+  [MANAGED_EXEC_ACTION_ID_V1]: ['Run command on managed machine', 'Run a command as the selected managed Machine’s guest user and read its output.'],
+  'machines.managed.bootstrap.retry': ['Retry Happier installation', 'Try installing Happier again on the same managed Machine.'],
+  'machines.managed.setup.skip': ['Continue without setup', 'Continue provisioning the selected Machine without applying its optional setup.'],
+  'machines.setup.plan': ['Review machine setup', 'Preview the effects of setup or operating-system package changes on the chosen Machine.'],
+  'machines.setup.apply': ['Apply machine setup', 'Request the reviewed setup changes on the selected Machine.'],
+  'machines.setup.remove': ['Remove machine setup items', 'Remove reviewed operating-system setup items from the selected Machine while keeping user data and apps.'],
+  'machines.setup.updates.apply': ['Apply machine package changes', 'Apply the reviewed package updates or holds. Services may restart during the change.'],
+  'machines.setup.updates.rollout': ['Update a fleet of Machines', 'Request the reviewed updates across the selected Machines.'],
+  'machines.managed.cancel': ['Cancel managed machine creation', 'Request cancellation of a managed Machine creation and see what cleanup remains.'],
+  'machines.managed.power.set': ['Change machine power', 'Request the selected power change for the managed Machine.'],
+  'machines.managed.rebuild': ['Rebuild Dev Container', 'Request a rebuild of the selected Dev Container.'],
+  'machines.managed.resize': ['Resize managed machine', 'Request a change to the resources assigned to the selected managed Machine.'],
+  'machines.managed.retention.update': ['Change when a machine stops', 'Change how long the selected managed Machine stays running.'],
+  'machines.managed.delete': ['Delete managed machine', 'Request deletion of the managed Machine from its provider.'],
+  'machines.managed.controller.update': ['Move machine management', 'Move responsibility for managing this Machine to another controller.'],
+  'machines.managed.retire': ['Hide managed machine with manual responsibility', 'Hide the managed Machine from Happier and take responsibility for managing or deleting it yourself.'],
+} as const satisfies Record<ManagedMachineActionIdV1, readonly [title: string, description: string]>;
 
 /** Setup acceptance names a finite native operation; it never settles a Workflow leaf. */
 function machineSetupCompletion(actionId: typeof MACHINE_SETUP_APPLY_ACTION_ID_V1 | typeof MACHINE_SETUP_REMOVE_ACTION_ID_V1 | typeof MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1
@@ -107,7 +107,7 @@ function createManagedMachineActionSpecs() {
   return MANAGED_MACHINE_ACTION_IDS_V1.map((actionId): PreNormalizedActionSpec => {
   if (actionId === MANAGED_EXEC_ACTION_ID_V1) return {
     id: actionId,
-    title: titles[actionId],
+    title: managedMachineCopy[actionId][0],
     description: 'Run a finite command as the retained guest Machine user and return its output.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'machine',
     approval: { result: 'required' },
@@ -123,7 +123,7 @@ function createManagedMachineActionSpecs() {
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'machines_managed_exec' },
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'managed', 'exec'], visibility: 'canonical' }] },
-    inputHints: { title: titles[actionId], fields: MANAGED_MACHINE_INPUT_FIELDS[actionId] },
+    inputHints: { title: managedMachineCopy[actionId][0], description: managedMachineCopy[actionId][1], fields: MANAGED_MACHINE_INPUT_FIELDS[actionId] },
     inputSchema: ManagedMachineActionInputSchemasV1[actionId],
     outputSchema: ManagedMachineActionResultSchemasV1[actionId],
     operation: { version: 1, visibility: 'activity', progress: 'indeterminate', cancellation: 'supported', presentation: { onStart: 'current' } },
@@ -162,7 +162,7 @@ function createManagedMachineActionSpecs() {
     ...(isManagedDirectConfirmationActionIdV1(actionId)
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } }
       : effect ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
-    title: titles[actionId],
+    title: managedMachineCopy[actionId][0],
     ...(actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? { approvalPresentation: managedAcquireApprovalPresentation } : {}),
     ...(isMachineSetupOperationActionIdV1(actionId) ? { approvalScope: 'machine' as const } : {}),
     ...({
@@ -194,8 +194,8 @@ function createManagedMachineActionSpecs() {
             ? 'Apply the admitted power intent to the retained native resource; acceptance does not confirm a native effect.'
           : actionId === MANAGED_INSPECT_ACTION_ID_V1
             ? 'Check the retained resource without starting or waking compute. Set includeGuestDiagnostics to read redacted daemon logs as its custodian; unavailable transport or guest identity is returned explicitly.'
-          : effect ? `${titles[actionId]} on the retained resource through its admitted operation; acceptance does not confirm a native effect.`
-            : `${titles[actionId]} on the exact Home without starting or waking compute.`,
+          : effect ? `${managedMachineCopy[actionId][0]} on the retained resource through its admitted operation; acceptance does not confirm a native effect.`
+            : `${managedMachineCopy[actionId][0]} on the exact Home without starting or waking compute.`,
     safety: effect ? 'danger' : 'safe',
     returnsContent: 'none',
     sideEffectClass: effect ? 'danger' : 'read',
@@ -216,7 +216,7 @@ function createManagedMachineActionSpecs() {
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     bindings: { mcpToolName: actionId.replaceAll('.', '_'), voiceClientToolName: actionId.replaceAll('.', '_'), rpcMethod: actionId },
     cli: { acceptsServerId: true, commands: [{ path: actionId.split('.'), visibility: 'canonical' }] },
-    inputHints: { title: titles[actionId], fields: MANAGED_MACHINE_INPUT_FIELDS[actionId] },
+    inputHints: { title: managedMachineCopy[actionId][0], description: managedMachineCopy[actionId][1], fields: MANAGED_MACHINE_INPUT_FIELDS[actionId] },
     inputSchema: ManagedMachineActionInputSchemasV1[actionId],
     outputSchema: ManagedMachineActionResultSchemasV1[actionId],
     ...(actionId === MANAGED_GET_ACTION_ID_V1 ? presetReadApprovalCustody : {}),
@@ -258,7 +258,7 @@ export const MACHINE_PRESET_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       rpcMethod: MACHINE_PRESET_PREPARE_ACTION_ID_V1 },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'presets', 'prepare'], visibility: 'canonical' }] },
-    inputHints: { title: 'Prepare Machine preset', fields: MACHINE_PRESET_INPUT_FIELDS[MACHINE_PRESET_PREPARE_ACTION_ID_V1] },
+    inputHints: { title: 'Prepare Machine preset', description: 'Build an image from this Machine preset. The provider may charge for building or storing it.', fields: MACHINE_PRESET_INPUT_FIELDS[MACHINE_PRESET_PREPARE_ACTION_ID_V1] },
     inputSchema: MachinePresetActionInputSchemasV1[MACHINE_PRESET_PREPARE_ACTION_ID_V1],
     outputSchema: MachinePresetActionOutputSchemasV1[MACHINE_PRESET_PREPARE_ACTION_ID_V1],
     operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'detail' } },
@@ -267,6 +267,14 @@ export const MACHINE_PRESET_ACTION_SPECS: ActionSpecArrayConcat<readonly [
     const verb = id.slice('machines.presets.'.length);
     const read = id === 'machines.presets.list' || id === 'machines.presets.get';
     const title = `${verb[0]!.toUpperCase()}${verb.slice(1)} Machine preset`;
+    const personDescription = {
+    'machines.presets.list': 'See the Machine presets available to your Account on this Home.',
+    'machines.presets.get': 'Read a Machine preset you can access, including its setup and secret references without secret values.',
+    'machines.presets.create': 'Save selected setup from a Machine as a preset for future Machines.',
+    'machines.presets.update': 'Change the preset used for future Machines. Existing Machines keep their setup.',
+    'machines.presets.archive': 'Hide a preset from choices for new Machines. Machines already created keep their setup.',
+    'machines.presets.restore': 'Make an archived preset available again when creating Machines.',
+    }[id];
     return {
       id, executionPlacement: 'account', approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'direct' }, title, description: `${title} on the exact authenticated Home. ${read
         ? 'The host adds opened content for end-to-end encrypted presets you can open with your Account key, including Team presets. Saved Secret bindings stay references.'
@@ -279,7 +287,7 @@ export const MACHINE_PRESET_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       bindings: { mcpToolName: `machines_presets_${verb}`, voiceClientToolName: `machines_presets_${verb}` },
       surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
       cli: { acceptsServerId: true, commands: [{ path: ['machines', 'presets', verb], visibility: 'canonical' }] },
-      inputHints: { title, fields: MACHINE_PRESET_INPUT_FIELDS[id] },
+      inputHints: { title, description: personDescription, fields: MACHINE_PRESET_INPUT_FIELDS[id] },
       ...(id === MACHINE_PRESET_UPDATE_ACTION_ID_V1 ? { approvalPresentation: {
         clearInputPaths: ['patch.controller', 'patch.controllerPoolId', 'patch.retention',
           'patch.wakeOnAcceptedMessage', 'patch.simultaneousLimit', 'patch.stopWhenQuiet'],
@@ -335,20 +343,20 @@ export const MACHINE_POOL_ACTION_SPECS: ActionSpecArrayConcat<readonly [
     const isRead = actionId === 'machines.pools.list'
       || actionId === 'machines.pools.get'
       || actionId === 'machines.pools.resolve';
-    const titles: Record<MachinePoolActionIdV1, string> = {
-      'machines.pools.list': 'List Machine Pools',
-      'machines.pools.get': 'Get Machine Pool',
-      'machines.pools.create': 'Create Machine Pool',
-      'machines.pools.update': 'Update Machine Pool',
-      'machines.pools.delete': 'Delete Machine Pool',
-      'machines.pools.resolve': 'Resolve Machine Pool target',
-    };
+    const copy = {
+      'machines.pools.list': ['List Machine Pools', 'See the Machine Pools available on this Home.'],
+      'machines.pools.get': ['Get Machine Pool', 'Read a Machine Pool’s saved configuration.'],
+      'machines.pools.create': ['Create Machine Pool', 'Create a Machine Pool on this Home.'],
+      'machines.pools.update': ['Update Machine Pool', 'Change the configuration of an existing Machine Pool.'],
+      'machines.pools.delete': ['Delete Machine Pool', 'Delete the selected Machine Pool.'],
+      'machines.pools.resolve': ['Resolve Machine Pool target', 'See which Machine a pool would select for the requested work.'],
+    } as const satisfies Record<MachinePoolActionIdV1, readonly [title: string, description: string]>;
     return {
       id: actionId, executionPlacement: 'account', approval: isRead ? { result: 'required' } : { result: 'optional', flow: 'deferred' },
       ...(isDelete ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
       ...(isDelete ? { confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true as const } : {}),
-      title: titles[actionId],
-      description: `${titles[actionId]} on the authenticated Home.`,
+      title: copy[actionId][0],
+      description: `${copy[actionId][0]} on the authenticated Home.`,
       safety: isDelete ? 'danger' : 'safe',
       sideEffectClass: isDelete ? 'danger' : isRead ? 'read' : 'write',
       placements: [],
@@ -368,7 +376,7 @@ export const MACHINE_POOL_ACTION_SPECS: ActionSpecArrayConcat<readonly [
           visibility: 'canonical',
         }],
       },
-      inputHints: { title: titles[actionId], fields: MACHINE_POOL_INPUT_FIELDS[actionId] },
+      inputHints: { title: copy[actionId][0], description: copy[actionId][1], fields: MACHINE_POOL_INPUT_FIELDS[actionId] },
       ...(verb === 'create' || verb === 'update' ? { approvalPresentation: {
         clearInputPaths: ['description'],
         referenceForField: (field, value, input) => {

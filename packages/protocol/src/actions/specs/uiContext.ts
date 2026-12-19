@@ -75,7 +75,7 @@ function createUiContextActionSpecs() {
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', requiredAuthority: 'account_automation',
     placements: [], bindings: { mcpToolName: 'pet_import' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
-    cli: { acceptsServerId: true, commands: [] }, inputHints: { fields: [] },
+    cli: { acceptsServerId: true, commands: [] }, inputHints: { description: 'Add a pet from a Machine or the Store to your Account’s pet library.', fields: [] },
     inputSchema: PetImportInputV1Schema, outputSchema: PetImportResultV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
@@ -86,7 +86,7 @@ function createUiContextActionSpecs() {
     safety: 'danger', sideEffectClass: 'write', executionPlacement: 'client', requiredAuthority: 'account_automation',
     placements: [], bindings: { mcpToolName: 'pet_delete' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
-    cli: { acceptsServerId: true, commands: [] }, inputHints: { fields: [] },
+    cli: { acceptsServerId: true, commands: [] }, inputHints: { description: 'Remove a pet from your Account’s library. The source package stays available.', fields: [] },
     inputSchema: AccountPetDeleteRequestV1Schema, outputSchema: AccountPetDeleteResponseV1Schema,
   } satisfies PreNormalizedActionSpec,
   {

@@ -99,7 +99,7 @@ function createHomeHubLayoutActionSpecs() {
         ? { kind: 'home', id: value, unavailableWithoutName: true } : undefined,
       technicalInputPaths: ['clientId'],
     },
-    inputHints: { fields: [{ path: 'homeServerId', title: 'Saved Home ID', widget: 'text', required: true }] },
+    inputHints: { description: 'Permanently dismiss the selected Home’s reachability suggestion on this client device. Other devices are unchanged.', fields: [{ path: 'homeServerId', title: 'Saved Home ID', widget: 'text', required: true }] },
     examples: { voice: { argsExample: '{"homeServerId":"home-1"}' } },
   },
   {
@@ -109,7 +109,7 @@ function createHomeHubLayoutActionSpecs() {
     bindings: { mcpToolName: 'home_hub_layout_get', voiceClientToolName: 'readHomeLayout', rpcMethod: 'home.hub.layout.get' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: HomeHubLayoutGetInputSchema, outputSchema: HomeHubLayoutResultSchema,
-    inputHints: { fields: [] },
+    inputHints: { description: 'Read this Home and Account’s section order, visibility, configured widget and group items and available widgets.', fields: [] },
     examples: { voice: { argsExample: '{}' } },
   },
   {
@@ -162,7 +162,7 @@ function createHomeHubLayoutActionSpecs() {
         return undefined;
       },
     },
-    inputHints: { fields: [{ path: 'intent', title: 'Customization intent', widget: 'json', required: true,
+    inputHints: { description: 'Rearrange Home sections and groups, change their appearance or manage setup steps.', fields: [{ path: 'intent', title: 'Customization intent', widget: 'json', required: true,
       description: 'Use move, move_to (sectionId, position: anchorId and before/after placement), reorder, visibility, frameStyle (card/plain/null), setup_visibility (stepId, hidden), restore_setup, reset, widget_add (instance, optional size, position and destination groupId), widget_remove (instanceId), widget_rename (instanceId, optional displayName), widget_inputs (instanceId, bindings) or widget_size (instanceId, declared size). Shared item intents include group_create, group_add, group_ungroup, group_set, group_inputs, remove, rename, size, width, frame, inputs, inputs_reset and move (instanceId, toIndex, optional groupId; null moves out). move_to preserves concurrent additions. Read the current layout first; reorder lists all sections returned by that read.' }] },
     examples: { voice: { argsExample: '{"intent":{"kind":"visibility","sectionId":"machines","hidden":false}}' } },
   },

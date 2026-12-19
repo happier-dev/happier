@@ -43,7 +43,16 @@ function createAppUpdateActionSpecs() {
   cli: { acceptsServerId: true, commands: [] },
   toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
   inputSchema: AppUpdateActionInputSchemas[id], outputSchema: AppUpdateActionOutputSchemas[id],
-  inputHints: { fields: id === 'app.updates.skip' ? [{ path: 'version', title: 'Offered version', widget: 'text', required: true }] : [] },
+  inputHints: {
+    description: {
+      'app.updates.get': 'See the app’s current version and update status.',
+      'app.updates.check': 'Check whether a newer version is available for this app.',
+      'app.updates.update': 'Start installing the available app update.',
+      'app.updates.retry': 'Try the app update again after a failure.',
+      'app.updates.restart': 'Restart the app to finish applying its update.',
+      'app.updates.skip': 'Skip the version currently offered by the app.',
+    }[id],
+    fields: id === 'app.updates.skip' ? [{ path: 'version', title: 'Offered version', widget: 'text', required: true }] : [] },
 }));
 }
 

@@ -46,7 +46,7 @@ function createDesktopWindowsActionSpecs() {
   cli: { acceptsServerId: true, commands: [{ path: ['desktop', 'windows', 'open'], visibility: 'canonical' }] },
   toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
   inputSchema: DesktopWindowsOpenInputSchema, outputSchema: DesktopWindowsOpenResultSchema,
-  inputHints: { fields: [
+  inputHints: { description: 'Open the selected destination in a desktop window.', fields: [
     { path: 'target', title: 'Qualified destination', widget: 'json', required: true },
     { path: 'windowId', title: 'Existing window', widget: 'text' },
   ] },

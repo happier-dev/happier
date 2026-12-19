@@ -18,6 +18,18 @@ const READ_ACTIONS: ReadonlySet<string> = new Set(SHARED_SAVED_SECRET_HOME_READ_
 const createReviewSchema = lazyZodSchema(() => z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.create'],
   { storedContent: true, keyEnvelopes: true }));
 
+const personDescriptions = {
+  'secrets.shared.create': 'Save a new independently managed secret.',
+  'secrets.shared.delete': 'Delete the selected Saved Secret.',
+  'secrets.shared.disclosures.list': 'See who revealed or copied a Saved Secret you own, when it happened and the outcome. Secret values stay hidden.',
+  'secrets.shared.grants.set': 'Replace the complete list of Accounts, Teams and Groups that can access this Saved Secret.',
+  'secrets.shared.hostedCredentials.list': 'See which hosted credentials are available for the selected purpose without revealing their values.',
+  'secrets.shared.list': 'See Saved Secrets available to your Account without exposing their values.',
+  'secrets.shared.promote': 'Move a personal Saved Secret into shared management and update its references in Account Settings.',
+  'secrets.shared.recipients.list': 'See who can receive this encrypted Saved Secret and whether they can open it. Keys and values stay hidden.',
+  'secrets.shared.update': 'Rename the selected Saved Secret or rotate its value.',
+};
+
 export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => Object.freeze(
   SHARED_SAVED_SECRET_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => {
     if (id === 'secrets.shared.repair') return {
@@ -56,7 +68,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       bindings: { mcpToolName: id.replaceAll('.', '_') },
       cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
       inputSchema: SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id],
-      inputHints: { fields: [] },
+      inputHints: { description: personDescriptions[id], fields: [] },
     };
     const reviewSchema = id === 'secrets.shared.create'
       ? createReviewSchema
@@ -93,6 +105,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
     });
     const row = homeDomainActionRow({
       mcp: true,
+      inputHints: { description: personDescriptions[id], fields: [] },
       id, approval: READ_ACTIONS.has(id) ? { result: 'required' } : { result: 'required', flow: 'deferred' },
       ...(id === 'secrets.shared.delete' ? { confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true as const } : {}),
       title: {

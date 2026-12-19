@@ -1,4 +1,11 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1 } from "@happier-dev/protocol/actions/approvalProfileArtifactV1";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
+import { setArtifactAccessGrantInTx } from "@/app/artifacts/artifactAccessService";
+import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
+import { createArtifact } from "@/app/artifacts/artifactWriteService";
+import * as databaseTransactions from "@/storage/inTx";
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
 import Fastify from "fastify";
@@ -22,10 +29,14 @@ import { registerAccountApiTokenManagementRoutes } from "@/app/api/routes/auth/r
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import { resolveRateLimitEnvKeysForId } from "@/app/api/utils/apiRateLimitDefaults";
+import { enableApiRateLimits } from "@/app/api/utils/apiRateLimitPolicy";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { db } from "@/storage/db";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { databaseLatch } from "@/testkit/postgresAccountCursorContention";
 
 import {
     registerRemoteMcpRoutes,
@@ -38,13 +49,29 @@ function createPkcePair(): Readonly<{ codeVerifier: string; codeChallenge: strin
     return { codeVerifier, codeChallenge };
 }
 
-function createTestApp(dependencies: RegisterRemoteMcpRoutesDependencies = {}): AppFastify {
+function nativeClientAuthorizePath(clientId: string, callback: string): string {
+    const { codeChallenge } = createPkcePair();
+    return `/oauth/mcp/authorize?${new URLSearchParams({
+        response_type: "code", client_id: clientId, redirect_uri: callback,
+        code_challenge: codeChallenge, code_challenge_method: "S256",
+        resource: "https://home.happier.example/mcp",
+    })}`;
+}
+
+function createTestApp(dependencies: RegisterRemoteMcpRoutesDependencies = {}, rateLimits = false): AppFastify {
     const app = Fastify({ logger: false });
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     enableAuthentication(typed);
-    registerRemoteMcpRoutes(typed, dependencies);
+    if (rateLimits) {
+        typed.register(async (scope) => {
+            await enableApiRateLimits(scope, process.env);
+            registerRemoteMcpRoutes(scope, dependencies);
+        });
+    } else {
+        registerRemoteMcpRoutes(typed, dependencies);
+    }
     return typed;
 }
 
@@ -54,6 +81,38 @@ function findMcpToolNameForActionId(actionId: string): string {
         throw new Error(`No MCP tool binding found for actionId: ${actionId}`);
     }
     return entry[0];
+}
+
+const REGISTRATION_HOME = "https://home.happier.example";
+const REGISTERED_LOOPBACK = "http://127.0.0.1:4827/callback?source=native";
+
+function publicClientOAuthParams(
+    clientId: string,
+    callback: string,
+    codeChallenge = createPkcePair().codeChallenge,
+    state = "native-flow",
+): URLSearchParams {
+    return new URLSearchParams({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: callback,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        state,
+        resource: `${REGISTRATION_HOME}/mcp`,
+    });
+}
+
+async function registerNativeClient(app: AppFastify): Promise<string> {
+    const response = await app.inject({
+        method: "POST",
+        url: "/oauth/mcp/register",
+        payload: { client_name: "Local assistant", redirect_uris: [REGISTERED_LOOPBACK] },
+    });
+    expect(response.statusCode).toBe(201);
+    const { client_id: clientId } = response.json<{ client_id: string }>();
+    expect(clientId).toEqual(expect.any(String));
+    return clientId;
 }
 
 const VALID_CLIENT_ID = "https://claude.ai/oauth/mcp/client-metadata.json";
@@ -77,6 +136,8 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             initAuth: true,
             initEncrypt: true,
             env: {
+                HAPPIER_SQL_TELEMETRY: "1",
+                HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1",
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
                 AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
                 HAPPIER_PUBLIC_SERVER_URL: "https://home.happier.example",
@@ -100,6 +161,97 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it.each([
+        ["Codex 0.177.3", "codex-0.177.3-cimd.json", "http://127.0.0.1"],
+        ["Claude Code 2.1.346", "claude-code-2.1.346-cimd.json", "http://localhost"],
+    ])("accepts the native port omitted by the published %s client document", async (_, file, origin) => {
+        // Public metadata responses captured from the addresses embedded in these builds.
+        const document = JSON.parse(readFileSync(new URL(`./fixtures/${file}`, import.meta.url), "utf8")) as {
+            client_id: string;
+            redirect_uris: readonly string[];
+        };
+        const fetchClientMetadata = vi.fn(async () => document);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        try {
+            const authorize = (uri: string) => app.inject({
+                method: "GET", url: nativeClientAuthorizePath(document.client_id, uri),
+                headers: { accept: "application/json" },
+            });
+            const registeredCallback = `${origin}/callback`;
+            expect(document.redirect_uris).toContain(registeredCallback);
+            expect((await authorize(registeredCallback)).statusCode).toBe(200);
+            const presentedCallback = `${origin}:4828/callback`;
+            const response = await authorize(presentedCallback);
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ redirectUri: presentedCallback });
+            expect(fetchClientMetadata).toHaveBeenLastCalledWith(document.client_id);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["localhost", "127.0.0.1", "[::1]"])("permits only the port to change on a %s native HTTP callback", async (host) => {
+        const httpsCallback = `https://${host}:4827/callback%2Freturn?source=native`;
+        const app = createTestApp({ oauth: {
+            fetchClientMetadata: async () => ({ ...VALID_CIMD_DOCUMENT,
+                redirect_uris: [`http://${host}:4827/callback%2Freturn?source=native`, httpsCallback],
+            }),
+        } });
+        try {
+            const authorize = (callback: string) => app.inject({
+                method: "GET", url: nativeClientAuthorizePath(VALID_CLIENT_ID, callback),
+                headers: { accept: "application/json" },
+            });
+            const presented = `http://${host}:4828/callback%2Freturn?source=native`;
+            const admitted = await authorize(presented);
+            expect(admitted.statusCode).toBe(200);
+            expect(admitted.json()).toMatchObject({ redirectUri: presented });
+            expect((await authorize(httpsCallback)).statusCode).toBe(200);
+            for (const otherCallback of [
+                `https://${host}:4828/callback%2Freturn?source=native`,
+                `http://${host === "localhost" ? "127.0.0.1" : "localhost"}:4828/callback%2Freturn?source=native`,
+                `http://${host}:4828/callback%2freturn?source=native`,
+                `http://${host}:4828/callback%2Freturn?source=other`,
+            ]) {
+                const refused = await authorize(otherCallback);
+                expect(refused.statusCode).toBe(400);
+                expect(refused.headers.location).toBeUndefined();
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("refuses malformed callback text even when the CIMD lists it verbatim", async () => {
+        const callbacks = [
+            "http://127.1/callback",
+            "http://2130706433/callback",
+            "http://%6cocalhost/callback",
+            "http://localhost:65536/callback",
+            "http://localhost\\callback",
+            "http://local\thost/callback",
+            " https://assistant.example/callback",
+            "https://identity@assistant.example/callback",
+            "https://assistant.example/callback#",
+        ];
+        const app = createTestApp({ oauth: {
+            fetchClientMetadata: async () => ({ ...VALID_CIMD_DOCUMENT, redirect_uris: callbacks }),
+        } });
+        try {
+            for (const callback of callbacks) {
+                const response = await app.inject({
+                    method: "GET", url: nativeClientAuthorizePath(VALID_CLIENT_ID, callback),
+                    headers: { accept: "application/json" },
+                });
+                expect(response.statusCode).toBe(400);
+                expect(response.json()).toMatchObject({ error: "invalid_request" });
+                expect(response.headers.location).toBeUndefined();
+            }
+        } finally {
+            await app.close();
+        }
     });
 
     it("serves RFC 9728 and RFC 8414 metadata, the public Server Card, and 401 WWW-Authenticate on POST /mcp", async () => {
@@ -161,6 +313,375 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(unauthMcp.headers["www-authenticate"]).toBe(
                 'Bearer resource_metadata="https://home.happier.example/.well-known/oauth-protected-resource"',
             );
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("advertises and creates a public authorization-code registration without granting Account access", async () => {
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        await app.ready();
+        try {
+            const discovery = await app.inject({ method: "GET", url: "/.well-known/oauth-authorization-server" });
+            expect(discovery.statusCode).toBe(200);
+            expect(discovery.json()).toMatchObject({ registration_endpoint: `${REGISTRATION_HOME}/oauth/mcp/register` });
+            const registrationEndpoint = new URL(discovery.json().registration_endpoint);
+            const response = await app.inject({
+                method: "POST",
+                url: registrationEndpoint.pathname,
+                headers: { "content-type": "application/json" },
+                // rmcp register_client at 088185a77dec42396f1cce65265042307b4a6ae0
+                // serializes these fields for the native public client with requested scopes.
+                payload: JSON.stringify({
+                    client_name: "Local assistant",
+                    redirect_uris: [REGISTERED_LOOPBACK],
+                    grant_types: ["authorization_code", "refresh_token"],
+                    token_endpoint_auth_method: "none",
+                    response_types: ["code"],
+                    scope: "mcp:tools",
+                    application_type: "native",
+                }),
+            });
+            expect(response.statusCode).toBe(201);
+            expect(response.json()).toMatchObject({
+                client_id: expect.any(String),
+                client_name: "Local assistant",
+                redirect_uris: [REGISTERED_LOOPBACK],
+                grant_types: ["authorization_code"],
+                response_types: ["code"],
+                token_endpoint_auth_method: "none",
+            });
+            expect(response.json()).not.toHaveProperty("client_secret");
+            expect(response.json()).not.toHaveProperty("registration_access_token");
+            expect(fetchClientMetadata).not.toHaveBeenCalled();
+            expect(await db.accountApiToken.count()).toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("selects authorization code when registration lists additional grant and response types", async () => {
+        const app = createTestApp();
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/register",
+                payload: {
+                    redirect_uris: [REGISTERED_LOOPBACK],
+                    grant_types: ["urn:example:grant", "authorization_code"],
+                    response_types: ["token", "code"],
+                },
+            });
+            expect(response.statusCode).toBe(201);
+            expect(response.json()).toMatchObject({ grant_types: ["authorization_code"], response_types: ["code"] });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each([
+        { metadata: { redirect_uris: [] }, error: "invalid_redirect_uri" },
+        { metadata: { redirect_uris: ["http://assistant.example/callback"] }, error: "invalid_redirect_uri" },
+        { metadata: { redirect_uris: ["http://localhost/callback#fragment"] }, error: "invalid_redirect_uri" },
+        { metadata: { token_endpoint_auth_method: "client_secret_basic" }, error: "invalid_client_metadata" },
+        { metadata: { grant_types: ["refresh_token"] }, error: "invalid_client_metadata" },
+        { metadata: { response_types: ["token"] }, error: "invalid_client_metadata" },
+    ])("refuses unsupported public registration input with $error", async ({ metadata, error }) => {
+        const app = createTestApp();
+        await app.ready();
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/register",
+                payload: { redirect_uris: [REGISTERED_LOOPBACK], ...metadata },
+            });
+            expect(response.statusCode).toBe(400);
+            expect(response.json()).toMatchObject({ error });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("reuses a registered client for a second consent with a different native port and state", async () => {
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        await app.ready();
+        try {
+            const clientId = await registerNativeClient(app);
+            const account = await db.account.create({ data: { encryptionMode: "plain" } });
+            const token = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+            for (const [port, state, exchangePort] of [
+                [4828, "first-consent", 4828],
+                [4829, "reconnect-consent", 4829],
+                [4830, "different-exchange-port", 4827],
+            ] as const) {
+                const callback = `http://127.0.0.1:${port}/callback?source=native`;
+                const { codeVerifier, codeChallenge } = createPkcePair();
+                const params = publicClientOAuthParams(clientId, callback, codeChallenge, state);
+                const authorize = await app.inject({
+                    method: "GET",
+                    url: `/oauth/mcp/authorize?${params}`,
+                    headers: { accept: "text/html" },
+                });
+                expect(authorize.statusCode).toBe(302);
+                const signIn = new URL(authorize.headers.location!);
+                const resume = new URL(signIn.searchParams.get("returnTo")!);
+                resume.searchParams.set("resume", "1");
+                const admitted = await app.inject({
+                    method: "GET",
+                    url: resume.pathname + resume.search,
+                    headers: { accept: "application/json", authorization: `Bearer ${token}` },
+                });
+                expect(admitted.statusCode).toBe(200);
+                expect(admitted.json()).toMatchObject({
+                    clientName: "Local assistant", nameOrigin: "app", returnsTo: { host: `127.0.0.1:${port}`, loopback: true },
+                });
+                const approved = await app.inject({
+                    method: "POST",
+                    url: "/oauth/mcp/authorize",
+                    headers: { authorization: `Bearer ${token}` },
+                    payload: { decision: "approve", consent_token: admitted.json().consentToken, grant: API_TOKEN_FULL_GRANT_V1 },
+                });
+                expect(approved.statusCode).toBe(200);
+                const returnUrl = new URL(approved.json().redirectUrl);
+                expect(returnUrl.origin + returnUrl.pathname).toBe(`http://127.0.0.1:${port}/callback`);
+                expect(returnUrl.searchParams.get("source")).toBe("native");
+                expect(returnUrl.searchParams.get("state")).toBe(state);
+                const code = returnUrl.searchParams.get("code");
+                expect(code).toEqual(expect.any(String));
+                const exchange = await app.inject({
+                    method: "POST",
+                    url: "/oauth/mcp/token",
+                    headers: { "content-type": "application/x-www-form-urlencoded" },
+                    payload: new URLSearchParams({
+                        grant_type: "authorization_code", client_id: clientId, code: code!,
+                        redirect_uri: `http://127.0.0.1:${exchangePort}/callback?source=native`,
+                        code_verifier: codeVerifier, resource: `${REGISTRATION_HOME}/mcp`,
+                    }).toString(),
+                });
+                if (port === exchangePort) {
+                    expect(exchange.statusCode).toBe(200);
+                    expect(exchange.json()).toMatchObject({ access_token: expect.any(String), token_type: "Bearer" });
+                } else {
+                    expect(exchange.statusCode).toBe(400);
+                    expect(exchange.json()).toMatchObject({ error: "invalid_grant" });
+                }
+            }
+            expect(fetchClientMetadata).not.toHaveBeenCalled();
+            expect(await db.accountApiToken.count({ where: { accountId: account.id } })).toBe(2);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("keeps registrations usable after a restart with retained keys and refuses foreign, changed, or retired IDs", async () => {
+        const oldKey = { id: "first", secret: randomBytes(32).toString("hex") };
+        const nextKey = { id: "second", secret: randomBytes(32).toString("hex") };
+        const setKeyring = (active: typeof oldKey, previous: typeof oldKey[] = []) => {
+            harness.resetEnv({ HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active, previous }) });
+        };
+        const registerOnFreshHome = async () => {
+            const home = createTestApp();
+            try {
+                return await registerNativeClient(home);
+            } finally {
+                await home.close();
+            }
+        };
+        harness.resetEnv({ HAPPIER_SERVER_AUTH_KEYRING: undefined });
+        const legacyId = await registerOnFreshHome();
+        setKeyring(oldKey);
+        const originalId = await registerOnFreshHome();
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const authorize = (app: AppFastify, clientId: string, home = REGISTRATION_HOME, callback = REGISTERED_LOOPBACK) => {
+            const params = publicClientOAuthParams(clientId, callback);
+            params.set("resource", `${home}/mcp`);
+            return app.inject({
+                method: "GET", url: `/oauth/mcp/authorize?${params}`,
+                headers: { accept: "application/json" },
+            });
+        };
+        const expectInvalid = async (result: ReturnType<typeof authorize>) => {
+            const response = await result;
+            expect(response.statusCode).toBe(400);
+            expect(response.json()).toMatchObject({ error: "invalid_client" });
+            expect(response.headers.location).toBeUndefined();
+        };
+
+        setKeyring(nextKey, [oldKey]);
+        const retainedHome = createTestApp({ oauth: { fetchClientMetadata } });
+        const foreignHomeUrl = "https://different-home.example";
+        const foreignHome = createTestApp({ oauth: { fetchClientMetadata, resolvePublicBaseUrl: () => foreignHomeUrl } });
+        let currentId: string;
+        try {
+            expect((await authorize(retainedHome, legacyId)).statusCode).toBe(200);
+            expect((await authorize(retainedHome, originalId)).statusCode).toBe(200);
+            await expectInvalid(authorize(foreignHome, originalId, foreignHomeUrl));
+            const index = originalId.length - 12;
+            const changedId = originalId.slice(0, index) + (originalId[index] === "A" ? "B" : "A") + originalId.slice(index + 1);
+            await expectInvalid(authorize(retainedHome, changedId));
+            // The original MAC must not carry a payload whose callback was replaced.
+            const [prefix, payload, mac] = originalId.split(".");
+            const registration = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { redirect_uris: string[] };
+            expect(registration.redirect_uris).toEqual([REGISTERED_LOOPBACK]);
+            const replacedCallback = "https://other.example/callback";
+            const replacedPayload = Buffer.from(JSON.stringify({ ...registration, redirect_uris: [replacedCallback] }), "utf8").toString("base64url");
+            await expectInvalid(authorize(retainedHome, [prefix, replacedPayload, mac].join("."), REGISTRATION_HOME, replacedCallback));
+            currentId = await registerNativeClient(retainedHome);
+        } finally {
+            await Promise.all([retainedHome.close(), foreignHome.close()]);
+        }
+
+        setKeyring(nextKey);
+        const retiredHome = createTestApp({ oauth: { fetchClientMetadata } });
+        try {
+            await expectInvalid(authorize(retiredHome, originalId));
+            expect((await authorize(retiredHome, currentId)).statusCode).toBe(200);
+            expect(fetchClientMetadata).not.toHaveBeenCalled();
+            expect(await db.accountApiToken.count()).toBe(0);
+        } finally {
+            await retiredHome.close();
+        }
+    });
+
+    it("admits only raw HTTPS or literal loopback callbacks and cleans the registered name", async () => {
+        const app = createTestApp();
+        try {
+            const register = (payload: Record<string, unknown>) => app.inject({ method: "POST", url: "/oauth/mcp/register", payload });
+            for (const callback of [
+                "http://127.1/cb", "http://2130706433/cb", "http://0x7f.1/cb", "http://%6cocalhost/cb", "http:localhost/cb",
+                "http:\\\\localhost\\cb", "http://local\thost/cb", " http://localhost/cb", "http://localhost./cb", "http://app.localhost/cb",
+                "http://127.0.0.2/cb", "http://localhost:65536/cb", "http://user@localhost/cb", "https://assistant.example/cb#", "https://assistant.example/\ud800", "cursor://callback",
+            ]) {
+                const refused = await register({ redirect_uris: [REGISTERED_LOOPBACK, callback] });
+                expect([callback, refused.statusCode, refused.json().error]).toEqual([callback, 400, "invalid_redirect_uri"]);
+            }
+            for (const [client_name, shown] of [["Codex\u202e\u0007 ", "Codex"], [undefined, "127.0.0.1:4827"]] as const) {
+                const registered = await register({ client_name, redirect_uris: [REGISTERED_LOOPBACK, "https://assistant.example/cb"] });
+                expect(registered.statusCode).toBe(201);
+                expect(registered.json().redirect_uris).toEqual([REGISTERED_LOOPBACK, "https://assistant.example/cb"]);
+                const admitted = await app.inject({
+                    method: "GET", url: `/oauth/mcp/authorize?${publicClientOAuthParams(registered.json().client_id, REGISTERED_LOOPBACK)}`,
+                    headers: { accept: "application/json" },
+                });
+                expect(admitted.json()).toMatchObject({ clientName: shown });
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("refuses requests the web app's server could not load, at registration and again with the real state", async () => {
+        const app = createTestApp();
+        try {
+            const register = (payload: string) => app.inject({
+                method: "POST", url: "/oauth/mcp/register", headers: { "content-type": "application/json" }, payload,
+            });
+            const unreadable = await register("{");
+            expect([unreadable.statusCode, unreadable.json().error]).toEqual([400, "invalid_client_metadata"]);
+            // Fields Home ignores don't count against the landing address: a small registration with a signed statement is admitted.
+            const withStatement = await register(JSON.stringify({ redirect_uris: [REGISTERED_LOOPBACK], software_statement: "a".repeat(9000) }));
+            expect(withStatement.statusCode).toBe(201);
+            const tooLargeBody = await register(JSON.stringify({ redirect_uris: [REGISTERED_LOOPBACK], software_statement: "a".repeat(64 * 1024) }));
+            expect([tooLargeBody.statusCode, tooLargeBody.json().error]).toEqual([413, "invalid_client_metadata"]);
+            // Fits the body limit, but every percent sign grows when the callback is nested in the landing address.
+            const tooLong = await register(JSON.stringify({ redirect_uris: [`https://assistant.example/${"%2F".repeat(1200)}`] }));
+            expect([tooLong.statusCode, tooLong.json().error]).toEqual([400, "invalid_client_metadata"]);
+
+            const clientId = await registerNativeClient(app);
+            const landing = (state: string) => app.inject({
+                method: "GET", headers: { accept: "text/html" },
+                url: `/oauth/mcp/authorize?${publicClientOAuthParams(clientId, REGISTERED_LOOPBACK, undefined, state)}`,
+            });
+            const requestLine = (location: string) => `GET ${new URL(location).pathname}${new URL(location).search} HTTP/1.1\r\n`;
+            const spare = 8192 - requestLine((await landing("")).headers.location!).length;
+            const longest = await landing("s".repeat(spare));
+            expect(longest.statusCode).toBe(302);
+            expect(requestLine(longest.headers.location!)).toHaveLength(8192);
+            const refused = await landing("s".repeat(spare + 1));
+            expect([refused.statusCode, refused.json().error]).toEqual([400, "invalid_request"]);
+            expect(refused.headers.location).toBeUndefined();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("admits only registrations whose longest native authorization still reaches the web app", async () => {
+        const app = createTestApp();
+        try {
+            const callbackOf = (length: number, port = "") => `http://127.0.0.1${port}/callback/${"c".repeat(length)}`;
+            const register = (length: number) => app.inject({
+                method: "POST", url: "/oauth/mcp/register", payload: { redirect_uris: [callbackOf(length)] },
+            });
+            // The longest native callback path a registration still accepts.
+            let accepted = 1;
+            let refused = 8192;
+            while (refused - accepted > 1) {
+                const middle = (accepted + refused) >> 1;
+                if ((await register(middle)).statusCode === 201) accepted = middle; else refused = middle;
+            }
+            const registration = await register(accepted);
+            expect(registration.statusCode).toBe(201);
+            // The client adds a five-digit port, the real resource and scope, and the longest PKCE challenge.
+            const authorize = await app.inject({
+                method: "GET", headers: { accept: "text/html" },
+                url: `/oauth/mcp/authorize?${new URLSearchParams({
+                    response_type: "code", client_id: registration.json().client_id, redirect_uri: callbackOf(accepted, ":65535"),
+                    code_challenge: "A".repeat(128), code_challenge_method: "S256",
+                    scope: "mcp:tools", resource: `${REGISTRATION_HOME}/mcp`,
+                })}`,
+            });
+            expect(authorize.statusCode).toBe(302);
+            expect((await register(accepted + 1)).json()).toMatchObject({ error: "invalid_client_metadata" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("measures each callback once when a registration carries many callbacks near the body limit", async () => {
+        const app = createTestApp();
+        const encode = vi.spyOn(globalThis, "encodeURIComponent");
+        try {
+            // A long callback first, then many short ones: re-measuring the longest at every step costs
+            // the body size times the callback count on this anonymous route.
+            const callbacks = [`https://assistant.example/${"%2F".repeat(7000)}`,
+                ...Array.from({ length: 1600 }, (_, index) => `http://127.0.0.1/cb/${index}`)];
+            const payload = JSON.stringify({ redirect_uris: callbacks });
+            expect(payload.length).toBeGreaterThan(60 * 1024);
+            expect(payload.length).toBeLessThan(64 * 1024);
+            encode.mockClear();
+            const response = await app.inject({
+                method: "POST", url: "/oauth/mcp/register", headers: { "content-type": "application/json" }, payload,
+            });
+            expect([response.statusCode, response.json().error]).toEqual([400, "invalid_client_metadata"]);
+            // Twice per callback for the nested landing address, plus the landing builder's own few.
+            expect(encode.mock.calls.length).toBeLessThanOrEqual(2 * callbacks.length + 16);
+        } finally {
+            encode.mockRestore();
+            await app.close();
+        }
+    });
+
+    it("rate limits anonymous registration with the Home token mutation budget", async () => {
+        const { maxEnvKey } = resolveRateLimitEnvKeysForId("auth.apiTokens.mutate");
+        harness.resetEnv({
+            HAPPIER_API_RATE_LIMITS_ENABLED: "true",
+            HAPPIER_API_RATE_LIMITS_GLOBAL_MAX: "0",
+            [maxEnvKey]: "1",
+        });
+        const app = createTestApp({}, true);
+        try {
+            const register = (remoteAddress: string) => app.inject({
+                method: "POST", url: "/oauth/mcp/register", remoteAddress,
+                payload: { redirect_uris: [REGISTERED_LOOPBACK] },
+            });
+            expect((await register("192.0.2.1")).statusCode).toBe(201);
+            const refusal = await register("192.0.2.1");
+            expect(refusal.statusCode).toBe(429);
+            expect(Number(refusal.headers["retry-after"])).toBeGreaterThan(0);
+            expect((await register("192.0.2.2")).statusCode).toBe(201);
+            expect(await db.accountApiToken.count()).toBe(0);
         } finally {
             await app.close();
         }
@@ -407,20 +928,38 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         const proof = "p".repeat(43);
         const consent = { ...binding, encryptedContent: "via_home", encryptedContentProof: proof };
         const give = { oauthEncryptedContent: "via_home", oauthEncryptedContentProof: proof };
-        const exchange = async (extra: object, bearer = person) => {
+        const begin = () => {
             const { codeVerifier, codeChallenge } = createPkcePair();
-            const approved = await app.inject({ method: "POST", url: "/oauth/mcp/authorize",
-                headers: { authorization: `Bearer ${bearer}` }, payload: { decision: "approve", response_type: "code",
-                    client_id: VALID_CLIENT_ID, redirect_uri: VALID_REDIRECT_URI, code_challenge: codeChallenge,
-                    code_challenge_method: "S256", scope: "mcp:tools", resource, ...extra } });
+            return { codeVerifier, parameters: { response_type: "code", client_id: VALID_CLIENT_ID,
+                redirect_uri: VALID_REDIRECT_URI, code_challenge: codeChallenge, code_challenge_method: "S256",
+                scope: "mcp:tools", resource } };
+        };
+        const decide = (payload: object, bearer = person) => app.inject({ method: "POST", url: "/oauth/mcp/authorize",
+            headers: { authorization: `Bearer ${bearer}` },
+            payload: { decision: "approve", grant: API_TOKEN_FULL_GRANT_V1, ...payload },
+        });
+        const exchange = async (extra: object, bearer = person, viaSession = false) => {
+            const { codeVerifier, parameters } = begin();
+            let input: object = parameters;
+            if (viaSession) {
+                const query = new URLSearchParams({ ...parameters, resume: "1" });
+                const resumed = await app.inject({ method: "GET", url: `/oauth/mcp/authorize?${query}`,
+                    headers: { authorization: `Bearer ${bearer}` } });
+                expect(resumed.statusCode, resumed.body).toBe(200);
+                input = { consent_token: resumed.json().consentToken };
+                const incomplete = await decide({ ...input, encrypted_content: "via_home" }, bearer);
+                expect(incomplete.statusCode).toBe(400);
+                expect(incomplete.json()).toMatchObject({ reason: "invalid_access_selection" });
+            }
+            const approved = await decide({ ...input, ...extra }, bearer);
             expect(approved.statusCode, approved.body).toBe(200);
             return app.inject({ method: "POST", url: "/oauth/mcp/token",
                 headers: { "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams({
                     grant_type: "authorization_code", code: approved.json().code, redirect_uri: VALID_REDIRECT_URI,
                     client_id: VALID_CLIENT_ID, code_verifier: codeVerifier, resource }).toString() });
         };
-        const connect = async (extra: object) => {
-            const issued = await exchange(extra);
+        const connect = async (extra: object, viaSession = false) => {
+            const issued = await exchange(extra, person, viaSession);
             expect(issued.statusCode, issued.body).toBe(200);
             return { token: issued.json().access_token as string, tokenId: issued.json().token_id as string };
         };
@@ -435,23 +974,35 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, "Child"),
                 expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
         try {
+            // A complete transport tuple is valid on a denial and must issue no authorization code.
+            const deniedTokenId = crypto.randomUUID();
+            const denied = await decide({ ...begin().parameters, decision: "deny", grant: undefined,
+                encrypted_content: "via_home", encrypted_content_proof: proof, token_id: deniedTokenId });
+            expect(denied.statusCode, denied.body).toBe(200);
+            const deniedCallback = new URL(denied.json().redirectUrl);
+            expect(deniedCallback.searchParams.get("error")).toBe("access_denied");
+            expect(deniedCallback.searchParams.has("code")).toBe(false);
+            expect(await db.accountApiToken.count({ where: { id: deniedTokenId } })).toBe(0);
+
             // Connect: the separate approval field gives it, and a grant alone can't smuggle it in.
             const connectedId = crypto.randomUUID();
-            const connected = await connect({ encrypted_content: "via_home", encrypted_content_proof: proof, token_id: connectedId });
+            const connected = await connect(
+                { encrypted_content: "via_home", encrypted_content_proof: proof, token_id: connectedId },
+                true,
+            );
             expect(connected.tokenId).toBe(connectedId);
-            expect((await readGrant(connected.tokenId)).oauth).toEqual(consent);
+            expect((await readGrant(connected.tokenId)).oauth).toEqual({ ...consent, labelSource: "app" });
             // The consent comes with its proof and the token id the proof names, or not at all.
             for (const partial of [{ encrypted_content: "via_home" }, { encrypted_content: "via_home", token_id: crypto.randomUUID() },
                 { encrypted_content_proof: proof, token_id: crypto.randomUUID() }]) {
-                const { codeChallenge } = createPkcePair();
-                const refusedConnect = await app.inject({ method: "POST", url: "/oauth/mcp/authorize",
-                    headers: { authorization: `Bearer ${person}` }, payload: { decision: "approve", response_type: "code",
-                        client_id: VALID_CLIENT_ID, redirect_uri: VALID_REDIRECT_URI, code_challenge: codeChallenge,
-                        code_challenge_method: "S256", scope: "mcp:tools", resource, ...partial } });
+                const refusedConnect = await decide({ ...begin().parameters, ...partial });
                 expect(refusedConnect.statusCode, JSON.stringify(partial)).toBe(400);
             }
-            const withoutConsent = await connect({ grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: consent } });
-            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual(binding);
+            const grantConsent = await decide({ ...begin().parameters, grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: consent } });
+            expect(grantConsent.statusCode).toBe(400);
+            expect(grantConsent.json()).toMatchObject({ reason: "invalid_access_selection" });
+            const withoutConsent = await connect({});
+            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual({ ...binding, labelSource: "app" });
 
             // Manage: only the separate operand changes it, and only on a connected assistant.
             for (const grant of [{ ...API_TOKEN_FULL_GRANT_V1, oauth: consent },
@@ -460,9 +1011,9 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             }
             expect((await update(withoutConsent.tokenId, give, connected.token)).statusCode).toBe(403);
             expect((await update(withoutConsent.tokenId, { oauthEncryptedContent: "via_home" })).statusCode).toBe(400);
-            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual(binding);
+            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual({ ...binding, labelSource: "app" });
             expect((await update(withoutConsent.tokenId, give)).statusCode).toBe(200);
-            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual(consent);
+            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual({ ...consent, labelSource: "app" });
 
             // A permissions edit keeps the connection's limit and consent; withdrawing keeps the edited permissions.
             const actions = { families: [], ids: ["projects.list"] };
@@ -479,7 +1030,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             }
             const withdrawn = await readGrant(connected.tokenId);
             expect(withdrawn).toMatchObject({ actions });
-            expect(withdrawn.oauth).toEqual(binding);
+            expect(withdrawn.oauth).toEqual({ ...binding, labelSource: "app" });
 
             // Ordinary tokens, embed parents and children never gain it, whatever their parent holds.
             const createOrdinary = async (grant: object) => {
@@ -488,8 +1039,14 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, "Ordinary") });
                 return { created, tokenId };
             };
-            const refused = await createOrdinary({ ...API_TOKEN_FULL_GRANT_V1, oauth: consent });
-            expect(refused.created.statusCode, refused.created.body).toBe(403);
+            for (const unauthorizedConsent of [
+                { ...binding, encryptedContent: "via_home" as const }, consent,
+            ]) {
+                const refused = await createOrdinary({ ...API_TOKEN_FULL_GRANT_V1, oauth: unauthorizedConsent });
+                expect(refused.created.statusCode, refused.created.body).toBe(403);
+                expect(refused.created.json()).toEqual({ error: "credential_scope_denied" });
+                expect(await db.accountApiToken.findUnique({ where: { id: refused.tokenId } })).toBeNull();
+            }
             const ordinary = await createOrdinary(API_TOKEN_FULL_GRANT_V1);
             expect(ordinary.created.statusCode, ordinary.created.body).toBe(200);
             expect((await update(ordinary.tokenId, give)).statusCode).toBe(403);
@@ -541,6 +1098,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             // Plain PKCE method rejected (S256 mandatory)
             const plainPkce = await app.inject({
                 method: "GET",
+                headers: { accept: "application/json" },
                 url: `/oauth/mcp/authorize?${new URLSearchParams({
                     response_type: "code",
                     client_id: VALID_CLIENT_ID,
@@ -555,6 +1113,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             // Mismatched redirect_uri at authorize rejected
             const badRedirect = await app.inject({
                 method: "GET",
+                headers: { accept: "application/json" },
                 url: `/oauth/mcp/authorize?${new URLSearchParams({
                     response_type: "code",
                     client_id: VALID_CLIENT_ID,
@@ -615,6 +1174,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     redirect_uri: VALID_REDIRECT_URI,
                     code_challenge: codeChallenge,
                     code_challenge_method: "S256",
+                    grant: API_TOKEN_FULL_GRANT_V1,
                 },
             });
             expect(approve.statusCode).toBe(200);
@@ -676,6 +1236,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             for (const unsafeClientId of unsafeClientIds) {
                 const res = await app.inject({
                     method: "GET",
+                    headers: { accept: "application/json" },
                     url: `/oauth/mcp/authorize?${new URLSearchParams({
                         response_type: "code",
                         client_id: unsafeClientId,
@@ -694,6 +1255,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             // Fetched CIMD document whose client_id does not match requested client_id is rejected
             const mismatchedDocRes = await app.inject({
                 method: "GET",
+                headers: { accept: "application/json" },
                 url: `/oauth/mcp/authorize?${new URLSearchParams({
                     response_type: "code",
                     client_id: "https://other.example/oauth/client-metadata.json",
@@ -757,6 +1319,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             const { codeChallenge } = createPkcePair();
             const res = await app.inject({
                 method: "GET",
+                headers: { accept: "application/json" },
                 url: `/oauth/mcp/authorize?${new URLSearchParams({
                     response_type: "code",
                     client_id: VALID_CLIENT_ID,
@@ -769,120 +1332,6 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(res.statusCode).toBe(400);
             expect(res.json()).toMatchObject({ error: "invalid_target" });
             expect(fetchClientMetadata).not.toHaveBeenCalled();
-        } finally {
-            await app.close();
-        }
-    });
-
-    it("MCP-C3/R5: serves HTML browser consent page on GET and 302 redirects on form approve/deny while preserving PKCE and present_user binding", async () => {
-        const account = await db.account.create({
-            data: { encryptionMode: "plain" },
-            select: { id: true },
-        });
-        const userSessionToken = await auth.createToken(account.id, undefined, {
-            signIn: "new",
-            kind: "account",
-            authority: "present_user",
-        });
-        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
-        const app = createTestApp({ oauth: { fetchClientMetadata } });
-        await app.ready();
-        try {
-            const { codeVerifier, codeChallenge } = createPkcePair();
-
-            // 1. Browser GET with Accept: text/html receives HTML consent page (not raw JSON)
-            const htmlGet = await app.inject({
-                method: "GET",
-                url: `/oauth/mcp/authorize?${new URLSearchParams({
-                    response_type: "code",
-                    client_id: VALID_CLIENT_ID,
-                    redirect_uri: VALID_REDIRECT_URI,
-                    code_challenge: codeChallenge,
-                    code_challenge_method: "S256",
-                    state: "browser-state-1",
-                    scope: "mcp:tools",
-                    resource: "https://home.happier.example/mcp",
-                }).toString()}`,
-                headers: { accept: "text/html,application/xhtml+xml" },
-            });
-            expect(htmlGet.statusCode).toBe(200);
-            expect(htmlGet.headers["content-type"]).toContain("text/html");
-            expect(htmlGet.headers["x-frame-options"]).toBe("DENY");
-            expect(htmlGet.body).toContain("Authorize Claude.ai");
-            expect(htmlGet.body).toContain('action="/oauth/mcp/authorize"');
-
-            // 2. Browser form POST deny returns 302 redirect with error=access_denied
-            const denyForm = await app.inject({
-                method: "POST",
-                url: "/oauth/mcp/authorize",
-                headers: {
-                    authorization: `Bearer ${userSessionToken}`,
-                    "content-type": "application/x-www-form-urlencoded",
-                    accept: "text/html",
-                },
-                payload: new URLSearchParams({
-                    decision: "deny",
-                    response_type: "code",
-                    client_id: VALID_CLIENT_ID,
-                    redirect_uri: VALID_REDIRECT_URI,
-                    code_challenge: codeChallenge,
-                    code_challenge_method: "S256",
-                    state: "browser-state-1",
-                    scope: "mcp:tools",
-                    resource: "https://home.happier.example/mcp",
-                }).toString(),
-            });
-            expect(denyForm.statusCode).toBe(302);
-            const denyLoc = new URL(String(denyForm.headers.location));
-            expect(`${denyLoc.origin}${denyLoc.pathname}`).toBe(VALID_REDIRECT_URI);
-            expect(denyLoc.searchParams.get("error")).toBe("access_denied");
-            expect(denyLoc.searchParams.get("state")).toBe("browser-state-1");
-
-            // 3. Browser form POST approve returns 302 redirect with authorization code
-            const approveForm = await app.inject({
-                method: "POST",
-                url: "/oauth/mcp/authorize",
-                headers: {
-                    authorization: `Bearer ${userSessionToken}`,
-                    "content-type": "application/x-www-form-urlencoded",
-                    accept: "text/html",
-                },
-                payload: new URLSearchParams({
-                    decision: "approve",
-                    response_type: "code",
-                    client_id: VALID_CLIENT_ID,
-                    redirect_uri: VALID_REDIRECT_URI,
-                    code_challenge: codeChallenge,
-                    code_challenge_method: "S256",
-                    state: "browser-state-1",
-                    scope: "mcp:tools",
-                    resource: "https://home.happier.example/mcp",
-                }).toString(),
-            });
-            expect(approveForm.statusCode).toBe(302);
-            const approveLoc = new URL(String(approveForm.headers.location));
-            expect(`${approveLoc.origin}${approveLoc.pathname}`).toBe(VALID_REDIRECT_URI);
-            const code = approveLoc.searchParams.get("code");
-            expect(typeof code).toBe("string");
-            expect(code!.length).toBeGreaterThanOrEqual(20);
-            expect(approveLoc.searchParams.get("state")).toBe("browser-state-1");
-
-            // 4. Exchange code with PKCE verifier -> valid Bearer token
-            const tokenRes = await app.inject({
-                method: "POST",
-                url: "/oauth/mcp/token",
-                headers: { "content-type": "application/x-www-form-urlencoded" },
-                payload: new URLSearchParams({
-                    grant_type: "authorization_code",
-                    code: code!,
-                    redirect_uri: VALID_REDIRECT_URI,
-                    client_id: VALID_CLIENT_ID,
-                    code_verifier: codeVerifier,
-                    resource: "https://home.happier.example/mcp",
-                }).toString(),
-            });
-            expect(tokenRes.statusCode).toBe(200);
-            expect(typeof tokenRes.json().access_token).toBe("string");
         } finally {
             await app.close();
         }
@@ -923,6 +1372,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 headers: { authorization: `Bearer ${userSessionToken}` },
                 payload: {
                     decision: "approve",
+                    grant: API_TOKEN_FULL_GRANT_V1,
                     response_type: "code",
                     client_id: VALID_CLIENT_ID,
                     redirect_uri: VALID_REDIRECT_URI,
@@ -958,6 +1408,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 expect(verifiedOAuth.grant.oauth).toEqual({
                     resource: "https://home.happier.example/mcp",
                     scope: "mcp:tools",
+                    labelSource: "app",
                 });
             }
 
@@ -1053,7 +1504,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         }
     });
 
-    it("W4D-R7: completes native browser consent form POST without Authorization header via single-use consent_token, dispatches internal Home-domain Action with OAuth token, and preserves R3 403 on external non-MCP routes", async () => {
+    it("dispatches a Home-domain Action from a browser OAuth credential and refuses that bearer on external HTTP routes", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const userSessionToken = await auth.createToken(account.id, undefined, {
             signIn: "new",
@@ -1076,100 +1527,22 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         try {
             const { codeVerifier, codeChallenge } = createPkcePair();
 
-            // 1. Signed-in browser GET with session cookie receives HTML form with embedded single-use consent_token
-            const htmlGet = await app.inject({
-                method: "GET",
-                url: `/oauth/mcp/authorize?${new URLSearchParams({
-                    response_type: "code",
-                    client_id: VALID_CLIENT_ID,
-                    redirect_uri: VALID_REDIRECT_URI,
-                    code_challenge: codeChallenge,
-                    code_challenge_method: "S256",
-                    state: "browser-cookie-state",
-                    scope: "mcp:tools",
-                    resource: "https://home.happier.example/mcp",
-                }).toString()}`,
-                headers: {
-                    accept: "text/html",
-                    cookie: `happier_mcp_oauth_session=${encodeURIComponent(userSessionToken)}`,
-                },
+            const authorizeQuery = new URLSearchParams({ response_type: "code", client_id: VALID_CLIENT_ID,
+                redirect_uri: VALID_REDIRECT_URI, code_challenge: codeChallenge, code_challenge_method: "S256",
+                scope: "mcp:tools", resource: "https://home.happier.example/mcp", state: "browser-state", resume: "1" });
+            const resume = await app.inject({
+                method: "GET", url: `/oauth/mcp/authorize?${authorizeQuery}`,
+                headers: { accept: "application/json", authorization: `Bearer ${userSessionToken}` },
             });
-            expect(htmlGet.statusCode).toBe(200);
-            const tokenMatch = htmlGet.body.match(/name="consent_token"\s+value="([^"]+)"/u);
-            expect(tokenMatch?.[1]).toBeTruthy();
-            const consentToken = tokenMatch![1]!;
-
-            // 2. Submitting form POST without Authorization AND without consent_token fails closed with 401
-            const unauthForm = await app.inject({
-                method: "POST",
-                url: "/oauth/mcp/authorize",
-                headers: {
-                    "content-type": "application/x-www-form-urlencoded",
-                    accept: "text/html",
-                },
-                payload: new URLSearchParams({
-                    decision: "approve",
-                    response_type: "code",
-                    client_id: VALID_CLIENT_ID,
-                    redirect_uri: VALID_REDIRECT_URI,
-                    code_challenge: codeChallenge,
-                    code_challenge_method: "S256",
-                    state: "browser-cookie-state",
-                    scope: "mcp:tools",
-                    resource: "https://home.happier.example/mcp",
-                }).toString(),
-            });
-            expect(unauthForm.statusCode).toBe(401);
-
-            // 3. Submitting native browser form POST WITHOUT Authorization header succeeds using consent_token
-            const approveForm = await app.inject({
-                method: "POST",
-                url: "/oauth/mcp/authorize",
-                headers: {
-                    "content-type": "application/x-www-form-urlencoded",
-                    accept: "text/html",
-                },
-                payload: new URLSearchParams({
-                    decision: "approve",
-                    consent_token: consentToken,
-                    response_type: "code",
-                    client_id: VALID_CLIENT_ID,
-                    redirect_uri: VALID_REDIRECT_URI,
-                    code_challenge: codeChallenge,
-                    code_challenge_method: "S256",
-                    state: "browser-cookie-state",
-                    scope: "mcp:tools",
-                    resource: "https://home.happier.example/mcp",
-                }).toString(),
-            });
-            expect(approveForm.statusCode).toBe(302);
-            const redirectLoc = new URL(String(approveForm.headers.location));
+            expect(resume.statusCode).toBe(200);
+            const decision = await app.inject({ method: "POST", url: "/oauth/mcp/authorize",
+                headers: { authorization: `Bearer ${userSessionToken}` },
+                payload: { decision: "approve", consent_token: resume.json().consentToken, grant: API_TOKEN_FULL_GRANT_V1 } });
+            expect(decision.statusCode).toBe(200);
+            const redirectLoc = new URL(decision.json().redirectUrl);
             const code = redirectLoc.searchParams.get("code");
-            expect(typeof code).toBe("string");
-            expect(redirectLoc.searchParams.get("state")).toBe("browser-cookie-state");
-
-            // 4. Replaying the single-use consent_token fails with 401
-            const replayForm = await app.inject({
-                method: "POST",
-                url: "/oauth/mcp/authorize",
-                headers: {
-                    "content-type": "application/x-www-form-urlencoded",
-                    accept: "text/html",
-                },
-                payload: new URLSearchParams({
-                    decision: "approve",
-                    consent_token: consentToken,
-                    response_type: "code",
-                    client_id: VALID_CLIENT_ID,
-                    redirect_uri: VALID_REDIRECT_URI,
-                    code_challenge: codeChallenge,
-                    code_challenge_method: "S256",
-                    state: "browser-cookie-state",
-                    scope: "mcp:tools",
-                    resource: "https://home.happier.example/mcp",
-                }).toString(),
-            });
-            expect(replayForm.statusCode).toBe(401);
+            expect(code).toBeTruthy();
+            expect(redirectLoc.searchParams.get("state")).toBe("browser-state");
 
             // 5. Exchange code for OAuth-bound MCP access token
             const tokenRes = await app.inject({
@@ -1235,8 +1608,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         }
     });
 
-    it("W5C-R7-CONSENT: mints happier_mcp_oauth_session cookie on authenticated GET and seals default token label for E2EE accounts", async () => {
-        const { MCP_OAUTH_SESSION_COOKIE_NAME } = await import("./registerRemoteMcpOAuthRoutes");
+    it("seals the admitted app name for an E2EE Account", async () => {
         const { signAccountContentKeyBindingV1 } = await import("@happier-dev/protocol/crypto/accountContentKeyBindingV1");
         const tweetnacl = (await import("tweetnacl")).default;
         const { PrivateLabelStoredV1Schema, openPrivateLabelV1 } = await import("@happier-dev/protocol/crypto/privateLabelV1");
@@ -1276,60 +1648,21 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 resource: "https://home.happier.example/mcp",
             }).toString();
 
-            // 1. Authenticated GET mints the consent session cookie
-            const authGet = await app.inject({
-                method: "GET",
-                url: `/oauth/mcp/authorize?${authorizeQuery}`,
-                headers: {
-                    accept: "text/html",
-                    authorization: `Bearer ${userSessionToken}`,
-                },
+            const resume = await app.inject({
+                method: "GET", url: `/oauth/mcp/authorize?${authorizeQuery}&resume=1`,
+                headers: { accept: "application/json", authorization: `Bearer ${userSessionToken}` },
             });
-            expect(authGet.statusCode).toBe(200);
-            const setCookieHeader = String(authGet.headers["set-cookie"] ?? "");
-            expect(setCookieHeader).toContain(`${MCP_OAUTH_SESSION_COOKIE_NAME}=`);
-            expect(setCookieHeader).toContain("HttpOnly");
-            expect(setCookieHeader).toContain("SameSite=Lax");
-            expect(setCookieHeader).toContain("Path=/oauth/mcp/authorize");
-            const mintedCookiePair = setCookieHeader.split(";")[0]!;
-
-            // 2. Subsequent cookie-only GET (no Authorization header) mints a fresh consent_token
-            const cookieGet = await app.inject({
-                method: "GET",
-                url: `/oauth/mcp/authorize?${authorizeQuery}`,
-                headers: {
-                    accept: "text/html",
-                    cookie: mintedCookiePair,
-                },
-            });
-            expect(cookieGet.statusCode).toBe(200);
-            const consentTokenMatch = /name="consent_token" value="([^"]+)"/.exec(cookieGet.body);
-            expect(consentTokenMatch?.[1]).toBeTruthy();
-
-            // 3. Approve via HTML form POST with omitted label
-            const formApprove = await app.inject({
-                method: "POST",
-                url: "/oauth/mcp/authorize",
-                headers: { "content-type": "application/x-www-form-urlencoded" },
-                payload: new URLSearchParams({
-                    decision: "approve",
-                    consent_token: consentTokenMatch![1]!,
-                    response_type: "code",
-                    client_id: VALID_CLIENT_ID,
-                    redirect_uri: VALID_REDIRECT_URI,
-                    code_challenge: codeChallenge,
-                    code_challenge_method: "S256",
-                    state: "e2ee-consent-state",
-                    scope: "mcp:tools",
-                    resource: "https://home.happier.example/mcp",
-                }).toString(),
-            });
-            expect(formApprove.statusCode).toBe(302);
-            const code = new URL(String(formApprove.headers.location)).searchParams.get("code");
+            expect(resume.statusCode).toBe(200);
+            expect(resume.headers["set-cookie"]).toBeUndefined();
+            const approved = await app.inject({ method: "POST", url: "/oauth/mcp/authorize",
+                headers: { authorization: `Bearer ${userSessionToken}` },
+                payload: { decision: "approve", consent_token: resume.json().consentToken, grant: API_TOKEN_FULL_GRANT_V1 } });
+            expect(approved.statusCode).toBe(200);
+            const code = new URL(approved.json().redirectUrl).searchParams.get("code");
             expect(code).toBeTruthy();
 
             // 4. Token exchange succeeds on E2EE account and seals the default label
-            const tokenRes = await app.inject({
+            const { result: tokenRes, summary } = await captureSqlTelemetry(() => app.inject({
                 method: "POST",
                 url: "/oauth/mcp/token",
                 headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -1341,9 +1674,15 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                     code_verifier: codeVerifier,
                     resource: "https://home.happier.example/mcp",
                 }).toString(),
-            });
+            }));
             expect(tokenRes.statusCode, tokenRes.statusCode === 200
                 ? undefined : tokenRes.json<{ error_description?: string }>().error_description).toBe(200);
+            const accountReads = summary?.sqlFingerprints
+                ?.filter(entry => entry.verb === "SELECT" && entry.table === "Account")
+                .reduce((total, entry) => total + entry.count, 0);
+            const cost = { accountReads, transactionScopes: summary?.txCount };
+            console.log("[mcp oauth] token exchange cost", cost);
+            expect(cost).toEqual({ accountReads: 3, transactionScopes: 1 });
             const tokenBody = tokenRes.json<{ token_id: string; access_token: string }>();
             expect(tokenBody.access_token).toBeTruthy();
 
@@ -1367,7 +1706,7 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 expect(openPrivateLabelV1({
                     binding: { entity: "account_api_token", field: "label", id: tokenBody.token_id },
                     label: storedLabel, readPolicy: { kind: "account-owned", contentEncryptionMode: "e2ee" }, dataKey: dataKey ?? undefined,
-                })).toMatch(/^MCP OAuth: /);
+                })).toBe(VALID_CIMD_DOCUMENT.client_name);
             }
         } finally {
             await app.close();
@@ -1399,22 +1738,15 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
                 resource: "https://home.happier.example/mcp",
             });
 
-            // 1. Unauthenticated browser GET receives sign-in bridge link preserving exact authorize returnTo URL
             const unauthGet = await app.inject({
                 method: "GET",
                 url: `/oauth/mcp/authorize?${authorizeParams.toString()}`,
                 headers: { accept: "text/html,application/xhtml+xml" },
             });
-            expect(unauthGet.statusCode).toBe(200);
-            expect(unauthGet.body).toContain('data-auth-required="true"');
-            expect(unauthGet.body).not.toMatch(/name="consent_token"/u);
-            const hrefMatch = unauthGet.body.match(/<a\s+href="([^"]+)"/u);
-            expect(hrefMatch?.[1]).toBeTruthy();
-            const decodedHref = hrefMatch![1]!
-                .replace(/&amp;/gu, "&")
-                .replace(/&quot;/gu, '"')
-                .replace(/&#39;/gu, "'");
-            const signInUrl = new URL(decodedHref);
+            expect(unauthGet.statusCode).toBe(302);
+            expect(unauthGet.headers["set-cookie"]).toBeUndefined();
+            expect(fetchClientMetadata).not.toHaveBeenCalled();
+            const signInUrl = new URL(unauthGet.headers.location!);
             expect(signInUrl.searchParams.get("server")).toBe("https://home.happier.example");
             const returnToRaw = signInUrl.searchParams.get("returnTo");
             expect(returnToRaw).toBeTruthy();
@@ -1446,36 +1778,554 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(resume.headers['set-cookie']).toBeUndefined();
             const { consentToken } = resume.json();
             expect(consentToken).toMatch(/^[a-zA-Z0-9_-]+$/u);
-            const homeConsent = await app.inject({
-                method: "POST",
-                url: "/oauth/mcp/authorize/continue",
-                headers: { "content-type": "application/x-www-form-urlencoded" },
-                payload: new URLSearchParams({ consent_token: consentToken }).toString(),
-            });
-            expect(homeConsent.statusCode).toBe(200);
-            expect(homeConsent.headers['content-security-policy']).toBe(
-                "default-src 'none'; form-action 'self' https://claude.ai; frame-ancestors 'none'",
-            );
-            expect(unauthGet.headers['content-security-policy']).toBe(
-                "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
-            );
-            expect(homeConsent.body).not.toContain('data-auth-required="true"');
-            expect(homeConsent.body).toContain(`name="consent_token" value="${consentToken}"`);
-            const explicitDenial = await app.inject({
-                method: "POST", url: "/oauth/mcp/authorize",
-                headers: { "content-type": "application/x-www-form-urlencoded" },
-                payload: new URLSearchParams({ ...Object.fromEntries(authorizeParams), consent_token: consentToken, decision: "deny" }).toString(),
-            });
-            expect(explicitDenial.statusCode).toBe(302);
-            expect(new URL(explicitDenial.headers.location!).searchParams.get("error")).toBe("access_denied");
-            const consumed = await app.inject({
-                method: "POST", url: "/oauth/mcp/authorize/continue",
-                headers: { "content-type": "application/x-www-form-urlencoded" },
-                payload: new URLSearchParams({ consent_token: consentToken }).toString(),
-            });
-            expect(consumed.statusCode).toBe(401);
+            const denied = await app.inject({ method: "POST", url: "/oauth/mcp/authorize",
+                headers: { authorization: `Bearer ${userSessionToken}` },
+                payload: { decision: "deny", consent_token: consentToken } });
+            expect(denied.statusCode).toBe(200);
+            expect(new URL(denied.json().redirectUrl).searchParams.get("error")).toBe("access_denied");
+
         } finally {
             await app.close();
         }
     });
+    it.each(["json", "web"] as const)("refuses omitted %s approval and accepts grant-free denial", async (entry) => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const bearer = await auth.createToken(account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const app = createTestApp({ oauth: { fetchClientMetadata: async () => VALID_CIMD_DOCUMENT } });
+        try {
+            const submit = async (decision: "approve" | "deny", grant?: unknown) => {
+                const { codeChallenge } = createPkcePair();
+                const request = {
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: `selection-${decision}`,
+                };
+                const headers = { authorization: `Bearer ${bearer}`, accept: "application/json" };
+                const resume = entry === "web" ? await app.inject({
+                    method: "GET",
+                    url: `/oauth/mcp/authorize?${new URLSearchParams({ ...request, resume: "1" })}`,
+                    headers,
+                }) : null;
+                if (resume) expect(resume.statusCode).toBe(200);
+                const consentToken = resume?.json<{ consentToken: string }>().consentToken;
+                if (resume) expect(consentToken).toBeTruthy();
+                return app.inject({
+                    method: "POST",
+                    url: "/oauth/mcp/authorize",
+                    headers,
+                    payload: { ...(resume ? { consent_token: consentToken } : request), decision,
+                        ...(grant === undefined ? {} : { grant }) },
+                });
+            };
+            const denied = await submit("deny");
+            expect(denied.statusCode).toBe(200);
+            const deniedBody = denied.json<{ redirectUrl: string }>();
+            const callback = new URL(deniedBody.redirectUrl);
+            expect(callback.searchParams.get("error")).toBe("access_denied");
+            expect(callback.searchParams.get("state")).toBe("selection-deny");
+            expect(callback.searchParams.has("code")).toBe(false);
+
+            const omitted = await submit("approve");
+            expect(omitted.statusCode).toBe(400);
+            expect(omitted.json()).toMatchObject({ error: "invalid_request" });
+            expect(omitted.json()).not.toHaveProperty("code");
+            expect(omitted.headers.location).toBeUndefined();
+            const malformed = await submit("approve", { actions: { ids: 42 } });
+            expect(malformed.statusCode).toBe(400);
+            expect(malformed.json()).toMatchObject({ error: "invalid_request", reason: "invalid_access_selection" });
+            expect(malformed.json()).not.toHaveProperty("code");
+            expect(await db.accountApiToken.count({ where: { accountId: account.id } })).toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("refuses omitted approval from an older form and accepts a fresh explicit connection", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const bearer = await auth.createToken(account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const app = createTestApp({ oauth: { fetchClientMetadata: async () => VALID_CIMD_DOCUMENT } });
+        try {
+            const request = {
+                response_type: "code",
+                client_id: VALID_CLIENT_ID,
+                redirect_uri: VALID_REDIRECT_URI,
+                code_challenge: createPkcePair().codeChallenge,
+                code_challenge_method: "S256",
+                state: "restart",
+            };
+            const headers = { authorization: `Bearer ${bearer}`, accept: "application/json" };
+            const resume = () => app.inject({
+                method: "GET", headers,
+                url: `/oauth/mcp/authorize?${new URLSearchParams({ ...request, resume: "1" })}`,
+            });
+            const old = await resume();
+            expect(old.statusCode).toBe(200);
+            const legacyToken = old.json<{ consentToken: string }>().consentToken;
+            expect(legacyToken).toBeTruthy();
+            const stale = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                    ...request, consent_token: legacyToken, decision: "approve",
+                }).toString(),
+            });
+            expect(stale.statusCode).toBe(415);
+            expect(stale.headers.location).toBeUndefined();
+            expect(await db.accountApiToken.count({ where: { accountId: account.id } })).toBe(0);
+
+            const fresh = await resume();
+            expect(fresh.statusCode).toBe(200);
+            const restarted = await app.inject({
+                method: "POST", url: "/oauth/mcp/authorize", headers,
+                payload: { decision: "approve", grant: API_TOKEN_FULL_GRANT_V1,
+                    consent_token: fresh.json<{ consentToken: string }>().consentToken },
+            });
+            expect(restarted.statusCode).toBe(200);
+            expect(new URL(restarted.json<{ redirectUrl: string }>().redirectUrl).searchParams.has("code")).toBe(true);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["web", "direct"] as const)("does not grant encrypted content from a bare %s consent choice", async (entry) => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const bearer = await auth.createToken(account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        try {
+            const { codeVerifier, codeChallenge } = createPkcePair();
+            const request = {
+                response_type: "code",
+                client_id: VALID_CLIENT_ID,
+                redirect_uri: VALID_REDIRECT_URI,
+                code_challenge: codeChallenge,
+                code_challenge_method: "S256",
+            };
+            const headers = { authorization: `Bearer ${bearer}`, accept: "application/json" };
+            let authorization: Record<string, string> = request;
+            if (entry === "web") {
+                const resume = await app.inject({
+                    method: "GET",
+                    url: `/oauth/mcp/authorize?${new URLSearchParams({ ...request, resume: "1" })}`,
+                    headers,
+                });
+                expect(resume.statusCode).toBe(200);
+                const { consentToken } = resume.json<{ consentToken: string }>();
+                expect(consentToken).toBeTruthy();
+                authorization = { consent_token: consentToken };
+                fetchClientMetadata.mockRejectedValue(new Error("Client metadata unavailable after resume"));
+            }
+            const approve = (choice = {}) => app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers,
+                payload: { ...authorization, decision: "approve", grant: API_TOKEN_FULL_GRANT_V1, ...choice },
+            });
+            const refused = await approve({ encrypted_content: "via_home" });
+            expect(refused.statusCode, refused.body).toBe(400);
+            expect(refused.json()).toMatchObject({ error: "invalid_request", reason: "invalid_access_selection" });
+            expect(refused.json()).not.toHaveProperty("redirectUrl");
+
+            const approved = await approve();
+            expect(approved.statusCode, approved.body).toBe(200);
+            const code = new URL(approved.json<{ redirectUrl: string }>().redirectUrl).searchParams.get("code");
+            expect(code).toBeTruthy();
+            const exchanged = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                    grant_type: "authorization_code", code: code!,
+                    redirect_uri: VALID_REDIRECT_URI, client_id: VALID_CLIENT_ID, code_verifier: codeVerifier,
+                }).toString(),
+            });
+            expect(exchanged.statusCode).toBe(200);
+            const { token_id } = exchanged.json<{ token_id: string }>();
+            const row = await db.accountApiToken.findUniqueOrThrow({ where: { id: token_id } });
+            const grant = ApiTokenGrantV1Schema.parse(row.accessGrant);
+            expect(grant.oauth).toEqual({ resource: "https://home.happier.example/mcp", scope: "mcp:tools", labelSource: "app" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("carries the web consent facts and returns OAuth refusals from resume", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const bearer = await auth.createToken(account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const callback = "http://127.0.0.1:48231/mcp/callback";
+        const fetchClientMetadata = vi.fn(async () => ({
+            ...VALID_CIMD_DOCUMENT, redirect_uris: ["http://127.0.0.1/mcp/callback"],
+        }));
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        try {
+            const resource = "https://home.happier.example/mcp";
+            const query = {
+                response_type: "code",
+                client_id: VALID_CLIENT_ID,
+                redirect_uri: callback,
+                code_challenge_method: "S256",
+                code_challenge: createPkcePair().codeChallenge,
+                resource,
+            };
+            const path = "/oauth/mcp/authorize";
+            const browser = await app.inject({
+                method: "GET", headers: { accept: "text/html" },
+                url: `${path}?${new URLSearchParams(query)}`,
+            });
+            expect(browser.statusCode).toBe(302);
+            const webUrl = new URL(String(browser.headers.location));
+            const returnUrl = new URL(webUrl.searchParams.get("returnTo")!);
+            expect(returnUrl.origin).toBe("https://home.happier.example");
+            expect(returnUrl.pathname).toBe(path);
+            expect(returnUrl.searchParams.get("redirect_uri")).toBe(callback);
+            expect(fetchClientMetadata).not.toHaveBeenCalled();
+
+            const resume = (overrides: Partial<typeof query> = {}) => app.inject({
+                method: "GET", headers: { authorization: `Bearer ${bearer}`, accept: "application/json" },
+                url: `${path}?${new URLSearchParams({ ...query, ...overrides, resume: "1" })}`,
+            });
+            const resumed = await resume();
+            expect(resumed.statusCode).toBe(200);
+            const facts = resumed.json<{ expiresAt?: string }>();
+            expect(facts).toMatchObject({
+                consentToken: expect.any(String),
+                clientName: VALID_CIMD_DOCUMENT.client_name,
+                nameOrigin: "app",
+                returnsTo: { host: "127.0.0.1:48231", loopback: true },
+                resource,
+            });
+            expect(Date.parse(facts.expiresAt ?? "")).toBeGreaterThan(Date.now());
+            expect(facts).not.toHaveProperty("codeChallenge");
+
+            for (const [overrides, error] of [
+                [{ client_id: "not-an-https-client" }, "invalid_client"],
+                [{ redirect_uri: "http://127.0.0.1:48231/mcp/other-callback" }, "invalid_request"],
+                [{ resource: "https://another-home.example/mcp" }, "invalid_target"],
+            ] as const) {
+                const refused = await resume(overrides);
+                expect(refused.statusCode).toBe(400);
+                expect(refused.json()).toMatchObject({ error });
+                expect(refused.headers.location).toBeUndefined();
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("carries the web consent across refused choices and settles it exactly once", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const signIn = { signIn: "new", kind: "account", authority: "present_user" } as const;
+        const ownerBearer = await auth.createToken(owner.id, undefined, signIn);
+        const otherBearer = await auth.createToken(other.id, undefined, signIn);
+        const profileId = randomUUID();
+        const profileContent = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+            profile: { name: "One decision", unlistedDefault: "off", actions: { "session.list": {} } },
+        } as const;
+        const born = await createArtifact({
+            actorUserId: owner.id,
+            artifactId: profileId,
+            header: Buffer.from(encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(profileContent)), "base64"),
+            body: Buffer.from(encodePlainArtifactStoredContent({ body: JSON.stringify(profileContent) }), "base64"),
+            dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),
+        });
+        expect(born.ok).toBe(true);
+        const storedProfile = await db.artifact.findUniqueOrThrow({ where: { id: profileId } });
+        const profileRevision = { headerVersion: storedProfile.headerVersion, bodyVersion: storedProfile.bodyVersion };
+        const choice = { ...API_TOKEN_FULL_GRANT_V1,
+            approvalProfile: { profileId, profileRevision }, actions: { families: [], ids: ["session.list"] } };
+        const app = createTestApp({ oauth: { fetchClientMetadata: async () => VALID_CIMD_DOCUMENT } });
+        try {
+            const tuple = {
+                response_type: "code",
+                client_id: VALID_CLIENT_ID,
+                redirect_uri: VALID_REDIRECT_URI,
+                code_challenge_method: "S256",
+                code_challenge: createPkcePair().codeChallenge,
+                state: "one-real-decision",
+            };
+            const path = "/oauth/mcp/authorize";
+            const headers = (bearer: string) => ({ authorization: `Bearer ${bearer}`, accept: "application/json" });
+            const resume = async () => {
+                const response = await app.inject({
+                    method: "GET", headers: headers(ownerBearer),
+                    url: `${path}?${new URLSearchParams({ ...tuple, resume: "1" })}`,
+                });
+                expect(response.statusCode).toBe(200);
+                return response.json<{ consentToken: string; expiresAt: string }>();
+            };
+            const submit = (bearer: string, consentToken: string, decision: "approve" | "deny", grant?: unknown) => app.inject({
+                method: "POST", url: path, headers: headers(bearer),
+                payload: { consent_token: consentToken, decision, ...(grant === undefined ? {} : { grant }) },
+            });
+            const assertExpired = (response: Awaited<ReturnType<typeof submit>>) => {
+                expect(response.statusCode).toBe(400);
+                expect(response.json()).toMatchObject({ error: "invalid_request", reason: "consent_expired" });
+                expect(response.headers.location).toBeUndefined();
+                expect(response.json()).not.toHaveProperty("redirectUrl");
+            };
+
+            const { consentToken } = await resume();
+            assertExpired(await submit(otherBearer, consentToken, "approve", API_TOKEN_FULL_GRANT_V1));
+            assertExpired(await submit(otherBearer, consentToken, "deny"));
+            assertExpired(await submit(ownerBearer, randomBytes(32).toString("base64url"), "deny"));
+            const empty = await submit(ownerBearer, consentToken, "approve");
+            expect(empty.statusCode).toBe(400);
+            expect(empty.json()).toMatchObject({ error: "invalid_request", reason: "access_selection_required" });
+            expect(empty.json()).not.toHaveProperty("redirectUrl");
+
+            const malformed = await submit(ownerBearer, consentToken, "approve", { actions: { ids: 42 } });
+            expect(malformed.statusCode).toBe(400);
+            expect(malformed.json()).toMatchObject({ error: "invalid_request", reason: "invalid_access_selection" });
+            expect(malformed.json()).not.toHaveProperty("code");
+
+            const withBothPaths = (value: string | null, authorization?: string) => app.inject({
+                method: "POST", url: path, headers: authorization ? headers(authorization) : {},
+                payload: { ...tuple, consent_token: value, decision: "approve", grant: API_TOKEN_FULL_GRANT_V1 },
+            });
+            assertExpired(await withBothPaths(null, ownerBearer));
+            assertExpired(await withBothPaths(consentToken, otherBearer));
+            expect((await withBothPaths(consentToken)).statusCode).toBe(401);
+
+            const wrongRevision = await submit(ownerBearer, consentToken, "approve", {
+                ...choice, approvalProfile: { profileId, profileRevision: { ...profileRevision, bodyVersion: profileRevision.bodyVersion + 1 } },
+            });
+            expect(wrongRevision.statusCode).toBe(400);
+            expect(wrongRevision.json()).toMatchObject({ error: "invalid_request", reason: "invalid_access_selection" });
+            expect(wrongRevision.json()).not.toHaveProperty("code");
+
+            const readBoth = databaseLatch();
+            const resumeReads = databaseLatch();
+            const readSnapshot = databaseTransactions.inReadSnapshot;
+            let reads = 0;
+            // Delay the real DB snapshot's delivery, after it has released its connection.
+            const snapshot = vi.spyOn(databaseTransactions, "inReadSnapshot").mockImplementation(async (read, options) => {
+                let selectedProfile = false;
+                const value = await readSnapshot(tx => read(new Proxy(tx, {
+                    get(inner, key, innerReceiver) {
+                        if (key !== "artifact") return Reflect.get(inner, key, innerReceiver);
+                        return new Proxy(inner.artifact, { get(model, method, modelReceiver) {
+                            if (method !== "findFirst") return Reflect.get(model, method, modelReceiver);
+                            return async (...query: Parameters<typeof model.findFirst>) => {
+                                const row = await model.findFirst(...query);
+                                if (query[0]?.where?.id === profileId) selectedProfile = true;
+                                return row;
+                            };
+                        } });
+                    },
+                })), options);
+                if (selectedProfile) {
+                    if (++reads === 2) readBoth.release();
+                    await resumeReads.promise;
+                }
+                return value;
+            });
+            const approvals = [submit(ownerBearer, consentToken, "approve", choice), submit(ownerBearer, consentToken, "approve", choice)];
+            const both = Promise.all(approvals);
+            try {
+                const first = await Promise.race([
+                    readBoth.promise.then(() => ({ stage: "held" })),
+                    ...approvals.map(approval => approval.then(response => ({ stage: "settled", status: response.statusCode }))),
+                ]);
+                expect(first).toEqual({ stage: "held" });
+            } finally {
+                resumeReads.release();
+                snapshot.mockRestore();
+                await both;
+            }
+            const results = await both;
+            expect(results.map(response => response.statusCode).sort()).toEqual([200, 400]);
+            assertExpired(results.find(response => response.statusCode === 400)!);
+            const callback = new URL(results.find(response => response.statusCode === 200)!.json<{ redirectUrl: string }>().redirectUrl);
+            expect(callback.searchParams.get("state")).toBe(tuple.state);
+            expect(callback.searchParams.has("code")).toBe(true);
+            assertExpired(await submit(ownerBearer, consentToken, "approve", API_TOKEN_FULL_GRANT_V1));
+
+            const denial = await resume();
+            const denied = await submit(ownerBearer, denial.consentToken, "deny");
+            expect(denied.statusCode).toBe(200);
+            expect(new URL(denied.json<{ redirectUrl: string }>().redirectUrl).searchParams.get("error")).toBe("access_denied");
+            assertExpired(await submit(ownerBearer, denial.consentToken, "approve", API_TOKEN_FULL_GRANT_V1));
+
+            const expiring = await resume();
+            const expiry = Date.parse(expiring.expiresAt);
+            const clock = vi.spyOn(Date, "now").mockReturnValue(expiry - 1);
+            try {
+                const refused = await submit(ownerBearer, expiring.consentToken, "approve");
+                expect(refused.statusCode).toBe(400);
+                expect(refused.json()).toMatchObject({ reason: "access_selection_required" });
+                clock.mockReturnValue(expiry + 1);
+                assertExpired(await submit(ownerBearer, expiring.consentToken, "deny"));
+            } finally {
+                clock.mockRestore();
+            }
+            assertExpired(await submit(ownerBearer, expiring.consentToken, "approve", API_TOKEN_FULL_GRANT_V1));
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("projects the owning Account's profile eligibility and reassesses it when deciding", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const recipient = await db.account.create({ data: { encryptionMode: "plain" } });
+        const signIn = { signIn: "new", kind: "account", authority: "present_user" } as const;
+        await makeShareEligibleForTest(owner.id, recipient.id);
+        const ownerBearer = await auth.createToken(owner.id, undefined, signIn);
+        const recipientBearer = await auth.createToken(recipient.id, undefined, signIn);
+        const profileId = randomUUID();
+        const body = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+            profile: { name: "Profile with a changing audience", unlistedDefault: "off", actions: {} },
+        } as const;
+        const createProfile = async (id: string) => {
+            const created = await createArtifact({
+                actorUserId: owner.id, artifactId: id,
+                header: Buffer.from(encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(body)), "base64"),
+                body: Buffer.from(encodePlainArtifactStoredContent({ body: JSON.stringify(body) }), "base64"),
+                dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),
+            });
+            expect(created.ok).toBe(true);
+        };
+        await createProfile(profileId);
+        const { headerVersion, bodyVersion } = await db.artifact.findUniqueOrThrow({ where: { id: profileId } });
+        const share = (accessLevel: "view" | "edit") => databaseTransactions.inTx(tx => setArtifactAccessGrantInTx(tx, {
+            actorAccountId: owner.id, artifactId: profileId,
+            principal: { kind: "account", accountId: recipient.id }, accessLevel,
+        }));
+        expect(await share("view")).toMatchObject({ ok: true });
+        const app = createTestApp({ oauth: { fetchClientMetadata: async () => VALID_CIMD_DOCUMENT } });
+        try {
+            const path = "/oauth/mcp/authorize";
+            const query = new URLSearchParams({ response_type: "code", client_id: VALID_CLIENT_ID,
+                redirect_uri: VALID_REDIRECT_URI, code_challenge_method: "S256", code_challenge: createPkcePair().codeChallenge, resume: "1" });
+            const headers = (bearer: string) => ({ authorization: `Bearer ${bearer}`, accept: "application/json" });
+            const opened = await app.inject({ method: "GET", url: `${path}?${query}`, headers: headers(ownerBearer) });
+            expect(opened.statusCode).toBe(200);
+            const issued = opened.json<{ consentToken: string }>();
+            const eligibility = async (bearer: string) => {
+                const response = await app.inject({ method: "GET", url: "/oauth/mcp/approval-profile-eligibility", headers: headers(bearer) });
+                expect(response.statusCode).toBe(200);
+                return response.json();
+            };
+            expect(await eligibility(ownerBearer)).toMatchObject({
+                profiles: [{ profileId, ownerExclusive: true }], unlistedReason: "profile_unavailable",
+            });
+            expect(await eligibility(recipientBearer)).toMatchObject({ profiles: [] });
+            expect(await share("edit")).toMatchObject({ ok: true });
+            const copiedId = randomUUID();
+            await createProfile(copiedId);
+            expect(await eligibility(ownerBearer)).toMatchObject({ profiles: expect.arrayContaining([
+                { profileId, ownerExclusive: false, reason: "not_owner_exclusive" },
+                { profileId: copiedId, ownerExclusive: true },
+            ]) });
+            const decide = (grant: unknown) => app.inject({ method: "POST", url: path, headers: headers(ownerBearer),
+                payload: { decision: "approve", consent_token: issued.consentToken, grant } });
+            const refused = await decide({ ...API_TOKEN_FULL_GRANT_V1,
+                approvalProfile: { profileId, profileRevision: { headerVersion, bodyVersion } } });
+            expect(refused.statusCode).toBe(400);
+            expect(refused.json()).toMatchObject({ reason: "invalid_access_selection" });
+            const copied = await db.artifact.findUniqueOrThrow({ where: { id: copiedId }, select: { headerVersion: true, bodyVersion: true } });
+            expect((await decide({ ...API_TOKEN_FULL_GRANT_V1,
+                approvalProfile: { profileId: copiedId, profileRevision: copied } })).statusCode).toBe(200);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("carries the web consent label provenance into the Account token list and changes it on rename", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const bearer = await auth.createToken(account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const longName = "A".repeat(140);
+        const allowedName = `Assistant ${longName}`.slice(0, 120);
+        const app = createTestApp({ oauth: { fetchClientMetadata: async () => ({ ...VALID_CIMD_DOCUMENT,
+            client_name: `  Assistant\u202e \u0000${longName}  `,
+        }) } });
+        const {
+            ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+            AccountApiTokensListActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema,
+        } = await import("@happier-dev/protocol/auth/accountApiTokens");
+        const { registerAccountApiTokenManagementRoutes } = await import("@/app/api/routes/auth/registerAccountApiTokenManagementRoutes");
+        registerAccountApiTokenManagementRoutes(app);
+        try {
+            const { codeVerifier, codeChallenge } = createPkcePair();
+            const tuple = {
+                response_type: "code",
+                client_id: VALID_CLIENT_ID,
+                redirect_uri: VALID_REDIRECT_URI,
+                code_challenge_method: "S256",
+                code_challenge: codeChallenge,
+            };
+            const path = "/oauth/mcp/authorize";
+            const resume = await app.inject({
+                method: "GET", headers: { authorization: `Bearer ${bearer}`, accept: "application/json" },
+                url: `${path}?${new URLSearchParams({ ...tuple, resume: "1" })}`,
+            });
+            expect(resume.statusCode).toBe(200);
+            const { consentToken, clientName, tokenLifetimeDays } =
+                resume.json<{ consentToken: string; clientName: string; tokenLifetimeDays: number }>();
+            expect(clientName).toBe(allowedName);
+            await auth.signOutEverywhere(account.id);
+            const decidingBearer = await auth.createToken(account.id, undefined, {
+                signIn: "new", kind: "account", authority: "present_user",
+            });
+            const headers = { authorization: `Bearer ${decidingBearer}`, accept: "application/json" };
+            const approved = await app.inject({
+                method: "POST", url: path, headers,
+                payload: { decision: "approve", consent_token: consentToken, grant: API_TOKEN_FULL_GRANT_V1 },
+            });
+            expect(approved.statusCode).toBe(200);
+            const code = new URL(approved.json<{ redirectUrl: string }>().redirectUrl).searchParams.get("code");
+            expect(code).toBeTruthy();
+            const exchanged = await app.inject({
+                method: "POST", url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                    grant_type: "authorization_code", code: code!, client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI, code_verifier: codeVerifier,
+                }).toString(),
+            });
+            expect(exchanged.statusCode).toBe(200);
+            const { token_id: tokenId, expires_in: expiresIn } = exchanged.json<{ token_id: string; expires_in: number }>();
+            expect(tokenLifetimeDays).toBeGreaterThan(0);
+            expect(tokenLifetimeDays * 86400).toBe(expiresIn);
+            const list = async () => {
+                const response = await app.inject({
+                    method: "POST", url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers, payload: { tokenId },
+                });
+                expect(response.statusCode).toBe(200);
+                return AccountApiTokensListActionOutputV1Schema.parse(response.json()).tokens[0];
+            };
+            expect(await list()).toMatchObject({
+                tokenId, label: { content: { t: "plain", v: allowedName } }, labelSource: "app",
+            });
+            const label = await preparePlainAccountApiTokenLabel(account.id, "My assistant");
+            const renamed = await app.inject({
+                method: "POST", url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, headers, payload: { tokenId, label },
+            });
+            expect(renamed.statusCode).toBe(200);
+            expect(AccountApiTokensUpdateActionOutputV1Schema.parse(renamed.json()).apiToken).toMatchObject({
+                tokenId, labelSource: "person",
+            });
+            expect(await list()).toMatchObject({
+                label: { content: { t: "plain", v: "My assistant" } }, labelSource: "person",
+                grant: { oauth: { resource: "https://home.happier.example/mcp", scope: "mcp:tools" } },
+            });
+        } finally {
+            await app.close();
+        }
+    });
+
 });

@@ -23,8 +23,10 @@ import { newAppTranslations } from './newAppTranslations.shared';
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.de';
+import { approvalProfileConnections } from './features/approvalProfileConnections.de';
 import { sideQuestion } from './features/sideQuestion.de';
 import { sessionHooks } from './features/sessionHooks.de';
+import { mcpOAuthConsent } from './features/mcpOAuthConsent.de';
 import { managedMachines } from './features/managedMachines.de';
 import { projectWorkers } from './features/projectWorkers.de';
 import { actionPicker } from './features/actionPicker.de';
@@ -22618,8 +22620,10 @@ settingsSession: {
    ...profilesPageTranslations.de,
    ...machineDetailPageTranslations.de,
    ...machineSharing,
+   ...approvalProfileConnections,
    ...sideQuestion,
    sessionHooks,
+   ...mcpOAuthConsent,
    sideChat: {
      title: "Nebenchat",
      openSwitcher: "Nebenchat-Auswahl öffnen",

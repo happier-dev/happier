@@ -38,7 +38,7 @@ function createFindActionSpecs() {
   cli: { commands: [{ path: ['ui', 'find'], visibility: 'canonical' }] },
   bindings: { voiceClientToolName: 'findInSurface', mcpToolName: 'ui_find' },
   inputSchema: UiFindInputSchema, outputSchema: UiFindOutputSchema,
-  inputHints: { fields: [
+  inputHints: { description: 'Find matching text in the current view.', fields: [
     { path: 'op', title: 'Operation', widget: 'select', required: true, options: [
       { value: 'read', label: 'Read' }, { value: 'set', label: 'Search' },
       { value: 'step', label: 'Next or previous result' }, { value: 'stop', label: 'Stop' }, { value: 'refold', label: 'Fold again' }, { value: 'close', label: 'Close' },

@@ -17,7 +17,7 @@ import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/mode
  */
 
 /** Where a newly limited token starts: nothing to do until actions are chosen; everything else open. */
-export const API_TOKEN_LIMITED_GRANT_START_V1: ApiTokenGrantV1 = Object.freeze({
+export const API_TOKEN_LIMITED_GRANT_START_V1 = Object.freeze({
     ...API_TOKEN_FULL_GRANT_V1,
     actions: Object.freeze({ families: [], ids: [] }),
 });
@@ -74,10 +74,17 @@ function toggle<T>(list: readonly T[], item: T, key: (value: T) => string = Stri
         : [...list, item];
 }
 
+/** Choosing Actions by hand ends the profile binding, along with the rules and the stopped state that came from it. */
+function withoutApprovalProfile(grant: ApiTokenGrantV1): ApiTokenGrantV1 {
+    if (!grant.approvalProfile) return grant;
+    const { approvalProfile: _profile, approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable,
+        actionPolicy: _rows, ...own } = grant;
+    return own;
+}
+
 export function setApiTokenGrantAllActions(grant: ApiTokenGrantV1, all: boolean): ApiTokenGrantV1 {
-    const { approvalProfile, ...other } = grant;
-    if (!approvalProfile && all === (grant.actions === null)) return grant;
-    return { ...other, actions: all ? null : { families: [], ids: [] } };
+    if (!grant.approvalProfile && all === (grant.actions === null)) return grant;
+    return { ...withoutApprovalProfile(grant), actions: all ? null : { families: [], ids: [] } };
 }
 
 export function setApiTokenGrantAllTargets(grant: ApiTokenGrantV1, all: boolean): ApiTokenGrantV1 {

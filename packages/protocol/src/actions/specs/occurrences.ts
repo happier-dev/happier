@@ -20,7 +20,11 @@ function createAutomationOccurrenceActionSpecs() {
   bindings: { mcpToolName: id.replaceAll('.', '_') },
   cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   inputSchema: AutomationOccurrenceInputSchemas[id], outputSchema: AutomationOccurrenceOutputSchemas[id],
-  inputHints: { fields: [{ path: 'runId', title: 'Occurrence Run ID', widget: 'text', required: true },
+  inputHints: {
+    description: id === 'automation.run.result.redeliver'
+      ? 'Send the accepted Automation result to the same conversation as a new delivery.'
+      : 'Retry handing off a blocked Automation reply using its existing delivery record.',
+    fields: [{ path: 'runId', title: 'Occurrence Run ID', widget: 'text', required: true },
     ...(id === 'automation.run.result.redeliver'
       ? [{ path: 'expectedRevision', title: 'Reviewed Run revision', widget: 'number' as const, required: true }] : [])] },
 } satisfies PreNormalizedActionSpec));

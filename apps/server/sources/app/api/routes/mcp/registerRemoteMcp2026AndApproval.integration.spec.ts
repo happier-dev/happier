@@ -1,4 +1,24 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { encodeArtifactKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
+import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { inReadSnapshot } from "@/storage/inTx";
+import { sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { prepareCurrentE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1, type ApprovalProfileArtifactV1 } from "@happier-dev/protocol/actions/approvalProfileArtifactV1";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
+import { createArtifact, updateArtifact } from "@/app/artifacts/artifactWriteService";
+import { registerAccountApiTokenManagementRoutes } from "@/app/api/routes/auth/registerAccountApiTokenManagementRoutes";
+import { ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema } from "@happier-dev/protocol/auth/accountApiTokens";
+import { registerAccountUsageRoutes } from "@/app/api/routes/account/registerAccountUsageRoutes";
+import { USAGE_PRICE_ACTION_IDS } from "@happier-dev/protocol/usage/usageActionIdsV1";
+import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
+import { sealPrivateLabelV1 } from "@happier-dev/protocol/crypto/privateLabelV1";
+import { ACTION_EXECUTE_TOOL_NAME } from "@happier-dev/protocol/actions/actionInvokeInput";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -344,4 +364,253 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
             await app.close();
         }
     });
+    it("applies OAuth credential scope and Ask to both named and generic Home tools", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const presentUser = await auth.createToken(account.id, undefined, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const clientId = "https://assistant.example/client.json";
+        const redirectUri = "https://assistant.example/callback";
+        const verifier = randomBytes(32).toString("base64url");
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app as never);
+        registerRemoteMcpRoutes(app as never, {
+            oauth: { fetchClientMetadata: async () => ({ client_id: clientId, redirect_uris: [redirectUri] }) },
+        });
+        registerAccountApiTokenManagementRoutes(app as never);
+        changesRoutes(app as never);
+        artifactsRoutes(app as never);
+        registerAccountUsageRoutes(app as never);
+        registerWorkflowRunStorageRoutes(app as never);
+        try {
+            const action = { allowed: "artifact.list", omitted: USAGE_PRICE_ACTION_IDS.get, ask: "workflow.run.list" } as const;
+            const call = async (bearer: string, actionId: string, named: boolean) => {
+                const response = await app.inject(remoteMcpTestRequest({
+                    method: "POST",
+                    url: "/mcp",
+                    headers: { authorization: `Bearer ${bearer}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
+                    payload: {
+                        jsonrpc: "2.0", id: 1, method: "tools/call",
+                        params: named
+                            ? { name: findMcpToolNameForActionId(actionId), arguments: {} }
+                            : { name: ACTION_EXECUTE_TOOL_NAME, arguments: { actionId, input: {} } },
+                    },
+                }));
+                expect(response.statusCode).toBe(200);
+                const result = response.json().result;
+                expect(result.resultType).toBe(MCP_RESULT_TYPE_COMPLETE);
+                return { isError: result.isError ?? false, body: JSON.parse(result.content[0].text), challenge: response.headers["www-authenticate"] };
+            };
+            const profileId = randomUUID();
+            const profile = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: "Assistant scope", unlistedDefault: "off",
+                actions: { [action.allowed]: { enabled: true }, [action.ask]: { approvalRequiredSurfaces: ["mcp"] } } } } satisfies ApprovalProfileArtifactV1;
+            const plainly = (value: unknown) => Buffer.from(encodePlainArtifactStoredContent(value), "base64");
+            const profileWrite = await createArtifact({ actorUserId: account.id, artifactId: profileId,
+                header: plainly(buildApprovalProfileArtifactHeaderV1(profile)),
+                body: plainly({ body: JSON.stringify(profile) }), dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64") });
+            if (!profileWrite.ok) throw new Error("Could not create the approval profile");
+            const profileRevision = { headerVersion: profileWrite.artifact.headerVersion, bodyVersion: profileWrite.artifact.bodyVersion };
+            expect((await call(presentUser, action.allowed, true)).isError).toBe(false);
+            expect(await call(presentUser, action.omitted, false)).toMatchObject({
+                isError: false, body: { v: 1, modelCount: expect.any(Number) },
+            });
+            expect(await call(presentUser, action.ask, true)).toMatchObject({ isError: false });
+
+            const approved = await app.inject({
+                method: "POST", url: "/oauth/mcp/authorize",
+                headers: { authorization: `Bearer ${presentUser}` },
+                payload: {
+                    decision: "approve", client_id: clientId, redirect_uri: redirectUri,
+                    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+                    code_challenge_method: "S256",
+                    grant: {
+                        ...API_TOKEN_FULL_GRANT_V1, approve: false,
+                        approvalProfile: { profileId, profileRevision },
+                        actions: { families: [], ids: [action.allowed, action.ask] },
+                        actionPolicy: { [action.ask]: { approvalRequiredSurfaces: ["mcp"] } },
+                    },
+                },
+            });
+            expect(approved.statusCode).toBe(200);
+            const token = await app.inject({
+                method: "POST", url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                    grant_type: "authorization_code", code: approved.json().code,
+                    client_id: clientId, redirect_uri: redirectUri, code_verifier: verifier,
+                }).toString(),
+            });
+            expect(token.statusCode).toBe(200);
+            const { access_token: bearer, token_id: tokenId } = token.json<{ access_token: string; token_id: string }>();
+            for (const named of [true, false]) {
+                expect((await call(bearer, action.allowed, named)).isError).toBe(false);
+                expect(await call(bearer, action.omitted, named)).toMatchObject({
+                    isError: true, body: { errorCode: "credential_scope_denied" },
+                });
+                const ask = await call(bearer, action.ask, named);
+                expect(ask).toMatchObject({
+                    isError: true,
+                    body: { errorCode: "approval_required", details: { artifactId: expect.any(String), status: "open" } },
+                });
+                const artifact = await db.artifact.findUniqueOrThrow({ where: { id: ask.body.details.artifactId } });
+                expect(artifact.accountId).toBe(account.id);
+            }
+
+            const boundOAuth = ApiTokenGrantV1Schema.parse((await db.accountApiToken.findUniqueOrThrow({ where: { id: tokenId } })).accessGrant).oauth;
+            const ordinaryTokenId = randomUUID();
+            const ordinaryToken = await auth.createApiToken({ accountId: account.id, tokenId: ordinaryTokenId,
+                label: sealPrivateLabelV1({ mode: "plain", binding: { entity: "account_api_token", field: "label", id: ordinaryTokenId }, value: "API control" }) });
+            const cursor = (token: string) => app.inject({ method: "GET", url: "/v2/cursor", headers: { authorization: `Bearer ${token}` } });
+            expect((await cursor(ordinaryToken.token)).statusCode).toBe(200);
+            expect((await cursor(bearer)).statusCode).toBe(403);
+
+            const narrowedProfile = { ...profile, profile: { ...profile.profile, actions: {
+                [action.ask]: { approvalRequiredSurfaces: ["mcp"] },
+            } } };
+            const edit = await updateArtifact({ actorUserId: account.id, artifactId: profileId,
+                body: { expectedVersion: profileRevision.bodyVersion, bytes: plainly({ body: JSON.stringify(narrowedProfile) }) } });
+            if (!edit.ok || !edit.body) throw new Error("The approval profile rules were not saved");
+            expect(await call(bearer, action.allowed, true)).toMatchObject({
+                isError: true, challenge: undefined, body: { errorCode: "credential_grant_updating" },
+            });
+            expect((await cursor(ordinaryToken.token)).statusCode).toBe(200);
+
+            const forgedOAuth = { scope: "mcp:tools", resource: "https://different-home.example/mcp" };
+            const saveGrant = (tokenId: string, grant: unknown) => app.inject({
+                method: "POST",
+                url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${presentUser}` },
+                payload: { tokenId, grant },
+            });
+            const tryAddOAuth = await saveGrant(ordinaryTokenId, { ...API_TOKEN_FULL_GRANT_V1, oauth: forgedOAuth });
+            expect(tryAddOAuth.statusCode).toBe(403);
+            expect((await cursor(ordinaryToken.token)).statusCode).toBe(200);
+
+            const editGrant = {
+                ...API_TOKEN_FULL_GRANT_V1, approve: false,
+                approvalProfile: { profileId, profileRevision: { ...profileRevision, bodyVersion: edit.body.version } },
+                actions: { families: [], ids: [action.ask] },
+                actionPolicy: { [action.ask]: { approvalRequiredSurfaces: ["mcp"] } },
+            };
+            const tryReplaceOAuth = await saveGrant(tokenId, { ...editGrant, oauth: forgedOAuth });
+            expect(tryReplaceOAuth.statusCode).toBe(403);
+            const updated = await saveGrant(tokenId, editGrant);
+            expect(updated.statusCode).toBe(200);
+            const narrowed = AccountApiTokensUpdateActionOutputV1Schema.parse(updated.json()).apiToken;
+            expect(narrowed.tokenId).toBe(tokenId);
+            expect(narrowed.grant.oauth).toEqual(boundOAuth);
+            expect((await cursor(bearer)).statusCode).toBe(403);
+            expect(await call(bearer, action.ask, true)).toMatchObject({ isError: true,
+                body: { errorCode: "approval_required", details: { artifactId: expect.any(String), status: "open" } },
+            });
+            expect(await call(bearer, action.allowed, true)).toMatchObject({
+                isError: true, body: { errorCode: "credential_scope_denied" },
+            });
+            const { oauth: _oauth, ...choiceWithoutOAuth } = narrowed.grant;
+            const renewedUpdate = await app.inject({ method: "POST", url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+                headers: { authorization: `Bearer ${presentUser}` }, payload: { tokenId, grant: choiceWithoutOAuth } });
+            expect(renewedUpdate.statusCode).toBe(200);
+            expect(AccountApiTokensUpdateActionOutputV1Schema.parse(renewedUpdate.json()).apiToken.grant.oauth).toEqual(boundOAuth);
+            expect((await cursor(bearer)).statusCode).toBe(403);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("keeps the encrypted Account connection and embed key after a profile rename", async () => {
+        const homeUrl = "https://home.happier.example";
+        const { accountId } = await createRotatedE2eeAccount();
+        const person = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${person}`, ...buildAccountStoredContentCompatibilityHttpHeadersV1(
+            CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+        ) };
+        const profileId = randomUUID();
+        const profile = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: "Before", unlistedDefault: "off",
+            actions: { [USAGE_PRICE_ACTION_IDS.get]: { enabled: true } } } } satisfies ApprovalProfileArtifactV1;
+        const dataKey = randomBytes(32);
+        const recipient = (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId)?.recipient;
+        if (!recipient) throw new Error("Expected the current Account Artifact recipient");
+        const envelope = await sealAccountRecipientDataKey({ recipient: { kind: "other", recipient },
+            purpose: "artifact", dataKey, randomBytes });
+        const sealProfile = async (value: ApprovalProfileArtifactV1) => ({
+            header: Buffer.from(await sealSessionDataKeyBundleV0(buildApprovalProfileArtifactHeaderV1(value), dataKey)),
+            body: Buffer.from(await sealSessionDataKeyBundleV0({ body: JSON.stringify(value) }, dataKey)),
+        });
+        const kind = encodeArtifactKindV1({ kind: "other", kindHint: APPROVAL_PROFILE_ARTIFACT_KIND_V1 });
+        const created = await createArtifact({ actorUserId: accountId, artifactId: profileId, kind,
+            ...await sealProfile(profile), dataEncryptionKey: Buffer.from(envelope.encryptedDataKey, "base64"),
+            expectedOwnerContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint });
+        if (!created.ok) throw new Error(`Could not create encrypted profile: ${created.error}`);
+        const revision = { headerVersion: created.artifact.headerVersion, bodyVersion: created.artifact.bodyVersion };
+        const rootGrant = { ...API_TOKEN_FULL_GRANT_V1,
+            approvalProfile: { profileId, profileRevision: revision }, actions: { families: [], ids: [USAGE_PRICE_ACTION_IDS.get] },
+            oauth: { resource: `${homeUrl}/mcp`, scope: "mcp:tools" },
+        } satisfies ReturnType<typeof ApiTokenGrantV1Schema.parse>;
+        const rootId = randomUUID();
+        const childId = randomUUID();
+        const label = (id: string, value: string) => prepareCurrentE2eeAccountApiTokenLabel(accountId, id, value);
+        const root = await auth.createApiToken({ accountId, tokenId: rootId, grant: rootGrant, label: await label(rootId, "Assistant") });
+        await auth.createApiToken({ accountId, tokenId: childId, parentTokenId: rootId, grant: rootGrant,
+            label: await label(childId, "Embed"), expiresAt: new Date(Date.now() + 60_000) });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app as never);
+        registerRemoteMcpRoutes(app as never, { oauth: { resolvePublicBaseUrl: () => homeUrl } });
+        registerAccountUsageRoutes(app as never);
+        registerAccountApiTokenManagementRoutes(app as never);
+        artifactsRoutes(app as never);
+        const assertToolWorks = async () => {
+            const response = await app.inject(remoteMcpTestRequest({
+                method: "POST", url: "/mcp",
+                headers: { authorization: `Bearer ${root.token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                    params: { name: findMcpToolNameForActionId(USAGE_PRICE_ACTION_IDS.get), arguments: {} } },
+            }));
+            expect(response.statusCode, response.body).toBe(200);
+            const result = response.json().result;
+            expect(result.isError).not.toBe(true);
+            expect(JSON.parse(result.content[0].text)).toMatchObject({ v: 1, modelCount: expect.any(Number) });
+        };
+        const writeProfile = async (value: ApprovalProfileArtifactV1, precondition: typeof revision, classification = "") => {
+            const sealed = await sealProfile(value);
+            return app.inject({ method: "POST", url: `/v1/artifacts/${profileId}${classification}`,
+                headers,
+                payload: { kind, header: sealed.header.toString("base64"), body: sealed.body.toString("base64"),
+                    expectedHeaderVersion: precondition.headerVersion, expectedBodyVersion: precondition.bodyVersion },
+            });
+        };
+        try {
+            await assertToolWorks();
+            const renamed = { ...profile, profile: { ...profile.profile, name: "After", description: "A new description" } };
+            const response = await writeProfile(renamed, revision, "?approvalProfileRulesUnchanged=true");
+            expect(response.statusCode, response.body).toBe(200);
+            const saved = response.json<typeof revision & { success: boolean }>();
+            expect(saved.success).toBe(true);
+            await assertToolWorks();
+            expect(await db.accountApiToken.findUnique({ where: { id: childId }, select: { parentTokenId: true } }))
+                .toEqual({ parentTokenId: rootId });
+
+            const labelChange = await app.inject({
+                method: "POST", url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+                headers, payload: { tokenId: rootId, label: await label(rootId, "Renamed connection") },
+            });
+            expect(labelChange.statusCode, labelChange.body).toBe(200);
+            expect(AccountApiTokensUpdateActionOutputV1Schema.parse(labelChange.json()).apiToken).toMatchObject({
+                labelSource: "person", activeChildCount: 1,
+            });
+            await assertToolWorks();
+
+            const narrowed = { ...renamed, profile: { ...renamed.profile, actions: {} } };
+            const unclassified = await writeProfile(narrowed, saved);
+            expect(unclassified.statusCode, unclassified.body).toBe(200);
+            expect(unclassified.json().success).toBe(true);
+            expect(await db.accountApiToken.findUnique({ where: { id: childId } })).toBeNull();
+        } finally {
+            await app.close();
+        }
+    });
+
 });

@@ -219,6 +219,7 @@ function createAccountSecurityActionSpecs() {
       bindings: { mcpToolName: 'account_security_get' },
       title: 'View Account security',
       description: 'Read the current Account authentication summary without exposing credential material.',
+      inputHints: { description: 'See how this Account signs in, without exposing credentials.', fields: [], },
       safety: 'safe',
       sideEffectClass: 'read',
       inputSchema: AccountSecurityGetRequestV1Schema,
@@ -291,7 +292,7 @@ function createAccountSecurityActionSpecs() {
       cli: true,
       rpc: false,
     },
-    inputHints: { title: spec.title, fields: [] },
+    inputHints: { title: spec.title, ...('inputHints' in spec ? spec.inputHints : { fields: [] }) },
     projectObservationInput: (input: unknown) => {
       if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
       const record = input as Readonly<Record<string, unknown>>;

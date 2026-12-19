@@ -36,7 +36,7 @@ function createMachineIsolationActionSpecs() {
     inputSchema: MachineIsolationGetInputV1Schema, outputSchema: MachineIsolationGetResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineIsolationGetInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'isolation', 'get'], visibility: 'canonical' }] },
-    inputHints: { fields },
+    inputHints: { description: 'Reads the Machine’s saved sandbox choices and native Agent sandbox preference, including while offline.', fields },
   }, {
     id: 'machines.isolation.set', approval: { result: 'required' },
     approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, title: 'Change machine isolation',
@@ -48,7 +48,7 @@ function createMachineIsolationActionSpecs() {
     inputSchema: MachineIsolationSetInputV1Schema, outputSchema: MachineIsolationMutationResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineIsolationSetInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'isolation', 'set'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields,
+    inputHints: { description: 'Saves the sandbox choice for Sessions, bots and channels, and automations and workflows. Sandboxes are acquired when work starts.', fields: [...fields,
       { path: 'expectedMetadataVersion', title: 'Expected metadata version', widget: 'number', required: true },
       { path: 'expectedPolicy', title: 'Policy you read', widget: 'json', required: true },
       { path: 'policy', title: 'New policy', widget: 'json', required: true },

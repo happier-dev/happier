@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
+import { AccountApiTokenLabelSourceV1Schema, ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
 import { EmbedConfigV1Schema } from '../embed/embedConfigV1.js';
 import { DeploymentDeploySemanticInputV1Schema } from '../deployments/deploymentDeployIntentV1.js';
 import { PrivateLabelReadV1Schema, PrivateLabelStoredV1Schema, parsePrivateLabelStoredV1 } from '../crypto/privateLabelSchemaV1.js';
@@ -50,10 +50,13 @@ export const AccountApiTokenCreateEncryptionV1Schema = lazyZodSchema(() => z.str
 }));
 export type AccountApiTokenCreateEncryptionV1 = z.infer<typeof AccountApiTokenCreateEncryptionV1Schema>;
 
+export { AccountApiTokenLabelSourceV1Schema, type AccountApiTokenLabelSourceV1 } from './apiTokenGrantSchemaV1.js';
+
 /** A non-secret, Account-scoped token projection suitable for Settings lists. */
 export const AccountApiTokenSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   tokenId: AccountApiTokenIdV1Schema,
   label: PrivateLabelReadV1Schema,
+  labelSource: z.optional(AccountApiTokenLabelSourceV1Schema),
   displayPrefix: AccountApiTokenDisplayPrefixV1Schema,
   createdAt: AccountApiTokenInstantV1Schema,
   lastUsedAt: z.nullable(AccountApiTokenInstantV1Schema),
@@ -74,6 +77,11 @@ export const AccountApiTokenDeploymentInputV1Schema = lazyZodSchema(() => z.stri
 }));
 export type AccountApiTokenDeploymentInputV1 = z.infer<typeof AccountApiTokenDeploymentInputV1Schema>;
 
+const AccountApiTokenCreateGrantV1Schema = lazyZodSchema(() => ApiTokenGrantV1Schema.check(z.refine(
+  grant => grant.approvalProfileUpdating === undefined && grant.approvalProfileUnavailable === undefined,
+  'Only Home marks a credential as updating or unavailable.',
+)));
+
 /** The Account is derived from verified credential provenance, never this input. */
 export const AccountApiTokensCreateHttpInputV1Schema = lazyZodSchema(() => z.strictObject({
   tokenId: ApiTokenUuidV4Schema,
@@ -81,7 +89,7 @@ export const AccountApiTokensCreateHttpInputV1Schema = lazyZodSchema(() => z.str
   expiresAt: z.optional(z.nullable(AccountApiTokenInstantV1Schema)),
   encryption: z.optional(AccountApiTokenCreateEncryptionV1Schema),
   authorizeUnattendedTeamAccess: z.optional(z.boolean()),
-  grant: z.optional(ApiTokenGrantV1Schema),
+  grant: z.optional(AccountApiTokenCreateGrantV1Schema),
   parentTokenId: z.optional(AccountApiTokenIdV1Schema),
   embedConfig: z.optional(EmbedConfigV1Schema),
   deployment: z.optional(AccountApiTokenDeploymentInputV1Schema),
@@ -300,6 +308,7 @@ export const AccountApiTokensServerErrorV1Schema = lazyZodSchema(() => z.strictO
     'api_token_label_recipient_envelope_rejected',
     'api_token_child_forbidden', 'api_token_child_invalid',
     'credential_scope_denied', 'credential_origin_denied', 'model_not_granted',
+    'approval_profile_changed', 'approval_profile_unavailable', 'approval_profile_not_owner_exclusive',
     'credential_authentication_evidence_limit',
     'credential_authentication_evidence_unavailable',
     'database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable',

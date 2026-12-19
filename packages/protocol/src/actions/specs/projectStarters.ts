@@ -61,7 +61,7 @@ export const PROJECT_STARTER_ACTION_SPECS_V1 = lazyActionSpecArray(() => [{
   cli: { acceptsServerId: true, commands: [{ path: ['projects', 'starters', 'create'], visibility: 'canonical' }] },
   inputSchema: ProjectStarterCreateInputV1Schema, outputSchema: ProjectStarterCreateOutputV1Schema,
   invocationServerIdForInput: actionInputServerId(ProjectStarterCreateInputV1Schema, input => input.serverId),
-  inputHints: { fields: [
+  inputHints: { description: 'Create a repository from a selected starter or from scratch and open it as a Project.', fields: [
     { path: 'source', title: 'Starter or scratch source', widget: 'json', required: false },
     { path: 'starterId', title: 'Starter', widget: 'text', required: false },
     { path: 'description', title: 'What should the agent build?', widget: 'textarea', required: true },

@@ -72,6 +72,11 @@ export const ArtifactJsonUpdateHttpInputV1Schema = createArtifactUpdateHttpInput
     requiresBlob: false,
     requiresMemoryDecisionSource: false,
 });
+export const ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 = 'approvalProfileRulesUnchanged';
+export const ArtifactUpdateQueryV1Schema = z.object({
+    [ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1]: z.optional(z.literal('true')),
+});
+
 export type ArtifactJsonUpdateHttpInputV1 = z.infer<typeof ArtifactJsonUpdateHttpInputV1Schema>;
 
 /** The existing Artifact mutation can link the acknowledged Workflow without content or hints. */

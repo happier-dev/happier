@@ -24,7 +24,7 @@ function createExternalLinkActionSpecs() {
   // OAuth state, verification codes and fragment tokens must never enter retained records.
   approvalInputCustody: 'live_only', projectObservationInput: () => ({}),
   approvalPresentation: { summary: () => 'Open an external link on the answering device. Its URL stays private to this live invocation.' },
-  inputHints: { fields: [{ path: 'url', title: 'HTTP(S) URL', widget: 'text', required: true }] },
+  inputHints: { description: 'Open the selected address in the device’s external app.', fields: [{ path: 'url', title: 'HTTP(S) URL', widget: 'text', required: true }] },
 }] as const satisfies readonly PreNormalizedActionSpec[];
 }
 

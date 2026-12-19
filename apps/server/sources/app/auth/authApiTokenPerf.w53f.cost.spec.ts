@@ -107,6 +107,8 @@ describe("W53-F Server Auth API token hot-path cost contracts", () => {
         const sessionCountInSizes: number[] = [];
 
         const tx = {
+            // The parent row lock this mint takes on a real database.
+            $queryRawUnsafe: vi.fn(async () => []),
             account: {
                 findUniqueOrThrow: vi.fn(async () => ({ status: "active", encryptionMode: "plain" })),
             },

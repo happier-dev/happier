@@ -18,6 +18,7 @@ import {
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { isApprovalProfileBindingRefusal } from '@/app/auth/apiTokenApprovalProfile';
 import { eventRouter } from '@/app/events/eventRouter';
 
 import { type Fastify } from "../../types";
@@ -26,6 +27,7 @@ function serializeApiTokenSummary(token: ApiTokenSummary) {
     return {
         tokenId: token.tokenId,
         label: token.label,
+        ...(token.labelSource === undefined ? {} : { labelSource: token.labelSource }),
         displayPrefix: token.displayPrefix,
         createdAt: token.createdAt.toISOString(),
         lastUsedAt: token.lastUsedAt?.toISOString() ?? null,
@@ -121,7 +123,8 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 if (error instanceof ApiTokenOperationError && error.code === "account-disabled") {
                     return await reply.code(403).send({ error: "account-disabled" });
                 }
-                if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || error.code === 'present_user_required' || error.code === 'api_token_child_forbidden')) {
+                if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || isApprovalProfileBindingRefusal(error.code)
+                    || error.code === 'present_user_required' || error.code === 'api_token_child_forbidden')) {
                     return await reply.code(403).send({ error: error.code });
                 }
                 if (error instanceof ApiTokenOperationError && (
@@ -300,7 +303,9 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             return reply.send({ apiToken: serializeApiTokenSummary(result.apiToken) });
         } catch (error) {
             if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return reply.code(401).send({ error: error.code });
-            if (error instanceof ApiTokenOperationError && error.code === 'credential_scope_denied') return reply.code(403).send({ error: error.code });
+            if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || isApprovalProfileBindingRefusal(error.code))) {
+                return reply.code(403).send({ error: error.code });
+            }
             if (error instanceof ApiTokenOperationError && (error.code === "credential_authentication_evidence_unavailable"
                 || error.code === "credential_authentication_evidence_limit" || error.code === "api_token_encryption_unavailable")) {
                 return reply.code(409).send({ error: error.code });

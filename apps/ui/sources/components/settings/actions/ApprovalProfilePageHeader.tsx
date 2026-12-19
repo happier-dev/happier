@@ -16,6 +16,8 @@ import { t } from '@/text';
 
 import { confirmDeleteApprovalProfile, createApprovalProfileFromStart, renameApprovalProfile, setApprovalProfileMachineDefault,
     type ApprovalProfileWriter } from './approvalProfileWrites';
+import { ApiTokenSettingsScope } from '@/components/settings/apiTokens/collection/ApiTokenSettingsScope';
+import { ApprovalProfileConnectionsNotice, ApprovalProfileUsedBy } from './ApprovalProfileConnections';
 import { buildApprovalProfileSettingsRoute } from './approvalProfileSettingsRoute';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -103,6 +105,13 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
                 ) : undefined}
                 menu={profile && menu.length > 0 ? <PageHeaderMenu testID="settings-actions:approval-profile-page:menu" actions={menu} /> : undefined}
             />
+            {/* Only its owner's keys can use a profile, so nobody else's page reads theirs. */}
+            {isOwner && profile ? (
+                <ApiTokenSettingsScope>
+                    <ApprovalProfileConnectionsNotice profileId={profile.id} />
+                    <ApprovalProfileUsedBy profileId={profile.id} />
+                </ApiTokenSettingsScope>
+            ) : null}
             {profile ? <ApprovalProfileDefaultOn profile={profile} machineApprovalProfiles={props.machineApprovalProfiles} write={write} /> : null}
             {profile && serverId ? (
                 <SubjectTriggersSection subject={{ kind: 'approvalProfile', serverId, profileId: profile.id }} subjectName={profile.name} />

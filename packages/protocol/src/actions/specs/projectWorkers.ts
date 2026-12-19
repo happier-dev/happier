@@ -124,16 +124,16 @@ export type ProjectWorkerActionInputV1<TActionId extends ProjectWorkerActionIdV1
 export type ProjectWorkerActionOutputV1<TActionId extends ProjectWorkerActionIdV1 = ProjectWorkerActionIdV1> =
   z.infer<typeof ProjectWorkerActionOutputSchemasV1[TActionId]>;
 
-const titles = {
-  'projects.worker.preferences.get': 'Read worker preferences',
-  'projects.worker.preferences.set': 'Set worker preferences',
-  'projects.worker.preferences.reset': 'Reset worker preferences',
-  'machines.worker.policy.get': 'Read Machine work policy',
-  'machines.worker.policy.set': 'Set Machine work policy',
-  'projects.worker.status': 'Read worker status',
-  'projects.worker.copy.inspect': 'Review worker copy',
-  'projects.worker.copy.retire': 'Retire worker copy',
-};
+const copy = {
+  'projects.worker.preferences.get': ['Read worker preferences', 'See the selected checkout’s saved worker, fallback, script overrides and permission to use workers for ad hoc commands.'],
+  'projects.worker.preferences.set': ['Set worker preferences', 'Change where future Project work can run while keeping already accepted work on its current target.'],
+  'projects.worker.preferences.reset': ['Reset worker preferences', 'Restore the Project’s default worker choices for future work.'],
+  'machines.worker.policy.get': ['Read Machine work policy', 'See the selected Machine’s worker policy and current readiness without waking it.'],
+  'machines.worker.policy.set': ['Set Machine work policy', 'Change which future work the Machine can accept as a worker.'],
+  'projects.worker.status': ['Read worker status', 'See whether the Machine can accept this work, its known load and any reason it is unavailable.'],
+  'projects.worker.copy.inspect': ['Review worker copy', 'Review the saved worker copy and where it lives before choosing what to do with it.'],
+  'projects.worker.copy.retire': ['Retire worker copy', 'Retire the reviewed worker relationship and optionally remove its separately reviewed copy.'],
+} as const;
 const workspaceField = { path: 'workspace', title: 'Workspace', widget: 'json', required: true } as const;
 const machineFields = [
   { path: 'serverId', title: 'Home', widget: 'text', required: true },
@@ -169,7 +169,7 @@ const inputFields = {
     { path: 'targetWorkspaceRefId', title: 'Target workspace id', widget: 'text', required: true }],
   'projects.worker.copy.retire': [...copyFields,
     { path: 'removeTargetCopy', title: 'Reviewed copy removal', widget: 'json' }],
-} satisfies Record<keyof typeof titles, ActionInputFieldHint[]>;
+} satisfies Record<keyof typeof copy, ActionInputFieldHint[]>;
 const exampleWorkspace = { serverId: 'home', refId: 'checkout' };
 const examplePreference = { enabled: false, unavailable: 'ask', allowAdHoc: false, scriptOverrides: {} } as const;
 const exampleContentPolicy = { v: 1, selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] } as const;
@@ -191,12 +191,12 @@ const voiceInputs = {
   'projects.worker.copy.inspect': { kind: 'preview', workspace: exampleWorkspace, machineId: 'controller',
     expectedRelationship: exampleRelationship, targetMachineId: 'worker', targetWorkspaceRefId: 'copy' },
   'projects.worker.copy.retire': { workspace: exampleWorkspace, machineId: 'controller', expectedRelationship: exampleRelationship },
-} satisfies { [Id in keyof typeof titles]: ProjectWorkerActionInputV1<Id> };
+} satisfies { [Id in keyof typeof copy]: ProjectWorkerActionInputV1<Id> };
 export const PROJECT_WORKER_ACTION_SPECS: ActionSpecArrayConcat<readonly [
   typeof PROJECT_SERVICE_PLACEMENT_ACTION_SPECS,
   PreNormalizedActionSpec[],
 ]> = lazyActionSpecArray(() => [...PROJECT_SERVICE_PLACEMENT_ACTION_SPECS,
-  ...(Object.keys(titles) as (keyof typeof titles)[]).map((id): PreNormalizedActionSpec => {
+  ...(Object.keys(copy) as (keyof typeof copy)[]).map((id): PreNormalizedActionSpec => {
   const read = id.endsWith('.get') || id === 'projects.worker.status' || id === 'projects.worker.copy.inspect';
   const machine = id === 'projects.worker.status' || id === 'projects.worker.copy.inspect' || id === 'projects.worker.copy.retire';
   const retire = isProjectWorkerCopyRetireActionIdV1(id);
@@ -204,7 +204,7 @@ export const PROJECT_WORKER_ACTION_SPECS: ActionSpecArrayConcat<readonly [
     id, approval: read ? { result: 'required' } : { result: 'optional', flow: 'deferred' },
     ...(id === 'projects.worker.preferences.get' || id === 'projects.worker.status'
       ? { contextualDefaults: { workspace: 'current_session_workspace_config' as const } } : {}),
-    approvalPolicy: { uiConfirmation: id === 'projects.worker.copy.retire' ? 'policy' : 'direct' }, title: titles[id], description: id === 'projects.worker.preferences.get'
+    approvalPolicy: { uiConfirmation: id === 'projects.worker.copy.retire' ? 'policy' : 'direct' }, title: copy[id][0], description: id === 'projects.worker.preferences.get'
       ? 'Read current worker preferences for this exact Home/checkout. Ready values describe the saved destination, per-script overrides, fallback and explicit ad-hoc opt-in; locked, invalid or unavailable is not disabled or primary. After projects.inspect, use these facts to explain the effective default without overriding a primary-only declaration. Observe an exact Machine with projects.worker.status; for a pool use machines.pools.resolve with purpose finite and this workspace. Reads and saved choices do not accept work or grant Action approval.'
       : id === 'projects.worker.status'
       ? 'Read current eligibility, refusal reasons and known or unknown load for an exact Machine without waking it, copying files or accepting work. Use purpose finite for Scripts and pass any reviewed memory demand. Unknown load is not zero, and a full eligible worker queues accepted work. A worker_copy_missing refusal identifies the exact source and target for explicit workspace.sync.relationship.create with purpose worker_clean_copy and a user-chosen target path; after setup require a new explicit Run. Status is advisory, not accepted placement or consent.'
@@ -231,7 +231,7 @@ export const PROJECT_WORKER_ACTION_SPECS: ActionSpecArrayConcat<readonly [
     bindings: { mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_'),
       ...(machine ? { rpcMethod: id === 'projects.worker.copy.inspect' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT : id } : {}) },
     cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
-    inputHints: { title: titles[id], fields: inputFields[id] },
+    inputHints: { description: copy[id][1], title: copy[id][0], fields: inputFields[id] },
     examples: { voice: { argsExample: JSON.stringify(voiceInputs[id]) } },
     inputSchema: ProjectWorkerActionInputSchemasV1[id], outputSchema: ProjectWorkerActionOutputSchemasV1[id],
   };

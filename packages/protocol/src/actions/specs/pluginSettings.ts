@@ -32,6 +32,14 @@ export const PLUGIN_SETTINGS_ADMINISTRATION_ACTION_DESCRIPTIONS: Readonly<Record
   'plugins.settings.secret.delete': 'Delete one plugin secret through its declared custody owner without exposing its value.',
 });
 
+const personDescriptions: Partial<Record<PluginSettingsAdministrationActionIdV1, string>> = {
+  'plugins.settings.get': 'Read the selected plugin setting. Secret values remain hidden.',
+  'plugins.settings.list': 'See settings declared by the selected plugin for this Account or Machine.',
+  'plugins.settings.reset': 'Restore the selected non-secret plugin setting to its default.',
+  'plugins.settings.secret.status': 'Check whether the selected plugin secret is configured without reading its value.',
+  'plugins.settings.set': 'Change the selected non-secret plugin setting after checking its current value.',
+};
+
 export function createPluginSettingsAdministrationActionSpec(
   actionId: PluginSettingsAdministrationActionIdV1,
 ): PreNormalizedActionSpec {
@@ -76,6 +84,6 @@ export function createPluginSettingsAdministrationActionSpec(
       // value being changed, while execution observations still omit private Settings content.
       projectInput: (input: unknown) => PluginSettingsAdministrationActionInputSchemasV1['plugins.settings.set'].parse(input),
     } } : {}),
-    inputHints: { fields: PLUGIN_SETTINGS_INPUT_FIELDS[actionId] },
+    inputHints: { description: personDescriptions[actionId], fields: PLUGIN_SETTINGS_INPUT_FIELDS[actionId] },
   };
 }

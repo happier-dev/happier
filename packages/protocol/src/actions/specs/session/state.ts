@@ -158,7 +158,7 @@ function createSessionStateActionSpecs() {
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_approval_profile_set', voiceClientToolName: 'session_approval_profile_set' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Choose the approval profile for the selected Session.', fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'expectedMetadataRevision', title: 'Reviewed metadata revision', widget: 'number', required: true },
@@ -177,7 +177,7 @@ function createSessionStateActionSpecs() {
     bindings: { mcpToolName: 'session_coordinator_enable', voiceClientToolName: 'makeSessionCoordinator' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     examples: { voice: { argsExample: '{"sessionId":"session_123","roleId":"orchestrator","keep":"none","ruleSuggestions":[]}' } },
-    inputHints: { fields: [
+    inputHints: { description: 'Configure this session through existing role, list pin, manager and Important Follow rule Actions; returns each effect separately.', fields: [
       { path: 'sessionId', title: 'Session', widget: 'text', required: true },
       { path: 'roleId', title: 'Role', widget: 'text', required: true },
       { path: 'keep', title: 'Where to keep it', widget: 'select', required: true, options: [
@@ -199,7 +199,7 @@ function createSessionStateActionSpecs() {
     bindings: { mcpToolName: 'session_status_set_reason', voiceClientToolName: 'setSessionStatusReason' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     examples: { voice: { argsExample: '{"reason":"Waiting for the local build"}' } },
-    inputHints: { fields: [{ path: 'reason', title: 'Explanation, or null to clear', widget: 'json', required: true }] },
+    inputHints: { description: 'Save a reason for the selected Session’s status.', fields: [{ path: 'reason', title: 'Explanation, or null to clear', widget: 'json', required: true }] },
     inputSchema: SessionStatusReasonSetInputSchema,
     outputSchema: SessionStatusReasonSetResultSchema,
     cli: { commands: [{ path: ['session', 'set-status-reason'], visibility: 'canonical' }] },
@@ -211,7 +211,7 @@ function createSessionStateActionSpecs() {
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_status_set_progress', voiceClientToolName: 'setSessionStatusProgress' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Publish completed and total work units for a session, or clear the explicit count with null.', fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text' },
       { path: 'progress', title: 'Completed and total units, or null', widget: 'json', required: true },
     ] },
@@ -226,7 +226,7 @@ function createSessionStateActionSpecs() {
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_status_clear', voiceClientToolName: 'clearSessionStatus' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text' }] },
+    inputHints: { description: 'Clear the session status note and explicit progress.', fields: [{ path: 'sessionId', title: 'Session id', widget: 'text' }] },
     inputSchema: SessionStatusClearInputSchema,
     outputSchema: SessionStatusProgressSetResultSchema,
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'clear-status'], positionals: ['sessionId'], visibility: 'canonical' }] },
@@ -615,7 +615,7 @@ function createSessionStateActionSpecs() {
     inputSchema: SessionTargetsResolveInputV1Schema,
     outputSchema: SessionTargetPreviewV1Schema,
     examples: { voice: { argsExample: '{"target":{"selector":"workers"},"actionId":"session.message.send"}' } },
-    inputHints: { title: 'Preview session targets', fields: [
+    inputHints: { description: 'Preview the authorized targets for a built-in or installed Action without running it.', title: 'Preview session targets', fields: [
       { path: 'target', title: 'Session target', widget: 'json', required: true },
       { path: 'actionId', title: 'Action', description: 'Host Action id or canonical contributed Action id (<pluginId>/actions/<localId>) from discovery.', widget: 'text', required: true },
     ] },
@@ -758,7 +758,7 @@ function createSessionStateActionSpecs() {
     safety: 'safe', sideEffectClass: 'write', placements: [],
     bindings: { mcpToolName: 'session_tasks_set' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: false, rpc: false },
-    inputHints: { fields: [{ path: 'items', title: 'Tasks', widget: 'json', required: true }] },
+    inputHints: { description: 'Replace the Session’s checklist with the supplied list, or clear it.', fields: [{ path: 'items', title: 'Tasks', widget: 'json', required: true }] },
     inputSchema: SessionTasksSetInputV1Schema,
     outputSchema: StrictJsonValueSchema,
   } satisfies PreNormalizedActionSpec,
@@ -808,7 +808,7 @@ function createSessionModelUnarmActionSpecs() {
     bindings: { mcpToolName: 'session_model_unarm' },
     inputSchema: lazyZodSchema(() => z.strictObject({ sessionId: z.string().check(z.minLength(1)) })),
     outputSchema: SessionModelTransitionResultV1Schema,
-    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true }] },
+    inputHints: { description: 'Return to the Agent and model already applied to the running Session for the next message.', fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true }] },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'model', 'unarm'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
 ] as const);

@@ -57,7 +57,7 @@ function createSessionOrganizationMoveActionSpecs() {
   placements: [], bindings: { mcpToolName: 'session_organization_move' },
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   inputSchema: SessionOrganizationMoveInputSchema, outputSchema: SessionOrganizationMoveOutputSchema,
-  inputHints: { fields: [
+  inputHints: { description: 'Move the selected Session organization item to the reviewed destination.', fields: [
     { path: 'scope', title: 'Home and Account', widget: 'json', required: true,
       description: 'The mounted list’s captured serverId and accountId. This identifies the list, not permission to edit it.' },
     { path: 'projection', title: 'List projection', widget: 'select', options: [{ value: 'rail', label: 'Bot rail' }],
@@ -88,7 +88,7 @@ function createSessionOrganizationMoveActionSpecs() {
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
   inputSchema: SessionOrganizationPinSetInputSchema, outputSchema: SessionOrganizationBatchResponseV1Schema,
   serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'pin' },
-  inputHints: { fields: [
+  inputHints: { description: 'Pin or unpin the selected Session in your own view.', fields: [
     { path: 'sessionIds', title: 'Session ids', prompt: 'Which sessions?', widget: 'text_list', listSeparator: 'comma', required: true },
     { path: 'pinned', title: 'Pinned', widget: 'boolean', required: true },
     { path: 'surface', title: 'Pin surface', widget: 'select', options: [{ value: 'list', label: 'Session list' }, { value: 'rail', label: 'Bot rail' }] },
@@ -102,7 +102,7 @@ function createSessionOrganizationMoveActionSpecs() {
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   inputSchema: SessionOrganizationAppearanceSetInputSchema, outputSchema: SessionOrganizationAppearanceSetOutputSchema,
   cli: { commands: [{ path: ['session', 'organization', 'appearance', 'set'], visibility: 'canonical' }] },
-  inputHints: { fields: [
+  inputHints: { description: 'Set or clear your personal color for the selected Session.', fields: [
     { path: 'sessionId', title: 'Session', widget: 'text', required: true },
     { path: 'color', title: 'Named accent or custom hex color, or null to reset', widget: 'json', required: true },
   ] },
@@ -115,7 +115,7 @@ function createSessionOrganizationMoveActionSpecs() {
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   inputSchema: ProjectOrganizationColorSetInputSchema, outputSchema: SessionOrganizationAppearanceSetOutputSchema,
   cli: { commands: [{ path: ['projects', 'organization', 'color', 'set'], visibility: 'canonical' }] },
-  inputHints: { fields: [
+  inputHints: { description: 'Set or clear your personal color for the selected Project group.', fields: [
     { path: 'workspaceKey', title: 'Project-group workspace key', widget: 'text', required: true },
     { path: 'color', title: 'Named accent or custom hex color, or null to reset', widget: 'json', required: true },
   ] },

@@ -110,7 +110,7 @@ import { projectDeploymentReviewedCandidateV1 } from '../deployments/deploymentC
 import { prepareApprovalReplayAuthorization, resolveRetainedLogsReplayContext } from './executor/approvalReplayAuthorization.js';
 import { observeApprovalReplayOutcome, settleApprovalDecisionFailure } from './executor/approvalDecisionFailure.js';
 import { createConfidentialApprovalContinuation } from './executor/confidentialContinuation.js';
-import { SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 } from './actionIds.js';
+import { SECRET_REQUEST_ACTION_ID_V1 } from './actionIds.js';
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from './actionIds.js';
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
@@ -520,7 +520,7 @@ import {
   AutomationEventActionInputSchemasV1,
 } from '../automations/automationActionSpecsV1.js';
 import { SessionBoardActionIdV1Schema } from '../sessions/board/actionIds.js';
-import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, DiscussionActionIdV1Schema, isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
+import { DiscussionActionIdV1Schema, isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionInviteInputV1Schema, DiscussionReplyInputV1Schema,
   DiscussionParticipantRemoveInputV1Schema, DiscussionDetailsResultV1Schema } from '../discussions/actions.js';
 import { DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionParticipantsListResponseV1Schema,
@@ -1421,10 +1421,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return { ok: false, errorCode: 'connected_service_quota_recovery_credit_unavailable',
         error: 'connected_service_quota_recovery_credit_unavailable' };
     }
-    if (spec.id === DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 || spec.id === SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1) {
-      return isPresentUserHostInvocation(ctx) ? null
-        : { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
-    }
     const admission = resolveCredentialActionAdmissionV1({
       spec, authority: resolveHostStampedAuthority(ctx), grant: ctx.externalActionCredential?.grant ?? null,
       surface: ctx.surface, hasExternalCredential: ctx.externalActionCredential !== undefined,
@@ -1432,6 +1428,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(ctx.nativeRealtimeInput ? { nativeRealtimeInput: true } : {}),
       ...(ctx.agentAuthoredContent ? { agentAuthoredContent: true } : {}),
       hasSessionQuestionAnswerOrigin: hasSessionQuestionAnswerOrigin(spec.id, ctx),
+      ...(isPresentUserHostInvocation(ctx) ? { presentUserHostInvocation: true } : {}),
     });
     return admission.ok ? null : { ok: false, errorCode: admission.errorCode, error: admission.errorCode };
   }
@@ -1496,7 +1493,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && typeof action.pluginId === 'string' && typeof action.localId === 'string'
       ? formatQualifiedPluginActionId({ pluginId: action.pluginId, localId: action.localId })
       : parseQualifiedPluginActionId(actionId) !== null ? actionId : undefined;
-    const contributedDefinition = grant.approvalProfile && contributedQualifiedId
+    const contributedDefinition = grant.approvalProfile && !('profileRevision' in grant.approvalProfile) && contributedQualifiedId
       ? knownDefinition ?? getContributedActionDefinition(contributedQualifiedId, ctx) : undefined;
     if (discovery) {
       if (inheritedRead) return null;
@@ -1504,7 +1501,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // concrete operand reaches the full grant owner once, below.
       return isApiTokenGrantActionAllowedV1(grant,
         rootInputAction ?? (contributedQualifiedId && actionId !== 'action.invoke' ? 'action.invoke' : actionId),
-        contributedQualifiedId && !reviewedRoot && !deploymentRoot ? contributedQualifiedId : undefined, contributedDefinition)
+        contributedQualifiedId && !reviewedRoot && !deploymentRoot ? contributedQualifiedId : undefined, contributedDefinition, ctx.surface ?? undefined)
         ? null : { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
           details: { reason: 'action_not_granted', actionId } };
     }
@@ -1548,6 +1545,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const result = evaluateScope({
       grant: actionId === 'approval.request.decide' ? { ...grant, targets: null } : grant,
+      surface: ctx.surface ?? undefined,
       actionId: rootInputAction ?? (contributedQualifiedId && actionId !== 'action.invoke' ? 'action.invoke' : actionId),
       ...(contributedQualifiedId && !reviewedRoot && !deploymentRoot ? { contributedQualifiedId, contributedDefinition } : {}),
       ...((actionId === 'session.spawn_new' || actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) && input !== undefined

@@ -7,7 +7,7 @@ import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS as inputs, USAGE_SOURCE_ACTION_OUTPUT
 type SourceSpec<K extends UsageSourceActionId> = PreNormalizedActionSpec & Readonly<{
   id: K; inputSchema: (typeof inputs)[K]; outputSchema: (typeof outputs)[K];
 }>;
-function spec<K extends UsageSourceActionId>(id: K, title: string, summary: string, read = false): SourceSpec<K> {
+function spec<K extends UsageSourceActionId>(id: K, title: string, summary: string, personDescription: string, read = false): SourceSpec<K> {
   const dismiss = id === USAGE_SOURCE_DISMISS_ACTION_ID;
   return {
     id, approval: { result: 'required' }, title, description: summary,
@@ -48,24 +48,24 @@ function spec<K extends UsageSourceActionId>(id: K, title: string, summary: stri
         ...('dismissed' in observed.data && observed.data.dismissed !== undefined ? { dismissed: observed.data.dismissed } : {}) };
     },
     projectObservationOutput: () => ({}),
-    inputHints: { fields: [] }, cli: { acceptsServerId: true, commands: [] },
+    inputHints: { description: personDescription, fields: [] }, cli: { acceptsServerId: true, commands: [] },
   };
 }
 function createUsageSourceActionSpecs() {
   return [
   spec(USAGE_SOURCE_DISCOVER_ACTION_ID, 'Find usage records on a machine',
-    'Look for usage records that agents keep on a machine, such as token counts. Nothing is collected yet. Agent and MCP results summarize source statuses and list dismissedSourceIds separately; use usage.sources.get with sourceId for exact detail.', true),
+    'Look for usage records that agents keep on a machine, such as token counts. Nothing is collected yet. Agent and MCP results summarize source statuses and list dismissedSourceIds separately; use usage.sources.get with sourceId for exact detail.', 'Find local usage records on a Machine before deciding whether to collect them.', true),
   spec(USAGE_SOURCE_GET_ACTION_ID, 'Read usage source',
-    'See whether Happier collects usage from one source and how far it has got. Agent and MCP reads without sourceId summarize the inventory and list dismissedSourceIds separately; select one returned sourceId for exact detail.', true),
+    'See whether Happier collects usage from one source and how far it has got. Agent and MCP reads without sourceId summarize the inventory and list dismissedSourceIds separately; select one returned sourceId for exact detail.', 'See whether Happier collects usage from a source and what has been imported.', true),
   spec(USAGE_SOURCE_DISMISS_ACTION_ID, 'Dismiss or restore a found usage source',
-    'Hide a found source without collecting from it. Pass dismissed: false to restore a source from the dismissed inventory.'),
-  spec(USAGE_SOURCE_CONSENT_SET_ACTION_ID, 'Allow or stop usage collection', USAGE_SOURCE_CONSENT_DISCLOSURE),
+    'Hide a found source without collecting from it. Pass dismissed: false to restore a source from the dismissed inventory.', 'Hide a found usage source from the list or restore it so you can review it later.'),
+  spec(USAGE_SOURCE_CONSENT_SET_ACTION_ID, 'Allow or stop usage collection', USAGE_SOURCE_CONSENT_DISCLOSURE, 'Allow or stop collection of usage numbers, models, Agents and times. Prompts and files stay private. Stopping keeps past records.'),
   spec(USAGE_SOURCE_STOP_ACTION_ID, 'Stop collecting usage',
-    'Stop collecting usage from a source. What was already collected stays.'),
+    'Stop collecting usage from a source. What was already collected stays.', 'Stop future usage collection from this source and keep the usage already collected.'),
   spec(USAGE_SOURCE_ROOT_SET_ACTION_ID, 'Set usage source folder',
-    'Tell Happier which folder on the machine holds a source\'s usage records.'),
+    'Tell Happier which folder on the machine holds a source\'s usage records.', 'Choose the folder where Happier looks for this Machine’s usage records.'),
   spec(USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, 'Delete collected usage',
-    'Permanently delete the usage Happier collected from a source.'),
+    'Permanently delete the usage Happier collected from a source.', 'Permanently delete the selected usage records from this source and stop collecting until you opt in again.'),
 ] as const;
 }
 

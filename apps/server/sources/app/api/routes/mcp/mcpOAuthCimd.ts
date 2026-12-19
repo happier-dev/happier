@@ -14,7 +14,8 @@ import {
     type OutboundIdentityNetworkPolicy,
 } from "@/app/net/outboundIdentityNetworkPolicy";
 
-const CIMD_MAX_RESPONSE_BYTES = 64 * 1024;
+/** A client metadata document, fetched (CIMD) or posted (dynamic registration). */
+export const CIMD_MAX_RESPONSE_BYTES = 64 * 1024;
 const CIMD_FETCH_TIMEOUT_MS = 5_000;
 
 export const CIMD_OUTBOUND_NETWORK_POLICY: OutboundIdentityNetworkPolicy = Object.freeze({
@@ -44,7 +45,7 @@ export type McpOAuthClientMetadataDocument = z.infer<typeof McpOAuthClientMetada
 export type FetchMcpOAuthClientMetadata = (clientIdUrl: string) => Promise<unknown>;
 
 export type CimdValidationResult =
-    | Readonly<{ ok: true; metadata: McpOAuthClientMetadataDocument; clientName: string }>
+    | Readonly<{ ok: true; metadata: McpOAuthClientMetadataDocument }>
     | Readonly<{ ok: false; error: "invalid_client"; description: string }>;
 
 /**
@@ -97,25 +98,6 @@ export function validateCimdClientIdUrl(
     return { ok: true, url: parsed };
 }
 
-export function isAllowedOAuthRedirectUri(rawUri: string): boolean {
-    let parsed: URL;
-    try {
-        parsed = new URL(rawUri);
-    } catch {
-        return false;
-    }
-    if (parsed.hash) {
-        return false;
-    }
-    if (parsed.protocol === "https:") {
-        return Boolean(parsed.hostname);
-    }
-    if (parsed.protocol === "http:") {
-        return isLoopbackHostname(parsed.hostname);
-    }
-    return false;
-}
-
 async function defaultFetchCimdDocument(clientIdUrl: string): Promise<unknown> {
     const outbound = createOutboundIdentityFetch({
         policy: CIMD_OUTBOUND_NETWORK_POLICY,
@@ -134,6 +116,19 @@ async function defaultFetchCimdDocument(clientIdUrl: string): Promise<unknown> {
     } finally {
         await outbound.close();
     }
+}
+
+/** Home issues authorization codes only. A client may list other grants and response types beside them. */
+export function readUnsupportedMcpOAuthFlow(
+    metadata: Readonly<{ grant_types?: readonly string[]; response_types?: readonly string[] }>,
+): string | null {
+    if (metadata.grant_types && !metadata.grant_types.includes("authorization_code")) {
+        return "Client metadata does not allow authorization_code grant";
+    }
+    if (metadata.response_types && !metadata.response_types.includes("code")) {
+        return "Client metadata does not allow code response_type";
+    }
+    return null;
 }
 
 export async function fetchAndValidateMcpOAuthCimd(
@@ -182,19 +177,9 @@ export async function fetchAndValidateMcpOAuthCimd(
             description: "Client metadata client_id does not match requested client_id",
         };
     }
-    if (metadata.grant_types && !metadata.grant_types.includes("authorization_code")) {
-        return {
-            ok: false,
-            error: "invalid_client",
-            description: "Client metadata does not allow authorization_code grant",
-        };
-    }
-    if (metadata.response_types && !metadata.response_types.includes("code")) {
-        return {
-            ok: false,
-            error: "invalid_client",
-            description: "Client metadata does not allow code response_type",
-        };
+    const unsupportedFlow = readUnsupportedMcpOAuthFlow(metadata);
+    if (unsupportedFlow) {
+        return { ok: false, error: "invalid_client", description: unsupportedFlow };
     }
     const allowsPublicClient = metadata.token_endpoint_auth_methods_supported !== undefined
         ? metadata.token_endpoint_auth_methods_supported.includes("none")
@@ -207,22 +192,7 @@ export async function fetchAndValidateMcpOAuthCimd(
         };
     }
 
-    const clientName = metadata.client_name?.trim() || urlCheck.url.hostname;
-    return {
-        ok: true,
-        metadata,
-        clientName,
-    };
-}
-
-export function isRedirectUriRegistered(
-    metadata: McpOAuthClientMetadataDocument,
-    redirectUri: string,
-): boolean {
-    if (!isAllowedOAuthRedirectUri(redirectUri)) {
-        return false;
-    }
-    return metadata.redirect_uris.includes(redirectUri);
+    return { ok: true, metadata };
 }
 
 /**

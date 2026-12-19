@@ -19,6 +19,7 @@ export const PLUGIN_WEBHOOK_STATUS_ACTION_SPECS = lazyActionSpecArray(() => [{
     id: PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1,
     title: 'Read webhook status',
     description: 'Read endpoint readiness and delivery status for the current Account.',
+    inputHints: { description: 'Read endpoint readiness and delivery status for the current Account.', fields: [], },
     approval: { result: 'none' },
     safety: 'safe',
     sideEffectClass: 'read',
@@ -74,6 +75,11 @@ export const PLUGIN_WEBHOOK_ACTION_TITLES: Readonly<Record<PluginWebhookActionId
   'plugin.webhook.endpoint.credential.rotate': 'Rotate webhook credential',
   'plugin.webhook.endpoint.credential.finishRotation': 'Finish webhook credential rotation',
 });
+
+const personDescriptions: Partial<Record<PluginWebhookActionIdV1, string>> = {
+  'plugin.webhook.delivery.discard': 'Discard the selected plugin webhook delivery.',
+  'plugin.webhook.delivery.replay': 'Ask the plugin to handle the selected webhook delivery again.',
+};
 
 export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1): PreNormalizedActionSpec {
   // A plugin-surface endpoint operation is never offered on a present-user
@@ -136,7 +142,7 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
       },
     } : {}),
     inputSchema: PluginWebhookActionInputSchemasV1[actionId],
-    inputHints: { fields: [] },
+    inputHints: { description: personDescriptions[actionId], fields: [] },
     serverTransport: {
       method: 'POST',
       path: isPluginWebhookPluginSurfaceActionIdV1(actionId)

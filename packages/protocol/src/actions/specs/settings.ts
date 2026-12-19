@@ -25,7 +25,7 @@ export const ACTION_POLICY_SPECS = lazyActionSpecArray(() => Object.freeze([
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: true },
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
     inputSchema: ActionPolicyInputSchemas[id], outputSchema: ActionPolicyOutputSchemas[id],
-    inputHints: { fields: [
+    inputHints: { description: id === 'actions.policy.get' ? 'See the current approval rule for an Action.' : undefined, fields: [
       { path: 'actionId', title: 'Action id', widget: 'text', required: true, visibleWhen: policyTargetVisibleWhen },
       { path: 'audience', title: 'Audience', widget: 'text', required: id !== 'actions.policy.set', visibleWhen: policyTargetVisibleWhen },
       ...(id === 'actions.policy.get' ? [{ path: 'profiles', title: 'Approval profiles', widget: 'boolean' as const }] : []),
@@ -96,7 +96,15 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
       // The conversion review explains the result; its operands stay in Technical details.
       ...(id === 'settings.invoke' ? { technicalInputPaths: ['input.kind', 'input.toMode'].map(path =>
         ({ path, when: { path: 'input.kind', equals: 'account_encryption_mode_convert' } })) } : {}) },
-    inputHints: { fields: id === 'settings.list'
+    inputHints: {
+      description: {
+        'settings.list': 'Find app and Voice preferences by title, description or keyword.',
+        'settings.get': 'Read the current value of the chosen setting.',
+        'settings.set': 'Change the chosen app or Voice preference.',
+        'settings.reset': 'Restore the inherited or default value for the chosen preference.',
+        'settings.invoke': 'Run the chosen settings operation. The operation keeps its usual interaction and approval requirements.',
+      }[id],
+      fields: id === 'settings.list'
       ? [{ path: 'pageId', title: 'Settings page', widget: 'text',
         description: 'Optional exact page id from settings discovery, not a display name. Omit to list all settings and discover their page ids, displayed titles, anchors and allowed values. Built-in page ids: '
           + [...new Set(BUILT_IN_SETTINGS_DECLARATIONS_V1.map(setting => setting.pageId))].join(', '),

@@ -90,7 +90,7 @@ function createPromptDocumentActionSpecs() {
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: lazyZodSchema(() => z.strictObject({ artifactId: z.string().check(z.minLength(1)) })),
     outputSchema: PromptDocReadResultV1Schema,
-    inputHints: { title: 'Read prompt document', fields: [
+    inputHints: { description: 'Open a saved prompt and see its current version.', title: 'Read prompt document', fields: [
       { path: 'artifactId', title: 'Prompt artifact id', widget: 'text', required: true },
     ] },
   } satisfies PreNormalizedActionSpec,
@@ -107,7 +107,7 @@ function createPromptDocumentActionSpecs() {
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: PromptDocCreateActionInputV1Schema,
     outputSchema: lazyZodSchema(() => z.strictObject({ ok: z.literal(true), artifactId: z.string().check(z.minLength(1)) })),
-    inputHints: { title: 'Create prompt document', fields: [
+    inputHints: { description: 'Save a new prompt in your private Prompt Library.', title: 'Create prompt document', fields: [
       { path: 'starter', title: 'Built-in starter', widget: 'text',
         visibleWhen: { op: 'eq', path: 'starter', value: 'happier_guide' } },
       { path: 'title', title: 'Title', widget: 'text', required: true,
@@ -146,6 +146,7 @@ function createPromptInvocationActionSpecs() {
       rpc: false,
     },
     inputHints: {
+      description: 'See the shortcuts you can use from your Prompt Library.',
       title: 'List prompt invocations',
       fields: [
         { path: 'limit', title: 'Limit', widget: 'text' },
@@ -172,6 +173,7 @@ function createPromptInvocationActionSpecs() {
       rpc: false,
     },
     inputHints: {
+      description: 'See the prompt text a shortcut would insert.',
       title: 'Resolve a prompt invocation',
       fields: [
         { path: 'invocationId', title: 'Invocation id', widget: 'text', required: true },
@@ -200,7 +202,7 @@ function createPromptLibraryActionSpecs() {
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: lazyZodSchema(() => z.strictObject({ artifactId: z.string().check(z.minLength(1)), favorite: z.boolean() })),
     outputSchema: lazyZodSchema(() => z.strictObject({ ok: z.literal(true), artifactId: z.string().check(z.minLength(1)) })),
-    inputHints: { title: 'Set prompt favourite', fields: [
+    inputHints: { description: 'Add or remove a prompt from your favourites while keeping its text.', title: 'Set prompt favourite', fields: [
       { path: 'artifactId', title: 'Prompt artifact id', widget: 'text', required: true },
       { path: 'favorite', title: 'Favourite', widget: 'boolean', required: true },
     ] },
@@ -219,7 +221,7 @@ function createPromptLibraryActionSpecs() {
       artifactId: z.string().check(z.minLength(1)), title: z.string(), folderId: z.nullable(z.string()), tags: z.array(z.string()),
       favorite: z.boolean(), updatedAtMs: z.number(),
     })) })),
-    inputHints: { title: 'List prompt library', fields: [{ path: 'query', title: 'Search', widget: 'text' }] },
+    inputHints: { description: 'Browse prompt names and details in your Prompt Library.', title: 'List prompt library', fields: [{ path: 'query', title: 'Search', widget: 'text' }] },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'prompts.stack.update', approval: {result: 'required'}, title: 'Update account instructions', safety: 'safe', sideEffectClass: 'write',
@@ -264,6 +266,7 @@ function createPromptLibraryActionSpecs() {
       inputSchema: lazyZodSchema(() => z.partial(z.strictObject(PromptDocUpdateInputSchema.shape), { title: true, markdown: true })),
       projectInput: (input: unknown) => PromptDocUpdateInputSchema.parse(input) },
     inputHints: {
+      description: 'Save edits to the version of the prompt you reviewed.',
       title: 'Update prompt document',
       fields: [
         { path: 'artifactId', title: 'Prompt artifact id', widget: 'text', required: true },
@@ -296,6 +299,7 @@ function createPromptLibraryActionSpecs() {
     outputSchema: lazyZodSchema(() => z.strictObject({ ok: z.literal(true), artifactId: z.string().check(z.minLength(1)), revision: z.optional(PromptDocRevisionV1Schema) })),
     inputSchema: PromptBundleUpdateActionInputV1Schema,
     inputHints: {
+      description: 'Update the files in a prompt bundle in your library.',
       title: 'Update prompt bundle',
       fields: [
         { path: 'artifactId', title: 'Bundle artifact id', widget: 'text', required: true },
@@ -329,6 +333,7 @@ function createPromptLibraryActionSpecs() {
     outputSchema: StrictJsonValueSchema,
     inputSchema: PromptRegistryInstallInputSchema,
     inputHints: {
+      description: 'Import a skill bundle from a registry into your library.',
       title: 'Install prompt registry skill',
       fields: [
         { path: 'machineId', title: 'Machine id', widget: 'text', required: true },

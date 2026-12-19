@@ -56,7 +56,7 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: WorkflowEffectActionInputSchemasV1['workflow.discussion.round.project'],
     outputSchema: WorkflowEffectActionOutputSchemasV1['workflow.discussion.round.project'],
-    inputHints: { fields: [
+    inputHints: { description: 'See the replies and next speakers for the current Workflow Discussion round.', fields: [
       { path: 'collections', title: 'Round blocks', widget: 'json', required: true },
       { path: 'phase', title: 'Phase', widget: 'select', options: [
         { value: 'prepare', label: 'Prepare' }, { value: 'complete', label: 'Complete' },
@@ -74,7 +74,7 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
     bindings: { mcpToolName: 'webhooks_call', rpcMethod: 'webhooks.call' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: WorkflowWebhookInputV1Schema, outputSchema: WorkflowWebhookOutputV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Send a JSON request to a configured webhook and keep the response in the Run.', fields: [
       { path: 'url', title: 'Webhook URL', widget: 'text', required: true },
       { path: 'body', title: 'JSON body', widget: 'json', required: true },
     ] },
@@ -87,7 +87,7 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
     bindings: { mcpToolName: 'machines_command_run', rpcMethod: 'machines.command.run' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: WorkflowMachineCommandInputV1Schema, outputSchema: WorkflowMachineCommandOutputV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'Run a command in the selected Machine’s Project workspace and read its output and exit status.', fields: [
       { path: 'command', title: 'Command', widget: 'textarea', required: true },
       { path: 'stdin', title: 'JSON input', widget: 'json' },
       { path: 'env', title: 'Environment', widget: 'json' },

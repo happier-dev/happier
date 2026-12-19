@@ -9974,6 +9974,37 @@ mutations send the remaining fields; GET encodes the remaining fields as query p
 external entry; a per-Action server route is the Home's data operation, never a second way to
 invoke the Action.
 
+In 0.3 development, a remote MCP OAuth credential is scoped to its issued Home
+and resource. The web consent decision uses the signed-in Account and its one-use
+Home consent session. Home returns the new callback in JSON. Rejected choices keep
+the session's original deadline, and an expired or used session returns a typed
+HTTP 400. The ordinary API-token update keeps the stored OAuth resource and scope.
+
+A remote assistant's credential can bind to the built-in Read only approval
+profile or a revision of an owner-exclusive saved profile. Home checks the saved
+profile when it admits and issues a credential. The stored per-Action rules apply
+at Action admission. The Artifact write that changes a bound profile also stops
+its credentials in the same transaction, and withdraws their child tokens and
+open sockets:
+
+- A change to the rules stores `approvalProfileUpdating`. Calls return
+  `credential_grant_updating` until the app applies the new revision to that
+  credential. The app does this after a save, one credential at a time. One it
+  could not update stays stopped until the person retries it. A rename or another
+  edit that keeps the rules stops nothing. `actions.policy.set` from the CLI or an
+  agent stops the credentials too, but can't update them: a Machine's sign-in may
+  not change an API token, so they wait for Retry in the app.
+- Deleting the profile, or changing its Artifact kind, stores
+  `approvalProfileUnavailable: 'deleted'`. Opening it for others to edit, directly
+  or through a folder, stores `'shared'`. Calls return
+  `credential_grant_unavailable` until the person applies a profile again.
+
+Both are tool errors on an authenticated response, never HTTP 401, so the
+assistant keeps its credential. `apiTokenProfileBindings.ts` is the only writer of
+either state, and Action admission reads the stored grant without opening the
+profile. A Team or group grant that allows editing counts as it stands, whoever
+its members are.
+
 In 0.3 development, the Action HTTP endpoint and remote MCP can list and resolve
 Workflow starters without a connected Machine, including for end-to-end encrypted
 Accounts. Starters are public catalog data, and a Session-bound starter returns

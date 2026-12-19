@@ -75,7 +75,15 @@ function createUpdatesActionSpecs() {
   cli: { acceptsServerId: true, commands: [] },
   toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
   inputSchema: UpdatesActionInputSchemas[actionId], outputSchema: UpdatesActionOutputSchemas[actionId],
-  inputHints: { fields: actionId === 'machines.cli.update'
+  inputHints: {
+    description: {
+      'updates.get': 'See the apps and Machines you can update from this screen.',
+      'machines.cli.update': 'Start updating the managed Happier CLI on a Machine in the Updates list.',
+      'updates.check': 'Look for newer versions for the items in the Updates list.',
+      'updates.batch.start': 'Start updates for the selected items in the Updates list.',
+      'updates.batch.stop': 'Let the current update finish and skip the remaining items in the batch.',
+    }[actionId],
+    fields: actionId === 'machines.cli.update'
     ? [{ path: 'target', title: 'Update target', widget: 'json', required: true, description: 'Use {kind:"local"} or {kind:"machine",machineId} from updates.get.' }]
     : actionId === 'updates.batch.start' ? [
       { path: 'groupId', title: 'Update group', widget: 'json', required: true, description: 'A group id from updates.get, or null for the selected items across groups.' },

@@ -100,6 +100,7 @@ function createSubagentActionSpecs() {
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Ask a side question',
     description: 'Ask about this Session without interrupting the main conversation.',
+    inputHints: { description: 'Ask about this Session without interrupting the main conversation.', fields: [], },
     sideEffectClass: 'write',
     safety: 'safe',
     approval: { result: 'none' },
@@ -416,6 +417,7 @@ function createSubagentActionSpecs() {
     outputSchema: SubagentGetOutputSchema,
     inputSchema: SubagentGetInputSchema,
     inputHints: {
+      description: 'See the selected Session subagent’s state and details.',
       title: 'Get session subagent',
       fields: [
         { path: 'sessionId', title: 'Parent session id', widget: 'text', required: true },
@@ -433,6 +435,7 @@ function createSubagentActionSpecs() {
     originalExecution: { daemonIngressSurfaces: [] },
     title: 'Control a session subagent',
     description: 'Stop or steer an active native child using its tool id from the parent Session. Available commands depend on the Agent.',
+    inputHints: { description: 'Apply the selected control to a subagent in this Session.', fields: [], },
     safety: 'safe',
     sideEffectClass: 'write',
     placements: [],

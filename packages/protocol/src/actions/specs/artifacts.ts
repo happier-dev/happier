@@ -28,7 +28,15 @@ export const ARTIFACT_ACCESS_ACTION_SPECS: readonly (PreNormalizedActionSpec & R
   bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
   surfaces: { ui: true, cli: true, rpc: true, agent: true, mcp: true, voice: true },
   inputSchema: ArtifactAccessActionInputSchemasV1[id], outputSchema: ArtifactAccessActionOutputSchemasV1[id],
-  inputHints: { title: 'Document sharing', fields: [] },
+  inputHints: {
+    title: 'Document sharing',
+    description: {
+      'artifact.access.grants.list': 'See who has access to a document and what they can do.',
+      'artifact.access.grants.set': 'Share a document with a chosen person or group and select what they can do.',
+      'artifact.access.grants.remove': 'Remove the selected document sharing grant.',
+    }[id],
+    fields: [],
+  },
   cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
 })));
 

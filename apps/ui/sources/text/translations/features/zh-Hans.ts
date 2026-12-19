@@ -3716,6 +3716,15 @@ const translated = Shared_apiTokenSettingsTranslations.translated;
 
 const apiTokenSettingsTranslations = { 'zh-Hans': translated({
         settingsApiTokens: {
+            encryptedContentConsent: {
+                title: "允许加密内容",
+                body: ({ home }: { home: string }) => "此应用的请求和 Happier 的回答（包括加密内容）会经过 " + home + "。这也包括他人与你共享的加密内容。服务器可以在途中读取它们，但不会存储或记录你的加密内容。",
+                refusedBody: ({ home }: { home: string }) => "在你开启之前，加密内容会被拒绝。开启后，此应用的请求和 Happier 的回答（包括加密内容）会经过 " + home + "。这也包括他人与你共享的加密内容。服务器可以在途中读取它们，但不会存储或记录你的加密内容。",
+                operatorHappier: "此服务器由 Happier 运营。",
+                operatorHost: ({ host }: { host: string }) => "此服务器由托管 " + host + " 的人运营，而非 Happier。",
+                computer: "当你允许这些操作时，即使此项关闭，你电脑上的文件、命令输出和版本控制结果也会以可读形式经过它。",
+                failed: "无法更改。请重试。",
+            },
             encryption: {
                 choice: "加密访问",
                 consequence: "此令牌可以读取此帐户中的所有加密内容，包括今后创建的内容。撤销令牌无法收回它已解密的内容。如果密钥已经泄露，请轮换恢复密钥以保护今后的内容。",
@@ -3740,6 +3749,8 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
             title: 'API 令牌',
             entrySubtitle: '让脚本、服务器和嵌入式应用代表你执行操作，且仅拥有你授予的访问权限。',
             tokens: 'API 令牌',
+            unnamed: '未命名令牌',
+            namesUnavailable: '无法在此设备上打开名称',
             refreshing: '正在刷新…',
             emptyTitle: '尚无 API 令牌',
             embedOnlyTitle: "还没有其他 API 令牌",
@@ -3818,6 +3829,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
             },
             errors: {
                 labelRequired: '请先输入标签，再创建令牌。',
+                encryptionMaterialUnavailable: '此设备目前无法打开你账户的加密密钥。你仍可查看并撤销每个令牌。',
                 accountChanged: '你的活动账户或 Home 已更改，因此未做任何更改。请重新打开以继续。',
                 presentUserRequired: '请在登录提示中确认你的身份，然后重试。',
                 offline: 'Happier 无法访问你的帐户。请检查连接后重试。',
@@ -3893,7 +3905,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
                     loadMoreFailed: '无法加载更多，请重试',
                 },
                 approve: {
-                    title: '批准请求',
+                    title: '批准权限请求',
                     on: '它可以批准上述会话中的工具使用和请求——包括它自己发起的请求。它永远无法更改令牌、安全设置或插件。',
                     off: '请求会在 Happier 中等待你处理。',
                 },

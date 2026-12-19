@@ -67,7 +67,7 @@ function createMachineGuardActionSpecs() {
     bindings: { mcpToolName: 'machines_guard_get', rpcMethod: RPC_METHODS.MACHINES_GUARD_GET },
     inputSchema: MachineGuardGetInputV1Schema, outputSchema: MachineGuardViewV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineGuardGetInputV1Schema, input => input.serverId),
-    cli: { acceptsServerId: true, commands: [{ path: ['machines', 'guard', 'get'], visibility: 'canonical' }] }, inputHints: { fields } },
+    cli: { acceptsServerId: true, commands: [{ path: ['machines', 'guard', 'get'], visibility: 'canonical' }] }, inputHints: { description: 'What the guard watches on a machine, and what it would stop first if memory ran short.', fields } },
   ...MACHINE_GUARD_ACTIVITY_ACTION_SPECS,
   { id: 'machines.guard.idleStop.keepRunning', approval: {result: 'required'}, title: 'Keep this work running', description: 'Cancels a pending automatic stop and keeps this work running. Guard settings stay as they are.',
     toolExposure: { agent: 'discoverable_only' },
@@ -77,7 +77,7 @@ function createMachineGuardActionSpecs() {
     inputSchema: MachineGuardKeepRunningInputV1Schema, outputSchema: MachineGuardKeepRunningResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineGuardKeepRunningInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'guard', 'idle-stop', 'keep-running'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, { path: 'sessionId', title: 'Session ID', widget: 'text' }, { path: 'terminalId', title: 'Terminal ID', widget: 'text' }] } },
+    inputHints: { description: 'Cancels a pending automatic stop and keeps this work running. Guard settings stay as they are.', fields: [...fields, { path: 'sessionId', title: 'Session ID', widget: 'text' }, { path: 'terminalId', title: 'Terminal ID', widget: 'text' }] } },
   { id: 'machines.guard.sessionCeiling.set', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'required'}, title: 'Change this session’s memory ceiling',
     approvalPresentation: {
       summary: (input: unknown) => MachineGuardSessionCeilingSetInputV1Schema.safeParse(input).data?.bytes === null
@@ -96,7 +96,7 @@ function createMachineGuardActionSpecs() {
     inputSchema: MachineGuardSessionCeilingSetInputV1Schema, outputSchema: MachineGuardSessionCeilingSetResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineGuardSessionCeilingSetInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'guard', 'session-ceiling', 'set'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, { path: 'sessionId', title: 'Session ID', widget: 'text', required: true },
+    inputHints: { description: 'On Linux, limits how much memory this session can use, now or from its next start.', fields: [...fields, { path: 'sessionId', title: 'Session ID', widget: 'text', required: true },
       { path: 'bytes', title: 'Ceiling bytes (null for no ceiling)', widget: 'json', required: true }] } },
 ] as const satisfies readonly PreNormalizedActionSpec[];
 }

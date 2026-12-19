@@ -26,6 +26,7 @@ function createFileSaveActionSpecs() {
   return [{
     id: 'files.save', title: 'Save a file',
     description: 'Save supplied text, a complete masked deployment step log, or a completed Browser download on the answering client. Browser references use the mounted viewer and preserve binary bytes. Deployment log references reuse deployments.logs.read; clientId selects the answering app. Refuses without a client file handoff.',
+    inputHints: { description: 'Save text, a redacted deployment log or a completed browser download to a file on this device.', fields: [], },
     approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'write',
     requiredAuthority: 'account_automation', executionPlacement: 'client', placements: [],
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },

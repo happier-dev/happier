@@ -25,6 +25,16 @@ it('replaces Read-only membership only when the person picks a different Action 
     })).toBe(true);
 });
 
+it('ends a saved-profile binding and everything it carried when the person picks Actions by hand', () => {
+    const bound = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list', 'artifact.list'] },
+        actionPolicy: { 'artifact.list': { approvalRequiredSurfaces: ['mcp' as const] } }, approvalProfileUnavailable: 'deleted' as const,
+        approvalProfile: { profileId: 'profile-1', profileRevision: { headerVersion: 1, bodyVersion: 1 } } };
+    expect(setApiTokenGrantAllActions(bound, true)).toEqual(API_TOKEN_FULL_GRANT_V1);
+    expect(setApiTokenGrantAllActions(bound, false)).toEqual({
+        ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [] },
+    });
+});
+
 describe('Environment-only grants', () => {
     it('keeps their Environment operand in validation and edit identity', () => {
         const grant = { ...API_TOKEN_FULL_GRANT_V1,

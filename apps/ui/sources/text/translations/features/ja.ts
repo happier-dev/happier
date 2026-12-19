@@ -3771,6 +3771,15 @@ const translated = Shared_apiTokenSettingsTranslations.translated;
 
 const apiTokenSettingsTranslations = { ja: translated({
         settingsApiTokens: {
+            encryptedContentConsent: {
+                title: "暗号化されたコンテンツを許可",
+                body: ({ home }: { home: string }) => "このアプリのリクエストと Happier の応答は、暗号化されたコンテンツも含めて " + home + " を通ります。ほかの人があなたと共有した暗号化コンテンツも含まれます。サーバーは途中で読み取れますが、暗号化コンテンツを保存したりログに残したりはしません。",
+                refusedBody: ({ home }: { home: string }) => "これをオンにするまで、暗号化されたコンテンツは拒否されます。オンにすると、このアプリのリクエストと Happier の応答は、暗号化されたコンテンツも含めて " + home + " を通ります。ほかの人があなたと共有した暗号化コンテンツも含まれます。サーバーは途中で読み取れますが、暗号化コンテンツを保存したりログに残したりはしません。",
+                operatorHappier: "このサーバーは Happier が運営しています。",
+                operatorHost: ({ host }: { host: string }) => "このサーバーは Happier ではなく、" + host + " をホストしている人が運営しています。",
+                computer: "これらのアクションを許可すると、これがオフでも、コンピューターのファイル、コマンド出力、ソース管理の結果も読める形でここを通ります。",
+                failed: "変更できませんでした。もう一度お試しください。",
+            },
             encryption: {
                 choice: "暗号化へのアクセス",
                 consequence: "このトークンは、今後作成されるものも含め、このアカウントのすべての暗号化コンテンツを読み取れます。トークンを失効させても、すでに復号された内容は取り戻せません。鍵が漏えいした場合は、リカバリーキーを更新して今後のコンテンツを保護してください。",
@@ -3795,6 +3804,8 @@ const apiTokenSettingsTranslations = { ja: translated({
             title: 'API トークン',
             entrySubtitle: 'スクリプト、サーバー、埋め込みアプリが、あなたが与えたアクセス権の範囲内であなたの代わりに操作できるようにします。',
             tokens: 'API トークン',
+            unnamed: '名前のないトークン',
+            namesUnavailable: 'このデバイスでは名前を開けません',
             refreshing: '更新中…',
             emptyTitle: 'API トークンはまだありません',
             embedOnlyTitle: "ほかの API トークンはまだありません",
@@ -3873,6 +3884,7 @@ const apiTokenSettingsTranslations = { ja: translated({
             },
             errors: {
                 labelRequired: 'トークンを作成する前にラベルを入力してください。',
+                encryptionMaterialUnavailable: 'このデバイスは現在アカウントの暗号鍵を開けません。各トークンの確認と取り消しは引き続き行えます。',
                 accountChanged: 'アクティブなアカウントまたは Home が変わったため、何も変更されていません。続けるにはもう一度開いてください。',
                 presentUserRequired: 'サインインの確認画面で本人確認をしてから、もう一度お試しください。',
                 offline: 'Happier はアカウントに接続できませんでした。接続を確認してから、もう一度お試しください。',
@@ -3948,7 +3960,7 @@ const apiTokenSettingsTranslations = { ja: translated({
                     loadMoreFailed: 'これ以上読み込めませんでした。もう一度お試しください',
                 },
                 approve: {
-                    title: 'リクエストの承認',
+                    title: '権限リクエストの承認',
                     on: '上記のセッションでのツール使用とリクエストを承認できます。自分で開始したリクエストも含まれます。トークン、セキュリティ、プラグインは変更できません。',
                     off: 'リクエストは Happier であなたの対応を待ちます。',
                 },

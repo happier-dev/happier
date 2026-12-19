@@ -132,7 +132,7 @@ function cleanupSpec<const Id extends typeof MACHINE_STORAGE_OPERATION_ACTION_ID
     inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS[id], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS[id],
     invocationServerIdForInput: actionInputServerId<(typeof MACHINE_STORAGE_ACTION_INPUT_SCHEMAS)[MachineStorageActionId]>(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS[id], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: id === 'machines.storage.deleteNow' ? ['machines', 'storage', 'delete-now'] : id.split('.'), visibility: 'canonical' as const }] },
-    inputHints: { fields: [...fields, ...STORAGE_OPERATION_INPUT_FIELDS[id]] },
+    inputHints: { description, fields: [...fields, ...STORAGE_OPERATION_INPUT_FIELDS[id]] },
     ...(voiceArgs ? { examples: { voice: { argsExample: JSON.stringify(voiceArgs) } } } : {}),
     ...(id === 'machines.storage.trash.move' ? { approvalNarrowing: subsetNarrowing({ path: 'items',
       key: item => storageRefKey(item.ref),
@@ -171,7 +171,7 @@ function createMachineStorageActionSpecs() {
     inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.summary.get'], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS['machines.storage.summary.get'],
     invocationServerIdForInput: actionInputServerId(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.summary.get'], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: ['machines', 'storage', 'summary', 'get'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields] },
+    inputHints: { description: 'How much space Happier uses on a machine, by kind, and how full the disk is.', fields: [...fields] },
   },
   {
     ...base, id: 'machines.storage.path.capacity.get', approval: { result: 'required' }, title: 'Read folder capacity',
@@ -183,7 +183,7 @@ function createMachineStorageActionSpecs() {
     outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS['machines.storage.path.capacity.get'],
     invocationServerIdForInput: actionInputServerId(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.path.capacity.get'], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: ['machines', 'storage', 'path', 'capacity', 'get'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, ...STORAGE_OPERATION_INPUT_FIELDS['machines.storage.path.capacity.get']] },
+    inputHints: { description: 'Check how much space is available on the disk that contains the selected folder.', fields: [...fields, ...STORAGE_OPERATION_INPUT_FIELDS['machines.storage.path.capacity.get']] },
   },
   ...cleanupSpecs,
   ...LOCAL_HISTORY_ACTION_SPECS,
@@ -196,7 +196,7 @@ function createMachineStorageActionSpecs() {
     inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.category.list'], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS['machines.storage.category.list'],
     invocationServerIdForInput: actionInputServerId(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.category.list'], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: ['machines', 'storage', 'category', 'list'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, { path: 'categoryId', title: 'Category', widget: 'text', required: true }, { path: 'cursor', title: 'Next page', widget: 'text' }] },
+    inputHints: { description: 'The items in one kind of Happier storage, with their sizes.', fields: [...fields, { path: 'categoryId', title: 'Category', widget: 'text', required: true }, { path: 'cursor', title: 'Next page', widget: 'text' }] },
   },
   {
     ...base, id: 'machines.storage.size.refresh', approval: {result: 'required'}, title: 'Measure Happier storage again',
@@ -208,7 +208,7 @@ function createMachineStorageActionSpecs() {
     inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.size.refresh'], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS['machines.storage.size.refresh'],
     invocationServerIdForInput: actionInputServerId(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.size.refresh'], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: ['machines', 'storage', 'size', 'refresh'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, { path: 'categoryId', title: 'Category', widget: 'text' }] },
+    inputHints: { description: 'Measures Happier’s storage again, for one kind or for all of them.', fields: [...fields, { path: 'categoryId', title: 'Category', widget: 'text' }] },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];
 }

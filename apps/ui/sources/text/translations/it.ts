@@ -23,8 +23,10 @@ import { newAppTranslations } from './newAppTranslations.shared';
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.it';
+import { approvalProfileConnections } from './features/approvalProfileConnections.it';
 import { sideQuestion } from './features/sideQuestion.it';
 import { sessionHooks } from './features/sessionHooks.it';
+import { mcpOAuthConsent } from './features/mcpOAuthConsent.it';
 import { managedMachines } from './features/managedMachines.it';
 import { projectWorkers } from './features/projectWorkers.it';
 import { actionPicker } from './features/actionPicker.it';
@@ -22515,8 +22517,10 @@ settingsSession: {
    ...profilesPageTranslations.it,
    ...machineDetailPageTranslations.it,
    ...machineSharing,
+   ...approvalProfileConnections,
    ...sideQuestion,
    sessionHooks,
+   ...mcpOAuthConsent,
    sideChat: {
      title: "Chat laterale",
      openSwitcher: "Apri il selettore delle chat laterali",

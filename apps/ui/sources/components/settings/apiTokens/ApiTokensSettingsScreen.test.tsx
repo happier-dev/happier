@@ -100,6 +100,8 @@ function createController(state: ApiTokenSettingsState) {
             getState: () => state,
             subscribe: () => () => {},
             refresh,
+            refreshAfterChange: async () => false,
+            adoptUpdatedTokens: async () => false,
             refreshEncryptionAvailability: async () => {},
             setCreateDraft: (_draft: ApiTokenSettingsState['createDraft']) => {},
             resetCreateDraft: () => {},
@@ -137,6 +139,8 @@ function createObservableController(initialState: ApiTokenSettingsState) {
             return () => listeners.delete(listener);
         },
         refresh,
+        refreshAfterChange: async () => false,
+        adoptUpdatedTokens: async () => false,
         refreshEncryptionAvailability: async () => {},
         setCreateDraft: () => {},
         resetCreateDraft: () => {},
@@ -496,6 +500,49 @@ describe('ApiTokensSettingsScreen', () => {
 
         await screen.unmount();
         expect(requestSignal?.aborted).toBe(true);
+    });
+
+    it('keeps rows it cannot name and says why, with the Account owner\'s typed reason', async () => {
+        const { ApiTokensSettingsScreen } = await import('./ApiTokensSettingsScreen');
+        const { controller } = createController({
+            phase: 'ready',
+            tokens: [{
+                tokenId: '11111111-1111-4111-8111-111111111111',
+                label: '',
+                displayPrefix: 'hap_v1_11111111',
+                createdAt: '2026-08-22T12:00:00.000Z',
+                lastUsedAt: null,
+                expiresAt: null,
+                hasEncryptionAccess: false,
+                hasUnattendedTeamAccess: false,
+                grant: API_TOKEN_FULL_GRANT_V1,
+                parentTokenId: null,
+                activeChildCount: 0,
+                embedConfig: null,
+            }],
+            isRefreshing: false,
+            listError: null,
+            labelFailure: 'encryption-material-unavailable',
+            createDraft: { label: '', expiryPreset: '90d' },
+            encryptionAvailability: 'unchecked',
+            recoveryTokenId: null,
+            createPending: false,
+            createError: null,
+            reveal: null,
+            operation: null,
+            operationTokenId: null,
+            operationError: null,
+            operationNotice: null, accessEdit: null,
+        });
+
+        const screen = await renderScreen(<ApiTokensSettingsScreen controller={controller} />);
+        expect(screen.findByTestId('settings-api-tokens-names-unavailable')).toBeTruthy();
+        const { t } = await import('@/text');
+        const text = screen.getTextContent();
+        expect(text).toContain(t('settingsApiTokens.namesUnavailable'));
+        // The typed reason selects its own message, not the generic one.
+        expect(text).toContain(t('settingsApiTokens.errors.encryptionMaterialUnavailable'));
+        expect(screen.findByTestId('settings-api-tokens-row:11111111-1111-4111-8111-111111111111')).toBeTruthy();
     });
 
     it('keeps the last known token list visible and offers a non-destructive retry after refresh failure', async () => {

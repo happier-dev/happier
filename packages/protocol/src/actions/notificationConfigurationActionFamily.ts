@@ -113,6 +113,27 @@ export const NotificationConfigurationActionOutputSchemas = {
   'notifications.push.register': z.strictObject({ status: z.literal('reconciled') }),
 } as const;
 
+const notificationActionCopy = {
+  [SAVED_HEALTH_ALERT_TEST_ACTION_ID]: ['Send a saved health alert test', 'Send a fixed diagnostic alert to the saved destination you review.'],
+  'notifications.webhooks.list': ['List notification webhooks', 'See your saved notification webhooks and their destinations. Signing secrets stay hidden.'],
+  'notifications.webhooks.add': ['Add notification webhook', 'Add a destination for notifications delivered by webhook.'],
+  'notifications.webhooks.update': ['Configure notification webhook', 'Change the settings for a saved notification webhook.'],
+  'notifications.webhooks.remove': ['Remove notification webhook', 'Remove a saved webhook so it stops receiving new notifications.'],
+  [WEBHOOK_NOTIFICATION_TEST_ACTION_ID]: ['Send a webhook test', 'Send a test notification to a configured webhook and see whether the receiver accepts it.'],
+  'notifications.webhooks.signingSecret.set': ['Set notification webhook signing secret', 'Set or replace the secret used to sign notifications sent to this webhook.'],
+  'notifications.webhooks.signingSecret.clear': ['Clear notification webhook signing secret', 'Remove the signing secret from this webhook configuration.'],
+  [ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush]: ['Configure built-in push notifications', 'Change built-in push delivery and shared attention preferences, including what happens on Machines.'],
+  'notifications.sounds.preview': ['Preview notification sound', 'Play this Account’s notification sound on this device using its current sound preferences.'],
+  'notifications.push.test': ['Send a remote push test', 'Send a test to a registered device and see whether the push service accepted it.'],
+  'notifications.desktop.permission.read': ['Read desktop notification permission', 'See whether the operating system allows notifications on this desktop.'],
+  'notifications.desktop.permission.request': ['Request desktop notification permission', 'Ask the operating system to allow desktop notifications.'],
+  'notifications.push.tokens.list': ['List push notification registrations', 'See which devices have push notifications registered for this Account without exposing their push tokens.'],
+  'notifications.push.tokens.remove': ['Remove push notification registration', 'Remove a device’s push registration for this Account.'],
+  'notifications.push.permission.read': ['Read native push notification permission', 'See whether this device allows push notifications.'],
+  'notifications.push.permission.request': ['Request native push notification permission', 'Ask this device to allow notifications. Remote push consent remains a separate choice.'],
+  'notifications.push.register': ['Reconcile this device’s push registrations', 'Repair this device’s push registrations for Homes where you are signed in.'],
+} as const;
+
 function createNotificationConfigurationActionSpecs() {
   return NOTIFICATION_CONFIGURATION_ACTION_IDS.map((id): PreNormalizedActionSpec => ({
   ...({
@@ -129,24 +150,7 @@ function createNotificationConfigurationActionSpecs() {
   id, approvalPolicy: { uiConfirmation: id === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush ? 'direct' : 'policy',
     ...(id === SAVED_HEALTH_ALERT_TEST_ACTION_ID || id === 'notifications.desktop.permission.request' || id === 'notifications.push.permission.request' || id === WEBHOOK_NOTIFICATION_TEST_ACTION_ID
       ? { agentDefault: 'authority' as const, requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] as const } : {}),
-  }, approval: { result: 'required' }, title: {
-    [SAVED_HEALTH_ALERT_TEST_ACTION_ID]: 'Send a saved health alert test',
-    'notifications.webhooks.list': 'List notification webhooks', 'notifications.webhooks.add': 'Add notification webhook',
-    'notifications.webhooks.update': 'Configure notification webhook', 'notifications.webhooks.remove': 'Remove notification webhook',
-    [WEBHOOK_NOTIFICATION_TEST_ACTION_ID]: 'Send a webhook test',
-    'notifications.webhooks.signingSecret.set': 'Set notification webhook signing secret',
-    'notifications.webhooks.signingSecret.clear': 'Clear notification webhook signing secret',
-    [ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush]: 'Configure built-in push notifications',
-    'notifications.sounds.preview': 'Preview notification sound',
-    'notifications.push.test': 'Send a remote push test',
-    'notifications.desktop.permission.read': 'Read desktop notification permission',
-    'notifications.desktop.permission.request': 'Request desktop notification permission',
-    'notifications.push.tokens.list': 'List push notification registrations',
-    'notifications.push.tokens.remove': 'Remove push notification registration',
-    'notifications.push.permission.read': 'Read native push notification permission',
-    'notifications.push.permission.request': 'Request native push notification permission',
-    'notifications.push.register': 'Reconcile this device’s push registrations',
-  }[id],
+  }, approval: { result: 'required' }, title: notificationActionCopy[id][0],
   description: id === SAVED_HEALTH_ALERT_TEST_ACTION_ID
     ? 'Send fixed diagnostic content through one saved health alert destination from its current controller. Review the saved destination, controller and E2EE disclosure before confirmation. The saved source revision must match; caller-authored destinations and content are not accepted. Ask first by default.'
     : id === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush
@@ -184,7 +188,7 @@ function createNotificationConfigurationActionSpecs() {
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
   toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
   inputSchema: NotificationConfigurationActionInputSchemas[id], outputSchema: NotificationConfigurationActionOutputSchemas[id],
-  inputHints: { fields: [
+  inputHints: { description: notificationActionCopy[id][1], fields: [
     ...(id === SAVED_HEALTH_ALERT_TEST_ACTION_ID ? [
       { path: 'machineId', title: 'Controller Machine', widget: 'text' as const, required: true },
       { path: 'sourceInstanceId', title: 'Saved health source', widget: 'text' as const, required: true },

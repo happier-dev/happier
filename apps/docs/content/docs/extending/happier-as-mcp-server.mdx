@@ -44,7 +44,7 @@ In **unreleased 0.3 development**, a Happier Home server also mounts a remote HT
 - **Server card**: `GET <home-url>/.well-known/mcp/server-card.json`
 - **Protocol versions**: negotiates `2025-11-25` and `2026-07-28`.
 
-The remote endpoint exposes the Happier Action catalog with read-only and destructive safety annotations. Home runs metadata Actions directly. On matching 0.3 development Home and daemon builds, OAuth and API-token calls can run Machine-scoped Actions through a connected daemon. To run an Account read on a Machine, pass that `machineId` to the named tool or to `action_execute`; Home does not decrypt protected Account content. On an end-to-end encrypted Account, an assistant you allowed to read encrypted content uses one of your own online Machines, and a token limited to one Machine runs there without a `machineId`. With a token limited to several Machines, pass one of those Machine IDs. An unrestricted token that needs a Machine gets `retryWith: "machineId"` when it omits one. Encrypted content needs your permission: an OAuth-connected assistant needs **Allow encrypted content** (see [Encrypted Accounts](#encrypted-accounts-03-development)), and an API token needs its own encryption access. Without it, a call that would open encrypted content returns `e2ee_machine_required` for an assistant or `client_required` for an API token, and Actions that need no encrypted content still work. The external connector's request and result use its ordinary HTTPS connection to Home, just as API-token HTTP Actions do.
+The remote endpoint exposes the Happier Action catalog with read-only and destructive safety annotations. Home runs metadata Actions directly. On matching 0.3 development Home and daemon builds, OAuth and API-token calls can run Machine-scoped Actions through a connected daemon. To run an Account read on a Machine, pass that `machineId` to the named tool or to `action_execute`; Home does not decrypt protected Account content. On an end-to-end encrypted Account, an assistant you allowed to read encrypted content uses one of your own online Machines, and a token limited to one Machine runs there without a `machineId`. With a token limited to several Machines, pass one of those Machine IDs. An unrestricted token that needs a Machine gets `retryWith: "machineId"` when it omits one. Encrypted content needs your permission: an OAuth-connected assistant needs **Allow encrypted content** (see [Encrypted Accounts](#encrypted-accounts-03-development)), and an API token needs its own encryption access. Without it, a call that would open encrypted content returns `e2ee_machine_required` for an assistant or `client_required` for an API token, and Actions that need no encrypted content still work. The external connector's request and result use its ordinary HTTPS connection to Home, just as API-token HTTP Actions do. Plugin Actions are unavailable to remote assistants on encrypted Accounts.
 
 ### Authenticate with an Account API token
 
@@ -117,13 +117,42 @@ The Home server advertises standard OAuth 2.1 discovery metadata for remote MCP 
 
 - `GET /.well-known/oauth-protected-resource` and `GET /.well-known/oauth-protected-resource/mcp`
 - `GET /.well-known/oauth-authorization-server`
+- `POST /oauth/mcp/register` (dynamic registration for public clients without a Client ID Metadata Document)
 - `POST /oauth/mcp/token` (PKCE S256 verification and Client ID Metadata Document validation, issuing revocable Account API token grants)
 
-When a connector opens Home's consent page, choose **Sign in to Happier** if prompted. Sign in to the Home that issued the request. Happier returns you to that Home to review the connector, requested scope, and redirect destination. Choose **Approve** to let the connector finish signing in or **Deny** to decline.
+When a connector opens Happier in your browser, sign in to the Home that issued
+the request. Check the connector's name and where Happier will return you. The
+consent sheet starts with **Read only**. Choose **Limited** to use an approval
+profile only you can edit, or **Full access** to use the Actions your Account
+allows. Permission answering is off by default. Choose **Connect** to finish
+signing in to the connector or **Don’t allow** to decline. If the request has
+expired, choose **Try again** to reopen it in Happier.
+
+When you change the rules of a profile an assistant uses, Happier stops that
+connection until it has the new rules. Calls in between return
+`credential_grant_updating`, and the assistant stays signed in. If one connection
+could not be updated, retry it from your API tokens. A profile changed by an agent
+or from the command line always needs that retry. If you delete the profile or
+let someone else edit it, calls return `credential_grant_unavailable` until you
+choose a profile for the connection. Embeds made from the connection stop working
+in both cases. Renaming a profile stops nothing.
+
+Assistants that run on your computer can return to `localhost`, `127.0.0.1` or
+`[::1]` on any port. Everything else in the callback must match what the assistant
+registered. Connections last 30 days. Home doesn't issue refresh tokens, so sign in
+again after that.
+
+A dynamic registration works only with the Home address that issued it. If Home says
+it doesn't recognize the app's registration, remove the connection in the assistant
+and add it again.
+
+For a custom web deployment, send `Content-Security-Policy: frame-ancestors 'none'`
+on the web app document. The bundled Home and first-party standalone web image
+already send it. The consent sheet requires a top-level browser window.
 
 #### Encrypted Accounts (0.3 development)
 
-On an end-to-end encrypted Account, a connected assistant can't read or change your encrypted content until you allow it. Turn on **Allow encrypted content** when you connect the assistant, or later in **Manage**. You can turn it off there at any time.
+On an end-to-end encrypted Account, a connected assistant can't read or change your encrypted content until you allow it. Clients that support **Allow encrypted content** can ask for it during consent. You can withdraw that permission in **Manage** when your app offers it.
 
 With it off, the assistant can still find every Action and run the ones that need no encrypted content. Plugin Actions don't run for it, and neither do Actions your open app answers, except command and file Actions.
 

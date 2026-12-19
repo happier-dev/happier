@@ -11,7 +11,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
 import type { ApiTokenSettingsController, ApiTokenSettingsDestructiveTarget, ApiTokenSettingsErrorCode, ApiTokenSettingsToken } from './apiTokenSettingsController';
-import { resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
+import { apiTokenDisplayName, resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
 import { confirmForCapturedAccount } from './confirmForCapturedAccount';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 
@@ -56,7 +56,7 @@ export function ApiTokenListSelection(props: Readonly<{
             for (const token of targets) {
                 const revoked = await props.controller.revokeToken(token.tokenId, target, { confirmed: true });
                 if (!target.isCurrent()) return;
-                if (!revoked) failed.push({ tokenId: token.tokenId, label: token.label, code: props.controller.getState().operationError });
+                if (!revoked) failed.push({ tokenId: token.tokenId, label: apiTokenDisplayName(token), code: props.controller.getState().operationError });
             }
             setFailures({ target, rows: failed });
         } finally { setRunning(false); }

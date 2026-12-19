@@ -203,7 +203,7 @@ function createActionOperationActionSpecs() {
   bindings: { mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_'),
     ...(id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 ? { rpcMethod: ACTION_OPERATION_RPC_METHODS_V1.cancel } : {}) },
   cli: { commands: [{ path: id.split('.'), visibility: 'canonical' }] },
-  inputHints: { title: titles[id], fields: inputFields[id] },
+  inputHints: { title: titles[id], description: summaries[id], fields: inputFields[id] },
   inputSchema: ActionOperationActionInputSchemasV1[id], outputSchema: ActionOperationActionOutputSchemasV1[id],
   ...(id === ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 ? {
     approvalInputCustody: 'live_only' as const, projectObservationInput: redactObservationInputPaths('answer'),

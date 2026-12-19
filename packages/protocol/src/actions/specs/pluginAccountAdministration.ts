@@ -18,7 +18,7 @@ function createIntentReadSpec() {
     requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
     cli: { acceptsServerId: true, commands: [] },
-    inputHints: { fields: [{ path: 'pluginId', title: 'Plugin', widget: 'text', required: true }] },
+    inputHints: { description: 'See whether the selected plugin is set to be available and which Collections it can update.', fields: [{ path: 'pluginId', title: 'Plugin', widget: 'text', required: true }] },
     serverTransport: { method: 'POST', path: PluginAvailabilityActionHttpPathsV1[PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID] },
     inputSchema: PluginAvailabilityIntentReadActionInputV1Schema,
     outputSchema: PluginAvailabilityIntentReadActionOutputV1Schema,
@@ -26,16 +26,16 @@ function createIntentReadSpec() {
   } as const satisfies PreNormalizedActionSpec;
 }
 
-const titles = {
-  'plugins.account.release.select': 'Select a plugin release for your Account',
-  'plugins.account.hosting.set': 'Set plugin Account hosting',
-  'plugins.account.hosting.remove': 'Disable and remove hosted plugin artifacts',
-  'plugins.account.cache.clear': 'Clear downloaded plugin artifacts on this device',
-  [PLUGIN_PROJECT_SCOPE_SET_ACTION_ID]: 'Set the Projects that can use a plugin',
-};
+const copy = {
+  'plugins.account.release.select': ['Select a plugin release for your Account', 'Choose a plugin version for your Account.'],
+  'plugins.account.hosting.set': ['Set plugin Account hosting', 'Change whether the selected plugin release is hosted for this Account.'],
+  'plugins.account.hosting.remove': ['Disable and remove hosted plugin artifacts', 'Disable Account hosting and remove the selected hosted plugin files.'],
+  'plugins.account.cache.clear': ['Clear downloaded plugin artifacts on this device', 'Remove this device’s cached downloads for the selected plugin.'],
+  [PLUGIN_PROJECT_SCOPE_SET_ACTION_ID]: ['Set the Projects that can use a plugin', 'Choose which Projects can use the plugin in this Account, or allow it in every Project.'],
+} as const;
 function createPluginAccountAdministrationActionSpecs() {
   return [...PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS.map((id): PreNormalizedActionSpec => ({
-  id, title: titles[id], approval: { result: 'required' },
+  id, title: copy[id][0], approval: { result: 'required' },
   ...(id === 'plugins.account.hosting.remove' ? { irreversible: true as const } : {}),
   description: id === PLUGIN_PROJECT_SCOPE_SET_ACTION_ID
     ? 'Set the plugin’s Project scope on your Account. Use null to allow every Project and supply the revision of the intent you are editing.'
@@ -47,7 +47,7 @@ function createPluginAccountAdministrationActionSpecs() {
   cli: { acceptsServerId: true, commands: [] },
   bindings: { mcpToolName: id.replaceAll('.', '_') },
   inputSchema: inputs[id], outputSchema: outputs[id],
-  inputHints: { fields: [
+  inputHints: { description: copy[id][1], fields: [
     { path: 'pluginId', title: 'Plugin', widget: 'text', required: true },
     ...(id === 'plugins.account.release.select' ? [
       { path: 'version', title: 'Exact release version', widget: 'text' as const, required: true },

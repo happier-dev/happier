@@ -236,6 +236,7 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
         requests,
         encryption,
         scope: account.scope,
+        artifacts: account.artifacts,
         lifetime,
         setFailure: (next: ApiTokenSettingsControllerHarnessOptions['failure']) => { failure = next; },
         setRevokeFailure: (next: ApiTokenSettingsControllerHarnessOptions['revokeFailure']) => { revokeFailure = next; },

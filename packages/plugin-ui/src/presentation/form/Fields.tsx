@@ -253,6 +253,8 @@ export type HappierValidationMessageProps = Readonly<{
   nativeID?: string;
   /** The host or enclosing field owns when feedback is announced. */
   accessibilityLiveRegion?: HappierAccessibilityLiveRegion;
+  /** `center` where the message sits in a centred footer (a flow sheet's answer); fields keep the start edge. */
+  align?: 'start' | 'center';
 }>;
 
 export function HappierValidationMessage({
@@ -261,6 +263,7 @@ export function HappierValidationMessage({
   testID,
   nativeID,
   accessibilityLiveRegion,
+  align = 'start',
 }: HappierValidationMessageProps) {
   const captionStyle = useHappierTypeRoleStyle('micro', theme);
   return (
@@ -269,7 +272,7 @@ export function HappierValidationMessage({
       accessibilityLiveRegion={accessibilityLiveRegion}
       nativeID={nativeID}
       testID={testID}
-      style={{ ...captionStyle, color: theme.statusText?.danger ?? theme.colors.danger }}
+      style={{ ...captionStyle, color: theme.statusText?.danger ?? theme.colors.danger, ...(align === 'center' ? { textAlign: 'center' as const } : null) }}
     >
       {message}
     </HappierText>

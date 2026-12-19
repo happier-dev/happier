@@ -47,7 +47,7 @@ function createPromptInvocationCreateActionSpecs() {
   approvalPolicy: { uiConfirmation: 'direct' },
   bindings: { mcpToolName: 'prompts_invocation_create' },
   inputSchema: PromptInvocationCreateInputSchema, outputSchema: PromptInvocationCreateOutputSchema,
-  inputHints: { fields: [
+  inputHints: { description: 'Give a prompt in your library a slash shortcut.', fields: [
     { path: 'token', title: 'Slash shortcut', widget: 'text', required: true },
     { path: 'title', title: 'Title', widget: 'text', required: true },
     { path: 'target', title: 'Prompt document reference', widget: 'json', required: true },
@@ -64,7 +64,7 @@ function createPromptInvocationCreateActionSpecs() {
   approvalPolicy: { uiConfirmation: 'direct' },
   bindings: { mcpToolName: 'prompts_invocation_update' },
   inputSchema: PromptInvocationUpdateInputSchema, outputSchema: PromptInvocationUpdateOutputSchema,
-  inputHints: { fields: [
+  inputHints: { description: 'Change the slash shortcut or the prompt it opens.', fields: [
     { path: 'invocationId', title: 'Shortcut id', widget: 'text', required: true },
     { path: 'expectedRevision', title: 'Catalog revision', widget: 'number', required: true },
     { path: 'token', title: 'Slash shortcut', widget: 'text', required: true },
@@ -85,7 +85,7 @@ function createPromptInvocationCreateActionSpecs() {
   approvalPresentation: { summary: () => 'This will delete the template.' },
   bindings: { mcpToolName: 'prompts_invocation_delete' },
   inputSchema: PromptInvocationDeleteInputSchema, outputSchema: PromptInvocationDeleteOutputSchema,
-  inputHints: { fields: [
+  inputHints: { description: 'Remove a slash shortcut and keep the prompt in your library.', fields: [
     { path: 'invocationId', title: 'Shortcut id', widget: 'text', required: true },
     { path: 'expectedRevision', title: 'Catalog revision', widget: 'number', required: true },
   ] },

@@ -2,11 +2,45 @@ import { describe, expect, it } from 'vitest';
 import { AccountApiTokensCreateActionInputV1Schema } from './accountApiTokens.js';
 import { PrivateLabelStoredV1Schema } from '../crypto/privateLabelV1.js';
 import { API_TOKEN_SOCKET_EVENT_ACTIONS, resolveSocketRpcSessionAuthorization, SESSION_RPC_METHODS } from '../rpc/index.js';
-import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, ApiTokenSessionSpawnAdmissionV1Schema, StoredApiTokenGrantV1Schema, evaluateApiTokenGrantV1, projectApiTokenSessionSpawnAdmissionV1, resolveApiTokenSessionCapabilityCeilingV1 } from './apiTokenGrant.js';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, ApiTokenSessionSpawnAdmissionV1Schema, StoredApiTokenGrantV1Schema, evaluateApiTokenGrantV1, isApiTokenGrantWithinV1, materializeApiTokenApprovalProfileGrantV1, projectApiTokenSessionSpawnAdmissionV1, resolveApiTokenSessionCapabilityCeilingV1 } from './apiTokenGrant.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ExternalActionApiTokenServerPrincipalV1Schema, ExternalActionCredentialScopeDiagnosticV1Schema, ExternalActionExecutionAuthorizationBindingV1Schema } from '../actions/externalActionApi.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
 import { actionSpecToActionDefinitionV1 } from '../actions/actionCatalog.js';
+
+describe('a credential whose saved profile stopped it', () => {
+  const bound = { ...API_TOKEN_FULL_GRANT_V1, approve: true,
+    approvalProfile: { profileId: 'profile-1', profileRevision: { headerVersion: 1, bodyVersion: 1 } } };
+  const applied = StoredApiTokenGrantV1Schema.parse(bound);
+  const stopped = [
+    [{ ...bound, approvalProfileUpdating: true }, 'credential_grant_updating'],
+    [{ ...bound, approvalProfileUnavailable: 'deleted' }, 'credential_grant_unavailable'],
+    [{ ...bound, approvalProfileUnavailable: 'shared' }, 'credential_grant_unavailable'],
+  ] as const;
+
+  it.each(stopped)('refuses every Action, Session right and child: %o', (value, reason) => {
+    const grant = StoredApiTokenGrantV1Schema.parse(value);
+    expect(evaluateApiTokenGrantV1({ grant: applied, actionId: 'session.list' })).toEqual({ ok: true });
+    expect(evaluateApiTokenGrantV1({ grant, actionId: 'session.list' })).toEqual({ ok: false, reason });
+    expect(resolveApiTokenSessionCapabilityCeilingV1(applied).has('submitAgentInput')).toBe(true);
+    expect([...resolveApiTokenSessionCapabilityCeilingV1(grant)]).toEqual([]);
+    expect(isApiTokenGrantWithinV1(applied, applied)).toBe(true);
+    expect(isApiTokenGrantWithinV1(applied, grant)).toBe(false);
+  });
+
+  it('is stored only for a named profile, in one state at a time, and ends with a new binding', () => {
+    const accepts = (value: unknown) => StoredApiTokenGrantV1Schema.safeParse(value).success;
+    expect(accepts({ ...API_TOKEN_FULL_GRANT_V1, approvalProfileUnavailable: 'deleted' })).toBe(false);
+    expect(accepts({ ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: 'builtin:read_only' }, approvalProfileUnavailable: 'deleted' })).toBe(false);
+    expect(accepts({ ...bound, approvalProfileUpdating: true, approvalProfileUnavailable: 'shared' })).toBe(false);
+    expect(accepts(API_TOKEN_FULL_GRANT_V1)).toBe(true);
+    const next = { id: 'profile-2', revision: { headerVersion: 3, bodyVersion: 4 }, profile: { id: 'profile-2', name: 'Next' } };
+    for (const [value] of stopped) {
+      expect(materializeApiTokenApprovalProfileGrantV1(StoredApiTokenGrantV1Schema.parse(value), next))
+        .toEqual({ ...bound, approvalProfile: { profileId: 'profile-2', profileRevision: next.revision } });
+    }
+  });
+});
 
 describe('scoped credential public ingress', () => {
   it('retains authored Agent omission without widening an exact create grant', () => {
@@ -131,4 +165,18 @@ describe('scoped credential public ingress', () => {
     expect(resolveSocketRpcSessionAuthorization(`s1:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`)?.actionId).toBeUndefined();
     expect(API_TOKEN_SOCKET_EVENT_ACTIONS).toEqual({ message: 'session.message.send' });
   });
+  it('distinguishes a grant disabled for its API surface from the same Action over MCP', () => {
+    const actionId = 'artifact.list';
+    const grant = ApiTokenGrantV1Schema.parse({
+      ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids: [actionId] },
+      actionPolicy: { [actionId]: { disabledSurfaces: ['api'] } },
+    });
+
+    expect(evaluateApiTokenGrantV1({ grant, actionId, surface: 'api' })).toMatchObject({
+      ok: false, reason: 'action_not_granted',
+    });
+    expect(evaluateApiTokenGrantV1({ grant, actionId, surface: 'mcp' })).toEqual({ ok: true });
+  });
+
 });

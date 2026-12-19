@@ -16,7 +16,7 @@ export const TODO_SESSION_LINK_ACTION_SPECS: readonly [TodoSessionLinkActionSpec
   placements: [], surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   bindings: { mcpToolName: 'tasks_internal_session_link' },
   cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'session', 'link'], visibility: 'canonical' }] },
-  inputHints: { fields: [
+  inputHints: { description: 'Link an existing Session to this task. A link does not complete the task or start a new Session.', fields: [
     { path: 'scope', title: 'Task Home and Account', widget: 'json' },
     { path: 'taskId', title: 'Task', widget: 'text', required: true },
     { path: 'session', title: 'Accepted Session identity', widget: 'json', required: true },

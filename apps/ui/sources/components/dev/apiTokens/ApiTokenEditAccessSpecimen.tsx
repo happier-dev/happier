@@ -46,6 +46,8 @@ function createSpecimenController(): ApiTokenSettingsController {
         getState: () => state,
         subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         refresh: idle,
+        refreshAfterChange: async () => false,
+        adoptUpdatedTokens: async () => false,
         refreshEncryptionAvailability: idle,
         setCreateDraft: () => {},
         resetCreateDraft: () => {},

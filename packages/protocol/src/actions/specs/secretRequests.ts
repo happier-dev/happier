@@ -39,7 +39,7 @@ export const SECRET_REQUEST_ACTION_SPECS_V1 = lazyActionSpecArray(() => [{
     plugin: { inputSchema: SecretRequestPublicInputV1Schema },
   },
   inputSchema: SecretRequestInputV1Schema, outputSchema: SecretRequestOutputV1Schema,
-  inputHints: { fields: [
+  inputHints: { description: 'Ask the person in the current Session to provide a secret without putting its value in the conversation.', fields: [
     { path: 'purpose', title: 'Purpose', widget: 'text', required: true },
     { path: 'delivery.variable', title: 'Variable', widget: 'text', required: true },
     { path: 'value', title: 'Secret value', widget: 'secret', required: true },

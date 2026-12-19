@@ -140,7 +140,7 @@ function createProjectDefinitionActionSpecs() {
     bindings: { mcpToolName: 'projects_worktree_ports_reassign', voiceClientToolName: 'projects_worktree_ports_reassign', rpcMethod: PROJECT_DEFINITION_ACTION_RPC_METHODS_V1[PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID] },
     cli: { acceptsServerId: true, commands: [{ path: ['project', 'worktree', 'ports', 'reassign'], visibility: 'canonical' }] },
     inputSchema: ProjectWorktreePortsReassignInputSchema, outputSchema: WorktreePortsResultV1Schema,
-    inputHints: { fields: [{ path: 'workspace', title: 'Qualified checkout', prompt: 'Which worktree?', widget: 'json', required: true }] },
+    inputHints: { description: 'Replace retained host-port assignments after all services, commands and Project terminals for this worktree have stopped. New runs use the replacement addresses.', fields: [{ path: 'workspace', title: 'Qualified checkout', prompt: 'Which worktree?', widget: 'json', required: true }] },
   },
   {
     id: 'projects.inspect', returnsContent: 'none', approval: {result: 'required'}, title: 'Inspect project definitions', description: 'Read current project declarations and detect native references without evaluating project code. Setup readiness uses the same requester-bound review as Scripts; unknown includes the actual unavailable or failed-read reason and never proves setup is unnecessary. Reading readiness does not approve or run setup. To inspect this checkout from an ongoing Session, first call session.status.get with {"sessionId":"self","includeAcceptedWorkspace":true}; pass result.acceptedWorkspace.checkout unchanged as workspace when it is a Machine checkout. If status reports a managed checkout, report that projects.inspect requires a Machine checkout. If the proof is absent, report the checkout identity unavailable. Then read projects.worker.preferences.get with the checkout serverId and workspaceId as refId. A script is worker-portable only when its declaration permits it; absent execution permission and detected native commands remain primary-only. An unavailable or invalid definition is not an empty script list. The default read (read.kind "scripts") lists undeclared native Script references (name and file) with empty importCandidates; to get a reference\'s resolved command, availability and invocation, call again with read {"kind":"detail","sources":[...]} passing the chosen detection.entries unchanged. Every result carries a revision; passing it back as ifRevision returns {unchanged:true, revision} with no body while the result is equal, so keep using the result you hold. Use these current reads rather than an earlier authoring prompt.',
@@ -152,7 +152,7 @@ function createProjectDefinitionActionSpecs() {
     bindings: { mcpToolName: 'projects_inspect', voiceClientToolName: 'projects_inspect', rpcMethod: PROJECT_DEFINITION_ACTION_RPC_METHODS_V1['projects.inspect'] },
     cli: { acceptsServerId: true, commands: [{ path: ['project', 'inspect'], visibility: 'canonical' }] },
     inputSchema: ProjectDefinitionInspectInputSchema, outputSchema: ProjectDefinitionInspectResultSchema,
-    inputHints: { fields: [{ path: 'workspace', title: 'Qualified checkout', prompt: 'Which workspace?', widget: 'json', required: true }] },
+    inputHints: { description: 'See Project declarations, detected scripts and setup readiness without running Project code.', fields: [{ path: 'workspace', title: 'Qualified checkout', prompt: 'Which workspace?', widget: 'json', required: true }] },
   },
   {
     id: 'projects.manifest.update', approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'required'}, title: 'Update project file', description: 'Save reviewed project file bytes against the expected absence or content hash. Form, raw and imports share this writer.',
@@ -164,7 +164,7 @@ function createProjectDefinitionActionSpecs() {
     bindings: { mcpToolName: 'projects_manifest_update', voiceClientToolName: 'projects_manifest_update', rpcMethod: PROJECT_DEFINITION_ACTION_RPC_METHODS_V1['projects.manifest.update'] },
     cli: { acceptsServerId: true, commands: [{ path: ['project', 'manifest', 'update'], visibility: 'canonical' }] },
     inputSchema: ProjectManifestUpdateInputSchema, outputSchema: ProjectManifestUpdateOutputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Save reviewed changes to the Project file after checking that its contents have not changed.', fields: [
       { path: 'workspace', title: 'Qualified checkout', prompt: 'Which workspace?', widget: 'json', required: true },
       { path: 'expectedBasis', title: 'Reviewed file basis', widget: 'json', required: true },
       { path: 'bytes', title: 'Project file contents', widget: 'textarea', required: true },

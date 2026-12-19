@@ -69,6 +69,14 @@ type HomeIdentityActionRow<TId extends HomeIdentityActionIdV1> = HomeDomainActio
   SharedIdentitySpec<TId>['requiredAuthority']
 >;
 
+const personDescriptions: Partial<Record<HomeIdentityActionIdV1, string>> = {
+  'home.identity.connections.list': 'See the identity connections configured on this Home.',
+  'home.identity.connections.remove.preview': 'See who or what depends on the selected Home identity connection before removing it.',
+  'home.identity.connections.test.consume': 'Record the result of the Home identity connection test you started.',
+  'home.identity.connections.test.start': 'Open a browser sign-in test for the selected Home identity connection.',
+  'home.identity.workos.adminPortalLink.create': 'Create a temporary link to manage this connection in WorkOS.',
+};
+
 function homeIdentityActionRow<const TId extends HomeIdentityActionIdV1>(id: TId): HomeIdentityActionRow<TId>;
 function homeIdentityActionRow(id: HomeIdentityActionIdV1): HomeIdentityActionRow<HomeIdentityActionIdV1> {
   // The checked exact id mapping preserves each row's authority and schema
@@ -93,7 +101,7 @@ function homeIdentityActionRow(id: HomeIdentityActionIdV1): HomeIdentityActionRo
     cli: { commands: metadata.cli?.commands?.map((command) => ({
       ...command, path: ['home', ...command.path.slice(1)],
     })) ?? [], acceptsServerId: true, requiresServerId: true },
-    inputHints: { fields: source.inputHints?.fields.filter((field) => field.path !== 'teamId') ?? [] },
+    inputHints: { description: personDescriptions[id], fields: source.inputHints?.fields.filter((field) => field.path !== 'teamId') ?? [] },
     bindings: {
       ...metadata.bindings,
       // The named tool has always routed to Home, under its original Team-prefixed name.

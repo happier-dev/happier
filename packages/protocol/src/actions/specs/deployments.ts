@@ -44,6 +44,44 @@ type DeploymentActionSpec<TId extends DeploymentActionIdV1> = ActionSpecProjecti
   requiredAuthority: 'account_automation';
 }>;
 
+const deploymentPersonDescriptions: Partial<Record<DeploymentActionIdV1, string>> = {
+  [deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1]: 'Add a Domain or change which Environment service its hostname routes to.',
+  [deploymentActionIds.DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1]: 'Remove the selected Domain after reviewing the routing and provider resources affected.',
+  [deploymentActionIds.DEPLOYMENT_DOMAIN_GET_ACTION_ID_V1]: 'See the selected Domain’s address, routing and current status.',
+  [deploymentActionIds.DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1]: 'See the Domains saved on the selected Environment.',
+  [deploymentActionIds.DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1]: 'See Domains you can access across Environments on this Home.',
+  [deploymentActionIds.DEPLOYMENT_DATA_PAGE_ACTION_ID_V1]: 'See the linked and managed data services you can access on this Home.',
+  [deploymentActionIds.DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1]: 'Prepare the selected Environment for a separate Store publishing step.',
+  [deploymentActionIds.DEPLOYMENT_PREPARE_ACTION_ID_V1]: 'Ask an Agent in the chosen Project checkout to prepare a deployment definition for review.',
+  [deploymentActionIds.DEPLOYMENT_HEALTH_READ_ACTION_ID_V1]: 'See health information for the selected deployed service on its current runtime.',
+  [deploymentActionIds.DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1]: 'See whether the Environment is reachable at its edge without running a saved Check.',
+  [deploymentActionIds.DEPLOYMENT_DRIFT_READ_ACTION_ID_V1]: 'Compare what is currently running with the saved deployment and see what differs.',
+  [deploymentActionIds.DEPLOYMENT_DATA_SIZE_ACTION_ID_V1]: 'See how much storage the selected Environment database uses.',
+  [deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1]: 'Preview or save a new deployment Environment from a definition, existing Environment or Preview template.',
+  [deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1]: 'Preview or save configuration changes to the selected deployment Environment.',
+  [deploymentActionIds.DEPLOYMENT_ENVIRONMENTS_CONTROLLER_SET_ACTION_ID_V1]: 'Change which Machine coordinates jobs and checks. The running service stays on its current target.',
+  [deploymentActionIds.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1]: 'Attach a reviewed runtime or data target to this Environment.',
+  [deploymentActionIds.DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1]: 'Remove the target link from this Environment. The provider resource stays in place.',
+  [deploymentActionIds.DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1]: 'Remove the saved Environment when its dependencies allow it. Teardown handles deployed resources.',
+  [deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1]: 'Request a restart of the selected deployed service on its current target.',
+  [deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1]: 'Preview or restore a selected backup, including how existing data at the destination is affected.',
+  [deploymentActionIds.DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1]: 'Check the configured backup destination by writing, reading and removing a test snapshot.',
+  [deploymentActionIds.DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1]: 'See recorded backup, verification and cleanup results for this Environment.',
+  [deploymentActionIds.DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1]: 'See which snapshots are available to restore from the selected backup destination.',
+  [deploymentActionIds.DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1]: 'Create an on-demand backup using this Environment’s saved backup policy.',
+  [deploymentActionIds.DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1]: 'Check the selected backup snapshot and see the verification result.',
+  [deploymentActionIds.DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1]: 'Remove eligible snapshots from the backup destination according to this Environment’s saved retention policy.',
+  [deploymentActionIds.DEPLOYMENT_CANCEL_ACTION_ID_V1]: 'Request cancellation of the selected in-progress deployment.',
+  [deploymentActionIds.DEPLOYMENT_PROMOTE_ACTION_ID_V1]: 'Promote a successful Preview deployment to the chosen Environment after reviewing differences.',
+  [deploymentActionIds.DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1]: 'Read the selected Environment’s saved configuration and linked targets.',
+  [deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1]: 'Read the record of a selected deployment and its outcome.',
+  [deploymentActionIds.DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1]: 'Ask the hosting provider for current status on the recorded deployment.',
+  [deploymentActionIds.DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1]: 'Read a previously recorded status observation for the selected deployment.',
+  [deploymentActionIds.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1]: 'Change the Environment’s variable and Saved Secret references for delivery to the reviewed target.',
+  [deploymentActionIds.DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1]: 'See the deployment Environments you can access, optionally filtered by Project or Machine.',
+  [deploymentActionIds.DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1]: 'See deployment history for this Environment, including releases eligible for rollback or promotion.',
+};
+
 function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string, path: string | undefined,
   description: string | undefined, read = false): DeploymentActionSpec<TId> {
   const accountPage = isDeploymentAccountPageActionIdV1(id);
@@ -501,7 +539,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         'destinationSetup', 'termsAcceptance'],
       ...(secretReferenceForField ? { referenceForField: secretReferenceForField } : {}),
     } } : {}),
-    inputHints,
+    inputHints: { ...inputHints, description: deploymentPersonDescriptions[id] ?? ('description' in inputHints ? inputHints.description : undefined) },
     ...(isDeploymentTargetLinkActionIdV1(id) || backupConfigure || backup && !isDeploymentBackupReadActionIdV1(id) || id === deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_PROMOTE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1 ? {
       operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
     } : {}),
@@ -586,7 +624,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     safety: 'safe',
     approval: { result: 'none' },
     originalExecution: { accountRoot: 'allowed' },
-    inputHints: { fields: [
+    inputHints: { description: 'Show or remove the maintenance page on this Environment’s own-server Domains.', fields: [
       { path: 'serverId', title: 'Home', widget: 'text', required: true },
       { path: 'environmentId', title: 'Environment', widget: 'text', required: true },
       { path: 'enabled', title: 'Show maintenance page', widget: 'boolean', required: true },
@@ -641,7 +679,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     cliPath: ['deployments', 'environments', 'analytics', 'query'],
     inputSchema: HostedAnalyticsQueryInputV1Schema,
     outputSchema: HostedAnalyticsQueryResultV1Schema,
-    inputHints: { fields: [
+    inputHints: { description: 'See product events and trends for the selected Environment in Hosted Analytics.', fields: [
       { path: 'input.serverId', title: 'Home identity', widget: 'text', required: true },
       { path: 'input.environmentId', title: 'Environment id', widget: 'text', required: true },
     ] },
@@ -654,6 +692,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     id: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1,
     title: 'Export Hosted Analytics events',
     description: 'Download event records in the selected time window from a saved Environment.',
+    inputHints: { description: 'Download Hosted Analytics events for the selected Environment and time range.', fields: [], },
     safety: 'safe', sideEffectClass: 'read',
     approval: { result: 'required' }, approvalResultCustody: 'live_only',
     approvalPolicy: { agentDefault: 'egress' },
@@ -682,7 +721,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
         ? `Permanently erase all events for ${actorId} in Environment ${environmentId}.`
         : 'Permanently erase the events for one actor in the selected Environment.';
     } },
-    inputHints: { fields: [
+    inputHints: { description: 'Permanently erase the selected person’s recorded Hosted Analytics events for this Environment.', fields: [
       { path: 'input.environmentId', title: 'Environment', widget: 'text', required: true },
       { path: 'input.actorId', title: 'Actor ID', widget: 'text', required: true },
     ] },
@@ -741,6 +780,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     },
     inputSchema: DeploymentTargetCheckInputV1Schema, outputSchema: DeploymentTargetCheckResultV1Schema,
     inputHints: {
+      description: 'Check whether the chosen provider target is already linked to an Environment before attaching it.',
       fields: [
         { path: 'serverId', title: 'Home', widget: 'text', required: true },
         { path: 'projectSourceId', title: 'Project source', widget: 'text', required: true },

@@ -24,6 +24,7 @@ function createNotificationDeliveryActionSpecs() {
     },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: {
+      description: 'Send yourself a notification using the channels you select or your Account’s delivery default.',
       title: 'Notify me',
       fields: [
         { path: 'message', title: 'Message', widget: 'textarea', required: true },

@@ -1,11 +1,15 @@
 import * as React from 'react';
 import { getAgentStaticModels, type AgentId } from '@happier-dev/agents';
 import type { ActionIdFamilyV1} from '@happier-dev/protocol/actions/actionIds';
+import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
 
 import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
+import { requestApprovalProfileDescriptors } from '@/sync/engine/settings/approvalProfileCatalog';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useProviderSettingsTarget } from '@/providers/hooks/targetMachine';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
@@ -22,6 +26,7 @@ import {
     type ApiTokenGrantNativeModel,
     type ApiTokenGrantProviderModelGroup,
 } from './apiTokenGrantCatalog';
+import { formatApiTokenApprovalProfile, readApiTokenSavedProfileId } from '../apiTokenSettingsPresentation';
 import { apiTokenGrantModelKey } from './apiTokenGrantDraft';
 
 export type { ApiTokenGrantModelOption } from './apiTokenGrantCatalog';
@@ -177,6 +182,29 @@ export function useApiTokenGrantNames(readAutomations = false): ApiTokenGrantNam
             automationName: (automationId) => automationNames.get(automationId) || null,
         };
     }, [automations, modelGroups]);
+}
+
+/** The name of the saved profile one shown grant binds: the profile owner's header read, never its rules. */
+export function useApiTokenGrantProfileName(grant: ApiTokenGrantV1): string | null {
+    return useApprovalProfiles(readApiTokenSavedProfileId(grant), undefined, { demand: false }).selectedDescriptor?.name ?? null;
+}
+
+/** The same names for a whole list, read once beside it, so one profile's change redraws only its own keys' rows. */
+export function useApiTokenGrantProfileNames(grants: readonly ApiTokenGrantV1[]): (grant: ApiTokenGrantV1) => string | null {
+    const { binding, displayProfiles } = useApprovalProfiles(null, undefined, { demand: false });
+    const idsKey = [...new Set(grants.map(readApiTokenSavedProfileId).filter((id): id is string => id !== null))].sort().join('\n');
+    React.useEffect(() => {
+        if (binding && idsKey) fireAndForget(requestApprovalProfileDescriptors(binding, idsKey.split('\n')), { tag: 'ApiTokenGrant.profileNames' });
+    }, [binding, idsKey]);
+    return React.useCallback((grant) => {
+        const id = readApiTokenSavedProfileId(grant);
+        return id === null ? null : displayProfiles.find((profile) => profile.id === id)?.name ?? null;
+    }, [displayProfiles]);
+}
+
+/** What the shown grant's bound profile is called; null when it binds none. */
+export function useApiTokenGrantProfileLabel(grant: ApiTokenGrantV1): string | null {
+    return formatApiTokenApprovalProfile(grant, useApiTokenGrantProfileName(grant));
 }
 
 /** The name of an Environment a grant targets, on the active server (the deployment owner's one name read). */

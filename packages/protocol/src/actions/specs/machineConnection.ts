@@ -250,7 +250,7 @@ function createMachineConnectionActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MachineSecurityInspectInputV1Schema, outputSchema: MachineSecurityInspectResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineSecurityInspectInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' },
+    inputHints: { description: 'See the Machine’s security status, which checks ran and how to address reported problems.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' },
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
@@ -264,7 +264,7 @@ function createMachineConnectionActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MachineDoctorSnapshotActionInputV1Schema, outputSchema: MachineDoctorSnapshotActionResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineDoctorSnapshotActionInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' },
+    inputHints: { description: 'Read diagnostic details for the selected Machine. Shared access shows a limited view.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' },
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
@@ -277,7 +277,7 @@ function createMachineConnectionActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MachineActivityListActionInputV1Schema, outputSchema: DeploymentActivityPageV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineActivityListActionInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' },
+    inputHints: { description: 'Read a page of deployment receipts and Machine operations visible to this Account.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' },
       { path: 'limit', title: 'Page size', widget: 'number', required: true },
       { path: 'cursor', title: 'Continuation cursor', widget: 'json' }] },
   },
@@ -291,7 +291,7 @@ function createMachineConnectionActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.capabilities.detect'], outputSchema: MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS['machines.capabilities.detect'],
     invocationServerIdForInput: actionInputServerId(MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.capabilities.detect'], input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
+    inputHints: { description: 'Run Tools Check again and see whether the Machine’s tool information refreshed.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
     id: 'machines.runs.list', approval: {result: 'none'}, title: 'List machine run markers',
@@ -303,7 +303,7 @@ function createMachineConnectionActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.runs.list'], outputSchema: MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS['machines.runs.list'],
     invocationServerIdForInput: actionInputServerId(MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.runs.list'], input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
+    inputHints: { description: 'See existing runs and process markers you can access on this Machine.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
     id: 'machines.metadata.update', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'required'}, title: 'Update machine details',
@@ -315,7 +315,7 @@ function createMachineConnectionActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.metadata.update'], outputSchema: MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS['machines.metadata.update'],
     invocationServerIdForInput: actionInputServerId(MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.metadata.update'], input => input.serverId),
-    inputHints: { fields: [
+    inputHints: { description: 'Change the machine name or Windows session launch mode through versioned Machine metadata.', fields: [
       { path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
       { path: 'expectedVersion', title: 'Metadata version', widget: 'text' }, { path: 'patch', title: 'Changes', widget: 'json', required: true },
     ] },
@@ -330,7 +330,7 @@ function createMachineConnectionActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.daemon.stop'], outputSchema: MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS['machines.daemon.stop'],
     invocationServerIdForInput: actionInputServerId(MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.daemon.stop'], input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
+    inputHints: { description: 'Stop Happier’s background service on the selected Machine.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
     id: 'machines.remove', approval: {result: 'required'}, title: 'Remove machine',
@@ -345,7 +345,7 @@ function createMachineConnectionActionSpecs() {
     accountAuthorityRetirementStatuses: machineRemovalRetirementStatuses,
     projectAccountAuthorityRetirementStatus: projectMachineRemovalRetirementStatus,
     invocationServerIdForInput: actionInputServerId(MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.remove'], input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
+    inputHints: { description: 'Revoke the machine from its Home and clean up its Provider state.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
     id: MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, title: 'Update Happier CLI on a Machine',
@@ -359,7 +359,7 @@ function createMachineConnectionActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MachineCliUpdateRemoteInputV1Schema, outputSchema: MachineCliUpdateRemoteOutputV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineCliUpdateRemoteInputV1Schema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' },
+    inputHints: { description: 'Ask a Machine to start updating its Happier CLI on its current release channel.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' },
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
@@ -372,7 +372,7 @@ function createMachineConnectionActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MachineCapabilityInstallInputSchema, outputSchema: MachineCapabilityInstallOutputSchema,
     invocationServerIdForInput: actionInputServerId(MachineCapabilityInstallInputSchema, input => input.serverId),
-    inputHints: { fields: [
+    inputHints: { description: 'Install, update or reinstall a supported Machine dependency.', fields: [
       { path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
       { path: 'capabilityId', title: 'Installable capability ID', widget: 'text', required: true },
       { path: 'method', title: 'Install or upgrade', widget: 'select', required: true,
@@ -390,7 +390,7 @@ function createMachineConnectionActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MachineReplacementSetInputSchema, outputSchema: MachineReplacementOutputSchema,
     invocationServerIdForInput: actionInputServerId(MachineReplacementSetInputSchema, input => input.serverId),
-    inputHints: { fields: [
+    inputHints: { description: 'Mark a machine as replaced by another machine through its existing Home enrollment owner.', fields: [
       { path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
       { path: 'replacementMachineId', title: 'Replacement Machine ID', widget: 'text', required: true },
       { path: 'confirmActiveOldMachine', title: 'Confirm replacement of an active machine', widget: 'boolean' },
@@ -407,7 +407,7 @@ function createMachineConnectionActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MachineReplacementClearInputSchema, outputSchema: MachineReplacementOutputSchema,
     invocationServerIdForInput: actionInputServerId(MachineReplacementClearInputSchema, input => input.serverId),
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
+    inputHints: { description: 'Clear the saved replacement for the selected Machine.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },
   {
     id: 'machines.add.local.start', approval: { result: 'required' }, title: 'Set up this computer',
@@ -416,7 +416,7 @@ function createMachineConnectionActionSpecs() {
     bindings: { mcpToolName: 'machines_add_local_start' },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MachineAddLocalStartInputSchema, outputSchema: MachineAddSshTaskOutputSchema,
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true },
+    inputHints: { description: 'Set up or repair the answering desktop computer on its focused signed-in Home. Native setup inputs and Account-move consent remain private to that App.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true },
       { path: 'reconsiderCli', title: 'Ask who manages the command line again', widget: 'boolean' },
       { path: 'purpose', title: 'Relay repair only', widget: 'text' }] },
   },
@@ -427,14 +427,14 @@ function createMachineConnectionActionSpecs() {
     bindings: { mcpToolName: 'machines_add_local_cancel' },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MachineAddSshCancelInputSchema, outputSchema: MachineAddSshCancelOutputSchema,
-    inputHints: { fields: [{ path: 'taskId', title: 'Task ID', widget: 'text' }] },
+    inputHints: { description: 'Cancel a retained local enrollment, relay repair, or command-line change. Omit taskId to cancel a pending Add setup start.', fields: [{ path: 'taskId', title: 'Task ID', widget: 'text' }] },
   },
   {
     id: 'machines.add.ssh.start', approval: {result: 'required'}, title: 'Add machine over SSH',
     description: 'Start SSH setup on the focused signed-in Home using a target or saved host. Credentials stay in private task custody or are resolved from the captured saved host; they are never Action arguments.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'client', placements: [], surfaces: setupClientSurfaces,
     bindings: { mcpToolName: 'machines_add_ssh_start' }, inputSchema: MachineAddSshStartInputSchema, outputSchema: MachineAddSshTaskOutputSchema,
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true }, { path: 'host', title: 'SSH host', widget: 'text' },
+    inputHints: { description: 'Start adding a Machine to this Home over SSH.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true }, { path: 'host', title: 'SSH host', widget: 'text' },
       { path: 'savedHostId', title: 'Saved host ID', widget: 'text' }, { path: 'expectedHostRevision', title: 'Saved host catalog revision', widget: 'text' },
       { path: 'username', title: 'SSH user', widget: 'text' }, { path: 'port', title: 'SSH port', widget: 'text' }, { path: 'authMode', title: 'Authentication', widget: 'text' },
       { path: 'identityFilePath', title: 'Identity file', widget: 'text' }, { path: 'enrollmentIdentity', title: 'Enrollment identity', widget: 'json' }] },
@@ -443,33 +443,33 @@ function createMachineConnectionActionSpecs() {
     id: 'machines.add.ssh.status', approval: {result: 'required'}, title: 'Read SSH machine setup', description: 'Read the retained SSH setup task and its current prompt. Task success is not proof of Home feed arrival.',
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'client', placements: [], surfaces: setupClientSurfaces,
     bindings: { mcpToolName: 'machines_add_ssh_status' }, inputSchema: MachineAddSshTaskInputSchema, outputSchema: MachineAddSshStatusOutputSchema,
-    inputHints: { fields: [{ path: 'taskId', title: 'Task ID', widget: 'text', required: true }] },
+    inputHints: { description: 'See the current state and prompt for the SSH setup.', fields: [{ path: 'taskId', title: 'Task ID', widget: 'text', required: true }] },
   },
   {
     id: 'machines.add.ssh.respond', approval: {result: 'required'}, title: 'Answer SSH setup prompt', description: 'Answer the exact current SSH setup prompt; trust and service changes are never accepted implicitly.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'client', placements: [], surfaces: setupClientSurfaces,
     bindings: { mcpToolName: 'machines_add_ssh_respond' }, inputSchema: MachineAddSshRespondInputSchema, outputSchema: MachineAddSshTaskOutputSchema,
-    inputHints: { fields: [{ path: 'taskId', title: 'Task ID', widget: 'text', required: true }, { path: 'answer', title: 'Prompt answer', widget: 'json', required: true }] },
+    inputHints: { description: 'Respond to the current prompt while setting up a Machine over SSH.', fields: [{ path: 'taskId', title: 'Task ID', widget: 'text', required: true }, { path: 'answer', title: 'Prompt answer', widget: 'json', required: true }] },
   },
   {
     id: 'machines.add.ssh.cancel', approval: {result: 'required'}, title: 'Cancel SSH machine setup', description: 'Cancel the retained SSH task through its existing system-task owner. Omit taskId to cancel its pending native start.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [], surfaces: setupClientSurfaces,
     bindings: { mcpToolName: 'machines_add_ssh_cancel' }, inputSchema: MachineAddSshCancelInputSchema, outputSchema: MachineAddSshCancelOutputSchema,
-    inputHints: { fields: [{ path: 'taskId', title: 'Task ID', widget: 'text' }] },
+    inputHints: { description: 'Request cancellation of the current or pending SSH setup.', fields: [{ path: 'taskId', title: 'Task ID', widget: 'text' }] },
   },
   {
     id: 'homes.reconnect', approval: { result: 'required' }, title: 'Retry the focused Home connection',
     description: 'Retry the current Home through its existing connection recovery owner. This does not switch device focus to another Home.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [], surfaces: clientSurfaces, cli: { commands: [] },
     bindings: { mcpToolName: 'homes_reconnect' }, inputSchema: HomeReconnectInputSchema, outputSchema: HomeReconnectOutputSchema,
-    inputHints: { fields: [{ path: 'serverId', title: 'Focused Home ID', widget: 'text', required: true }] },
+    inputHints: { description: 'Retry the connection to the current Home while keeping it selected.', fields: [{ path: 'serverId', title: 'Focused Home ID', widget: 'text', required: true }] },
   },
   {
     id: 'homes.connect', approval: { result: 'required' }, title: 'Connect a Home by address',
     description: 'Check and save a Home address, returning the canonical connection outcome. Device focus stays with the current Home.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [], surfaces: clientSurfaces, cli: { commands: [] },
     bindings: { mcpToolName: 'homes_connect' }, inputSchema: HomeConnectInputSchema, outputSchema: HomeConnectOutputSchema,
-    inputHints: { fields: [{ path: 'address', title: 'Home address', widget: 'text', required: true },
+    inputHints: { description: 'Check a Home address and save it to your connections.', fields: [{ path: 'address', title: 'Home address', widget: 'text', required: true },
       { path: 'displayName', title: 'Home name', widget: 'text' },
       { path: 'acceptInsecureHttp', title: 'Accept insecure HTTP', widget: 'boolean' },
       { path: 'acceptCanonicalUrl', title: 'Use the advertised canonical address', widget: 'boolean' }] },
@@ -479,21 +479,21 @@ function createMachineConnectionActionSpecs() {
     id: HOME_SWITCH_ACTION_ID_V1, title: 'Switch Home on a connected client',
     description: 'Focus a saved Home on the named client. The client acknowledges acceptance before switching and shows the outcome on the device.',
     bindings: { mcpToolName: 'homes_switch' }, inputSchema: HomeSwitchOnClientInputSchema, outputSchema: HomeClientSelectionAcceptedSchema,
-    inputHints: { fields: [{ path: 'targetHomeId', title: 'Saved Home ID', widget: 'text', required: true }] },
+    inputHints: { description: 'Switch the selected app to a Home you saved on that device.', fields: [{ path: 'targetHomeId', title: 'Saved Home ID', widget: 'text', required: true }] },
   },
   {
     ...namedHomeClientAction,
     id: HOME_FORGET_ACTION_ID_V1, title: 'Forget Home on a connected client',
     description: 'Ask the named client to confirm forgetting a saved Home. Acceptance follows confirmation. The device shows the outcome.',
     bindings: { mcpToolName: 'homes_forget' }, inputSchema: HomeForgetOnClientInputSchema, outputSchema: HomeClientSelectionAcceptedSchema,
-    inputHints: { fields: [{ path: 'targetHomeId', title: 'Saved Home ID', widget: 'text', required: true }] },
+    inputHints: { description: 'Ask to remove a saved Home from the selected app after confirmation on that device.', fields: [{ path: 'targetHomeId', title: 'Saved Home ID', widget: 'text', required: true }] },
   },
   {
     ...namedHomeClientAction,
     id: HOME_CONNECT_AND_FOCUS_ACTION_ID_V1, title: 'Connect and focus a Home on a connected client',
     description: 'Check and save a Home address on the named client, then acknowledge the focus request before switching.',
     bindings: { mcpToolName: 'homes_connect_and_focus' }, inputSchema: HomeConnectAndFocusInputSchema, outputSchema: HomeConnectAndFocusOutputSchema,
-    inputHints: { fields: [{ path: 'address', title: 'Home address', widget: 'text', required: true }] },
+    inputHints: { description: 'Check a Home address, save it on the selected app and switch to it.', fields: [{ path: 'address', title: 'Home address', widget: 'text', required: true }] },
   },
   {
     id: PERSONAL_HOME_CREATE_ACTION_ID_V1, title: 'Create a personal Home',
@@ -503,7 +503,7 @@ function createMachineConnectionActionSpecs() {
     bindings: { mcpToolName: 'homes_personal_create' },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: PersonalHomeCreateInputSchema, outputSchema: PersonalHomeCreateOutputSchema,
-    inputHints: { fields: [
+    inputHints: { description: 'Set up a personal Home on this desktop or on a selected SSH host.', fields: [
       { path: 'method', title: 'Install on', widget: 'select', required: true,
         options: [{ value: 'this_computer', label: 'This computer' }, { value: 'ssh', label: 'Over SSH' }] },
       { path: 'savedHostId', title: 'Saved host ID', widget: 'text', visibleWhen: { op: 'eq', path: 'method', value: 'ssh' } },
@@ -521,7 +521,7 @@ function createMachineConnectionActionSpecs() {
     description: 'Get the existing SSH or another-computer setup command for a saved Home. This does not install or connect the machine.',
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'client', placements: [], surfaces: setupClientSurfaces,
     bindings: { mcpToolName: 'machines_add_command' }, inputSchema: MachineAddCommandInputSchema, outputSchema: MachineAddCommandOutputSchema,
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true },
+    inputHints: { description: 'Get the existing SSH or another-computer setup command for a saved Home. This does not install or connect the machine.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true },
       { path: 'method', title: 'Setup method', widget: 'select', required: true, options: [{ value: 'another_computer', label: 'Another computer' }, { value: 'ssh', label: 'SSH' }] },
       { path: 'os', title: 'Operating system', widget: 'select', required: true, options: [{ value: 'macos', label: 'macOS' }, { value: 'linux', label: 'Linux' }, { value: 'windows', label: 'Windows' }] },
       { path: 'host', title: 'SSH host', widget: 'text' }, { path: 'username', title: 'SSH user', widget: 'text' },
@@ -547,7 +547,7 @@ function createMachineConnectionActionSpecs() {
     title: 'Cancel pairing link', description: 'Cancel a live pairing link on the app that issued it, using its pairing reference.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [], surfaces: clientSurfaces, cli: { commands: [] },
     bindings: { mcpToolName: 'machines_pairing_cancel' }, inputSchema: MachinePairingCancelInputSchema, outputSchema: MachinePairingCancelOutputSchema,
-    inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true },
+    inputHints: { description: 'Cancel the live pairing link from the app that issued it.', fields: [{ path: 'serverId', title: 'Home ID', widget: 'text', required: true },
       { path: 'pairId', title: 'Pairing reference', widget: 'text', required: true }] },
   },
   {
@@ -595,7 +595,7 @@ function createMachineConnectionActionSpecs() {
       codeInputPaths: ['fingerprint', 'existingFingerprint'],
       summary: () => 'Answer managed machine installation prompt.',
     },
-    inputHints: { fields: [
+    inputHints: { description: 'Answer the current setup question for the selected managed Machine.', fields: [
       { path: 'serverId', title: 'Home profile', widget: 'text', required: true },
       { path: 'homeId', title: 'Home identity', widget: 'text', required: true },
       { path: 'managedId', title: 'Managed machine ID', widget: 'text', required: true },

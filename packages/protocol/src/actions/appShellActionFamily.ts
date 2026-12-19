@@ -253,16 +253,16 @@ export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
 } as const));
 
 function sideChatActionSpec<Operation extends keyof typeof SIDE_CHAT_ACTION_IDS>(operation: Operation) {
-  const titles = {
-    open: 'Open a Session in Side Chat',
-    close: 'Close a Side Chat window',
-    focus: 'Bring an open Side Chat to the front',
-    switch: 'Switch to an open Side Chat',
-    list: 'List open Side Chats',
+  const copy = {
+    open: ['Open a Session in Side Chat', 'Open the selected Session in this app’s Side Chat.'],
+    close: ['Close a Side Chat window', 'Close the selected Side Chat window and leave its Session available.'],
+    focus: ['Bring an open Side Chat to the front', 'Bring the selected Side Chat window into focus.'],
+    switch: ['Switch to an open Side Chat', 'Restore or minimize the selected Side Chat window.'],
+    list: ['List open Side Chats', 'See open Side Chat windows in order of recent focus without reading their conversations.'],
   } as const;
   const id = SIDE_CHAT_ACTION_IDS[operation];
   return {
-    id, title: titles[operation],
+    id, title: copy[operation][0],
     description: operation === 'list'
       ? 'Read open Side Chat windows in focus order from one signed-in app. This returns window state only.'
       : operation === 'open'
@@ -276,7 +276,7 @@ function sideChatActionSpec<Operation extends keyof typeof SIDE_CHAT_ACTION_IDS>
     cli: { acceptsServerId: true, commands: [{ path: ['side-chat', operation], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas[id], outputSchema: AppShellActionOutputSchemas[id],
-    inputHints: { fields: operation === 'list' ? [] : [
+    inputHints: { description: copy[operation][1], fields: operation === 'list' ? [] : [
       { path: 'target.serverId', title: 'Home', widget: 'text', required: true },
       { path: 'target.sessionId', title: 'Session', widget: 'text', required: true },
     ] },
@@ -300,7 +300,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'notice', 'reminder', 'set'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AccountNoticeReminderSetInputV1Schema, outputSchema: AccountNoticeReminderSetResultV1Schema,
-    inputHints: { fields: [{ path: 'artifactId', title: 'Notice id', widget: 'text', required: true },
+    inputHints: { description: 'Set or clear a reminder on an Inbox notice in your Account.', fields: [{ path: 'artifactId', title: 'Notice id', widget: 'text', required: true },
       { path: 'remindAt', title: 'Reminder time (epoch milliseconds) or null', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Displayed notice revision', widget: 'json' }] },
   },
@@ -313,7 +313,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'notice', 'dismiss'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['inbox.notice.dismiss'], outputSchema: AppShellActionOutputSchemas['inbox.notice.dismiss'],
-    inputHints: { fields: [{ path: 'artifactId', title: 'Notice id', widget: 'text', required: true },
+    inputHints: { description: 'Dismiss a notice from your Inbox while keeping its supporting information.', fields: [{ path: 'artifactId', title: 'Notice id', widget: 'text', required: true },
       { path: 'expectedRevision', title: 'Displayed notice revision', widget: 'json' }] },
   },
   {
@@ -325,7 +325,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'draft', 'open'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.open'], outputSchema: AppShellActionOutputSchemas['session.draft.open'],
-    inputHints: { fields: [{ path: 'draftId', title: 'Draft id', widget: 'text', required: true }] },
+    inputHints: { description: 'Open the selected saved New Session draft for editing.', fields: [{ path: 'draftId', title: 'Draft id', widget: 'text', required: true }] },
   },
   {
     id: 'session.draft.append', approval: {result: 'required'}, title: 'Append to a Session draft',
@@ -337,7 +337,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'draft', 'append'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.append'], outputSchema: AppShellActionOutputSchemas['session.draft.append'],
-    inputHints: { fields: [{ path: 'sessionId', title: 'Destination Session', widget: 'text', required: true },
+    inputHints: { description: 'Add content to the selected Session draft.', fields: [{ path: 'sessionId', title: 'Destination Session', widget: 'text', required: true },
       { path: 'text', title: 'Draft text', widget: 'text', required: true },
       { path: 'sourceSessionId', title: 'Source Session', widget: 'text' }] },
   },
@@ -351,7 +351,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'work', 'get'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.work.get'], outputSchema: AppShellActionOutputSchemas['session.work.get'],
-    inputHints: { fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true }] },
+    inputHints: { description: 'See work associated with this Session.', fields: [{ path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true }] },
   },
   {
     id: 'inbox.get', approval: {result: 'required'}, title: 'Read Inbox',
@@ -363,7 +363,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'get'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['inbox.get'], outputSchema: AppShellActionOutputSchemas['inbox.get'],
-    inputHints: { fields: [
+    inputHints: { description: 'Read your Inbox and see which notices, approvals or Automation occurrences need attention.', fields: [
       { path: 'projection', title: 'Source projection (automation_attention)', widget: 'text' },
       { path: 'cursor', title: 'Next Automation attention page cursor', widget: 'text' },
     ] },
@@ -377,7 +377,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'mark-all-read'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['inbox.mark_all_read'], outputSchema: AppShellActionOutputSchemas['inbox.mark_all_read'],
-    inputHints: { fields: [{ path: 'targets', title: 'Inbox snapshot', widget: 'json', required: true }] },
+    inputHints: { description: 'Mark the current Inbox items read. Approvals and mentions still need their own response.', fields: [{ path: 'targets', title: 'Inbox snapshot', widget: 'json', required: true }] },
   },
   {
     id: 'session.draft.delete', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'policy' }, title: 'Delete draft',
@@ -390,7 +390,7 @@ function createAppShellActionSpecs() {
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.delete'], outputSchema: AppShellActionOutputSchemas['session.draft.delete'],
     approvalPresentation: { technicalInputPaths: ['draftId'] },
-    inputHints: { fields: [{ path: 'draftId', title: 'Draft id', widget: 'text', required: true }] },
+    inputHints: { description: 'Delete the selected draft.', fields: [{ path: 'draftId', title: 'Draft id', widget: 'text', required: true }] },
   },
   {
     id: 'session.draft.model.set', approval: {result: 'required'}, title: 'Set draft model',
@@ -401,7 +401,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'draft', 'model', 'set'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.model.set'], outputSchema: AppShellActionOutputSchemas['session.draft.model.set'],
-    inputHints: { fields: [{ path: 'ref', title: 'Exact mounted composer', widget: 'json', required: true },
+    inputHints: { description: 'Change the model selected in the New Session draft.', fields: [{ path: 'ref', title: 'Exact mounted composer', widget: 'json', required: true },
       { path: 'model', title: 'Model selection', widget: 'json', required: true }] },
   },
   {
@@ -413,7 +413,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'draft', 'agent', 'set'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.agent.set'], outputSchema: AppShellActionOutputSchemas['session.draft.agent.set'],
-    inputHints: { fields: [{ path: 'ref', title: 'Exact mounted composer', widget: 'json', required: true },
+    inputHints: { description: 'Change the Agent selected in the New Session draft.', fields: [{ path: 'ref', title: 'Exact mounted composer', widget: 'json', required: true },
       { path: 'agent', title: 'Agent selection', widget: 'json', required: true }] },
   },
   {
@@ -425,7 +425,7 @@ function createAppShellActionSpecs() {
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'draft', 'directory', 'set'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: AppShellActionInputSchemas['session.draft.directory.set'], outputSchema: AppShellActionOutputSchemas['session.draft.directory.set'],
-    inputHints: { fields: [{ path: 'ref', title: 'Exact New Session composer', widget: 'json', required: true },
+    inputHints: { description: 'Change the working directory for the New Session draft.', fields: [{ path: 'ref', title: 'Exact New Session composer', widget: 'json', required: true },
       { path: 'directory', title: 'Directory intent', widget: 'json', required: true }] },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];

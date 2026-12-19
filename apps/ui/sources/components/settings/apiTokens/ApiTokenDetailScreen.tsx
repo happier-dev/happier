@@ -17,6 +17,10 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useAutomations, useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { buildApprovalProfileSettingsRoute } from '@/components/settings/actions/approvalProfileSettingsRoute';
+import { ApiTokenProfileNotice } from './profile/ApiTokenProfileNotice';
+import { useApiTokenProfileState } from './profile/approvalProfileConnectionPresentation';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -27,15 +31,20 @@ import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
 
-import { buildApiTokenRowPresentation } from './apiTokenSettingsPresentation';
+import { apiTokenDisplayName, buildApiTokenRowPresentation } from './apiTokenSettingsPresentation';
 import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
 import { API_TOKENS_COLLECTION_ROOT, apiTokenEmbedDetailPath } from './collection/apiTokensCollection';
 import { useApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
 import { apiTokenGrantModelKey, apiTokenGrantOffersAutomations } from './grant/apiTokenGrantDraft';
-import { useApiTokenGrantModelGroups } from './grant/useApiTokenGrantCatalogs';
+import { useApiTokenGrantModelGroups, useApiTokenGrantProfileLabel } from './grant/useApiTokenGrantCatalogs';
 import { readApiTokenGrantActionCatalog } from './grant/apiTokenGrantCatalog';
 import { summarizeApiTokenGrantPermissionModes, useApiTokenGrantModeAgentType } from './grant/apiTokenGrantPermissionModes';
 import { useApiTokenOperations } from './useApiTokenOperations';
+import { EncryptedContentRow, isEncryptedContentConsentOffered } from './encryptedContent/EncryptedContentRow';
+import { useEncryptedContentConsentWrite } from './encryptedContent/useEncryptedContentConsentWrite';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useApiTokenSettingsClock } from './useApiTokenSettingsClock';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 
@@ -130,7 +139,7 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
     return (
         <ItemList testID="settings-api-token-detail">
             <SettingsPageHeader
-                title={token.label}
+                title={apiTokenDisplayName(token)}
                 alwaysShowTitle
                 meta={meta}
                 actions={(
@@ -143,6 +152,8 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
                     />
                 )}
             />
+
+            <ApiTokenProfileNotice token={token} controller={controller} />
 
             <ApiTokenActionsFacts token={token} />
             {apiTokenGrantOffersAutomations(token.grant) ? <ApiTokenAutomationFacts automationIds={token.grant.automationIds ?? null} /> : null}
@@ -185,6 +196,7 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
                 {token.hasUnattendedTeamAccess ? (
                     <Item title={t('settingsApiTokens.unattended.authorized')} mode="info" showChevron={false} />
                 ) : null}
+                <ApiTokenEncryptedContent token={token} />
             </ItemGroup>
 
             {token.activeChildCount > 0 ? (
@@ -216,15 +228,61 @@ const ApiTokenDetail = React.memo(function ApiTokenDetail(props: Readonly<{ toke
     );
 });
 
+/** Allow encrypted content, for an assistant connection on an encrypted Account (r5b `m-encrypted`, `m-encrypted-older`). */
+function ApiTokenEncryptedContent(props: Readonly<{ token: ApiTokenSettingsToken }>) {
+    const accountMode = useAccountEncryptionMode();
+    if (!isEncryptedContentConsentOffered(accountMode, props.token) || !props.token.grant.oauth) return null;
+    return <ApiTokenEncryptedContentSwitch token={props.token} resource={props.token.grant.oauth.resource} />;
+}
+
+function ApiTokenEncryptedContentSwitch(props: Readonly<{ token: ApiTokenSettingsToken; resource: string }>) {
+    const controller = useApiTokenSettingsScopeController();
+    const consent = useEncryptedContentConsentWrite(controller, props.token.tokenId);
+    const serverId = useActiveServerAccountScope()?.serverId ?? '';
+    const home = resolveHomeSentenceLabel(serverId ? getServerProfileById(serverId) : null, serverId);
+    const oauth = props.token.grant.oauth;
+    // A consent without its proof (a connection from before the choice) is refused by the Machine, so it shows off.
+    const recorded = oauth?.encryptedContent === 'via_home' && oauth.encryptedContentProof !== undefined;
+    return (
+        <EncryptedContentRow
+            testID="settings-api-token-detail-encrypted-content"
+            presentation="manage"
+            resource={props.resource}
+            home={home}
+            value={recorded}
+            pending={consent.pending}
+            failed={consent.failed}
+            onValueChange={(next) => { void consent.write(next); }}
+        />
+    );
+}
+
+/** The profile that decides a key's Actions, opening its page; a key whose profile is gone can do nothing (lab `m-missing`). */
+function ApiTokenProfileFact(props: Readonly<{ token: ApiTokenSettingsToken; title: string }>) {
+    const router = useRouter();
+    const { state } = useApiTokenProfileState(props.token);
+    // The built-in Read only has no page of its own yet, so its row only says what it is.
+    if (state.status === 'none' || state.status === 'applied' && getBuiltInApprovalProfileV1(state.profileId) !== null) return <Item title={props.title} mode="info" showChevron={false} />;
+    if (state.status === 'unavailable') {
+        return <Item testID="settings-api-token-detail-profile" title={t('approvalProfileConnections.nothing')} mode="info" showChevron={false} />;
+    }
+    return (
+        <Item testID="settings-api-token-detail-profile" title={props.title} subtitle={t('workflows.triggers.guided.profile.title')}
+            onPress={() => router.push(buildApprovalProfileSettingsRoute(state.profileId))} />
+    );
+}
+
 function ApiTokenActionsFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) {
     const actions = props.token.grant.actions;
+    const profile = useApiTokenGrantProfileLabel(props.token.grant);
+    const unavailable = useApiTokenProfileState(props.token).state.status === 'unavailable';
     return (
         <ItemGroup title={t('settingsApiTokens.detail.whatItCanDo')} description={t('settingsApiTokens.detail.whatItCanDoDescription')}>
-            {props.token.grant.approvalProfile ? (
-                <Item title={t('settingsApiTokens.detail.readOnlyActions')} mode="info" showChevron={false} />
-            ) : actions === null ? (
-                <Item title={t('settingsApiTokens.detail.everyAction')} mode="info" showChevron={false} />
-            ) : (
+            {profile !== null || actions === null ? (
+                <ApiTokenProfileFact token={props.token} title={profile ?? t('settingsApiTokens.detail.everyAction')} />
+            ) : null}
+            {/* Its selected Actions don't run while its profile can't be used, so they aren't listed as what it can do. */}
+            {actions && !unavailable ? (
                 <>
                     {actions.families.map((family) => (
                         <Item key={`family:${family}`} title={t(actionIdFamilyTitleKey(family))} subtitle={t('settingsApiTokens.detail.wholeGroup')} mode="info" showChevron={false} />
@@ -233,7 +291,7 @@ function ApiTokenActionsFacts(props: Readonly<{ token: ApiTokenSettingsToken }>)
                         <Item key={`action:${id}`} title={readApiTokenGrantActionCatalog().byId.get(id)?.title ?? id} mode="info" showChevron={false} />
                     ))}
                 </>
-            )}
+            ) : null}
         </ItemGroup>
     );
 }

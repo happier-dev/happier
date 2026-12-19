@@ -390,6 +390,30 @@ export function readPluginDevLoopApprovalSubject(input: unknown): string | null 
   return null;
 }
 
+const personDescriptions: Partial<Record<PluginDevLoopActionIdV1, string>> = {
+  'plugins.change.status': 'Check the current state of a pending plugin change.',
+  'plugins.dev.build': 'Build the selected plugin’s source into its development output.',
+  'plugins.dev.publication.inspect': 'See the plugin project’s registry choices and published version history.',
+  'plugins.dev.publication.prepare': 'Prepare the reviewed plugin archive and its metadata for publishing.',
+  'plugins.dev.publication.status': 'Check whether the selected version was published and whether its archive matches.',
+  'plugins.dev.publish': 'Publish the reviewed plugin archive publicly to npm and apply any selected GitHub changes.',
+  'plugins.dev.test': 'Run the selected plugin author’s test command.',
+  'plugins.dev.typecheck': 'Check the selected plugin source for TypeScript errors.',
+  'plugins.disable': 'Disable the installed plugin for your Account or selected Machine while keeping its data.',
+  'plugins.doctor': 'Check the plugin source and report problems that affect development.',
+  'plugins.enable': 'Enable the installed plugin for your Account or the selected Machine.',
+  'plugins.git.preview': 'See the exact Git revision and plugin contents on the selected Machine before installing.',
+  'plugins.install': 'Review and request installation of the selected marketplace or local plugin.',
+  'plugins.list': 'See installed plugins and any pending changes on the selected Machine.',
+  'plugins.logs.read': 'Read the selected Machine’s plugin logs, optionally for a specific invocation.',
+  'plugins.pack': 'Validate a local plugin and create an installable archive.',
+  'plugins.reload': 'Reload the development plugin to use its latest available code.',
+  'plugins.rollback': 'Restore the previous installed version of the selected plugin.',
+  'plugins.scaffold': 'Create starter files for a plugin on the selected Machine.',
+  'plugins.trust.forget': 'Remove this Machine’s saved trust decision for the selected plugin.',
+  'plugins.update_policy.set': 'Change whether the installed plugin can receive explicit updates.',
+};
+
 export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1): PreNormalizedActionSpec {
   const describeApproval = PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES[actionId];
   const isRead = actionId === 'plugins.list' || actionId === 'plugins.change.status' || actionId === 'plugins.logs.read' || actionId === 'plugins.git.preview'
@@ -524,6 +548,6 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     } : {}),
     outputSchema: PluginDevLoopActionOutputSchemas[actionId],
     inputSchema,
-    inputHints: { fields: PLUGIN_DEVELOPMENT_INPUT_FIELDS[actionId] },
+    inputHints: { description: personDescriptions[actionId], fields: PLUGIN_DEVELOPMENT_INPUT_FIELDS[actionId] },
   };
 }

@@ -64,6 +64,7 @@ import type {
     ArtifactLockedReason,
     ArtifactHtmlPreview,
     ArtifactUpdateRequest,
+    ArtifactUpdateResponse,
     DecryptedArtifact,
 } from '@/sync/domains/artifacts/artifactTypes';
 import type { ArtifactHeader } from '@/sync/domains/artifacts/artifactTypes';
@@ -1933,6 +1934,7 @@ function stableStringifyJsonValue(value: unknown): string {
 }
 
 export async function updateArtifactWithHeaderViaApi(params: {
+    approvalProfileRulesUnchanged?: true;
     authorityCeiling?: 'account_automation';
     reviewMetadata?: import('@happier-dev/protocol/reviews/reviewArtifactV1').ReviewMetadataWriteV1;
     memoryDecisionSource?: CoordinationMessageRefV1;
@@ -1949,7 +1951,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     getArtifact: (artifactId: string) => DecryptedArtifact | undefined;
-    updateArtifact: (artifact: DecryptedArtifact) => void;
+    updateArtifact: (artifact: DecryptedArtifact, acknowledgement: Extract<ArtifactUpdateResponse, { success: true }>) => void;
 }): Promise<void> {
     const { credentials, artifactId, header, encryption, artifactDataKeys, getArtifact, updateArtifact } = params;
     const body = prepareArtifactBody(params.body);
@@ -2091,7 +2093,8 @@ export async function updateArtifactWithHeaderViaApi(params: {
     if (params.memoryDecisionSource) updateRequest.memoryDecisionSource = params.memoryDecisionSource;
     throwIfAborted(params.signal);
     const response = await updateArtifactApi(credentials, artifactId, updateRequest, { request: params.request, readTransport: params.readTransport,
-        signal: params.signal, serverId: params.serverId, authorityCeiling: params.authorityCeiling });
+        signal: params.signal, serverId: params.serverId, authorityCeiling: params.authorityCeiling,
+        approvalProfileRulesUnchanged: params.approvalProfileRulesUnchanged });
 
     if (!response.success) {
         // Handle version mismatch
@@ -2125,7 +2128,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
             ? { storageIdentity: { ...currentArtifact.storageIdentity, header: updateRequest.header } } : {}),
     };
 
-    updateArtifact(updatedArtifact);
+    updateArtifact(updatedArtifact, response);
 }
 
 export async function decryptSocketNewArtifactUpdate(params: {

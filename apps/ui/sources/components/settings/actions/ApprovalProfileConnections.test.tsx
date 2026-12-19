@@ -1,0 +1,560 @@
+import * as React from 'react';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import 'fake-indexeddb/auto';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import {
+    APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+    ApprovalProfileArtifactV1Schema,
+    buildApprovalProfileArtifactHeaderV1,
+    executeApprovalProfileArtifactChangeV1,
+    type ApprovalProfileArtifactChangeV1,
+} from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import {
+    ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
+    ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+    accountApiTokenLabelBindingV1,
+    AccountApiTokensUpdateHttpInputV1Schema,
+    type AccountApiTokenSummaryV1,
+} from '@happier-dev/protocol/auth/accountApiTokens';
+import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+
+import { createSecretSettingsTestHarness, type SecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { settingsParse } from '@/sync/domains/settings/settings';
+import { readApprovalProfileApplyProgress, subscribeApprovalProfileApplyProgress } from '@/sync/engine/settings/approvalProfileConnections';
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock('socket.io-client', async importOriginal =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+installDisconnectedServerSocketBoundary();
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true, memoizeItems: true }));
+vi.mock('@/components/ui/popover', async importOriginal =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+vi.mock('@/hooks/server/useFeatureEnabled', () => ({ useFeatureEnabled: () => true }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
+vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+const route = vi.hoisted(() => ({ tokenId: '' }));
+const router = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), replace: vi.fn(), setParams: vi.fn() }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router, params: () => ({ tokenId: route.tokenId }) }).module);
+
+await loadSyncSingletonForTests();
+const { ActionsSettingsView } = await import('./ActionsSettingsView');
+const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+const { ApiTokenDetailScreen } = await import('@/components/settings/apiTokens/ApiTokenDetailScreen');
+const { ApiTokensSettingsScreen } = await import('@/components/settings/apiTokens/ApiTokensSettingsScreen');
+const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+const { ApiTokenSettingsScope, useApiTokenSettingsScopeController } = await import('@/components/settings/apiTokens/collection/ApiTokenSettingsScope');
+const { useApiTokenSettingsControllerState } = await import('@/components/settings/apiTokens/useApiTokenSettingsControllerState');
+
+const PROFILE = 'external-assistants';
+const CLAUDE = '00000000-0000-4000-8000-000000000001';
+const ZED = '00000000-0000-4000-8000-000000000002';
+const UNRELATED = '00000000-0000-4000-8000-000000000003';
+const content = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: {
+    name: 'External assistants', unlistedDefault: 'off',
+    actions: { [SESSION_MESSAGE_SEND_ACTION_ID_V1]: { disabledSurfaces: [], approvalRequiredSurfaces: [] } },
+} });
+const usedBy = (tokenId: string) => `settings-actions:approval-profile-used-by:${tokenId}`;
+/** The row's own detail: a pressed lookup lands on the row's inner pressable, which carries no detail. */
+const usedByDetail = (screen: Awaited<ReturnType<typeof renderScreen>>, tokenId: string): unknown =>
+    screen.findAllByTestId(usedBy(tokenId))[0]?.props.detail;
+
+let account: SecretSettingsTestHarness;
+let rows: Map<string, AccountApiTokenSummaryV1>;
+let updated: string[];
+/** Runs when a key update reaches the Home. Throwing loses the connection before the Home sees it. */
+let beforeUpdate: Map<string, () => void | Promise<void>>;
+/** Runs after the Home read its key rows and before the answer arrives. Throwing loses that answer. */
+let answerList: () => void | Promise<void>;
+/** Reads of the whole key list; a key's own update looks up only that key. */
+let listReads: number;
+
+const lost = () => { throw new TypeError('Failed to fetch'); };
+const loseUpdatesOf = (...tokenIds: string[]) => { for (const tokenId of tokenIds) beforeUpdate.set(tokenId, lost); };
+const reconnect = () => { beforeUpdate.clear(); answerList = () => {}; };
+
+const stopKeys = (change: Pick<ApiTokenGrantV1, 'approvalProfileUpdating' | 'approvalProfileUnavailable'>) => {
+    for (const row of rows.values()) if (row.grant.approvalProfile?.profileId === PROFILE) {
+        const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, ...grant } = row.grant;
+        rows.set(row.tokenId, { ...row, grant: { ...grant, ...change } });
+    }
+};
+/** The Home takes only the current revision of a profile nobody else can edit. */
+const readRefusal = ({ approvalProfile }: ApiTokenGrantV1) => {
+    if (!approvalProfile || !('profileRevision' in approvalProfile)) return null;
+    const profile = account.artifacts.read(approvalProfile.profileId);
+    if (!profile) return 'approval_profile_unavailable';
+    if (account.artifacts.readGrants(profile.id).some((grant) => grant.accessLevel === 'edit')) return 'approval_profile_not_owner_exclusive';
+    const { headerVersion, bodyVersion } = approvalProfile.profileRevision;
+    return profile.headerVersion === headerVersion && profile.bodyVersion === bodyVersion ? null : 'approval_profile_changed';
+};
+
+/**
+ * The Home's key rows behind its own HTTP routes, the only part not run for real here, with the rules of LIFECYCLE's own
+ * fixture (approvalProfileConnections.test.ts): an accepted rules write, delete or share for editing stops the keys bound
+ * to that profile, and only an accepted key update starts one again. authRoutes.approvalProfileBinding.integration.spec.ts
+ * proves those rules on the real Home. No test writes a stopped state itself: each one saves, deletes or shares.
+ */
+beforeEach(async () => {
+    rows = new Map();
+    updated = [];
+    beforeUpdate = new Map();
+    answerList = () => {};
+    listReads = 0;
+    router.push.mockReset();
+    account = await createSecretSettingsTestHarness({
+        settings: settingsParse({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'actions.policy.set': ['ui'] } } }),
+        handleRequest: async (path, init) => {
+            const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+            if (path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) {
+                const tokens = [...rows.values()].filter(row => body.tokenId === undefined || row.tokenId === body.tokenId);
+                if (body.tokenId === undefined) {
+                    listReads += 1;
+                    await answerList();
+                }
+                return Response.json({ tokens });
+            }
+            if (path === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1) {
+                const update = AccountApiTokensUpdateHttpInputV1Schema.parse(body);
+                await beforeUpdate.get(update.tokenId)?.();
+                const error = readRefusal(update.grant!);
+                if (error) return Response.json({ error }, { status: 403 });
+                updated.push(update.tokenId);
+                const row = { ...rows.get(update.tokenId)!, grant: update.grant! };
+                rows.set(row.tokenId, row);
+                return Response.json({ apiToken: row });
+            }
+            const url = new URL(path, 'https://home.test');
+            const target = /^\/v1\/artifacts\/([^/]+)(\/access\/grants|\/revision\/\d+\/\d+)?$/u.exec(url.pathname);
+            if (target?.[1] !== PROFILE || !init?.method || init.method === 'GET') return null;
+            const answer = await account.artifacts.handle(path, init);
+            if (!answer?.ok) return answer;
+            if (target[2] === '/access/grants') {
+                if (account.artifacts.readGrants(PROFILE).some((grant) => grant.accessLevel === 'edit')) stopKeys({ approvalProfileUnavailable: 'shared' });
+            } else if ((await answer.clone().json()).success === true) {
+                if (init.method === 'DELETE') stopKeys({ approvalProfileUnavailable: 'deleted' });
+                else if (url.searchParams.get(ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1) !== 'true') stopKeys({ approvalProfileUpdating: true });
+            }
+            return answer;
+        },
+    });
+    account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+        id: PROFILE, isDecrypted: true, title: content.profile.name, rawHeader: buildApprovalProfileArtifactHeaderV1(content),
+        body: JSON.stringify(content), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    }, account.scope.accountId));
+});
+afterEach(async () => {
+    standardCleanup();
+    await account.dispose();
+});
+
+async function withAccount<T>(use: (context: Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>) => Promise<T>): Promise<T> {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const context = await captureLazyActionAccountContext(account.scope.serverId);
+    try { return await use(context); } finally { context.dispose(); }
+}
+async function readProfile() {
+    const { readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
+    return withAccount(async (context) => (await readApprovalProfileCatalog(context)).find(row => row.id === PROFILE)!);
+}
+/** Someone else's client (an agent, the CLI) saves other rules: it stops the keys and updates none, as no app applied them. */
+async function saveElsewhere() {
+    const { revision } = await readProfile();
+    await withAccount(async ({ workflowArtifacts }) => {
+        const result = await executeApprovalProfileArtifactChangeV1({ read: workflowArtifacts.read, update: workflowArtifacts.update, delete: workflowArtifacts.delete,
+            create: async () => { throw new Error('This save only updates'); } },
+        { kind: 'update', id: PROFILE, expectedRevision: revision, profile: { ...content.profile, actions: { 'session.list': {} } } });
+        if (!result.ok) throw new Error(result.errorCode);
+    });
+}
+async function saveHere(change: ApprovalProfileArtifactChangeV1) {
+    const { executeUiApprovalProfileChange } = await import('@/sync/engine/settings/approvalProfileCatalog');
+    const result = await withAccount((context) => executeUiApprovalProfileChange(context, change));
+    if (!result.ok) throw new Error(result.errorCode);
+    return result.profile;
+}
+const deleteProfile = async () => { await saveHere({ kind: 'delete', id: PROFILE, expectedRevision: (await readProfile()).revision }); };
+/** The stored document is no profile this app can read: its revision moved on and its content doesn't parse. */
+function spoilProfile() {
+    const stored = account.artifacts.read(PROFILE)!;
+    account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+        id: PROFILE, isDecrypted: true, title: content.profile.name, rawHeader: buildApprovalProfileArtifactHeaderV1(content),
+        body: JSON.stringify({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: content.profile.name, actions: 'not a list' } }),
+        headerVersion: stored.headerVersion, bodyVersion: (stored.bodyVersion ?? 1) + 1, seq: 1, createdAt: 1, updatedAt: 2,
+    }, account.scope.accountId));
+}
+const shareProfile = (accessLevel: 'edit' | 'view') => withAccount((context) => context.artifactAccessGrants.set({
+    artifactId: PROFILE, principal: { kind: 'account', accountId: 'account-colleague' }, accessLevel }));
+
+function issue(tokenId: string, label: string, grant: ApiTokenGrantV1) {
+    rows.set(tokenId, {
+        tokenId, displayPrefix: `hap_v1_${tokenId.slice(0, 8)}`, createdAt: '2026-12-15T00:00:00.000Z', lastUsedAt: null, expiresAt: null,
+        label: projectPrivateLabelForRecipientV1({ recipientAccountId: account.scope.accountId,
+            stored: sealPrivateLabelV1({ mode: 'plain', binding: accountApiTokenLabelBindingV1(tokenId), value: label }) }),
+        hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+    });
+}
+
+const copy = 'approvalProfileConnections.';
+const CONNECTIONS = 'settings-actions:approval-profile-connections';
+const NOTICE = 'settings-api-token-profile';
+const PROFILE_ROW = 'settings-api-token-detail-profile';
+const mode = (value: 'off' | 'allowed') => `settings-actions:action:${SESSION_MESSAGE_SEND_ACTION_ID_V1}:target:mcp:mode:${value}`;
+
+async function twoKeys() {
+    const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, await readProfile());
+    issue(CLAUDE, 'Claude', bound);
+    issue(ZED, 'Zed', bound);
+    issue(UNRELATED, 'Unrelated', API_TOKEN_FULL_GRANT_V1);
+}
+const openAction = () => renderScreen(<ActionSettingsDetailContent actionId={SESSION_MESSAGE_SEND_ACTION_ID_V1} target={{ kind: 'profile', id: PROFILE }} />);
+const openProfile = () => renderScreen(<ActionsSettingsView target={{ kind: 'profile', id: PROFILE }} />);
+async function openKey(tokenId: string) {
+    route.tokenId = tokenId;
+    const screen = await renderScreen(<ApiTokenSettingsScope><ApiTokenDetailScreen /></ApiTokenSettingsScope>);
+    await vi.waitFor(() => expect(screen.findByTestId('settings-api-token-detail')).not.toBeNull());
+    return screen;
+}
+/** Holds the next call until told to go on. */
+function gate() {
+    let open!: () => void;
+    let arrive!: () => void;
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    const arrived = new Promise<void>((resolve) => { arrive = resolve; });
+    return { open, arrived, pass: async () => { arrive(); await opened; } };
+}
+
+describe('saving a profile that keys use', () => {
+    it('says the save reached them only when it reached every one', async () => {
+        await twoKeys();
+        const screen = await openAction();
+        await screen.pressByTestIdAsync(mode('off'));
+        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:updated`)).not.toBeNull());
+        expect(updated).toEqual([CLAUDE, ZED]);
+        expect(screen.findByTestId(CONNECTIONS)).toBeNull();
+    });
+
+    it('names the key a save did not reach, never says it worked, and Retry updates only that one', async () => {
+        await twoKeys();
+        const screen = await openAction();
+        loseUpdatesOf(ZED);
+        let unsubscribe = () => {};
+        const saveFinished = new Promise<void>((resolve) => {
+            let saving = false;
+            unsubscribe = subscribeApprovalProfileApplyProgress(() => {
+                const progress = readApprovalProfileApplyProgress(account.scope, PROFILE);
+                if (progress?.running) saving = true;
+                else if (saving && progress) resolve();
+            });
+        });
+        try {
+            await React.act(async () => {
+                await screen.pressByTestIdAsync(mode('off'));
+                await saveFinished;
+            });
+        } finally {
+            unsubscribe();
+        }
+        expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull();
+        expect(screen.findByTestId(`${CONNECTIONS}:updated`)).toBeNull();
+        expect(updated).toEqual([CLAUDE]);
+
+        // Still offline: the same key is still named.
+        await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
+
+        reconnect();
+        const before = listReads;
+        await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
+        await vi.waitFor(() => expect(screen.findByTestId(CONNECTIONS)).toBeNull());
+        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:updated`)).not.toBeNull());
+        expect(listReads - before).toBe(0);
+        expect(updated).toEqual([CLAUDE, ZED]);
+        expect(rows.get(ZED)!.grant.approvalProfileUpdating).toBeUndefined();
+    });
+
+    it('still says a key was not reached when the same lost connection leaves the key list unread', async () => {
+        await twoKeys();
+        const screen = await openAction();
+        // The save reads its keys, then the connection goes: no update arrives and no later list does either.
+        for (const tokenId of [CLAUDE, ZED]) beforeUpdate.set(tokenId, () => { answerList = lost; return lost(); });
+        await screen.pressByTestIdAsync(mode('off'));
+        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain(`${copy}failure.offline`);
+        expect(screen.findByTestId(`${CONNECTIONS}:updated`)).toBeNull();
+
+        reconnect();
+        await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
+        await vi.waitFor(() => expect(updated).toEqual([CLAUDE, ZED]));
+        await vi.waitFor(() => expect(screen.findByTestId(CONNECTIONS)).toBeNull());
+    });
+
+    it('uses the acknowledged keys without a screen list during or after a successful save', async () => {
+        await twoKeys();
+        const screen = await openAction();
+        const zed = gate();
+        beforeUpdate.set(ZED, zed.pass);
+        let saving: Promise<unknown> | undefined;
+        try {
+            await React.act(async () => {
+                saving = screen.pressByTestIdAsync(mode('off'));
+                await zed.arrived;
+            });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}updatingConnections`));
+            expect(listReads).toBe(1);
+        } finally {
+            await React.act(async () => { zed.open(); await saving; });
+        }
+        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:updated`)).not.toBeNull());
+        expect(listReads).toBe(1);
+        expect(updated).toEqual([CLAUDE, ZED]);
+
+        const list = gate();
+        answerList = list.pass;
+        const observeList = vi.fn();
+        function ObserveList() {
+            const state = useApiTokenSettingsControllerState(useApiTokenSettingsScopeController());
+            React.useEffect(() => { observeList(state); }, [state]);
+            return null;
+        }
+        try {
+            await renderScreen(<ApiTokenSettingsScope><ObserveList /></ApiTokenSettingsScope>);
+            await list.arrived;
+            expect(observeList).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'loading', tokens: [] }));
+        } finally {
+            await React.act(async () => { list.open(); });
+        }
+        await vi.waitFor(() => expect(observeList).toHaveBeenLastCalledWith(expect.objectContaining({
+            phase: 'ready',
+            tokens: [CLAUDE, ZED, UNRELATED].map(tokenId => expect.objectContaining({ tokenId })),
+        })));
+    });
+
+    it('drops a revoked key from the acknowledged rows when Retry finds it gone', async () => {
+        await twoKeys();
+        const screen = await openAction();
+        loseUpdatesOf(ZED);
+        await screen.pressByTestIdAsync(mode('off'));
+        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
+        // Mount the list to keep a full snapshot that still includes the key about to be revoked.
+        const list = await renderScreen(<ApiTokenSettingsScope><ApiTokensSettingsScreen /></ApiTokenSettingsScope>);
+        await vi.waitFor(() => expect(list.getTextContent()).toContain('Zed'));
+
+        reconnect();
+        rows.delete(ZED);
+        await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
+        await vi.waitFor(() => expect(readApprovalProfileApplyProgress(account.scope, PROFILE)?.connections[ZED]).toBe('connection_gone'));
+        expect(readApprovalProfileApplyProgress(account.scope, PROFILE)?.tokens[ZED]).toBeUndefined();
+        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).toBeNull());
+    });
+
+    it('drops "couldn’t be checked" once the list was read and no key waits', async () => {
+        // No key uses the profile, so there was never anything to update.
+        issue(UNRELATED, 'Unrelated', API_TOKEN_FULL_GRANT_V1);
+        await readProfile();
+        const screen = await openAction();
+        answerList = lost;
+        await screen.pressByTestIdAsync(mode('off'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}unreadTitle`));
+        reconnect();
+        await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
+        await vi.waitFor(() => expect(screen.findByTestId(CONNECTIONS)).toBeNull());
+    });
+
+    it('shows keys another client’s save left behind on the profile’s page', async () => {
+        await twoKeys();
+        await saveElsewhere();
+        const screen = await openProfile();
+        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
+        await vi.waitFor(() => expect(usedByDetail(screen, ZED)).toBe(`${copy}outOfDate`));
+        expect(screen.findByTestId(usedBy(UNRELATED))).toBeNull();
+        const before = listReads;
+        await screen.pressByTestIdAsync(`${CONNECTIONS}:retry`);
+        await vi.waitFor(() => expect(screen.findByTestId(CONNECTIONS)).toBeNull());
+        await vi.waitFor(() => expect(usedByDetail(screen, ZED)).toBeUndefined());
+        expect(updated).toEqual([CLAUDE, ZED]);
+        // A two-key Retry reads the collection once to find both targets.
+        await vi.waitFor(() => expect(listReads - before).toBe(1));
+    });
+
+    it('says a profile was shared for editing instead of offering an update, and leads to a key to choose for', async () => {
+        await twoKeys();
+        await shareProfile('edit');
+        const screen = await openProfile();
+        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:shared`)).not.toBeNull());
+        expect(screen.findByTestId(`${CONNECTIONS}:retry`)).toBeNull();
+        expect(screen.getTextContent()).not.toContain(`${copy}partialTitle`);
+        await screen.pressByTestIdAsync(`${CONNECTIONS}:choose`);
+        expect(router.push).toHaveBeenCalledWith(`/settings/account/api-tokens/${CLAUDE}`);
+    });
+});
+
+describe('a key its profile stopped', () => {
+    it('is out of date on its page until Retry reaches the Home, and says why a Retry failed', async () => {
+        await twoKeys();
+        await saveElsewhere();
+        const screen = await openKey(ZED);
+        await vi.waitFor(() => expect(screen.findByTestId(`${NOTICE}.retry`)).not.toBeNull());
+        loseUpdatesOf(ZED);
+        await screen.pressByTestIdAsync(`${NOTICE}.retry`);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}failure.offline`));
+        reconnect();
+        await screen.pressByTestIdAsync(`${NOTICE}.retry`);
+        await vi.waitFor(() => expect(screen.findByTestId(NOTICE)).toBeNull());
+        expect(updated).toEqual([ZED]);
+    });
+
+    it('keeps each key’s own result when two Retries overlap and the first one fails', async () => {
+        await twoKeys();
+        await saveElsewhere();
+        // Two key pages open side by side, each with its own route, beside the profile's page.
+        const refs = new Map([CLAUDE, ZED].map((tokenId) => [tokenId, { kind: 'settings' as const, params: { pageId: 'account/api-tokens', tokenId } }]));
+        function KeyPage(props: Readonly<{ tokenId: string }>) {
+            return <DestinationInstanceHost stackOwned visible focused={props.tokenId === CLAUDE} tabId={props.tokenId} ref={refs.get(props.tokenId)!}
+                pathname={`/settings/account/api-tokens/${props.tokenId}`}><ApiTokenSettingsScope><ApiTokenDetailScreen /></ApiTokenSettingsScope></DestinationInstanceHost>;
+        }
+        const screen = await renderScreen(<>
+            <ActionsSettingsView target={{ kind: 'profile', id: PROFILE }} />
+            {[CLAUDE, ZED].map((tokenId) => <KeyPage key={tokenId} tokenId={tokenId} />)}
+        </>);
+        const keyPage = (tokenId: string) => screen.findAllByType(KeyPage).find((node) => node.props.tokenId === tokenId);
+        const inPage = (tokenId: string, testID: string) => keyPage(tokenId)?.findAll((node) => node.props.testID === testID) ?? [];
+        const retryOf = (tokenId: string) => inPage(tokenId, `${NOTICE}.retry`).find((node) => typeof node.props.onPress === 'function');
+        await vi.waitFor(() => { expect(retryOf(CLAUDE)).toBeDefined(); expect(retryOf(ZED)).toBeDefined(); });
+
+        const claude = gate();
+        const zed = gate();
+        beforeUpdate.set(CLAUDE, async () => { await claude.pass(); lost(); });
+        beforeUpdate.set(ZED, zed.pass);
+        // Claude's Retry starts first and fails while Zed's is still waiting for the Home.
+        await React.act(async () => { retryOf(CLAUDE)!.props.onPress(); });
+        await React.act(async () => { retryOf(ZED)!.props.onPress(); await zed.arrived; });
+        await React.act(async () => { claude.open(); });
+        await vi.waitFor(() => expect(retryOf(CLAUDE)).toBeDefined());
+        expect(retryOf(ZED)).toBeUndefined();
+        await React.act(async () => { zed.open(); });
+
+        await vi.waitFor(() => expect(inPage(ZED, NOTICE)).toHaveLength(0));
+        expect(updated).toEqual([ZED]);
+        // Zed's success never covers Claude: its Retry and reason stay, and the profile doesn't claim every key was updated.
+        expect(retryOf(CLAUDE)).toBeDefined();
+        expect(screen.getTextContent()).toContain(`${copy}failure.offline`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${CONNECTIONS}:retry`)).not.toBeNull());
+        expect(screen.findByTestId(`${CONNECTIONS}:updated`)).toBeNull();
+    });
+
+    it('says its profile couldn’t be opened, not that it was deleted, and keeps Retry', async () => {
+        await twoKeys();
+        await saveElsewhere();
+        spoilProfile();
+        const screen = await openKey(ZED);
+        await vi.waitFor(() => expect(screen.findByTestId(`${NOTICE}.retry`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${NOTICE}.retry`);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}failure.profileUnavailable`));
+        expect(screen.findByTestId(`${NOTICE}.retry`)).not.toBeNull();
+        expect(screen.findByTestId(`${NOTICE}.choose`)).toBeNull();
+        expect(screen.getTextContent()).not.toContain(`${copy}deletedTitle`);
+        expect(updated).toEqual([]);
+    });
+
+    it('can do nothing once its profile is deleted, until another is chosen', async () => {
+        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const actionTitle = getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1).title;
+        await twoKeys();
+        await deleteProfile();
+        const screen = await openKey(ZED);
+        await vi.waitFor(() => expect(screen.findByTestId(`${NOTICE}.choose`)).not.toBeNull());
+        expect(screen.findByTestId(`${NOTICE}.retry`)).toBeNull();
+        expect(screen.getTextContent()).toContain(`${copy}deletedTitle`);
+        expect(screen.getTextContent()).toContain(`${copy}nothing`);
+        expect(screen.getTextContent()).not.toContain(actionTitle);
+
+        await screen.pressByTestIdAsync(`${NOTICE}.choose`);
+        // The deleted profile's absence means nothing until the list itself is open.
+        await vi.waitFor(() => expect(screen.findByTestId(`${NOTICE}.choose:${READ_ONLY_APPROVAL_PROFILE_ID}`)).not.toBeNull());
+        expect(screen.findByTestId(`${NOTICE}.choose:${PROFILE}`)).toBeNull();
+        await screen.pressByTestIdAsync(`${NOTICE}.choose:${READ_ONLY_APPROVAL_PROFILE_ID}`);
+        await vi.waitFor(() => expect(screen.findByTestId(NOTICE)).toBeNull());
+        expect(rows.get(ZED)!.grant.approvalProfile).toEqual({ profileId: READ_ONLY_APPROVAL_PROFILE_ID });
+        // The built-in has no page yet, so its row leads nowhere rather than to "not found".
+        expect(screen.getTextContent()).toContain('settingsApiTokens.detail.readOnlyActions');
+        expect(screen.findByTestId(PROFILE_ROW)).toBeNull();
+    });
+
+    it('takes the same profile back after sharing ends, and not before', async () => {
+        await twoKeys();
+        await shareProfile('edit');
+        const screen = await openKey(ZED);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}sharedTitle`));
+        expect(screen.findByTestId(`${NOTICE}.retry`)).toBeNull();
+        const chooseSame = async () => {
+            await screen.pressByTestIdAsync(`${NOTICE}.choose`);
+            await vi.waitFor(() => expect(screen.findByTestId(`${NOTICE}.choose:${PROFILE}`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${NOTICE}.choose:${PROFILE}`);
+        };
+        await chooseSame();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${copy}failure.notOwnerExclusive`));
+        expect(updated).toEqual([]);
+
+        await shareProfile('view');
+        await chooseSame();
+        await vi.waitFor(() => expect(screen.findByTestId(NOTICE)).toBeNull());
+        expect(updated).toEqual([ZED]);
+        // A working key opens its profile.
+        await screen.pressByTestIdAsync(PROFILE_ROW);
+        expect(router.push).toHaveBeenCalledWith(`/settings/actions/profiles/${PROFILE}`);
+    });
+
+    it('is marked in the list with its profile’s name, and a working key is not marked', async () => {
+        await twoKeys();
+        const before = await renderScreen(<ApiTokensSettingsScreen />);
+        await vi.waitFor(() => expect(before.getTextContent()).toContain(content.profile.name));
+        expect(before.findByTestId(`settings-api-tokens-status:${ZED}`)).toBeNull();
+        await before.unmount();
+
+        await saveElsewhere();
+        const screen = await renderScreen(<ApiTokensSettingsScreen />);
+        await vi.waitFor(() => expect(screen.findByTestId(`settings-api-tokens-status:${ZED}`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain(`${content.profile.name} · ${copy}outOfDate`);
+        expect(screen.findByTestId(`settings-api-tokens-status:${UNRELATED}`)).toBeNull();
+    });
+
+    it('redraws its row for its own profile’s new name, and not for another profile’s', async () => {
+        const presentation = await import('@/components/settings/apiTokens/apiTokenSettingsPresentation');
+        await twoKeys();
+        const other = (await saveHere({ kind: 'create', profile: { name: 'Night shift' } }))!;
+        const screen = await renderScreen(<ApiTokensSettingsScreen />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(content.profile.name));
+        // Every draw of a key's row works out its presentation once.
+        const draw = vi.spyOn(presentation, 'buildApiTokenRowPresentation');
+        onTestFinished(() => { draw.mockRestore(); });
+        const drawsOf = (tokenId: string) => draw.mock.calls.filter(([{ token }]) => token.tokenId === tokenId).length;
+
+        await React.act(async () => {
+            await saveHere({ kind: 'update', id: other.id, expectedRevision: other.revision, profile: { name: 'Early shift' } });
+        });
+        expect([drawsOf(CLAUDE), drawsOf(ZED), drawsOf(UNRELATED)]).toEqual([0, 0, 0]);
+
+        const { revision } = await readProfile();
+        await React.act(async () => {
+            await saveHere({ kind: 'update', id: PROFILE, expectedRevision: revision, profile: { ...content.profile, name: 'Desk assistants' } });
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Desk assistants'));
+        expect(drawsOf(ZED)).toBeGreaterThan(0);
+        expect(drawsOf(UNRELATED)).toBe(0);
+        // A rename stops no key.
+        expect(screen.findByTestId(`settings-api-tokens-status:${ZED}`)).toBeNull();
+    });
+});

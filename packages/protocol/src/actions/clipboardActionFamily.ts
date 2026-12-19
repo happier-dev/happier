@@ -22,7 +22,7 @@ function createClipboardActionSpecs() {
   approvalInputCustody: 'live_only',
   projectObservationInput: () => ({}),
   approvalPresentation: { summary: () => 'Copy text to the answering device clipboard. The copied content stays private to this live invocation.' },
-  inputHints: { fields: [{ path: 'text', title: 'Text to copy', widget: 'text', required: true }] },
+  inputHints: { description: 'Copy the supplied text to this device’s clipboard.', fields: [{ path: 'text', title: 'Text to copy', widget: 'text', required: true }] },
 }] as const satisfies readonly PreNormalizedActionSpec[];
 }
 

@@ -134,6 +134,7 @@ function createApprovalRequestActionSpecs(): readonly [
     outputSchema: lazyZodSchema(() => ApprovalRequestGetResultV1Schema),
     inputSchema: ApprovalRequestGetInputSchema,
     inputHints: {
+      description: 'Open the selected approval request and read its current details.',
       title: 'Get approval request',
       fields: [
         { path: 'artifactId', title: 'Approval artifact id', widget: 'text', required: true },

@@ -176,7 +176,7 @@ const rpcMethods = {
 type ServiceActionSpec<Id extends MachineServiceActionId> = Omit<PreNormalizedActionSpec, 'id' | 'inputSchema' | 'outputSchema'> & {
   id: Id; inputSchema: (typeof MACHINE_SERVICE_ACTION_INPUT_SCHEMAS)[Id]; outputSchema: (typeof MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS)[Id];
 };
-function serviceSpec<const Id extends MachineServiceActionId>(id: Id, title: string, description: string): ServiceActionSpec<Id> {
+function serviceSpec<const Id extends MachineServiceActionId>(id: Id, title: string, description: string, personDescription: string): ServiceActionSpec<Id> {
   const write = id === 'machines.services.watch' || id === 'machines.services.unwatch';
   return { id, title, description, safety: 'safe', sideEffectClass: write ? 'write' : 'read', approval: { result: 'none' },
     approvalScope: 'machine', executionPlacement: 'machine', placements: [], approvalPolicy: { uiConfirmation: 'direct' },
@@ -187,7 +187,7 @@ function serviceSpec<const Id extends MachineServiceActionId>(id: Id, title: str
     inputSchema: MACHINE_SERVICE_ACTION_INPUT_SCHEMAS[id], outputSchema: MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS[id],
     invocationServerIdForInput: actionInputServerId<(typeof MACHINE_SERVICE_ACTION_INPUT_SCHEMAS)[MachineServiceActionId]>(MACHINE_SERVICE_ACTION_INPUT_SCHEMAS[id], input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
-    inputHints: { fields: [
+    inputHints: { description: personDescription, fields: [
       { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
       { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
       ...(id === 'machines.services.discovery' ? [{ path: 'adapter', title: 'Native adapter', widget: 'json' as const }] : []),
@@ -231,7 +231,7 @@ function createMachineServiceActionSpecs() {
   bindings: { mcpToolName: 'machines_services_exec', rpcMethod: RPC_METHODS.MACHINES_SERVICE_EXEC },
   inputSchema: MachineServiceExecInputV1Schema, outputSchema: MachineServiceExecResultV1Schema,
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'services', 'exec'], visibility: 'canonical' }] },
-  inputHints: { fields: [
+  inputHints: { description: 'Run a reviewed command on the selected service and see its redacted output.', fields: [
     { path: 'serverId', title: 'Home', widget: 'text', required: true },
     { path: 'machineId', title: 'Machine', widget: 'text', required: true },
     { path: 'target', title: 'Service', widget: 'json', required: true },
@@ -240,11 +240,11 @@ function createMachineServiceActionSpecs() {
     { path: 'argv', title: 'Command', widget: 'json', required: true },
   ] },
 },
-  serviceSpec('machines.services.list', 'List Machine services', 'Read the admitted service snapshots from this Machine.'),
-  serviceSpec('machines.services.discovery', 'Discover existing services', 'Passively discover native candidates and report partial source failures.'),
-  serviceSpec('machines.services.detail', 'Read service detail', 'Read the exact admitted service and its supported capabilities.'),
-  serviceSpec('machines.services.watch', 'Watch an existing service', 'Save observation intent for the exact discovered native instance without starting it.'),
-  serviceSpec('machines.services.unwatch', 'Stop watching a service', 'Remove observation intent without stopping the native service.'),
+  serviceSpec('machines.services.list', 'List Machine services', 'Read the admitted service snapshots from this Machine.', 'See the services Happier is tracking on this Machine.'),
+  serviceSpec('machines.services.discovery', 'Discover existing services', 'Passively discover native candidates and report partial source failures.', 'Look for existing native services on this Machine without starting any.'),
+  serviceSpec('machines.services.detail', 'Read service detail', 'Read the exact admitted service and its supported capabilities.', 'Read the selected service’s state and supported controls.'),
+  serviceSpec('machines.services.watch', 'Watch an existing service', 'Save observation intent for the exact discovered native instance without starting it.', 'Start tracking an existing service without starting or restarting it.'),
+  serviceSpec('machines.services.unwatch', 'Stop watching a service', 'Remove observation intent without stopping the native service.', 'Stop tracking the selected service while leaving it running.'),
 {
   id: 'machines.services.control', title: 'Control a service',
   automationPrimarySubject: { kind: 'machine', field: 'machineId' },
@@ -259,7 +259,7 @@ function createMachineServiceActionSpecs() {
   bindings: { mcpToolName: 'machines_services_control', rpcMethod: RPC_METHODS.MACHINES_SERVICE_CONTROL },
   inputSchema: MachineServiceControlInputV1Schema, outputSchema: MachineServiceControlResultV1Schema,
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'services', 'control'], visibility: 'canonical' }] },
-  inputHints: { fields: [
+  inputHints: { description: 'Start, stop or restart the selected service.', fields: [
     { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
     { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
     { path: 'serviceId', title: 'Service ID', widget: 'text', required: true },
@@ -280,7 +280,7 @@ function createMachineServiceActionSpecs() {
   bindings: { mcpToolName: 'machine_services_logs_read', rpcMethod: RPC_METHODS.MACHINES_SERVICE_LOGS_READ },
   inputSchema: MachineServiceLogsReadInputV1Schema, outputSchema: ManagedServiceNativeLogResultV1Schema,
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'services', 'logs', 'read'], visibility: 'canonical' }] },
-  inputHints: { fields: [
+  inputHints: { description: 'Read recent logs from the selected service with sensitive details hidden.', fields: [
     { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
     { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
     { path: 'serviceId', title: 'Service ID', widget: 'text', required: true },

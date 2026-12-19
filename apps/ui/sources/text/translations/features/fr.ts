@@ -3850,6 +3850,15 @@ const translated = Shared_apiTokenSettingsTranslations.translated;
 
 const apiTokenSettingsTranslations = { fr: translated({
         settingsApiTokens: {
+            encryptedContentConsent: {
+                title: "Autoriser le contenu chiffré",
+                body: ({ home }: { home: string }) => "Les demandes de cette app et les réponses de Happier, y compris le contenu chiffré, passent par " + home + ". Cela inclut le contenu chiffré que d’autres ont partagé avec toi. Le serveur peut les lire au passage, mais ne stocke ni ne journalise ton contenu chiffré.",
+                refusedBody: ({ home }: { home: string }) => "Le contenu chiffré est refusé tant que tu n’actives pas ceci. Ensuite, les demandes de cette app et les réponses de Happier, y compris le contenu chiffré, passent par " + home + ". Cela inclut le contenu chiffré que d’autres ont partagé avec toi. Le serveur peut les lire au passage, mais ne stocke ni ne journalise ton contenu chiffré.",
+                operatorHappier: "Happier gère ce serveur.",
+                operatorHost: ({ host }: { host: string }) => "Ce serveur est géré par la personne qui héberge " + host + ", pas par Happier.",
+                computer: "Les fichiers, sorties de commandes et résultats de gestion de versions de ton ordinateur y passent aussi en clair quand tu autorises ces actions, même si ceci est désactivé.",
+                failed: "Impossible de changer ceci. Réessaie.",
+            },
             encryption: {
                 choice: "Accès au chiffrement",
                 consequence: "Ce jeton peut lire tout le contenu chiffré de ce compte, y compris le contenu créé plus tard. Le révoquer ne permet pas de reprendre le contenu déjà déchiffré. Renouvelez votre clé de récupération pour protéger le contenu futur si une clé a été exposée.",
@@ -3874,6 +3883,8 @@ const apiTokenSettingsTranslations = { fr: translated({
             title: 'Jetons API',
             entrySubtitle: 'Laisse des scripts, des serveurs et des apps intégrées agir pour toi, avec uniquement l’accès que tu leur donnes.',
             tokens: 'Jetons API',
+            unnamed: 'Jeton sans nom',
+            namesUnavailable: 'Les noms ne peuvent pas être ouverts sur cet appareil',
             refreshing: 'Actualisation…',
             emptyTitle: 'Pas encore de jeton API',
             embedOnlyTitle: "Aucun autre jeton API pour l’instant",
@@ -3952,6 +3963,7 @@ const apiTokenSettingsTranslations = { fr: translated({
             },
             errors: {
                 labelRequired: 'Saisis un libellé avant de créer le jeton.',
+                encryptionMaterialUnavailable: 'Cet appareil ne peut pas ouvrir les clés de chiffrement de ton compte pour l’instant. Tu peux toujours consulter et retirer chaque jeton.',
                 accountChanged: 'Ton compte ou ton Home actif a changé, donc rien n’a été modifié. Rouvre-le pour continuer.',
                 presentUserRequired: 'Confirme ton identité dans l’invite de connexion, puis réessaie.',
                 offline: 'Happier n’a pas pu joindre ton compte. Vérifie ta connexion, puis réessaie.',
@@ -4027,7 +4039,7 @@ const apiTokenSettingsTranslations = { fr: translated({
                     loadMoreFailed: 'Impossible d’en charger plus. Réessaie',
                 },
                 approve: {
-                    title: 'Approuver les demandes',
+                    title: 'Approuver les demandes d’autorisation',
                     on: 'Il peut approuver l’utilisation d’outils et les demandes dans les sessions ci-dessus, y compris celles qu’il a lui-même lancées. Il ne peut jamais modifier les jetons, la sécurité ou les plugins.',
                     off: 'Les demandes t’attendent dans Happier.',
                 },

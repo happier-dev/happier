@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDeferred, renderScreen } from '@/dev/testkit';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
@@ -49,7 +50,7 @@ beforeEach(() => {
         return boundary.request(url.origin, url.pathname, init);
     });
 });
-afterEach(async () => { await screen?.unmount(); screen = undefined; vi.unstubAllEnvs(); resetRuntimeFetch(); restore(); });
+afterEach(async () => { await screen?.unmount(); screen = undefined; vi.unstubAllEnvs(); vi.unstubAllGlobals(); resetRuntimeFetch(); restore(); });
 
 it.each(['focused-unmount', 'exact-unmount', 'exact-retarget'] as const)(
     'retires %s authentication transport and never commits its late credential', async (retirement) => {
@@ -460,9 +461,10 @@ it('refuses an unknown recovery key on a signup-enabled Home and creates an Acco
 });
 
 it.each([
-    { label: 'standalone', wizard: false },
-    { label: 'root-owned onboarding', wizard: true },
-])('hands off $label recovery-key sign-in to the navigation owner', async ({ wizard }) => {
+    { label: 'standalone', destination: 'settings' },
+    { label: 'root-owned onboarding', destination: 'root' },
+    { label: 'remote assistant consent', destination: 'consent' },
+])('hands off $label recovery-key sign-in to the navigation owner', async ({ destination }) => {
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({
         descriptor: fixture.home.connectionDescriptor,
@@ -479,20 +481,30 @@ it.each([
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
         throw new Error(`Unexpected request: ${path}`);
     });
-    const form = wizard ? (
+    const authorize = new URL('/oauth/mcp/authorize', home.serverUrl);
+    authorize.searchParams.set('client_id', 'https://assistant.test/client.json');
+    authorize.searchParams.set('state', 'request-from-assistant');
+    const consentQuery = new URLSearchParams({ returnTo: authorize.href }).toString();
+    if (destination === 'consent') stubBrowserEventWindowForTests(`https://web.test/?${consentQuery}`);
+    const form = destination === 'root' ? (
         <WizardAuthReturnRouteContext.Provider value={{
             returnTo: '/?onboardingDestination=admitted-at-root',
             abandon: vi.fn(),
         }}>
             <SecretKeyLoginEmbedded />
         </WizardAuthReturnRouteContext.Provider>
-    ) : <SecretKeyLoginForm returnTo="/settings/account" />;
+    ) : destination === 'consent' ? <SecretKeyLoginEmbedded /> : <SecretKeyLoginForm returnTo="/settings/account" />;
     screen = await renderScreen(<AuthProvider initialCredentials={null}>{form}</AuthProvider>);
     await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', 'A'.repeat(43)); });
     await screen.pressByTestIdAsync('restore-manual-submit');
     await vi.waitFor(() => expect(getCurrentAuth()?.credentials?.token).toBe(fixture.token));
-    if (wizard) expect(router.dismissTo).not.toHaveBeenCalled();
-    else expect(router.dismissTo).toHaveBeenCalledWith('/settings/account');
+    if (destination === 'root') {
+        expect(router.dismissTo).not.toHaveBeenCalled();
+    } else if (destination === 'consent') {
+        expect(router.dismissTo).toHaveBeenCalledWith(`/?${consentQuery}`);
+    } else {
+        expect(router.dismissTo).toHaveBeenCalledWith('/settings/account');
+    }
 });
 
 it('says a Home is needed before the recovery key can be used on a fresh device', async () => {

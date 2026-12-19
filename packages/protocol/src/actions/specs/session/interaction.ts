@@ -298,6 +298,7 @@ function createSessionInteractionActionSpecs() {
       voice: { argsExample: '{"sessionIds":["{{sessionId}}"],"standing":false}' },
     },
     inputHints: {
+      description: 'Mark this Session’s attention item as settled or snooze it.',
       title: 'Settle or snooze a session',
       fields: [
         { path: 'sessionIds', title: 'Session ids', prompt: 'Which sessions?', widget: 'text_list', listSeparator: 'comma', required: true },
@@ -493,7 +494,7 @@ function createSessionInteractionActionSpecs() {
     toolExposure: { agent: 'direct', mcp: 'direct' },
     bindings: { voiceClientToolName: 'raiseNeedsYou', mcpToolName: 'session_needs_you_raise', rpcMethod: 'session.needs_you.raise' },
     surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    inputHints: { fields: [
+    inputHints: { description: 'Raise a question in the current Session or withdraw a question you raised.', fields: [
       { path: 'sessionId', title: 'Session', widget: 'text' },
       { path: 'mode', title: 'Wait or continue', widget: 'select', options: [
         { value: 'wait', label: 'Wait' }, { value: 'continue', label: 'Continue' },
@@ -592,7 +593,7 @@ function createSessionInteractionActionSpecs() {
     placements: [],
     bindings: { mcpToolName: 'session_control_switch', rpcMethod: 'switch' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
-    inputHints: { fields: [
+    inputHints: { description: 'Hand control of the selected Session to the chosen controller.', fields: [
       { path: 'sessionId', title: 'Session id', widget: 'text' },
       { path: 'to', title: 'Control', widget: 'select', required: true, options: [
         { value: 'remote', label: 'Remote' }, { value: 'local', label: 'Local terminal' },
@@ -659,6 +660,7 @@ function createSessionInteractionActionSpecs() {
       rpc: false,
     },
     inputHints: {
+      description: 'Change a provider setting for this Session or clear its current override.',
       title: 'Set session configuration option',
       fields: [
         { path: 'sessionId', title: 'Session id', widget: 'text' },
@@ -681,7 +683,7 @@ function createSessionInteractionActionSpecs() {
     placements: [],
     bindings: { mcpToolName: 'session_connected_services_auth_set' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { title: 'Set session connected-account routing', fields: [
+    inputHints: { description: 'Apply the reviewed connected account for this Session’s requests.', title: 'Set session connected-account routing', fields: [
       { path: 'routing', title: 'Connected-account routing', widget: 'json', optionsSourceId: SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID },
     ] },
     outputSchema: lazyZodSchema(() => withSessionTargetFanoutResultV1(SessionConnectedServiceAuthSwitchSuccessSchema)),

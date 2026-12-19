@@ -23,8 +23,10 @@ import { newAppTranslations } from './newAppTranslations.shared';
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ru';
+import { approvalProfileConnections } from './features/approvalProfileConnections.ru';
 import { sideQuestion } from './features/sideQuestion.ru';
 import { sessionHooks } from './features/sessionHooks.ru';
+import { mcpOAuthConsent } from './features/mcpOAuthConsent.ru';
 import { managedMachines } from './features/managedMachines.ru';
 import { projectWorkers } from './features/projectWorkers.ru';
 import { actionPicker } from './features/actionPicker.ru';
@@ -22471,8 +22473,10 @@ settingsSession: {
    ...profilesPageTranslations.ru,
    ...machineDetailPageTranslations.ru,
    ...machineSharing,
+   ...approvalProfileConnections,
    ...sideQuestion,
    sessionHooks,
+   ...mcpOAuthConsent,
    sideChat: {
      title: "Боковой чат",
      openSwitcher: "Открыть список боковых чатов",

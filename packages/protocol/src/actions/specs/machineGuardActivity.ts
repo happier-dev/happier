@@ -40,7 +40,7 @@ function createMachineGuardActivityActionSpecs() {
     inputSchema: MachineGuardActivityListInputV1Schema, outputSchema: MachineGuardActivityListV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineGuardActivityListInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'guard', 'activity', 'list'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, { path: 'range', title: 'Range', widget: 'select', required: true,
+    inputHints: { description: 'What Happier did by itself, and why. On a shared machine you see your own lines and a count of the rest.', fields: [...fields, { path: 'range', title: 'Range', widget: 'select', required: true,
       options: [{ value: 'today', label: 'Today' }, { value: '7d', label: '7 days' }, { value: '30d', label: '30 days' }] },
       { path: 'filter', title: 'Filter', widget: 'select', options: [{ value: 'all', label: 'All' }, { value: 'stopped', label: 'Stopped' },
         { value: 'cleaned_up', label: 'Cleaned up' }, { value: 'needs_look', label: 'Needs a look' }] }] },
@@ -55,7 +55,7 @@ function createMachineGuardActivityActionSpecs() {
     inputSchema: MachineGuardActivityUndoInputV1Schema, outputSchema: StrictJsonValueSchema,
     invocationServerIdForInput: actionInputServerId(MachineGuardActivityUndoInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'guard', 'activity', 'undo'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, { path: 'entryId', title: 'Activity entry ID', widget: 'text', required: true }] },
+    inputHints: { description: 'Undo the selected Guard action by restarting work, reopening it or restoring it from Trash when available.', fields: [...fields, { path: 'entryId', title: 'Activity entry ID', widget: 'text', required: true }] },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];
 }

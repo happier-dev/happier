@@ -20,7 +20,7 @@ function createSessionAuthoringActionSpecs() {
     bindings: { voiceClientToolName: 'openSessionAuthoring', mcpToolName: 'session_authoring_open' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'authoring', 'open'], visibility: 'canonical' }] },
-    inputHints: { title: 'Open editable Session draft', fields: [
+    inputHints: { description: 'Open an editable draft associated with the selected Session.', title: 'Open editable Session draft', fields: [
       { path: 'seed', title: 'New Session seed', widget: 'json' },
       { path: 'sourceSession', title: 'Source Session address', widget: 'json' },
       { path: 'replay', title: 'Replay cutoff', widget: 'json' },
@@ -39,7 +39,7 @@ function createSessionAuthoringActionSpecs() {
     placements: [], bindings: { mcpToolName: 'session_input_handoff' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     cli: { acceptsServerId: true, commands: [{ path: ['session', 'input', 'handoff'], visibility: 'canonical' }] },
-    inputHints: { title: 'Hand input to a Session', fields: [
+    inputHints: { description: 'Hand the supplied input to the selected Session.', title: 'Hand input to a Session', fields: [
       { path: 'sessionChoice', title: 'Session destination', widget: 'json', required: true },
       { path: 'delivery', title: 'Delivery choice', widget: 'select', required: true, options: [
         { value: 'configured', label: 'Configured' }, { value: 'compose', label: 'Compose' }, { value: 'send', label: 'Send' },

@@ -1,7 +1,9 @@
+import { ApprovalProfileActionRowV1Schema } from '../actions/approvalProfileActionRowV1.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ActionIdFamilyV1Schema } from '../actions/actionIds.js';
-import { READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
+import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { CanonicalHttpOriginSchema } from '../http/canonicalHttpOrigin.js';
@@ -57,10 +59,24 @@ export function isApiTokenDeploymentGrantV1(grant: Readonly<{
     && grant.targets.environments?.length === 1;
 }
 
+export const AccountApiTokenLabelSourceV1Schema = z.enum(['app', 'person']);
+export type AccountApiTokenLabelSourceV1 = z.infer<typeof AccountApiTokenLabelSourceV1Schema>;
+
 export const ApiTokenGrantV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   actions: z.nullable(z.strictObject({ families: z.array(ActionIdFamilyV1Schema), ids: z.array(GrantIdSchema) })),
-  approvalProfile: z.optional(z.strictObject({ profileId: z.literal(READ_ONLY_APPROVAL_PROFILE_ID) })),
+  approvalProfile: z.optional(z.union([
+    z.strictObject({ profileId: z.literal(READ_ONLY_APPROVAL_PROFILE_ID) }),
+    z.strictObject({
+      profileId: ApprovalProfileIdV1Schema.check(z.refine(id => !id.startsWith('builtin:'))),
+      profileRevision: ArtifactRevisionV1Schema,
+    }),
+  ])),
+  actionPolicy: z.optional(z.record(GrantIdSchema, ApprovalProfileActionRowV1Schema)),
+  /** Home marks this at a profile write and removes it when the root applies the current revision. */
+  approvalProfileUpdating: z.optional(z.literal(true)),
+  /** Home marks this when the bound profile is deleted or someone else can edit it. Only a new binding removes it. */
+  approvalProfileUnavailable: z.optional(z.enum(['deleted', 'shared'])),
   targets: z.nullable(z.strictObject({
     sessions: z.array(GrantIdSchema), machines: z.array(GrantIdSchema),
     /** Historical restricted grants without this field grant no Environment. */
@@ -82,6 +98,7 @@ export const ApiTokenGrantV1Schema = lazyZodSchema(() => z.strictObject({
      * (`createRemoteAssistantConsentProofV1`). Home stores and forwards it; the daemon checks it.
      */
     encryptedContentProof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
+    labelSource: z.optional(AccountApiTokenLabelSourceV1Schema),
   })),
   approve: z.boolean(),
   /** Absent means Ask. Only an exact single-Environment deployment grant may save Automatic. */
@@ -107,10 +124,15 @@ export const ApiTokenGrantV1Schema = lazyZodSchema(() => z.strictObject({
     ...(value.automationIds ? [[value.automationIds, ['automationIds']]] as const : []),
   ];
   for (const [list, path] of lists) if (new Set(list).size !== list.length) context.addIssue({ code: 'custom', path: [...path], message: 'Grant entries must be unique.' });
-  if (value.approvalProfile !== undefined && value.actions !== null) {
+  const named = value.approvalProfile && 'profileRevision' in value.approvalProfile;
+  if (value.approvalProfile && !named && (value.actions !== null || value.actionPolicy !== undefined)) {
     context.addIssue({ code: 'custom', path: ['approvalProfile'], message: 'Choose a profile or an Action list.' });
   }
-  if (value.actions && !value.actions.families.length && !value.actions.ids.length) context.addIssue({ code: 'custom', path: ['actions'], message: 'A restricted action grant must be nonempty.' });
+  if (value.approvalProfileUpdating && !named) context.addIssue({ code: 'custom', path: ['approvalProfileUpdating'], message: 'A named profile is required.' });
+  if (value.approvalProfileUnavailable && (!named || value.approvalProfileUpdating)) {
+    context.addIssue({ code: 'custom', path: ['approvalProfileUnavailable'], message: 'Only a named profile is either updating or unavailable.' });
+  }
+  if (value.actions && !named && !value.actions.families.length && !value.actions.ids.length) context.addIssue({ code: 'custom', path: ['actions'], message: 'A restricted action grant must be nonempty.' });
   if (value.targets && !value.targets.sessions.length && !value.targets.machines.length && !value.targets.environments?.length) context.addIssue({ code: 'custom', path: ['targets'], message: 'A restricted target grant must be nonempty.' });
   if (value.create && value.targets && !value.targets.machines.includes(value.create.machineId)) {
     context.addIssue({ code: 'custom', path: ['create', 'machineId'], message: 'The creation machine must belong to the grant targets.' });
@@ -129,8 +151,14 @@ export const API_TOKEN_FULL_GRANT_V1: ApiTokenGrantV1 = Object.freeze({
   v: 1, actions: null, targets: null, approve: false, origins: [], models: null, permissionModes: null, create: null,
 });
 
+/** Why this credential can't act right now, whatever its stored rules allow. */
+export function readApiTokenGrantAvailabilityV1(grant: ApiTokenGrantV1): 'credential_grant_updating' | 'credential_grant_unavailable' | undefined {
+  return grant.approvalProfileUnavailable ? 'credential_grant_unavailable'
+    : grant.approvalProfileUpdating ? 'credential_grant_updating' : undefined;
+}
+
 export function isApiTokenGrantRestrictedV1(grant: ApiTokenGrantV1): boolean {
-  return grant.approvalProfile !== undefined || grant.actions !== null || grant.targets !== null || grant.models !== null || grant.permissionModes !== null || grant.create !== null || grant.automationIds != null || grant.oauth !== undefined;
+  return grant.approvalProfile !== undefined || grant.actionPolicy !== undefined || grant.actions !== null || grant.targets !== null || grant.models !== null || grant.permissionModes !== null || grant.create !== null || grant.automationIds != null || grant.oauth !== undefined;
 }
 
 /** App accounting can spend the parent Account scope or its named Environment scope. */

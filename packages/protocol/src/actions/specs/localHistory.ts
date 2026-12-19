@@ -75,6 +75,7 @@ function define<const Id extends LocalHistoryActionId>(
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') },
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: id !== ids.setCleanup, rpc: true },
     inputSchema, outputSchema: LOCAL_HISTORY_ACTION_OUTPUT_SCHEMAS_V1[id],
+    inputHints: { description, fields: [] },
     invocationServerIdForInput: (input: unknown) => inputSchema.safeParse(input).data?.serverId,
     cli: { acceptsServerId: true, commands: [{
       path: id.split('.').map(segment => segment.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)),

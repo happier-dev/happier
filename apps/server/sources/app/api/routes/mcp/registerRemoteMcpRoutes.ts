@@ -39,7 +39,7 @@ import {
     isManagedRetainedControlInvocation,
     ManagedMachineActionInputSchemasV1,
 } from "@happier-dev/protocol/machines/managed/actionsV1";
-import { evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, readApiTokenGrantAvailabilityV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { SUPPORTED_MCP_PROTOCOL_VERSIONS } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
 
@@ -304,6 +304,12 @@ const OWN_MACHINE_REQUIRED = {
     message: "This content is end-to-end encrypted. Only one of your own Machines can open it, and it must be online. A Machine someone shared with you can’t.",
 } as const;
 
+/** The credential still authenticates, so these stay tool errors: a 401 would make the assistant drop it. */
+const GRANT_UNAVAILABLE_MESSAGES = {
+    credential_grant_updating: "Happier is updating what this connection may do. Call again after the person saves the change, or chooses Retry for this connection in Settings, API tokens.",
+    credential_grant_unavailable: "The saved profile this connection used is no longer available. The person needs to choose a profile for it in Settings, API tokens.",
+} as const;
+
 function formatMcpToolError(
     errorCode: string,
     extra?: Readonly<Record<string, unknown>>,
@@ -420,6 +426,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         const grantCheck = evaluateApiTokenGrantV1({
             grant: request.apiTokenPrincipal.grant,
             actionId,
+            surface: "mcp",
             ...(target ? { target } : {}),
         });
         if (!grantCheck.ok) {
@@ -657,6 +664,8 @@ export function registerRemoteMcpRoutes(
             if (!request) {
                 throw new ProtocolError(ProtocolErrorCode.InternalError, "Missing authenticated MCP request");
             }
+            const availability = request.apiTokenPrincipal && readApiTokenGrantAvailabilityV1(request.apiTokenPrincipal.grant);
+            if (availability) return formatMcpToolError(availability, { message: GRANT_UNAVAILABLE_MESSAGES[availability] });
             if (params.name === ACTION_EXECUTE_TOOL_NAME) {
                 const parsed = actionExecuteToolInputSchema.safeParse(params.arguments);
                 if (!parsed.success) return formatMcpActionFailure(actionInputValidationFailure(parsed.error));

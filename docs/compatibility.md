@@ -5301,6 +5301,13 @@ new writers; older servers cannot guarantee recovery after a lost acknowledgemen
 The released 0.2 ordinary update reader accepts and drops unknown keys, so it
 does not acquire this guarantee merely by accepting a new writer's request.
 
+A JSON rules save for an Approval Profile may also return the optional
+`approvalProfileConnectionsNeedUpdate` boolean. The Artifact write owner
+reports whether connected keys are paused and need the saved rules. Updated
+Settings clients skip the connected-key list when the value is false. Older
+Homes and recovered acknowledgements can omit the value, which keeps the
+existing list read. Older readers use the same success and revision fields.
+
 ## Custom theme library (unreleased 0.3)
 
 Saved custom definitions are Account-scoped `theme_profile.v1` Artifacts. The

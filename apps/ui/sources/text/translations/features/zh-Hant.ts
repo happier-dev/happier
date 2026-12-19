@@ -3737,6 +3737,15 @@ const translated = Shared_apiTokenSettingsTranslations.translated;
 
 const apiTokenSettingsTranslations = { 'zh-Hant': translated({
         settingsApiTokens: {
+            encryptedContentConsent: {
+                title: "允許加密內容",
+                body: ({ home }: { home: string }) => "此應用程式的請求和 Happier 的回覆（包括加密內容）會經過 " + home + "。這也包括他人與你分享的加密內容。伺服器可以在途中讀取它們，但不會儲存或記錄你的加密內容。",
+                refusedBody: ({ home }: { home: string }) => "在你開啟之前，加密內容會被拒絕。開啟後，此應用程式的請求和 Happier 的回覆（包括加密內容）會經過 " + home + "。這也包括他人與你分享的加密內容。伺服器可以在途中讀取它們，但不會儲存或記錄你的加密內容。",
+                operatorHappier: "此伺服器由 Happier 營運。",
+                operatorHost: ({ host }: { host: string }) => "此伺服器由託管 " + host + " 的人營運，而非 Happier。",
+                computer: "當你允許這些動作時，即使此項關閉，你電腦上的檔案、指令輸出和版本控制結果也會以可讀形式經過它。",
+                failed: "無法變更。請再試一次。",
+            },
             encryption: {
                 choice: "加密存取",
                 consequence: "此權杖可讀取此帳戶中的所有加密內容，包括日後建立的內容。撤銷權杖無法收回它已解密的內容。如果金鑰已外洩，請輪替復原金鑰以保護日後的內容。",
@@ -3761,6 +3770,8 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
             title: 'API 權杖',
             entrySubtitle: '讓指令碼、伺服器和內嵌應用程式代表你執行操作，且只擁有你授予的存取權。',
             tokens: 'API 權杖',
+            unnamed: '未命名權杖',
+            namesUnavailable: '無法在此裝置上開啟名稱',
             refreshing: '正在重新整理…',
             emptyTitle: '尚無 API 權杖',
             embedOnlyTitle: "還沒有其他 API 權杖",
@@ -3839,6 +3850,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
             },
             errors: {
                 labelRequired: '請先輸入標籤，再建立權杖。',
+                encryptionMaterialUnavailable: '此裝置目前無法開啟你帳號的加密金鑰。你仍可查看並撤銷每個權杖。',
                 accountChanged: '你的使用中帳戶或 Home 已變更，因此未做任何變更。請重新開啟以繼續。',
                 presentUserRequired: '請在登入提示中確認你的身分，然後再試一次。',
                 offline: 'Happier 無法存取你的帳戶。請檢查連線後再試一次。',
@@ -3914,7 +3926,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
                     loadMoreFailed: '無法載入更多，請再試一次',
                 },
                 approve: {
-                    title: '核准請求',
+                    title: '核准權限請求',
                     on: '它可以核准上述工作階段中的工具使用和請求——包括它自己發起的請求。它永遠無法變更權杖、安全性或外掛程式。',
                     off: '請求會在 Happier 中等候你處理。',
                 },

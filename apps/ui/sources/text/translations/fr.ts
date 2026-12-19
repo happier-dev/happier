@@ -23,8 +23,10 @@ import { newAppTranslations } from './newAppTranslations.shared';
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.fr';
+import { approvalProfileConnections } from './features/approvalProfileConnections.fr';
 import { sideQuestion } from './features/sideQuestion.fr';
 import { sessionHooks } from './features/sessionHooks.fr';
+import { mcpOAuthConsent } from './features/mcpOAuthConsent.fr';
 import { managedMachines } from './features/managedMachines.fr';
 import { projectWorkers } from './features/projectWorkers.fr';
 import { actionPicker } from './features/actionPicker.fr';
@@ -22387,8 +22389,10 @@ settingsSession: {
    ...profilesPageTranslations.fr,
    ...machineDetailPageTranslations.fr,
    ...machineSharing,
+   ...approvalProfileConnections,
    ...sideQuestion,
    sessionHooks,
+   ...mcpOAuthConsent,
    sideChat: {
      title: "Discussion latérale",
      openSwitcher: "Ouvrir le sélecteur de discussions latérales",

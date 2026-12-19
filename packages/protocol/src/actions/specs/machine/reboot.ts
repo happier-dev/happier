@@ -40,7 +40,7 @@ function createMachineRebootActionSpecs() {
   inputSchema: MachineRebootInputV1Schema, outputSchema: MachineRebootResultV1Schema,
   invocationServerIdForInput: actionInputServerId(MachineRebootInputV1Schema, input => input.serverId),
   cli: { acceptsServerId: true, commands: [{ path: ['machines', 'reboot'], visibility: 'canonical' }] },
-  inputHints: { fields: [
+  inputHints: { description: 'Restart the selected Machine.', fields: [
     { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
     { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
     { path: 'expectedInstallationId', title: 'Reviewed installation ID', widget: 'text', required: true },

@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/brand/dot-icons';
 
 import { PlanetCanvas } from '@/components/atmosphere/PlanetCanvas';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { PlanetMarkDot } from '@/components/atmosphere/planetCanvasDots';
@@ -158,7 +159,12 @@ function buildHeadLayout(
 }
 
 /** What one of the picture's three ends does, said under it: you, Home, then the thing being connected. */
-export type ConnectFamilyCaption = Readonly<{ name: string; says: string }>;
+export type ConnectFamilyCaption = Readonly<{
+  name: string;
+  says: string;
+  /** One quiet way on under the line, such as "Not you?" under the person. */
+  action?: Readonly<{ label: string; onPress: () => void; testID?: string }>;
+}>;
 
 const stylesheet = StyleSheet.create((theme) => ({
   captioned: {
@@ -182,6 +188,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.primary,
     textAlign: 'center',
+  },
+  // The link centres under its line like the caption's text, not on the column's start edge.
+  captionAction: {
+    alignSelf: 'center',
   },
   captionSays: {
     ...Typography.variant('reading'),
@@ -243,8 +253,13 @@ export const ConnectFamilyHead = React.memo(function ConnectFamilyHead(
         {props.captions.map((caption, end) => (
           // The three ends stand in a fixed order; their names may repeat (a machine named like its Home).
           <View key={end} style={stylesheet.caption}>
-            <Text style={stylesheet.captionName}>{caption.name}</Text>
+            <Text style={stylesheet.captionName} numberOfLines={2}>{caption.name}</Text>
             <Text style={stylesheet.captionSays}>{caption.says}</Text>
+            {caption.action ? (
+              <View style={stylesheet.captionAction}>
+                <TextLinkButton testID={caption.action.testID} label={caption.action.label} onPress={caption.action.onPress} size="meta" />
+              </View>
+            ) : null}
           </View>
         ))}
       </View>

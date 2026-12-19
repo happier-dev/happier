@@ -93,6 +93,25 @@ describe('Home Discussion Action catalog rows', () => {
       .resolves.toMatchObject({ ok: true, result: { ok: true, reactions: [] } });
   });
 
+  it('refuses both reactions to a key and an automation caller from the admission owner, and keeps them out of a key’s picker', async () => {
+    const { resolveCredentialActionChoiceV1 } = await import('./decisionAuthority.js');
+    const { createActionExecutor } = await import('./actionExecutor.js');
+    const { API_TOKEN_FULL_GRANT_V1 } = await import('../auth/apiTokenGrant.js');
+    const { SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 } = await import('./actionIds.js');
+    const executor = createActionExecutor({ discussionAction: async () => ({ ok: true, reactions: [] }) });
+    const input = { discussionId: 'discussion-a', messageId: 'message-a', change: { operation: 'add', reaction: { kind: 'unicode', emoji: '👍' } } };
+    for (const id of [DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1]) {
+      const spec = getActionSpec(ActionIdSchema.parse(id));
+      // Even the person's own authority, arriving through anything but their press in the app, is refused by the owner.
+      expect(resolveCredentialActionAdmissionV1({ spec, authority: 'present_user', grant: null, surface: 'ui' }))
+        .toEqual({ ok: false, errorCode: 'present_user_required' });
+      expect(resolveCredentialActionChoiceV1(spec)).toBe('person_only');
+    }
+    await expect(executor.execute(DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, input, { surface: 'api', serverId: 'home', authority: 'account_automation',
+      externalActionCredential: { accountId: 'a1', principalId: 't1', credentialId: 't1', grant: API_TOKEN_FULL_GRANT_V1 } }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+  });
+
   it('publishes resource settings through the same family with strict override and inherited reset semantics', () => {
     const get = getActionSpec(ActionIdSchema.parse('discussion.settings.get'));
     const set = getActionSpec(ActionIdSchema.parse('discussion.settings.set'));

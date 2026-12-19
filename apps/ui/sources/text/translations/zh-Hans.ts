@@ -23,8 +23,10 @@ import { newAppTranslations } from './newAppTranslations.shared';
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.zh-Hans';
+import { approvalProfileConnections } from './features/approvalProfileConnections.zh-Hans';
 import { sideQuestion } from './features/sideQuestion.zh-Hans';
 import { sessionHooks } from './features/sessionHooks.zh-Hans';
+import { mcpOAuthConsent } from './features/mcpOAuthConsent.zh-Hans';
 import { managedMachines } from './features/managedMachines.zh-Hans';
 import { projectWorkers } from './features/projectWorkers.zh-Hans';
 import { actionPicker } from './features/actionPicker.zh-Hans';
@@ -22132,8 +22134,10 @@ settingsSession: {
    ...profilesPageTranslations['zh-Hans'],
    ...machineDetailPageTranslations['zh-Hans'],
    ...machineSharing,
+   ...approvalProfileConnections,
    ...sideQuestion,
    sessionHooks,
+   ...mcpOAuthConsent,
    sideChat: {
      title: "侧边聊天",
      openSwitcher: "打开侧边聊天切换器",

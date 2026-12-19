@@ -8,6 +8,8 @@ import type { ArtifactSharingKindAdapterV1, ArtifactSharingResourceV1 } from '..
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 export { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
+import type { ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
+import type { ApprovalProfileActionRowV1 } from './approvalProfileActionRowV1.js';
 import { ApprovalProfileIdV1Schema, ApprovalProfileV1Schema, getBuiltInApprovalProfileV1,
   type BoundApprovalProfileV1, type ReadableApprovalProfileV1 } from './approvalProfiles.js';
 
@@ -48,6 +50,36 @@ export function readApprovalProfileArtifactV1(resource: ArtifactSharingResourceV
     const parsed = ApprovalProfileArtifactV1Schema.safeParse(JSON.parse(resource.body));
     return parsed.success && parsed.data.profile.name === resource.header.name ? parsed.data : null;
   } catch { return null; }
+}
+
+/** The live grant contribution excludes labels, Session attention and profile waivers. */
+export function projectApprovalProfileCredentialRulesV1(profile: ApprovalProfileContentV1): Pick<ApiTokenGrantV1, 'actions' | 'actionPolicy'> {
+  const selectedOnly = profile.unlistedDefault === 'off';
+  const ids: string[] = [];
+  const policy: Array<[string, ApprovalProfileActionRowV1]> = [];
+  for (const [id, row] of Object.entries(profile.actions ?? {})) {
+    if (row.enabled === false) {
+      if (!selectedOnly) policy.push([id, { enabled: false }]);
+      continue;
+    }
+    if (selectedOnly) ids.push(id);
+    const disabledSurfaces = row.disabledSurfaces?.length ? [...new Set(row.disabledSurfaces)].sort() : undefined;
+    const approvalRequiredSurfaces = row.approvalRequiredSurfaces?.length ? [...new Set(row.approvalRequiredSurfaces)].sort() : undefined;
+    if (disabledSurfaces || approvalRequiredSurfaces) {
+      policy.push([id, {
+        ...(disabledSurfaces ? { disabledSurfaces } : {}),
+        ...(approvalRequiredSurfaces ? { approvalRequiredSurfaces } : {}),
+      }]);
+    }
+  }
+  return {
+    actions: selectedOnly ? { families: [], ids: ids.sort() } : null,
+    ...(policy.length ? { actionPolicy: Object.fromEntries(policy) } : {}),
+  };
+}
+
+export function approvalProfileCredentialRulesEqualV1(previous: ApprovalProfileContentV1, next: ApprovalProfileContentV1): boolean {
+  return sameStrictJsonValue(projectApprovalProfileCredentialRulesV1(previous), projectApprovalProfileCredentialRulesV1(next));
 }
 
 export const approvalProfileArtifactSharingAdapterV1 = {
@@ -94,7 +126,14 @@ type Failure = Readonly<{ ok: false; errorCode: string; error: string }>;
 export type ApprovalProfileArtifactStoreV1 = Readonly<{
   read: (id: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<(ArtifactSharingResourceV1 & { revision: Revision; access: ArtifactCallerAccessV1 }) | null>;
   create: (input: Readonly<{ header: Readonly<Record<string, unknown>>; body: string; signal?: AbortSignal }>) => Promise<Readonly<{ artifactId: string; revision: Revision }>>;
-  update: (input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; signal?: AbortSignal }>) => Promise<Readonly<{ ok: true; revision: Revision }> | Failure>;
+  update: (input: Readonly<{
+    artifactId: string;
+    expectedRevision: Revision;
+    header: Readonly<Record<string, unknown>>;
+    body: string;
+    approvalProfileRulesUnchanged?: true;
+    signal?: AbortSignal;
+  }>) => Promise<Readonly<{ ok: true; revision: Revision }> | Failure>;
   delete: (id: string, options: Readonly<{ expectedRevision: Revision; signal?: AbortSignal }>) => Promise<Readonly<{ ok: true }> | Failure>;
 }>;
 
@@ -121,10 +160,14 @@ export async function executeApprovalProfileArtifactChangeV1(store: ApprovalProf
       : deleted.errorCode === 'version_mismatch' ? fail('currentness_conflict') : deleted;
   }
   const content: ApprovalProfileArtifactV1 = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: change.profile };
-  const unchanged = sameStrictJsonValue(readApprovalProfileArtifactV1(current), content);
+  const previous = readApprovalProfileArtifactV1(current);
+  const unchanged = sameStrictJsonValue(previous, content);
   const updated = unchanged ? { ok: true as const, revision: current.revision } : await store.update({
     artifactId: change.id, expectedRevision: change.expectedRevision,
-    header: { ...current.header, ...buildApprovalProfileArtifactHeaderV1(content) }, body: JSON.stringify(content), signal,
+    header: { ...current.header, ...buildApprovalProfileArtifactHeaderV1(content) }, body: JSON.stringify(content),
+    ...(previous && approvalProfileCredentialRulesEqualV1(previous.profile, content.profile)
+      ? { approvalProfileRulesUnchanged: true } : {}),
+    signal,
   });
   if (!updated.ok) return updated.errorCode === 'version_mismatch' ? fail('currentness_conflict') : updated;
   const profile = listReadableApprovalProfilesV1([{ ...current, body: JSON.stringify(content),

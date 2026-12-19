@@ -64,6 +64,7 @@ import { listActionSettingsFacts, listActionSettingsTargetDefinitions } from './
 import { useActionSettingsNarrowLayout } from './useActionSettingsNarrowLayout';
 import { AgentStartRulesLink, SessionAgentSpawnPolicyControls } from './SessionAgentSpawnPolicyControls';
 import { useActionPolicyWriter } from './useActionPolicyWriter';
+import { ApprovalProfileSaveResult } from './ApprovalProfileConnections';
 import { ACCOUNT_ACTION_SETTINGS_TARGET, approvalProfileControlsAction, approvalProfileSetsAction, buildApprovalProfileActionResetChange,
     useActionSettingsForTarget, type ActionSettingsTarget } from './actionSettingsTarget';
 import { readActionSettingsEnablementDefinition } from './actionSettingsTargetSelection';
@@ -404,6 +405,8 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                     </View>
                 )}
             />
+
+            {target.kind === 'profile' ? <ApprovalProfileSaveResult profileId={target.id} /> : null}
 
             {entry.kind === 'retained' ? (
                 <AttentionBanner

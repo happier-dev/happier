@@ -60,6 +60,7 @@ import { registerArtifactSharedFolderRoutes } from './registerArtifactSharedFold
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { ApprovalArtifactStateV1Schema, type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { ArtifactUpdateQueryV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { createArtifactUpdateHttpInputV1Schema } from '@/app/artifacts/artifactMutationHttpContract';
 import { createArtifactCreateHttpInputV1Schema } from '@happier-dev/protocol';
 import type { FastifyRequest } from 'fastify';
@@ -754,13 +755,15 @@ export function artifactsRoutes(app: Fastify) {
             params: z.object({
                 id: z.string()
             }),
+            querystring: ArtifactUpdateQueryV1Schema,
             body: createArtifactUpdateHttpInputV1Schema({ requiresBlob, requiresMemoryDecisionSource }),
             response: {
                 200: z.union([
                     z.object({
                         success: z.literal(true),
                         headerVersion: z.optional(z.number()),
-                        bodyVersion: z.optional(z.number())
+                        bodyVersion: z.optional(z.number()),
+                        approvalProfileConnectionsNeedUpdate: z.optional(z.boolean()),
                     }),
                     z.object({
                         success: z.literal(false),
@@ -787,7 +790,8 @@ export function artifactsRoutes(app: Fastify) {
     }, async (request, reply) => {
         const result = await updateArtifactHttpMutation(request.userId, request.params.id, request.body,
             readSessionAccessAuthenticationFromRequest(request),
-            candidateMutationGuard(request, request.params.id), request.authTokenKind);
+            candidateMutationGuard(request, request.params.id), request.authTokenKind,
+            request.query.approvalProfileRulesUnchanged === 'true' ? true : undefined);
         return reply.code(result.statusCode).send(result.body);
     });
 

@@ -3826,6 +3826,15 @@ const translated = Shared_apiTokenSettingsTranslations.translated;
 
 const apiTokenSettingsTranslations = { de: translated({
         settingsApiTokens: {
+            encryptedContentConsent: {
+                title: "Verschlüsselte Inhalte erlauben",
+                body: ({ home }: { home: string }) => "Die Anfragen dieser App und die Antworten von Happier, auch verschlüsselte Inhalte, laufen über " + home + ". Dazu gehören verschlüsselte Inhalte, die andere mit dir geteilt haben. Der Server kann sie unterwegs lesen, speichert oder protokolliert deine verschlüsselten Inhalte aber nicht.",
+                refusedBody: ({ home }: { home: string }) => "Verschlüsselte Inhalte werden abgelehnt, bis du das einschaltest. Danach laufen die Anfragen dieser App und die Antworten von Happier, auch verschlüsselte Inhalte, über " + home + ". Dazu gehören verschlüsselte Inhalte, die andere mit dir geteilt haben. Der Server kann sie unterwegs lesen, speichert oder protokolliert deine verschlüsselten Inhalte aber nicht.",
+                operatorHappier: "Happier betreibt diesen Server.",
+                operatorHost: ({ host }: { host: string }) => "Diesen Server betreibt, wer " + host + " hostet, nicht Happier.",
+                computer: "Dateien, Befehlsausgaben und Ergebnisse der Versionsverwaltung von deinem Computer laufen ebenfalls lesbar darüber, wenn du diese Actions erlaubst, auch wenn dies aus ist.",
+                failed: "Das konnte nicht geändert werden. Versuche es erneut.",
+            },
             encryption: {
                 choice: "Verschlüsselungszugriff",
                 consequence: "Dieses Token kann alle verschlüsselten Inhalte dieses Kontos lesen, auch später erstellte. Ein Widerruf kann bereits entschlüsselte Inhalte nicht zurückholen. Rotiere deinen Wiederherstellungsschlüssel, um künftige Inhalte vor einem offengelegten Schlüssel zu schützen.",
@@ -3850,6 +3859,8 @@ const apiTokenSettingsTranslations = { de: translated({
             title: 'API-Tokens',
             entrySubtitle: 'Lass Skripte, Server und eingebettete Apps für dich handeln – nur mit dem Zugriff, den du ihnen gibst.',
             tokens: 'API-Tokens',
+            unnamed: 'Unbenannter Token',
+            namesUnavailable: 'Namen können auf diesem Gerät nicht geöffnet werden',
             refreshing: 'Wird aktualisiert…',
             emptyTitle: 'Noch keine API-Tokens',
             embedOnlyTitle: "Noch keine weiteren API-Tokens",
@@ -3928,6 +3939,7 @@ const apiTokenSettingsTranslations = { de: translated({
             },
             errors: {
                 labelRequired: 'Gib vor dem Erstellen des Tokens eine Bezeichnung ein.',
+                encryptionMaterialUnavailable: 'Dieses Gerät kann die Verschlüsselungsschlüssel deines Kontos gerade nicht öffnen. Du kannst jeden Token trotzdem ansehen und widerrufen.',
                 accountChanged: 'Dein aktives Konto oder Home hat sich geändert, daher wurde nichts geändert. Öffne es erneut, um fortzufahren.',
                 presentUserRequired: 'Bestätige deine Identität im Anmeldedialog und versuch es dann erneut.',
                 offline: 'Happier konnte dein Konto nicht erreichen. Prüf deine Verbindung und versuch es erneut.',
@@ -4003,7 +4015,7 @@ const apiTokenSettingsTranslations = { de: translated({
                     loadMoreFailed: 'Mehr konnte nicht geladen werden. Erneut versuchen',
                 },
                 approve: {
-                    title: 'Anfragen freigeben',
+                    title: 'Berechtigungsanfragen freigeben',
                     on: 'Er kann Werkzeugnutzung und Anfragen in den oben genannten Sessions freigeben – auch Anfragen, die er selbst gestartet hat. Tokens, Sicherheit oder Plugins kann er nie ändern.',
                     off: 'Anfragen warten in Happier auf dich.',
                 },

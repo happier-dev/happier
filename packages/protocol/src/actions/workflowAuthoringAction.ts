@@ -227,7 +227,7 @@ function createWorkflowAuthoringActionSpecs() {
   surfaces: { ...mountedSurfaces, cli: true },
   bindings: { mcpToolName: 'workflow_authoring_conversation_bind', voiceClientToolName: 'workflow_authoring_conversation_bind' },
   inputSchema: WorkflowConversationBindInputV1Schema, outputSchema: WorkflowConversationBindResultV1Schema,
-  inputHints: { fields: [
+  inputHints: { description: 'Select the existing Session a Workflow draft or one of its steps will use.', fields: [
     { path: 'scope', title: 'Home and Account', widget: 'json', required: true },
     { path: 'draftId', title: 'Mounted Workflow draft id', widget: 'text', required: true },
     { path: 'stepId', title: 'Agent step id (null for Workflow default)', widget: 'json', required: true },
@@ -240,7 +240,7 @@ function createWorkflowAuthoringActionSpecs() {
   safety: 'safe', sideEffectClass: 'read', executionPlacement: 'client', placements: [], surfaces: mountedSurfaces,
   bindings: { mcpToolName: 'workflow_authoring_draft_get', voiceClientToolName: 'readWorkflowDraft' },
   inputSchema: WorkflowDraftGetInputV1Schema, outputSchema: WorkflowDraftGetResultV1Schema,
-  inputHints: { fields: [{ ...addressHints[0] }, { ...addressHints[1], required: false }] },
+  inputHints: { description: 'Read the open Workflow draft, its trigger edits and any validation or save conflict.', fields: [{ ...addressHints[0] }, { ...addressHints[1], required: false }] },
   examples: { mcp: { argsExample: addressExample }, voice: { argsExample: addressExample } },
 }, {
   id: 'workflow.authoring.draft.edit', approval: {result: 'required'}, title: 'Edit mounted Workflow draft',
@@ -249,7 +249,7 @@ function createWorkflowAuthoringActionSpecs() {
   safety: 'safe', sideEffectClass: 'external', executionPlacement: 'client', placements: [], surfaces: mountedSurfaces,
   bindings: { mcpToolName: 'workflow_authoring_draft_edit', voiceClientToolName: 'editWorkflowDraft' },
   inputSchema: WorkflowDraftEditInputV1Schema, outputSchema: WorkflowDraftMutationResultV1Schema,
-  inputHints: { fields: [...addressHints, { path: 'expectedDraftRevision', title: 'Observed draft revision', widget: 'number', required: true },
+  inputHints: { description: 'Make an undoable edit to the current Workflow draft, including its settings or a trigger.', fields: [...addressHints, { path: 'expectedDraftRevision', title: 'Observed draft revision', widget: 'number', required: true },
     { path: 'ops', title: 'Canonical Workflow edit operations', widget: 'json', required: false },
     { path: 'settings', title: 'Mounted draft settings patch', widget: 'json', required: false },
     { path: 'triggerEdit', title: 'Pending event or selective removal', widget: 'json', required: false }] },
@@ -261,7 +261,7 @@ function createWorkflowAuthoringActionSpecs() {
   safety: 'safe', sideEffectClass: 'external', executionPlacement: 'client', placements: [], surfaces: mountedSurfaces,
   bindings: { mcpToolName: 'workflow_authoring_draft_undo', voiceClientToolName: 'undoWorkflowDraft' },
   inputSchema: WorkflowDraftAddressV1Schema, outputSchema: WorkflowDraftMutationResultV1Schema,
-  inputHints: { fields: addressHints }, examples: { mcp: { argsExample: addressExample }, voice: { argsExample: addressExample } },
+  inputHints: { description: 'Undo the latest change in the open Workflow draft.', fields: addressHints }, examples: { mcp: { argsExample: addressExample }, voice: { argsExample: addressExample } },
 }, {
   id: 'workflow.authoring.draft.redo', approval: {result: 'required'}, title: 'Redo Workflow draft change',
   cli: { commands: [{ path: ['workflow', 'authoring', 'draft', 'redo'], visibility: 'canonical' }] },
@@ -269,7 +269,7 @@ function createWorkflowAuthoringActionSpecs() {
   safety: 'safe', sideEffectClass: 'external', executionPlacement: 'client', placements: [], surfaces: mountedSurfaces,
   bindings: { mcpToolName: 'workflow_authoring_draft_redo', voiceClientToolName: 'redoWorkflowDraft' },
   inputSchema: WorkflowDraftAddressV1Schema, outputSchema: WorkflowDraftMutationResultV1Schema,
-  inputHints: { fields: addressHints }, examples: { mcp: { argsExample: addressExample }, voice: { argsExample: addressExample } },
+  inputHints: { description: 'Redo the most recently undone change in the Workflow draft.', fields: addressHints }, examples: { mcp: { argsExample: addressExample }, voice: { argsExample: addressExample } },
 }, {
   id: 'workflow.authoring.draft.save', approval: {result: 'required'}, title: 'Save mounted Workflow draft',
   cli: { commands: [{ path: ['workflow', 'authoring', 'draft', 'save'], visibility: 'canonical' }] },
@@ -277,7 +277,7 @@ function createWorkflowAuthoringActionSpecs() {
   safety: 'safe', sideEffectClass: 'write', executionPlacement: 'client', placements: [], surfaces: mountedSurfaces,
   bindings: { mcpToolName: 'workflow_authoring_draft_save', voiceClientToolName: 'saveWorkflowDraft' },
   inputSchema: WorkflowDraftSaveInputV1Schema, outputSchema: WorkflowDraftMutationResultV1Schema,
-  inputHints: { fields: [...addressHints, { path: 'asCopy', title: 'Save as a copy', widget: 'boolean', required: false }] }, examples: { mcp: { argsExample: addressExample }, voice: { argsExample: addressExample } },
+  inputHints: { description: 'Validate and save the Workflow draft and its trigger changes, or save it as a new Workflow.', fields: [...addressHints, { path: 'asCopy', title: 'Save as a copy', widget: 'boolean', required: false }] }, examples: { mcp: { argsExample: addressExample }, voice: { argsExample: addressExample } },
 }, {
   id: 'workflow.authoring.draft.discard', approval: {result: 'required'}, title: 'Discard mounted Workflow edits',
   cli: { commands: [{ path: ['workflow', 'authoring', 'draft', 'discard'], visibility: 'canonical' }] },
@@ -287,7 +287,7 @@ function createWorkflowAuthoringActionSpecs() {
   safety: 'danger', sideEffectClass: 'external', executionPlacement: 'client', placements: [], surfaces: mountedSurfaces,
   bindings: { mcpToolName: 'workflow_authoring_draft_discard', voiceClientToolName: 'discardWorkflowDraft' },
   inputSchema: WorkflowDraftAddressV1Schema, outputSchema: WorkflowDraftMutationResultV1Schema,
-  inputHints: { fields: addressHints }, examples: { mcp: { argsExample: addressExample }, voice: { argsExample: addressExample } },
+  inputHints: { description: 'Ask to discard edits in the open Workflow draft. Cancel keeps the draft.', fields: addressHints }, examples: { mcp: { argsExample: addressExample }, voice: { argsExample: addressExample } },
 }, {
   id: 'workflow.run.review.draft.set', approval: {result: 'required'}, title: 'Prepare open Workflow review value',
   cli: { commands: [{ path: ['workflow', 'run', 'review', 'draft', 'set'], visibility: 'canonical' }] },
@@ -295,7 +295,7 @@ function createWorkflowAuthoringActionSpecs() {
   safety: 'safe', sideEffectClass: 'external', executionPlacement: 'client', placements: [], surfaces: mountedSurfaces,
   bindings: { mcpToolName: 'workflow_run_review_draft_set', voiceClientToolName: 'prepareWorkflowReviewValue' },
   inputSchema: WorkflowReviewDraftSetInputV1Schema, outputSchema: WorkflowDraftMutationResultV1Schema,
-  inputHints: { fields: [...addressHints, { path: 'runId', title: 'Open Run id', widget: 'text', required: true },
+  inputHints: { description: 'Prepare, clear or refresh a draft answer to the current Workflow review while leaving it open.', fields: [...addressHints, { path: 'runId', title: 'Open Run id', widget: 'text', required: true },
     { path: 'expectedContentRevision', title: 'Observed hold content revision', widget: 'text', required: true },
     { path: 'value', title: 'Proposed review value (omit for an operation)', widget: 'json', required: false },
     { path: 'operation', title: 'Buffer operation (omit when setting value)', widget: 'select', required: false,

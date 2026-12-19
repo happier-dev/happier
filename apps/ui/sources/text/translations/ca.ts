@@ -23,8 +23,10 @@ import { newAppTranslations } from './newAppTranslations.shared';
 import { workspaceTabKeyboardTranslations } from './workspaceTabTranslations.shared';
 import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ca';
+import { approvalProfileConnections } from './features/approvalProfileConnections.ca';
 import { sideQuestion } from './features/sideQuestion.ca';
 import { sessionHooks } from './features/sessionHooks.ca';
+import { mcpOAuthConsent } from './features/mcpOAuthConsent.ca';
 import { managedMachines } from './features/managedMachines.ca';
 import { projectWorkers } from './features/projectWorkers.ca';
 import { actionPicker } from './features/actionPicker.ca';
@@ -21335,8 +21337,10 @@ La meva pregunta: `,
    ...profilesPageTranslations.ca,
    ...machineDetailPageTranslations.ca,
    ...machineSharing,
+   ...approvalProfileConnections,
    ...sideQuestion,
    sessionHooks,
+   ...mcpOAuthConsent,
    sideChat: {
      title: "Xat lateral",
      openSwitcher: "Obre el selector de xats laterals",

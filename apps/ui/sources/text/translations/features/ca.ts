@@ -3813,6 +3813,15 @@ const translated = Shared_apiTokenSettingsTranslations.translated;
 
 const apiTokenSettingsTranslations = { ca: translated({
         settingsApiTokens: {
+            encryptedContentConsent: {
+                title: "Permet el contingut xifrat",
+                body: ({ home }: { home: string }) => "Les sol·licituds d’aquesta app i les respostes de Happier, inclòs el contingut xifrat, passen per " + home + ". Això inclou contingut xifrat que altres persones han compartit amb tu. El servidor els pot llegir de camí, però no desa ni registra el teu contingut xifrat.",
+                refusedBody: ({ home }: { home: string }) => "El contingut xifrat es rebutja fins que activis això. Després, les sol·licituds d’aquesta app i les respostes de Happier, inclòs el contingut xifrat, passen per " + home + ". Això inclou contingut xifrat que altres persones han compartit amb tu. El servidor els pot llegir de camí, però no desa ni registra el teu contingut xifrat.",
+                operatorHappier: "Happier gestiona aquest servidor.",
+                operatorHost: ({ host }: { host: string }) => "Aquest servidor el gestiona qui allotja " + host + ", no Happier.",
+                computer: "Els fitxers, la sortida d’ordres i els resultats del control de versions del teu ordinador també hi passen llegibles quan permets aquestes accions, encara que això estigui desactivat.",
+                failed: "No s’ha pogut canviar. Torna-ho a provar.",
+            },
             encryption: {
                 choice: "Accés al xifratge",
                 consequence: "Aquest testimoni pot llegir tot el contingut xifrat del compte, inclòs el que es creï més endavant. Revocar-lo no permet recuperar el contingut que ja ha obert. Rota la clau de recuperació per protegir el contingut futur d’una clau exposada.",
@@ -3837,6 +3846,8 @@ const apiTokenSettingsTranslations = { ca: translated({
             title: "Tokens d'API",
             entrySubtitle: 'Permet que scripts, servidors i aplicacions incrustades actuïn en nom teu, només amb l’accés que els donis.',
             tokens: "Tokens d'API",
+            unnamed: 'Token sense nom',
+            namesUnavailable: 'Els noms no es poden obrir en aquest dispositiu',
             refreshing: 'S’està actualitzant…',
             emptyTitle: "Encara no hi ha tokens d'API",
             embedOnlyTitle: "Cap altre token d'API encara",
@@ -3915,6 +3926,7 @@ const apiTokenSettingsTranslations = { ca: translated({
             },
             errors: {
                 labelRequired: 'Introdueix una etiqueta abans de crear el token.',
+                encryptionMaterialUnavailable: 'Aquest dispositiu no pot obrir ara les claus de xifratge del teu compte. Encara pots revisar i retirar cada token.',
                 accountChanged: 'El teu compte o Home actiu ha canviat, així que no s’ha canviat res. Torna-ho a obrir per continuar.',
                 presentUserRequired: 'Confirma la teva identitat al missatge d’inici de sessió i torna-ho a provar.',
                 offline: 'Happier no ha pogut arribar al teu compte. Comprova la connexió i torna-ho a provar.',
@@ -3990,7 +4002,7 @@ const apiTokenSettingsTranslations = { ca: translated({
                     loadMoreFailed: 'No se n’han pogut carregar més. Torna-ho a provar',
                 },
                 approve: {
-                    title: 'Aprova sol·licituds',
+                    title: 'Aprova sol·licituds de permís',
                     on: 'Pot aprovar l’ús d’eines i les sol·licituds a les sessions anteriors, incloses les que ha iniciat ell mateix. Mai no pot canviar tokens, seguretat ni connectors.',
                     off: 'Les sol·licituds t’esperen a Happier.',
                 },

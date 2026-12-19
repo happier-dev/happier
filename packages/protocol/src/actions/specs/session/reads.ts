@@ -328,7 +328,7 @@ function createSessionReadActionSpecs() {
     description: 'Read one original input’s host-proven native start and current result without waiting, or select projection: reply for its live Ask reply custody (including queued originals).',
     safety: 'safe', placements: [], bindings: { mcpToolName: 'session_input_result_get' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
-    inputHints: { fields: [
+    inputHints: { description: 'Check the outcome of an earlier Session input.', fields: [
       { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
       { path: 'localId', title: 'Input local id', prompt: 'Which original input?', widget: 'text', required: true },
       { path: 'projection', title: 'Projection', widget: 'select', options: [{ value: 'reply', label: 'Ask reply progress' }] },

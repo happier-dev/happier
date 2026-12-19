@@ -48,7 +48,7 @@ function createSessionPendingEditActionSpecs() {
   bindings: { mcpToolName: 'session_pending_edit' },
   cli: { acceptsServerId: true, commands: [{ path: ['session', 'pending', 'edit'], visibility: 'canonical' }] },
   inputSchema: SessionPendingEditInputV1Schema, outputSchema: SessionPendingEditResultV1Schema,
-  inputHints: { fields: [
+  inputHints: { description: 'Change the content of a queued message.', fields: [
     { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
     { path: 'localId', title: 'Pending message local id', widget: 'text', required: true },
     { path: 'text', title: 'Replacement text', widget: 'text', required: true },
@@ -68,7 +68,7 @@ function createSessionPendingEditActionSpecs() {
   bindings: { mcpToolName: 'session_pending_retry' },
   cli: { acceptsServerId: true, commands: [{ path: ['session', 'pending', 'retry'], visibility: 'canonical' }] },
   inputSchema: SessionPendingRetryInputV1Schema, outputSchema: SessionPendingRetryResultV1Schema,
-  inputHints: { fields: [
+  inputHints: { description: 'Retry delivery of the selected queued message.', fields: [
     { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
     { path: 'localId', title: 'Pending message local id', widget: 'text', required: true },
   ] },

@@ -71,6 +71,13 @@ export type ManagedIdentityProviderRequiredAuthority<
   ? 'present_user'
   : 'account_automation';
 
+const personDescriptions: Partial<Record<ManagedIdentityProviderActionIdV1, string>> = {
+  'identity.providers.list': 'See identity providers configured on this Home without revealing their credentials.',
+  'identity.providers.remove.preview': 'See what depends on the selected provider before removing it.',
+  'identity.providers.test.consume': 'Record the result of the identity provider sign-in test you started.',
+  'identity.providers.test.start': 'Open a test sign-in for the selected identity provider without changing its configuration.',
+};
+
 export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => Object.freeze(
   MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => {
     const metadata = METADATA[id];
@@ -123,7 +130,7 @@ export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActio
       ...(id === 'identity.providers.create' || id === 'identity.providers.secret.replace'
         ? { approvalInputCustody: 'live_only' as const, projectObservationInput: redactObservationInputPaths('clientSecret') }
         : {}),
-      inputHints: { fields: reviewSchema
+      inputHints: { description: personDescriptions[id], fields: reviewSchema
         ? [{ path: 'clientSecret', title: 'Client secret', widget: 'secret', required: true }]
         : [] },
       cli: {

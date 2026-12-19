@@ -95,7 +95,7 @@ function createSessionCapabilitiesActionSpecsV1() {
     examples: { voice: { argsExample: '{"machineId":"{{machineId}}","agentId":"codex","directory":"{{path}}"}' } },
     inputSchema: SpawnCapabilitiesPreviewInputV1Schema, outputSchema: SpawnCapabilitiesPreviewOutputV1Schema,
     outputFailures: [{ discriminant: 'ok', value: false, codeField: 'reason' }],
-    inputHints: { fields: [{ path: 'machineId', title: 'Machine', widget: 'text', required: true },
+    inputHints: { description: 'See which features will be available for the proposed new Session.', fields: [{ path: 'machineId', title: 'Machine', widget: 'text', required: true },
       { path: 'agentId', title: 'Agent', widget: 'text', required: true }, { path: 'directory', title: 'Directory', widget: 'text' }] },
     cli: { commands: [{ path: ['session', 'preview'], visibility: 'canonical' }],
       flagAliases: [{ path: 'directory', aliases: ['--dir'] }, { path: 'machineId', aliases: ['--machine'] },
