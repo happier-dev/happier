@@ -706,6 +706,7 @@ const inviteStyles = StyleSheet.create((theme) => ({
   sheetTitle: { ...Typography.variant('heading', 'semiBold'), color: theme.colors.text.primary },
   sheetSubtitle: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
   header: { paddingTop: theme.space.s8 },
+  draftList: { paddingHorizontal: theme.space.s12, paddingBottom: theme.space.s12 },
 }));
 
 /** Who a New Discussion invites, kept in its creation draft until the create is observed. */
@@ -777,7 +778,8 @@ function DiscussionDraftInviteList(props: Readonly<{
     sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, people,
     selected, onReplace: noDraftChange, question: '', onQuestionChange: noDraftChange, showWhere: false, onProject: noDraftChange });
   const model = useContextualStartComposer({ ...source, question: undefined }, DRAFT_INVITE_ADMISSIBLE);
-  return <View testID="discussion-new-invite-list"><ContextualStartComposerBody model={model} /></View>;
+  // The picker stands on the sheet's own content edge, as in the Agents tab (`agentsPicker`).
+  return <View testID="discussion-new-invite-list" style={inviteStyles.draftList}><ContextualStartComposerBody model={model} /></View>;
 }
 
 /**

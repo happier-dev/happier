@@ -113,6 +113,26 @@ describe('SelectionList — columns variant', () => {
         expect(screen.findByTestId('sl:root:option:ana')).not.toBeNull();
     });
 
+    it('lays a tile section that arrives after the first measure out in columns', async () => {
+        const { SelectionList } = await import('../SelectionList');
+        const people: SelectionListStep = { id: 'root', sections: [
+            { kind: 'static', id: 'people', title: 'People', options: [{ id: 'ana', label: 'Ana' }] },
+        ] };
+        const withAgents: SelectionListStep = { id: 'root', sections: [
+            ...people.sections,
+            { kind: 'static', id: 'agents', title: 'Agents', optionPresentation: 'tile', options: [
+                { id: 'csv', label: 'CSV import' }, { id: 'pr', label: 'Review PR' },
+            ] },
+        ] };
+        const screen = await renderScreen(<SelectionList {...defaultProps({ rootStep: people })} />);
+        await fireContainerLayout(screen.findByTestId('sl') as unknown as TestNode, 440);
+        // The Sessions load after the sheet has measured; its frame keeps its size, so no new layout arrives.
+        await act(async () => { screen.update(<SelectionList {...defaultProps({ rootStep: withAgents })} />); });
+        const tileRows = screen.root.findAll((node: TestNode) => typeof node.type === 'string'
+            && flattenRowStyle(node.props.style).flexDirection === 'row' && flattenRowStyle(node.props.style).alignItems === 'stretch');
+        expect(tileRows.length).toBeGreaterThan(0);
+    });
+
     it('keeps a single column across layout changes when no columns are requested', async () => {
         const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(<SelectionList {...defaultProps()} />);

@@ -1227,10 +1227,12 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             const fits = event.nativeEvent.layout.width >= detailPaneMinWidth;
             setDetailPaneFits((current) => (current === fits ? current : fits));
         }
-        if (columns !== undefined) {
-            const measuredWidth = event.nativeEvent.layout.width;
-            if (Number.isFinite(measuredWidth) && measuredWidth > 0) {
-                measuredContainerWidthRef.current = measuredWidth;
+        // The width is remembered even before columns apply: a tile section that arrives later (a Session list
+        // loading after the sheet opened) resolves its columns from it, since the frame's size need not change again.
+        const measuredWidth = event.nativeEvent.layout.width;
+        if (Number.isFinite(measuredWidth) && measuredWidth > 0) {
+            measuredContainerWidthRef.current = measuredWidth;
+            if (columns !== undefined) {
                 const nextColumnCount = resolveColumnCountForWidth(measuredWidth);
                 setColumnCount((current) => (current === nextColumnCount ? current : nextColumnCount));
             }
