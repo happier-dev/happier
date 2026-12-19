@@ -255,6 +255,87 @@ describe('SQLite selected-file operations', () => {
             } },
         } });
     });
+    it.each([
+        { keyColumns: 'name COLLATE BINARY', storage: '' },
+        { keyColumns: 'name COLLATE NOCASE, name COLLATE BINARY', storage: ' WITHOUT ROWID' },
+    ])('pages and looks up SQLite row identities with primary key $keyColumns', async ({ keyColumns, storage }) => {
+        const { execute, path } = await fixture();
+        const collated = { schema: 'main', name: 'collated_keys' };
+        const writer = openSqliteDatabaseSync(path);
+        try {
+            writer.exec(`CREATE TABLE collated_keys (name TEXT COLLATE NOCASE NOT NULL, payload TEXT, note TEXT,
+                PRIMARY KEY (${keyColumns}))${storage};
+                INSERT INTO collated_keys VALUES ('a','lower','other'),('A','upper','shown'),('Z','last','later');`);
+            const browse = { operation: 'rows.read', target, relation: collated, columns: ['name', 'payload'],
+                order: [{ column: 'name', direction: 'asc' }], page: { rows: 1 } } satisfies DatabaseOperationInputV1;
+            const first = await execute(browse);
+            if (!first.ok || first.operation !== 'rows.read' || first.result.completeness.complete
+                || first.result.completeness.continuation?.kind !== 'keyset') throw new Error('Expected the first keyed page');
+            const selected = first.result.rows[0];
+            if (!selected?.identity) throw new Error('Expected the selected row identity');
+            expect.soft(selected.cells).toEqual([{ type: 'text', value: 'A' }, { type: 'text', value: 'upper' }]);
+            const second = await execute({ ...browse, page: { rows: 2, continuation: first.result.completeness.continuation } });
+            expect.soft(second).toMatchObject({ ok: true, result: {
+                rows: [{ cells: [{ value: 'a' }, { value: 'lower' }] }, { cells: [{ value: 'Z' }, { value: 'last' }] }],
+                completeness: { complete: true },
+            } });
+
+            const key = selected.identity.key;
+            expect.soft(await execute({ operation: 'cell.read', target, relation: collated, column: 'payload', key,
+                range: { offset: 1, length: 3, unit: 'utf8_bytes' } })).toMatchObject({
+                ok: true, value: { type: 'partial', valueType: 'text', value: 'ppe' },
+            });
+            const update = { kind: 'update' as const, key, original: [cell('note', 'shown')],
+                values: [{ column: 'note', value: value('changed') }] };
+            expect.soft(await execute({ operation: 'edits.apply', target, relation: collated,
+                changes: [{ ...update, original: [cell('note', 'other')] }] })).toMatchObject({
+                status: 'conflict', code: 'database_edit_conflict', reason: 'row_changed',
+            });
+            expect.soft(await execute({ operation: 'edits.apply', target, relation: collated, changes: [update] })).toMatchObject({ ok: true, updated: '1' });
+            expect.soft(writer.prepare('SELECT name,note FROM collated_keys ORDER BY name COLLATE BINARY').values())
+                .toEqual([['A', 'changed'], ['Z', 'later'], ['a', 'other']]);
+            expect.soft(await execute({ operation: 'edits.apply', target, relation: collated,
+                changes: [{ kind: 'delete', key }] })).toMatchObject({ ok: true, deleted: '1' });
+            expect.soft(await execute({ operation: 'edits.apply', target, relation: collated,
+                changes: [{ ...update, original: [cell('note', 'stale')] }] })).toMatchObject({
+                status: 'conflict', code: 'database_edit_conflict', reason: 'row_missing',
+            });
+        } finally { writer.close(); }
+    });
+
+    it.each([
+        { beforeType: 'integer', afterType: 'real' },
+        { beforeType: 'real', afterType: 'integer' },
+    ] as const)('rejects SQLite $beforeType to $afterType storage drift at the same value', async ({ beforeType, afterType }) => {
+        const { execute, path } = await fixture();
+        const numeric = { schema: 'main', name: 'dynamic_numeric' };
+        const writer = openSqliteDatabaseSync(path);
+        try {
+            writer.exec(`CREATE TABLE dynamic_numeric (id INTEGER PRIMARY KEY, amount);
+                INSERT INTO dynamic_numeric VALUES (1, CAST(7 AS ${beforeType}));`);
+            const loaded = await execute({ operation: 'rows.read', target, relation: numeric, columns: ['amount'],
+                order: [], page: { rows: 1 } });
+            if (!loaded.ok || loaded.operation !== 'rows.read') throw new Error('Expected the native numeric row');
+            const row = loaded.result.rows[0];
+            const original = row?.cells[0];
+            if (!row?.identity || (original?.type !== 'integer' && original?.type !== 'float')) {
+                throw new Error('Expected a typed numeric cell with a row key');
+            }
+            expect(original.type).toBe(beforeType === 'real' ? 'float' : 'integer');
+            const update = { kind: 'update' as const, key: row.identity.key, original: [{ column: 'amount', value: original }],
+                values: [{ column: 'amount', value: value('replacement') }] };
+            writer.exec(`UPDATE dynamic_numeric SET amount=CAST(7 AS ${afterType}) WHERE id=1`);
+            expect(await execute({ operation: 'edits.apply', target, relation: numeric,
+                changes: [{ kind: 'insert', values: [] }, update] })).toMatchObject({
+                status: 'conflict', code: 'database_edit_conflict', changeIndex: 1, reason: 'row_changed',
+            });
+            expect(writer.prepare('SELECT id,typeof(amount) FROM dynamic_numeric').values()).toEqual([[1n, afterType]]);
+            writer.exec(`UPDATE dynamic_numeric SET amount=CAST(7 AS ${beforeType}) WHERE id=1`);
+            expect(await execute({ operation: 'edits.apply', target, relation: numeric, changes: [update] }))
+                .toMatchObject({ ok: true, updated: '1' });
+        } finally { writer.close(); }
+    });
+
     it('preserves a concurrent same-byte BLOB and rolls back the Apply batch', async () => {
         const { execute, path } = await fixture();
         const loaded = await execute({ operation: 'rows.read', target, relation, columns: ['label'],

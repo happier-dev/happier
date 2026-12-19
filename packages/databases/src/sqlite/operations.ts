@@ -166,17 +166,16 @@ function readRelationMetadata(query: SqliteQuery, relation: DatabaseRelationV1, 
     const kind: DatabaseRelationStructureV1['kind'] = identity[0] === 'view' ? 'view' : 'table';
     const columns = catalog(query, 'SELECT cid,name,type,"notnull",dflt_value,pk,hidden FROM pragma_table_xinfo(?,?) ORDER BY cid', [relation.name, relation.schema]);
     const primaryKey = columns.filter(row => Number(row[5]) > 0).sort((a, b) => Number(a[5]) - Number(b[5])).map(row => text(row, 1));
-    const indexes = primaryOnly
-        ? catalog(query, "SELECT name FROM pragma_index_list(?,?) WHERE origin='pk'", [relation.name, relation.schema])
-        : catalog(query, `SELECT indexes.name,indexes."unique",indexes.origin,indexes.partial,
-            definition.sql,parts.cid,parts.name,parts."desc"
-            FROM pragma_index_list(?,?) indexes
-            LEFT JOIN ${master} definition ON definition.type='index' AND definition.name=indexes.name
-            LEFT JOIN pragma_index_xinfo(indexes.name,?) parts ON parts.key=1
-            ORDER BY indexes.seq,parts.seqno`, [relation.name, relation.schema, relation.schema]);
+    const indexes = catalog(query, `SELECT indexes.name,indexes."unique",indexes.origin,indexes.partial,
+        ${primaryOnly ? 'NULL' : 'definition.sql'},parts.cid,parts.name,parts."desc",parts.coll
+        FROM pragma_index_list(?,?) indexes
+        ${primaryOnly ? '' : `LEFT JOIN ${master} definition ON definition.type='index' AND definition.name=indexes.name`}
+        LEFT JOIN pragma_index_xinfo(indexes.name,?) parts ON parts.key=1
+        ${primaryOnly ? "WHERE indexes.origin='pk'" : ''}
+        ORDER BY indexes.seq,parts.seqno`, [relation.name, relation.schema, relation.schema]);
     // A single INTEGER PK without a separate PK index aliases the nonnullable
     // rowid. INTEGER PRIMARY KEY DESC is the SQLite exception and has an index.
-    const hasPrimaryIndex = primaryOnly ? indexes.length > 0 : indexes.some(row => row[2] === 'pk');
+    const hasPrimaryIndex = indexes.some(row => row[2] === 'pk');
     const rowidAlias = primaryKey.length === 1 && !hasPrimaryIndex
         && columns.find(row => text(row, 1) === primaryKey[0])?.[2]?.toString().toUpperCase() === 'INTEGER' ? primaryKey[0] : undefined;
     const definitions = columns.filter(row => Number(row[6]) !== 1).map(row => ({
@@ -187,7 +186,19 @@ function readRelationMetadata(query: SqliteQuery, relation: DatabaseRelationV1, 
     // A declared SQLite composite PRIMARY KEY can contain duplicate NULLs.
     const stableKey = primaryKey.every(name => definitions.some(column => column.name === name && !column.nullable))
         ? primaryKey : [];
-    return { master, identity, kind, columnRows: columns, primaryKey, stableKey, indexes, columns: definitions };
+    // Indexed keys can override a column's collation, including multiple
+    // collation terms for one column. Rowid aliases use the column directly.
+    const primaryKeyExpressions = new Map<string, string[]>();
+    for (const row of indexes) {
+        const name = row[6];
+        const collation = row[8];
+        if (row[2] !== 'pk' || typeof name !== 'string' || typeof collation !== 'string') continue;
+        const expression = `${quoteSqliteIdentifier(name)} COLLATE ${quoteSqliteIdentifier(collation)}`;
+        const expressions = primaryKeyExpressions.get(name);
+        if (expressions) expressions.push(expression);
+        else primaryKeyExpressions.set(name, [expression]);
+    }
+    return { master, identity, kind, columnRows: columns, primaryKey, stableKey, primaryKeyExpressions, indexes, columns: definitions };
 }
 function structure(query: SqliteQuery, relation: DatabaseRelationV1, includeIncoming = false): DatabaseRelationStructureV1 {
     const { master, identity, kind, columnRows, columns, primaryKey, indexes } = readRelationMetadata(query, relation);
@@ -269,12 +280,32 @@ function structure(query: SqliteQuery, relation: DatabaseRelationV1, includeInco
         ...(kind === 'view' ? { viewDefinition: text(identity, 1) } : {}),
         capabilities: [{ operation: 'rows.read', available: true }, kind === 'table' ? { operation: 'edits.apply', available: true } : { operation: 'edits.apply', available: false, code: 'database_relation_read_only', reason: 'Views are read-only in the workbench' }] };
 }
-function keyset(order: readonly DatabaseOrderV1[], values: readonly DatabaseNamedCellV1[], statement: SqliteCompiledStatement, backward: boolean): string {
+function keyExpressions(column: string, primaryKey: ReadonlyMap<string, readonly string[]>): readonly string[] {
+    return primaryKey.get(column) ?? [quoteSqliteIdentifier(column)];
+}
+
+function keyedPredicates(
+    key: readonly DatabaseNamedCellV1[],
+    statement: SqliteCompiledStatement,
+    primaryKey: ReadonlyMap<string, readonly string[]>,
+): string[] {
+    return key.flatMap(item => {
+        const value = bind(statement, item.value);
+        return keyExpressions(item.column, primaryKey).map(expression => `${expression} IS ${value}`);
+    });
+}
+
+function keyset(
+    order: readonly (DatabaseOrderV1 & { expression: string })[],
+    values: readonly DatabaseNamedCellV1[],
+    statement: SqliteCompiledStatement,
+    backward: boolean,
+): string {
     const prior: string[] = []; const alternatives: string[] = [];
     for (const item of order) {
         const cell = values.find(value => value.column === item.column)?.value;
         if (!cell) invalid('invalid_page_continuation');
-        const column = quoteSqliteIdentifier(item.column); const value = bind(statement, cell);
+        const column = item.expression; const value = bind(statement, cell);
         const ascending = (item.direction === 'asc') !== backward;
         const nullsFirst = (item.nulls === 'first' || (!item.nulls && item.direction === 'asc')) !== backward;
         const after = cell.type === 'null' ? nullsFirst ? `${column} IS NOT NULL` : '0'
@@ -289,11 +320,16 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
     const primaryKey = metadata.stableKey;
     const selected = input.columns.length ? input.columns : metadata.columns.map(column => column.name);
     const order = [...input.order];
-    const orderColumns = new Set(order.map(item => item.column));
+    const requestedOrder = new Map(input.order.map(item => [item.column, item] as const));
+    const sort = input.order.map(item => ({ ...item, expression: quoteSqliteIdentifier(item.column) }));
+    // Keep the requested column ordering. Append the primary key's native
+    // comparison terms to resolve ties under the column's default collation.
     for (const column of primaryKey) {
-        if (!orderColumns.has(column)) {
-            order.push({ column, direction: 'asc' });
-            orderColumns.add(column);
+        const requested = requestedOrder.get(column);
+        const item = requested ?? { column, direction: 'asc' as const };
+        if (!requested) order.push(item);
+        if (!requested || metadata.primaryKeyExpressions.has(column)) {
+            sort.push(...keyExpressions(column, metadata.primaryKeyExpressions).map(expression => ({ ...item, expression })));
         }
     }
     const output = [...selected];
@@ -311,9 +347,9 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
     if (continuation && JSON.stringify(databaseRowsBindingV1(continuation.binding)) !== JSON.stringify(databaseRowsBindingV1(input))) invalid('invalid_page_continuation');
     if (continuation?.kind === 'keyset' && !primaryKey.length) invalid('invalid_page_continuation');
     const backward = continuation?.kind === 'keyset' && continuation.direction === 'backward';
-    if (continuation?.kind === 'keyset') where.push(keyset(order, continuation.values, statement, backward));
+    if (continuation?.kind === 'keyset') where.push(keyset(sort, continuation.values, statement, backward));
     statement.text = `SELECT ${output.map(quoteSqliteIdentifier).join(',')} FROM ${qualified(input.relation)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`;
-    if (order.length) statement.text += ` ORDER BY ${order.map(item => `${quoteSqliteIdentifier(item.column)} ${(item.direction === 'asc') !== backward ? 'ASC' : 'DESC'} NULLS ${(item.nulls === 'first' || (!item.nulls && item.direction === 'asc')) !== backward ? 'FIRST' : 'LAST'}`).join(',')}`;
+    if (sort.length) statement.text += ` ORDER BY ${sort.map(item => `${item.expression} ${(item.direction === 'asc') !== backward ? 'ASC' : 'DESC'} NULLS ${(item.nulls === 'first' || (!item.nulls && item.direction === 'asc')) !== backward ? 'FIRST' : 'LAST'}`).join(',')}`;
     statement.values.push(input.page.rows + 1); statement.text += ` LIMIT ?${statement.values.length}`;
     if (continuation?.kind === 'offset') { statement.values.push(continuation.offset); statement.text += ` OFFSET ?${statement.values.length}`; }
     const decoded = decodeSqliteResult(query(statement));
@@ -321,7 +357,7 @@ function readRows(query: SqliteQuery, input: DatabaseRowsReadInputV1): DatabaseO
         columns: selected.map(column => columnByName.get(column)!),
     });
 }
-function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<ReturnType<typeof readRelationMetadata>, 'columns' | 'stableKey'>): SqliteCompiledStatement {
+function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<ReturnType<typeof readRelationMetadata>, 'columns' | 'stableKey' | 'primaryKeyExpressions'>): SqliteCompiledStatement {
     const statement: SqliteCompiledStatement = { text: '', values: [] };
     if (change.kind !== 'insert') {
         if (!metadata.stableKey.length) unavailable('primary_key_required');
@@ -339,15 +375,16 @@ function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metad
         const values = change.values.filter(item => item.value.kind !== 'default');
         statement.text = values.length ? `INSERT INTO ${qualified(relation)} (${values.map(item => quoteSqliteIdentifier(item.column)).join(',')}) VALUES (${values.map(item => expression(item.column, item.value)).join(',')})` : `INSERT INTO ${qualified(relation)} DEFAULT VALUES`;
     } else {
-        const predicates = change.key.map(item => `${quoteSqliteIdentifier(item.column)} IS ${bind(statement, item.value)}`);
+        const predicates = keyedPredicates(change.key, statement, metadata.primaryKeyExpressions);
         if (change.kind === 'update') {
             const originalByColumn = new Map(change.original.map(value => [value.column, value] as const));
             for (const item of change.values) {
                 const original = originalByColumn.get(item.column);
                 if (!original) invalid('missing_original_value');
                 const column = quoteSqliteIdentifier(item.column); const value = bind(statement, original.value);
-                predicates.push(original.value.type === 'text' || original.value.type === 'json' || original.value.type === 'temporal'
-                    ? `(typeof(${column}) = 'text' AND CAST(${column} AS BLOB) IS CAST(${value} AS BLOB))` : `${column} IS ${value}`);
+                const equality = original.value.type === 'text' || original.value.type === 'json' || original.value.type === 'temporal'
+                    ? `CAST(${column} AS BLOB) IS CAST(${value} AS BLOB)` : `${column} IS ${value}`;
+                predicates.push(`(typeof(${column}) = typeof(${value}) AND ${equality})`);
             }
             statement.text = `UPDATE ${qualified(relation)} SET ${change.values.map(item => `${quoteSqliteIdentifier(item.column)}=${expression(item.column, item.value)}`).join(',')} WHERE ${predicates.join(' AND ')}`;
         } else statement.text = `DELETE FROM ${qualified(relation)} WHERE ${predicates.join(' AND ')}`;
@@ -363,7 +400,7 @@ function readCell(
     if (!metadata.stableKey.length || input.key.length !== metadata.stableKey.length || metadata.stableKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
     const definition = metadata.columns.find(column => column.name === input.column); if (!definition) invalid('unknown_column');
     const statement: SqliteCompiledStatement = { text: '', values: [] };
-    const key = input.key.map(item => `${quoteSqliteIdentifier(item.column)} IS ${bind(statement, item.value)}`);
+    const key = keyedPredicates(input.key, statement, metadata.primaryKeyExpressions);
     const column = quoteSqliteIdentifier(input.column);
     const storage = `typeof(${column})`;
     const { offset, length } = input.range;
@@ -459,7 +496,7 @@ export function executeSqliteOperation(input: DatabaseOperationInputV1, query: S
                 if (result.changes !== 1n) {
                     if (result.changes === 0n && change.kind === 'update') {
                         const keyStatement: SqliteCompiledStatement = { text: '', values: [] };
-                        const key = change.key.map(item => `${quoteSqliteIdentifier(item.column)} IS ${bind(keyStatement, item.value)}`);
+                        const key = keyedPredicates(change.key, keyStatement, metadata.primaryKeyExpressions);
                         keyStatement.text = `SELECT 1 FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')} LIMIT 1`;
                         const keyResult = query(keyStatement);
                         throw new SqliteOperationError({ ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex,
