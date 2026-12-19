@@ -1803,10 +1803,14 @@ bases; a subscription failure does not select a paid key. The service owns the
 mode and base facts supplied to request-auth consumers. Native delivery projects
 an access-only scoped record into the host-owned selected home, removes competing
 auth overrides from copied configuration, and leaves the original native home
-unchanged. The daemon retains refresh custody. Actual Grok CLI login, turn and
-resume acceptance remains a release check against the characterized native
-version. Weekly credit percentages and monthly/on-demand billing amounts remain
-separate observations; an undeclared amount denomination stays unknown.
+unchanged. Shared-state Resume proves the selected Grok Session's unified SQLite
+database and metadata in the materialized home. Older Grok sessions use the
+legacy transcript and summary. When the home detaches a borrowed store, it
+preserves the files proved for admitted Sessions. The daemon retains refresh
+custody. Actual Grok CLI login, turn and resume acceptance remains a release check
+against the characterized native version. Weekly credit percentages and
+monthly/on-demand billing amounts remain separate observations. An undeclared
+amount denomination stays unknown.
 
 The 0.3 development ChatGPT Connected Account routes are separate from generic
 Provider connections. Copilot CLI, Droid and CodeBuddy declare an optional

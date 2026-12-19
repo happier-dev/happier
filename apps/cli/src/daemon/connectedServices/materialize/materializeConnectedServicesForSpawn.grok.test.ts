@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -7,7 +7,10 @@ import { parse, stringify } from 'smol-toml';
 import type { ConnectedAccountRuntimeConfiguration } from '@happier-dev/plugin-sdk/connected-accounts';
 import { applyProjectedCredentialKindRestrictions, isConnectedServiceProfileOptionSelectable } from '@happier-dev/agents';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 
+import type { ApiClient } from '@/api/api';
+import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadEnabledBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
@@ -18,11 +21,16 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { selectGrokAuthentication } from '../../../../../../packages/plugins/grok/src/agent/acp/auth';
 import { buildGrokAcpRuntimeDefinition } from '../../../../../../packages/plugins/grok/src/agent/acp/definition';
 import { GROK_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/grok/src/agent/preflight/models';
+import { serializeGrokSelectedAuth } from '../../../../../../packages/plugins/grok/src/connectedAccounts/nativeAuth';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
-import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import {
+  resolveQualifiedPurposeBindingSnapshotForAgentSpawn,
+  resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn,
+} from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { materializeConnectedServicesForSpawn } from './materializeConnectedServicesForSpawn';
 import { verifyResumeReachableThroughCatalog } from '../catalogHooks';
+import { resolveConnectedServiceAuthForSpawn } from '../resolveConnectedServiceAuthForSpawn';
 import { resolveAgentSpawnPurposeDeclarations } from '../requestAuth/agentPurposeDeclarations';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -116,6 +124,168 @@ it('keeps Grok native session state reachable through the registered resume hook
     await rm(summary);
     await expect(verify()).resolves.toMatchObject({ ok: false, reason: 'grok_session_state_not_found' });
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+const sharedGrokStateSettings = {
+  v: 1,
+  defaults: { configMode: 'isolated', stateMode: 'shared' },
+  byAgentId: {},
+  acknowledgedRisksByAgentId: { grok: { sharedStatePrivacy: true } },
+} as const;
+
+function grokConnectedAccountFixture(accountId: string) {
+  const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+    agentId: grokAgentId, contributions: runtime.registry.contributes,
+  });
+  const scope = declaration?.fileMaterializationPurposes[0];
+  const service = scope?.serviceRefs[0];
+  if (!declaration || !scope || !service) throw new Error('Grok Account declaration unavailable');
+  const auth = serializeGrokSelectedAuth({ mode: 'api-key', accessToken: `fixture-${accountId}` }, { nowMs: 0 });
+  const fixture = createForegroundPurposeOwnerFixture({
+    consumer: scope.purpose.consumer, purpose: scope.purpose.purpose, service, accountId,
+    materializeAccount: async ({ request }) => {
+      if (request.kind === 'environment') return { kind: 'environment', env: { GROK_CONNECTED_ACCOUNT_MODE: 'api-key' } };
+      if (request.kind === 'files') return { kind: 'files', files: { 'auth.json': Buffer.from(auth) } };
+      throw new Error('Unexpected Grok Account materialization request');
+    },
+  });
+  return { ...fixture, declaration, service };
+}
+
+async function writeGrokUnifiedSession(home: string, id: string, journal: string) {
+  const directory = join(home, 'agent-host', 'sessions', id);
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, 'session.sqlite'), journal);
+  await writeFile(join(directory, 'meta.json'), JSON.stringify({
+    schemaVersion: 1, sessionId: id, latestRootBlobIdHex: 'a'.repeat(64),
+    createdAtMs: 1, updatedAtMs: 1, workspacePaths: [],
+  }));
+  return directory;
+}
+
+it('admits a unified Grok Connected Account Resume only for the selected vendor Session', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-grok-unified-resume-'));
+  const cleanups: Array<() => Promise<void>> = [];
+  try {
+    const native = join(root, 'machine');
+    const id = 'selected-session';
+    await writeGrokUnifiedSession(native, id, 'selected state');
+    await writeGrokUnifiedSession(native, 'another-session', 'other state');
+    const { service, owner } = grokConnectedAccountFixture('selected-account');
+    const account = { service, accountId: 'selected-account' };
+    const credentials = { token: 'fixture-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+    const api = { getAccountEncryptionMode: async () => 'e2ee' } as unknown as ApiClient;
+    const callSpawn = async (vendorResumeId: string) => {
+      const result = await resolveConnectedServiceAuthForSpawn({
+        agentId: grokAgentId,
+        connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+          [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'profile', profileId: account.accountId },
+        } },
+        activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'),
+        materializationKey: vendorResumeId, sessionDirectory: root, credentials, api,
+        connectedAccountsOwner: owner,
+        activateQualifiedPurposeBindings: snapshot => owner.activateSessionPurposeBindings({
+          sessionId: vendorResumeId, purposes: snapshot.purposes, bindings: snapshot.bindings,
+        }),
+        resolveQualifiedPurposeBindingSnapshot: bindings => resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+          agentId: grokAgentId, bindings, contributions: runtime.registry.contributes,
+        }),
+        qualifiedConnectedAccountApi: { listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({
+          service, accounts: [{ ref: account, status: 'connected', authenticationModeId: 'api-key',
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+            configurationReady: true, configurationRevision: null, kind: 'token', expiresAt: null, scopes: [], }],
+        }), readGroup: async () => { throw new Error('Profile launch must not read a group'); } },
+        accountSettings: { connectedServicesProviderStateSharingSettingsV1: sharedGrokStateSettings },
+        processEnv: { GROK_HOME: native }, vendorResumeId, resumeReachabilityRequired: true,
+      });
+      if (!result?.env.GROK_HOME) throw new Error('Selected Grok home unavailable');
+      cleanups.push(async () => {
+        await result.materializationPurposeLease?.dispose();
+        await result.cleanupOnExit?.();
+      });
+      return result.env.GROK_HOME;
+    };
+    const spawn = callSpawn(id);
+    await expect(spawn).resolves.toEqual(expect.any(String));
+    const home = await spawn;
+    const directory = join(home, 'agent-host', 'sessions', id);
+    const database = join(directory, 'session.sqlite');
+    const meta = join(directory, 'meta.json');
+    expect(await readFile(database, 'utf8')).toBe('selected state');
+    await expect(verifyResumeReachableThroughCatalog(grokAgentId, { targetMaterializedRoot: home, vendorResumeId: id }))
+      .resolves.toEqual({ ok: true, resolvedPath: database, requiredPaths: [database, meta] });
+    await expect(callSpawn('absent-session')).rejects.toMatchObject({
+      name: 'ConnectedServiceSpawnResumeUnreachableError', reason: 'grok_session_state_not_found', conversationGone: true,
+    });
+    await rm(meta);
+    await expect(verifyResumeReachableThroughCatalog(grokAgentId, { targetMaterializedRoot: home, vendorResumeId: id }))
+      .resolves.toEqual({ ok: false, reason: 'grok_session_state_not_found' });
+  } finally {
+    for (const cleanup of cleanups.reverse()) await cleanup();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('detaches only the admitted unified Grok Session and isolates another requester from the Machine store', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-grok-detach-unified-'));
+  const leaseCleanups: Array<() => void> = [];
+  const processCleanups: Array<() => Promise<void>> = [];
+  try {
+    const id = 'retained-session';
+    const machine = join(root, 'machine');
+    const retained = await writeGrokUnifiedSession(machine, id, 'retained Machine Account');
+    await writeGrokUnifiedSession(machine, 'machine-only', 'other Machine Account state');
+    await writeFile(join(retained, 'unrelated-side-file'), 'not part of the proof');
+    const prepare = async (accountId: string, nativeAccess: boolean, stateMode: 'shared' | 'isolated', vendorResumeId?: string) => {
+      const { declaration, owner, binding } = grokConnectedAccountFixture(accountId);
+      const bindingLease = owner.activateSessionPurposeBindings({ sessionId: accountId, purposes: declaration.purposes, bindings: [binding] });
+      leaseCleanups.push(() => bindingLease.dispose());
+      const result = await materializeConnectedServicesForSpawn({
+        agentId: grokAgentId, materializationKey: accountId, purposeBindingSessionId: accountId, vendorResumeId,
+        activeServerDir: join(root, accountId, 'server'), baseDir: join(root, accountId, 'materialized'),
+        recordsByServiceId: new Map(), connectedAccountsOwner: owner,
+        connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: [binding], requestAuthPurposeBindings: [] },
+        qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [binding] },
+        allowNativeAccountState: nativeAccess, isAccountRuntimeCurrent: async () => true,
+        processEnv: { GROK_HOME: machine }, accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+          ...sharedGrokStateSettings, defaults: { configMode: 'isolated', stateMode },
+        } },
+      });
+      if (!result?.env.GROK_HOME) throw new Error('Grok Account home unavailable');
+      if (result.cleanupOnExit) processCleanups.push(result.cleanupOnExit);
+      return result.env.GROK_HOME;
+    };
+    const first = await prepare('installed-account', true, 'shared');
+    const sharedStore = join(first, 'agent-host', 'sessions');
+    expect((await lstat(sharedStore)).isSymbolicLink()).toBe(false);
+    await processCleanups.pop()?.();
+    // A retained borrowed store is the on-disk input to the real detach owner.
+    await rm(sharedStore, { recursive: true });
+    await symlink(join(machine, 'agent-host', 'sessions'), sharedStore, process.platform === 'win32' ? 'junction' : 'dir');
+    const detached = await prepare('installed-account', true, 'isolated', id);
+    const exact = join(sharedStore, id);
+    expect(detached).toBe(first);
+    await expect(readFile(join(exact, 'session.sqlite'), 'utf8')).resolves.toBe('retained Machine Account');
+    expect((await lstat(sharedStore)).isSymbolicLink()).toBe(false);
+    expect(JSON.parse(await readFile(join(exact, 'meta.json'), 'utf8')).sessionId).toBe(id);
+    await expect(lstat(join(sharedStore, 'machine-only'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(lstat(join(exact, 'unrelated-side-file'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const requester = await prepare('other-requester', false, 'shared');
+    expect(requester).not.toBe(detached);
+    const requesterStore = join(requester, 'agent-host', 'sessions');
+    await expect(lstat(join(requesterStore, id))).rejects.toMatchObject({ code: 'ENOENT' });
+    const requesterSession = await writeGrokUnifiedSession(requester, id, 'retained requester Account');
+    const reopened = await prepare('other-requester', false, 'shared', id);
+    expect(reopened).toBe(requester);
+    expect(await readFile(join(requesterSession, 'session.sqlite'), 'utf8')).toBe('retained requester Account');
+    await expect(lstat(join(requesterStore, 'machine-only'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await readFile(join(retained, 'session.sqlite'), 'utf8')).toBe('retained Machine Account');
+  } finally {
+    for (const cleanup of processCleanups.reverse()) await cleanup();
+    for (const cleanup of leaseCleanups.reverse()) cleanup();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it.each(['subscription', 'api-key'] as const)('launches selected Grok %s B over cached A and ambient paid key C through the admitted runtime', async mode => {

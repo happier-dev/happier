@@ -2,6 +2,7 @@ import type { AgentConnectedAccountLaunchContributionV1, AgentConnectedAccountRe
   AgentConnectedAccountResumeReachabilityResultV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { XaiCredential } from '../connectedAccounts/credential.js';
+import { GROK_AGENT_HOST_DATABASE_FILE, GROK_AGENT_HOST_METADATA_FILE, GROK_AGENT_HOST_SESSIONS_PATH } from './externalSessions/agentHostPaths.js';
 import { isSessionId } from './externalSessions/source.js';
 
 import { GROK_CONNECTED_ACCOUNT_MODE_ENV } from '../connectedAccounts/service.js';
@@ -19,6 +20,16 @@ export function readGrokConnectedAccountMode(environment: Readonly<Record<string
 export async function verifyGrokResumeReachable(input: AgentConnectedAccountResumeReachabilityInputV1): Promise<AgentConnectedAccountResumeReachabilityResultV1> {
   const id = input.vendorResumeId;
   if (!id || !isSessionId(id)) return { ok: false, reason: 'grok_session_state_not_found' };
+  const unifiedDirectory = `${GROK_AGENT_HOST_SESSIONS_PATH}/${id}`;
+  const database = await input.sessionFiles.verifyDeclaredPaths({ paths: [
+    { path: `${unifiedDirectory}/${GROK_AGENT_HOST_DATABASE_FILE}`, kind: 'file' },
+  ] });
+  if (database.found) {
+    const metadata = await input.sessionFiles.verifyDeclaredPaths({ paths: [
+      { path: `${unifiedDirectory}/${GROK_AGENT_HOST_METADATA_FILE}`, kind: 'json_object' },
+    ] });
+    return metadata.found ? { ok: true } : { ok: false, reason: 'grok_session_state_not_found' };
+  }
   let directory: string | undefined;
   await input.sessionFiles.findDeclaredCandidate({ includeNativeSessionId: false, matchesCandidate(candidate) {
     const segments = candidate.relativePath?.split('/');
@@ -68,7 +79,7 @@ export const GROK_CONNECTED_ACCOUNT_LAUNCH = {
     ] },
     state: { supported: true, modes: ['isolated', 'shared'], entries: [
       { path: 'sessions', mode: 'linked', createIfMissing: 'directory' },
-      { path: 'agent-host/sessions', mode: 'linked', requiresRealDirectory: true },
+      { path: GROK_AGENT_HOST_SESSIONS_PATH, mode: 'linked', requiresRealDirectory: true },
     ],
       sharedStatePrivacyRiskAcknowledgementRequired: true, symlinkUnavailableDegradePolicy: 'block_continuity' },
     authIsolation: { mode: 'materialized_home', secretEntries: ['auth.json'] },
