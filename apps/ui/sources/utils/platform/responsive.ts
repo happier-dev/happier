@@ -69,52 +69,85 @@ export function getDeviceType(): 'phone' | 'tablet' {
     });
 }
 
-// Hook to get device type (reactive to dimension changes)
+function normalizeWindowDimensions(w: unknown, h: unknown): Readonly<{ width: number; height: number }> | null {
+    const widthPoints = Number(w);
+    const heightPoints = Number(h);
+    if (!Number.isFinite(widthPoints) || !Number.isFinite(heightPoints)) return null;
+    const normalizedWidth = Math.abs(widthPoints);
+    const normalizedHeight = Math.abs(heightPoints);
+    if (normalizedWidth <= 0 || normalizedHeight <= 0) return null;
+    return { width: normalizedWidth, height: normalizedHeight };
+}
+
+function resolveCurrentDeviceType(
+    lastValidDims: Readonly<{ width: number; height: number }> | null,
+    webMobileHost: boolean,
+): Readonly<{ deviceType: 'phone' | 'tablet'; validDims: Readonly<{ width: number; height: number }> | null }> {
+    const dims = Dimensions?.get?.('window');
+    const normalized = normalizeWindowDimensions((dims as any)?.width, (dims as any)?.height);
+    const resolvedDims = normalized ?? lastValidDims ?? { width: 0, height: 0 };
+    const isPad = Platform.OS === 'ios' ? (Platform as any).isPad === true : false;
+    const deviceType = determineDeviceType({
+        platform: Platform.OS,
+        isPad,
+        isWebMobileHost: webMobileHost,
+        isMacCatalyst: isRunningOnMac(),
+        widthPoints: resolvedDims.width,
+        heightPoints: resolvedDims.height,
+    });
+    return { deviceType, validDims: normalized ?? lastValidDims };
+}
+
+// Hook to get device type (projects 'phone' | 'tablet' directly at the Dimensions subscription owner
+// so soft-keyboard height jitter, scale, and fontScale updates that keep the classification do 0 commits).
 export function useDeviceType(enabled = true): 'phone' | 'tablet' {
-    const { width, height } = usePresentationWindowDimensions(enabled);
-    const webMobileHost = isWebMobileHost();
-    const fallbackDims = Dimensions.get('window');
-    const fallbackWidth = (fallbackDims as any)?.width;
-    const fallbackHeight = (fallbackDims as any)?.height;
-
+    const presentation = useLayoutPresentationSignal();
+    const [, invalidate] = useReducer((revision: number) => revision + 1, 0);
     const lastValidDimsRef = useRef<Readonly<{ width: number; height: number }> | null>(null);
+    const webMobileHost = isWebMobileHost();
 
-    const resolvedDims = useMemo(() => {
-        const normalize = (w: unknown, h: unknown): { width: number; height: number } | null => {
-            const widthPoints = Number(w);
-            const heightPoints = Number(h);
-            if (!Number.isFinite(widthPoints) || !Number.isFinite(heightPoints)) return null;
-            const normalizedWidth = Math.abs(widthPoints);
-            const normalizedHeight = Math.abs(heightPoints);
-            if (normalizedWidth <= 0 || normalizedHeight <= 0) return null;
-            return { width: normalizedWidth, height: normalizedHeight };
-        };
-
-        const fromHook = normalize(width, height);
-        if (fromHook) return fromHook;
-
-        const fromDimensionsGet = normalize(fallbackWidth, fallbackHeight);
-        if (fromDimensionsGet) return fromDimensionsGet;
-
-        return lastValidDimsRef.current ?? { width: 0, height: 0 };
-    }, [fallbackHeight, fallbackWidth, height, width]);
+    const { deviceType, validDims } = resolveCurrentDeviceType(lastValidDimsRef.current, webMobileHost);
 
     useEffect(() => {
-        if (resolvedDims.width <= 0 || resolvedDims.height <= 0) return;
-        lastValidDimsRef.current = resolvedDims;
-    }, [resolvedDims.height, resolvedDims.width]);
+        if (validDims && validDims.width > 0 && validDims.height > 0) {
+            lastValidDimsRef.current = validDims;
+        }
+    }, [validDims?.height, validDims?.width]);
 
-    return useMemo(() => {
-        const isPad = Platform.OS === 'ios' ? (Platform as any).isPad === true : false;
-        return determineDeviceType({
-            platform: Platform.OS,
-            isPad,
-            isWebMobileHost: webMobileHost,
-            isMacCatalyst: isRunningOnMac(),
-            widthPoints: resolvedDims.width,
-            heightPoints: resolvedDims.height,
-        });
-    }, [webMobileHost, resolvedDims.height, resolvedDims.width]);
+    useLayoutEffect(() => {
+        if (validDims && validDims.width > 0 && validDims.height > 0) {
+            lastValidDimsRef.current = validDims;
+        }
+        if (!enabled) return;
+        const onChange = () => {
+            const next = resolveCurrentDeviceType(lastValidDimsRef.current, isWebMobileHost());
+            if (next.validDims && next.validDims.width > 0 && next.validDims.height > 0) {
+                lastValidDimsRef.current = next.validDims;
+            }
+            if (next.deviceType !== deviceType) {
+                invalidate();
+            }
+        };
+        let subscription: ReturnType<typeof Dimensions.addEventListener> | null = null;
+        const follow = () => {
+            if (!presentation.get()) {
+                subscription?.remove?.();
+                subscription = null;
+                return;
+            }
+            if (subscription) return;
+            subscription = Dimensions?.addEventListener?.('change', onChange) ?? null;
+            onChange();
+        };
+        follow();
+        const stopFollowing = presentation.subscribe(follow);
+        return () => {
+            stopFollowing();
+            subscription?.remove?.();
+        };
+    }, [enabled, presentation, deviceType, validDims?.height, validDims?.width]);
+
+    return deviceType;
 }
 
 // Hook to detect if device is tablet

@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { Platform, Pressable, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
 import {
     buildNewSessionDraftRowPresentation,
@@ -156,7 +157,7 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
     usePreferredLanguage();
     const { theme } = useUnistyles();
     const isTablet = useIsTablet();
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const isWeb = Platform.OS === 'web';
     const [rowHovered, setRowHovered] = React.useState(false);
     const [deleteHovered, setDeleteHovered] = React.useState(false);

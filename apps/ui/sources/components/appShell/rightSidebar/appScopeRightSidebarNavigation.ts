@@ -9,7 +9,10 @@ import type { SelectedPaneDestinationV1 } from '@/components/appShell/panes/mode
 import { selectedPaneDestinationTabKey } from '@/components/appShell/panes/model/selectedPaneDestination';
 import { useOpenPaneDestinationWindow } from '@/components/appShell/panes/useOpenPaneDestinationWindow';
 import { qualifyPaneScopeId } from '@/components/appShell/panes/paneScopeIdentity';
-import { useWorkspaceRouterFacts } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import {
+    useWorkspaceFocusedPathnameSelector,
+    useWorkspaceRouterFacts,
+} from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import type { PluginSurfaceOpenOutcome } from '@/components/plugins/surfaces/openPluginSurface';
 import {
     stagePluginSurfacePaneLaunch,
@@ -71,8 +74,7 @@ export function openAppRightSidebarTab(input: OpenAppRightSidebarTabInput): void
     }
 }
 
-function useOpenAppPanelPage(): OpenAppRightSidebarTabInput['openAppPage'] {
-    const facts = useWorkspaceRouterFacts();
+function useOpenAppPanelPage(facts: ReturnType<typeof useWorkspaceRouterFacts>): OpenAppRightSidebarTabInput['openAppPage'] {
     const dispatch = useOptionalAppPaneContext(value => value.dispatch);
     return React.useMemo(() => facts?.active && !facts.hasPhone ? (href: string, onOpened: (scopeId: string) => void) => {
         facts.read()?.openHref(href, { reuseExisting: true, onOpened: () => {
@@ -90,6 +92,19 @@ function isPluginPanelsRoute(pathname: string): boolean {
     return pathname.replace(/\/+$/, '') === PLUGIN_PANELS_ROUTE;
 }
 
+const SELECT_WORKSPACE_PLUGIN_PANELS_ROUTE = (pathname: string | null): boolean | null => (
+    pathname === null ? null : isPluginPanelsRoute(pathname)
+);
+
+function useOnPluginPanelsRoute(hasWorkspace: boolean): boolean {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- workspace host presence is stable for mounted callers.
+    const workspaceOnPluginPanelsRoute = hasWorkspace
+        ? useWorkspaceFocusedPathnameSelector(SELECT_WORKSPACE_PLUGIN_PANELS_ROUTE)
+        : null;
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- workspace route ownership is stable for mounted callers.
+    return workspaceOnPluginPanelsRoute ?? useCurrentRoutePathnameSelector(isPluginPanelsRoute);
+}
+
 const selectAppPaneNavigationActions = (value: AppPaneContextValue) => ({
     dispatch: value.dispatch,
     getReadState: value.getReadState,
@@ -98,10 +113,11 @@ const selectAppPaneNavigationActions = (value: AppPaneContextValue) => ({
 /** The live bindings of {@link openAppRightSidebarTab}: pane state, the device and the router. */
 export function useOpenAppRightSidebarTab(): (destination: PluginUiDestinationReferenceV1) => void {
     const router = useRouter();
-    const onPluginPanelsRoute = useCurrentRoutePathnameSelector(isPluginPanelsRoute);
+    const workspaceFacts = useWorkspaceRouterFacts();
+    const onPluginPanelsRoute = useOnPluginPanelsRoute(workspaceFacts !== null);
     const pane = useOptionalAppPaneContext(selectAppPaneNavigationActions);
     const openWindow = useOpenPaneDestinationWindow();
-    const openAppPage = useOpenAppPanelPage();
+    const openAppPage = useOpenAppPanelPage(workspaceFacts);
     const sidePanesAvailable = useDetailsPaneAvailable();
     // Read active scope at press time and subscribe only to the plugin-panels boolean so
     // ordinary route navigations and pane-scope switches never re-render shell callers.
@@ -170,10 +186,11 @@ export function createAppScopeRightSidebarDestinationHandler(input: Readonly<{
 /** The sole React adapter binding that owner to the live pane state, device and router. */
 export function useAppScopeRightSidebarDestinationHandler(window = false): PluginSurfaceDestinationContainerHandler {
     const router = useRouter();
-    const onPluginPanelsRoute = useCurrentRoutePathnameSelector(isPluginPanelsRoute);
+    const workspaceFacts = useWorkspaceRouterFacts();
+    const onPluginPanelsRoute = useOnPluginPanelsRoute(workspaceFacts !== null);
     const paneContext = useOptionalAppPaneContext(selectAppPaneNavigationActions);
     const openWindow = useOpenPaneDestinationWindow();
-    const openAppPage = useOpenAppPanelPage();
+    const openAppPage = useOpenAppPanelPage(workspaceFacts);
     const sidePanesAvailable = useDetailsPaneAvailable();
     const store = usePluginSurfacePaneLaunchScope()?.store ?? null;
     const dispatch = paneContext?.dispatch ?? null;

@@ -136,6 +136,10 @@ it('matches saved and linked provider names from one catalogue and opens the key
                 transcript: { status: 'absent' }, files: { status: 'absent' }, commits: { status: 'absent' },
                 pluginSections, onCommitResult: vi.fn(),
             }) }} onSelect={() => { activation = activate?.(); }} onRequestClose={vi.fn()} />;
+        await Promise.all([
+            import('@happier-dev/plugin-sdk/database'),
+            import('@happier-dev/plugins-database-workbench/navigation'),
+        ]);
         const screen = await renderScreen(palette(''));
         const type = (query: string) => screen.update(palette(query));
         const press = async (key: string) => {
@@ -146,8 +150,10 @@ it('matches saved and linked provider names from one catalogue and opens the key
         try {
             expect(screen.getTextContent()).toContain('Help');
             expect(pluginSections).toHaveLength(1);
-            await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+            expect(execute).not.toHaveBeenCalled();
             await type('or');
+            await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
             expect(execute.mock.calls[0]?.[1]).toMatchObject({
                 qualifiedActionId: buildQualifiedPluginContributionKey({
                     pluginId, localId: databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
@@ -167,6 +173,7 @@ it('matches saved and linked provider names from one catalogue and opens the key
                 expect(screen.getTextContent()).not.toContain('South Project · Second Environment');
             }
             await type('');
+            expect(screen.getTextContent()).not.toContain('Railway shipments');
             await type('orders');
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('South Project · Second Environment'));
             expect(execute).toHaveBeenCalledTimes(1);

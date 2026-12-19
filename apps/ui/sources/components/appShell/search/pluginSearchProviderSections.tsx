@@ -258,6 +258,8 @@ function buildDatabaseCatalogueSection(
         id,
         resolverKey: [id, input.accountLifetimeRevision, scopedLaunchFacts.serverId, scopedLaunchFacts.machineId,
             listAction.occurrenceId, openAction.occurrenceId].join('|'),
+        // Empty query is a UI state, not a wire request.
+        visibleWhen: (value: string) => value.trim().length > 0,
         seedFromInput: () => '',
         refreshOnInputChange: false,
         debounceMs: 0,

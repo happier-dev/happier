@@ -13,6 +13,8 @@ import {
 import { randomUUID } from '@/platform/randomUUID';
 import { apiSocket, type SyncSocketState } from '@/sync/api/session/apiSocket';
 import { storage, useStorage } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import {
     getFocusedSessionAddress,
     subscribeSessionSurfaceVisibility,
@@ -73,9 +75,18 @@ function areSurfaceMethodsEqual(
     return true;
 }
 
+const PRESENTATION_PROFILE_SCOPE: StorageSubscriptionScope = Object.freeze({
+    profileScope: true,
+});
+const PRESENTATION_SYNC_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({
+    sessions: true,
+    profileScope: true,
+});
+const selectPresentationProfileScope = (state: StorageState) => state.profileScope;
+
 export const CurrentSessionPresentationRuntime = React.memo(function CurrentSessionPresentationRuntime() {
     const clientIdRef = React.useRef<string>(randomUUID());
-    const scope = useStorage(state => state.profileScope);
+    const scope = useStorage(selectPresentationProfileScope, PRESENTATION_PROFILE_SCOPE);
     const scopeServerId = scope?.serverId ?? null;
     const scopeAccountId = scope?.accountId ?? null;
     const methods = useMountedClientActionMethods(scopeServerId, scopeAccountId);
@@ -343,8 +354,12 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
                 return;
             }
             const currentBindingKeys = new Set<string>();
-            for (const session of Object.values(storage.getState().sessions)) {
-                if (session.active === false) continue;
+            const sessions = storage.getState().sessions;
+            const scopePrefix = serverAccountScopeKeySuffix(scopeLifetime.scope);
+            for (const sessionId in sessions) {
+                if (!Object.prototype.hasOwnProperty.call(sessions, sessionId)) continue;
+                const session = sessions[sessionId];
+                if (!session || session.active === false) continue;
                 const address = normalizeSessionAddress(session.serverId, session.id);
                 if (
                     !address
@@ -353,7 +368,7 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
                 const binding = {
                     address,
                     scopeLifetime,
-                    bindingKey: `${serverAccountScopeKeySuffix(scopeLifetime.scope)}${sessionAddressKey(address)}`,
+                    bindingKey: `${scopePrefix}${sessionAddressKey(address)}`,
                 };
                 currentBindingKeys.add(binding.bindingKey);
                 // Background sessions without a mounted composer or presentation adapter cannot bind
@@ -373,6 +388,63 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
             }
         };
 
+        const syncChangedSessions = (
+            state: StorageState,
+            delta: NonNullable<StorageState['sessionListRenderableDelta']>,
+        ) => {
+            const scopeLifetime = captureActiveServerAccountScopeLifetime();
+            if (!scopeLifetime?.isCurrent()) {
+                for (const binding of boundBindings.values()) void retireBinding(binding);
+                return;
+            }
+            for (const binding of boundBindings.values()) {
+                if (!binding.scopeLifetime.isCurrent()) {
+                    syncAll();
+                    return;
+                }
+            }
+            const affectedIds = new Set<string>();
+            for (const id of delta.changedSessionIds) affectedIds.add(id);
+            for (const id of delta.removedSessionIds) affectedIds.add(id);
+            if (delta.hydratedSessionIds) {
+                for (const id of delta.hydratedSessionIds) affectedIds.add(id);
+            }
+            if (affectedIds.size === 0) return;
+            const scopePrefix = serverAccountScopeKeySuffix(scopeLifetime.scope);
+            for (const sessionId of affectedIds) {
+                const session = state.sessions[sessionId];
+                let nextBinding: PresentationSyncBinding | null = null;
+                if (session && session.active !== false) {
+                    const address = normalizeSessionAddress(session.serverId, session.id);
+                    if (
+                        address
+                        && areServerProfileIdentifiersEquivalent(scopeLifetime.scope.serverId, address.serverId)
+                    ) {
+                        nextBinding = {
+                            address,
+                            scopeLifetime,
+                            bindingKey: `${scopePrefix}${sessionAddressKey(address)}`,
+                        };
+                    }
+                }
+                for (const [bindingKey, binding] of boundBindings) {
+                    if (binding.address.sessionId === sessionId && bindingKey !== nextBinding?.bindingKey) {
+                        void retireBinding(binding);
+                    }
+                }
+                if (!nextBinding) continue;
+                if (
+                    !boundBindings.has(nextBinding.bindingKey)
+                    && !inFlight.has(nextBinding.bindingKey)
+                    && !readSessionComposerPresentationTargetAtAddress(nextBinding.address)
+                    && !readSessionPresentationAdapterAtAddress(nextBinding.address)
+                ) {
+                    continue;
+                }
+                scheduleSession(nextBinding);
+            }
+        };
+
         syncAll();
         let previousSocketStatus: SyncSocketState['connectionStatus'] | null = null;
         const unsubscribeSocketStatus = apiSocket.onStatusChange((status) => {
@@ -386,8 +458,22 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
                 syncAll();
             }
         });
-        const unsubscribeStorage = storage.subscribe(syncAll, { sessions: true, sessionListRowsByServerId: true,
-            sessionListIndexByServerId: true, profileScope: true });
+        const unsubscribeStorage = storage.subscribe((state, previous) => {
+            if (state.profileScope !== previous.profileScope) {
+                syncAll();
+                return;
+            }
+            const delta = state.sessionListRenderableDelta;
+            const previousDelta = previous.sessionListRenderableDelta;
+            if (
+                delta
+                && (previousDelta ? delta.revision === previousDelta.revision + 1 : delta.revision === 1)
+            ) {
+                syncChangedSessions(state, delta);
+                return;
+            }
+            syncAll();
+        }, PRESENTATION_SYNC_STORAGE_SCOPE);
         const unsubscribeVisibility = subscribeSessionSurfaceVisibility(syncAll);
         const unsubscribeComposer = subscribeSessionComposerPresentationTargets(syncAll);
         return () => {

@@ -42,7 +42,8 @@ import { useProviderConnectionMutation } from '@/providers/hooks/useProviderConn
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { useProviderConnections, type ProviderConnectionRefreshScope } from '@/providers/hooks/useProviderConnections';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
-import { useAllMachines } from '@/sync/domains/state/storage';
+import { useServerScopedMachine } from '@/sync/domains/state/storage';
+import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { t } from '@/text';
@@ -192,6 +193,10 @@ export const ProviderConnectionAuthoringScreen = React.memo(function ProviderCon
     return <ProviderConnectionDraft key={props.candidateId} {...props} />;
 });
 
+function selectVisibleMachineSentenceName(machine: Machine | null): string | null {
+    return machine && isMachineVisibleForSelection(machine) ? getMachineSentenceName(machine) : null;
+}
+
 function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) {
     const router = useRouter();
     const navigation = useNavigation();
@@ -210,11 +215,8 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
         accountServerId: serverId,
         accountAddressAvailable,
     } = providerTarget;
-    // The page names the target machine only; select its name so live resource publications cannot re-render the form.
-    const targetMachineName = useAllMachines(React.useCallback((machines: readonly Machine[]) => {
-        const targetMachine = machines.find((machine) => machine.id === machineId);
-        return targetMachine ? getMachineSentenceName(targetMachine) : null;
-    }, [machineId]));
+    // The page names the target machine only; key-scope to that exact Home and machine so unrelated updates do zero work.
+    const targetMachineName = useServerScopedMachine(serverId, machineId, selectVisibleMachineSentenceName);
     // Route seeds belong to the selected target, whose identity exists before
     // its credential/presence resolution can admit machine execution.
     const candidateMachineId = props.managedDeployment ? null : providerTarget.selection.selectedTarget?.machineId ?? null;

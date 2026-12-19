@@ -44,7 +44,9 @@ import { evaluateBrowserTargetPolicy } from '@/sync/domains/browser/policy/evalu
 import { resolveLocalBrowserProfile } from '@/sync/domains/browser/profiles/localBrowserProfile';
 import { resolveBrowserViewPageTarget, resolveExternalUrlTargetFromInput, selectActiveBrowserView } from '@/sync/domains/browser/shell';
 import { resolveBrowserViewIdentityForTarget } from '@/sync/domains/browser/store';
-import { useSession } from '@/sync/domains/state/storage';
+import { useShallow } from 'zustand/react/shallow';
+import { useSessionSelector } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { allowBrowserSandbox } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { useBrowserOpenFirstUse } from '@/components/browser/streamed/useBrowserOpenFirstUse';
@@ -343,6 +345,18 @@ export function BrowserSurfaceHost(props: BrowserSurfaceHostProps): React.ReactE
     );
 }
 
+function selectBrowserSurfaceSessionFacts(session: Session | null): Readonly<{
+    present: boolean;
+    interactionEnabled: boolean;
+    title: string | null;
+}> {
+    return {
+        present: session !== null,
+        interactionEnabled: session?.access?.capabilities.submitAgentInput ?? true,
+        title: session ? getSessionName(session) : null,
+    };
+}
+
 function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactElement {
     const presentationVisible = useRetainedPresentationSlotVisible();
     const retainedRect = useRetainedPresentationSlotGeometry(props.presentationSlotId);
@@ -400,18 +414,22 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     [borrowedAccountLifetime, props.pluginAccountLifetime, resetKey]);
     const presenceSessionId = props.pluginBrowserActionContext?.sessionId ?? null;
     const presenceServerId = props.pluginBrowserActionContext?.serverId ?? null;
-    const session = useSession(presenceSessionId ?? '', presenceServerId);
+    const sessionFacts = useSessionSelector(
+        presenceSessionId ?? '',
+        presenceServerId,
+        useShallow(selectBrowserSurfaceSessionFacts),
+    );
     const browserMachineId = props.pluginBrowserActionContext?.machineId?.trim() ?? null;
     const sessionRpcSessionId = !browserMachineId ? presenceSessionId : null;
-    const interactionEnabled = session?.access?.capabilities.submitAgentInput ?? true;
+    const interactionEnabled = sessionFacts.interactionEnabled;
     const browserMachineScope = React.useMemo(() => (browserMachineId && presenceServerId
         ? { serverId: presenceServerId, machineId: browserMachineId } : null), [browserMachineId, presenceServerId]);
     const browserOperationScope = browserActionAccountLifetime?.isCurrent()
         && (!presenceServerId || areServerProfileIdentifiersEquivalent(presenceServerId, browserActionAccountLifetime.scope.serverId))
         ? browserActionAccountLifetime.scope : null;
-    const firstUseScope = React.useMemo(() => (browserOperationScope && browserMachineId && presenceSessionId && session
+    const firstUseScope = React.useMemo(() => (browserOperationScope && browserMachineId && presenceSessionId && sessionFacts.present
         ? { serverId: browserOperationScope.serverId, accountId: browserOperationScope.accountId, machineId: browserMachineId, sessionId: presenceSessionId }
-        : null), [browserMachineId, browserOperationScope, presenceSessionId, session]);
+        : null), [browserMachineId, browserOperationScope, presenceSessionId, sessionFacts.present]);
     const firstUse = useBrowserOpenFirstUse(firstUseScope);
     const machineIds = React.useMemo(() => (browserMachineId ? [browserMachineId] : []), [browserMachineId]);
     const browserMachineName = useMachineDisplayNamesById(machineIds)[browserMachineId ?? ''] ?? null;
@@ -1003,7 +1021,9 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         : hasManagedView ? 'managed' : targetChoice;
     const targetSwitcher = props.targetSwitcher ? { ...props.targetSwitcher,
         machineName: props.targetSwitcher.machineName ?? browserMachineName,
-        ...(props.targetSwitcher.session && session ? { session: { ...props.targetSwitcher.session, title: getSessionName(session) } } : {}),
+        ...(props.targetSwitcher.session && sessionFacts.present && sessionFacts.title !== null
+            ? { session: { ...props.targetSwitcher.session, title: sessionFacts.title } }
+            : {}),
         ...(props.applyTargetSwitcherToView ? { selectedTarget: shownTarget ?? props.targetSwitcher.selectedTarget,
             onSelectTarget: selectBrowserTarget } : {}) } : null;
 

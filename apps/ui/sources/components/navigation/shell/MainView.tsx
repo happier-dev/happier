@@ -4,6 +4,7 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
+import { useWorkspaceFocusedPathnameSelector } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { useLaunchCurtainState, useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
@@ -110,46 +111,78 @@ const SESSION_GETTING_STARTED_GUIDANCE_FEATURE_ID = 'app.ui.sessionGettingStarte
 type ActiveTabType = 'sessions' | 'projects' | 'inbox';
 
 
-export const MainView = React.memo(({ variant }: MainViewProps) => {
+type SidebarRouteFlags = Readonly<{
+    interactive: boolean;
+    onRoot: boolean;
+    onSession: boolean;
+}>;
+const NO_WORKSPACE_SIDEBAR_ROUTE: unique symbol = Symbol('no workspace sidebar route');
+
+function selectSidebarRouteFlags(pathname: string, trackSessionLaunch: boolean): SidebarRouteFlags {
+    return {
+        interactive: resolveSidebarSessionListSurfaceInteractive(pathname),
+        onRoot: Platform.OS === 'web' && pathname === '/',
+        onSession: trackSessionLaunch && pathname.startsWith('/session/'),
+    };
+}
+
+const SidebarMainView = React.memo(function SidebarMainView() {
+    const launchCurtain = useLaunchCurtainState();
+    const trackSessionLaunch = Platform.OS === 'web' && launchCurtain !== 'gone';
+    const selectWorkspaceFlags = React.useCallback(
+        (focusedPathname: string | null): SidebarRouteFlags | typeof NO_WORKSPACE_SIDEBAR_ROUTE => (
+            focusedPathname === null ? NO_WORKSPACE_SIDEBAR_ROUTE : selectSidebarRouteFlags(focusedPathname, trackSessionLaunch)
+        ),
+        [trackSessionLaunch],
+    );
+    const workspaceFlags = useWorkspaceFocusedPathnameSelector(selectWorkspaceFlags);
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- workspace route ownership is stable for the mounted sidebar.
+    const fallbackPathname = workspaceFlags === NO_WORKSPACE_SIDEBAR_ROUTE ? usePathname() : null;
+    const routeFlags = workspaceFlags === NO_WORKSPACE_SIDEBAR_ROUTE
+        ? selectSidebarRouteFlags(fallbackPathname!, trackSessionLaunch)
+        : workspaceFlags;
+    const surfaceOwnership = React.useMemo(() => resolveSessionListSurfaceOwnership({
+        ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR,
+        interactiveOwnerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR,
+        visible: true,
+        interactive: routeFlags.interactive,
+    }), [routeFlags.interactive]);
+    return (
+        <SidebarNewSessionSlotProvider bottomPx={SIDEBAR_SELECTION_BAR_INSET_PX}>
+        <View style={styles.sidebarContainer}>
+            <View style={styles.sidebarContentContainer}>
+                <SessionsListPaneContent
+                    fallbackGuidanceVariant="sidebar"
+                    holdSpaceQuery={routeFlags.onRoot ? launchCurtain !== 'gone' : undefined}
+                    waitForInitialSpaces={routeFlags.onSession}
+                    surfaceOwnership={surfaceOwnership}
+                    leading={SIDEBAR_COLUMN_ROWS}
+                />
+            </View>
+            {/* No floating "+" here (owner 2026-12-10): New ends the column's title row. The slot still places the
+                column's selection bar where the "+" sat. */}
+        </View>
+        </SidebarNewSessionSlotProvider>
+    );
+});
+
+const PhoneMainViewHost = React.memo(function PhoneMainViewHost() {
     const { theme } = useUnistyles();
     const isTablet = useIsTablet();
-    const pathname = usePathname();
-    const launchCurtain = useLaunchCurtainState();
-
-    if (variant === 'sidebar') {
-        const surfaceOwnership = resolveSessionListSurfaceOwnership({
-            ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR,
-            interactiveOwnerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR,
-            visible: true,
-            interactive: resolveSidebarSessionListSurfaceInteractive(pathname),
-        });
-        return (
-            <>
-                <SidebarNewSessionSlotProvider bottomPx={SIDEBAR_SELECTION_BAR_INSET_PX}>
-                <View style={styles.sidebarContainer}>
-                    <View style={styles.sidebarContentContainer}>
-                        <SessionsListPaneContent
-                            fallbackGuidanceVariant="sidebar"
-                            holdSpaceQuery={Platform.OS === 'web' && pathname === '/' ? launchCurtain !== 'gone' : undefined}
-                            waitForInitialSpaces={Platform.OS === 'web' && pathname.startsWith('/session/') && launchCurtain !== 'gone'}
-                            surfaceOwnership={surfaceOwnership}
-                            leading={SIDEBAR_COLUMN_ROWS}
-                        />
-                    </View>
-                    {/* No floating "+" here (owner 2026-12-10): New ends the column's title row. The slot still places the
-                        column's selection bar where the "+" sat. */}
-                </View>
-                </SidebarNewSessionSlotProvider>
-            </>
-        );
-    }
-
     return (
         <PhoneMainView
             isTablet={isTablet}
             themeGroupedBackground={theme.colors.surface.base}
         />
     );
+});
+
+export const MainView = React.memo(({ variant }: MainViewProps) => {
+    if (variant === 'sidebar') {
+        return <SidebarMainView />;
+    }
+
+    return <PhoneMainViewHost />;
 });
 
 function TabletSessionHome(props: Readonly<{ backgroundColor: string }>) {

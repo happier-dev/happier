@@ -23,6 +23,7 @@ import {
     isAppHomeDaemonVisible,
 } from '@/desktop/thisComputer/thisComputerSessionVisibility';
 import { projectThisComputerServiceRowsForApp } from '@/sync/domains/server/relayDrift/thisComputerConnection';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -56,12 +57,6 @@ const SCREEN_ROUTES = {
     settings: SETTINGS_ROUTES.general,
 } as const satisfies Record<'updates' | 'settings', string>;
 
-const TRAY_SESSION_COUNT_SCOPE: StorageSubscriptionScope = Object.freeze({
-    isDataReady: true,
-    sessions: true,
-    machines: true,
-    sessionListRowsByServerId: true,
-});
 const EMPTY_TRAY_SESSION_COUNT_SCOPE: StorageSubscriptionScope = Object.freeze({});
 
 function useDesktopHostEvent(event: string, onEvent: (payload: unknown) => void): void {
@@ -125,11 +120,21 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
         }) ? status.machineId : null),
         [accountId, activeServer.activeLocalRelayUrl, activeServer.serverUrl, status],
     );
+    const traySessionCountScope = React.useMemo<StorageSubscriptionScope>(() => {
+        if (!localDaemonMachineId) return EMPTY_TRAY_SESSION_COUNT_SCOPE;
+        const homeKeys = resolveSessionListHomeSubscriptionKeys(activeServer.serverId);
+        return {
+            isDataReady: true,
+            sessions: true,
+            machines: true,
+            sessionListRowsByServerId: homeKeys.length > 0 ? homeKeys : true,
+        };
+    }, [activeServer.generation, activeServer.serverId, localDaemonMachineId]);
     const appHomeSessionCount = useStorage(
         (state) => (localDaemonMachineId && state.isDataReady
             ? countActiveSessionsOnMachine(state.sessions, localDaemonMachineId)
             : null),
-        localDaemonMachineId ? TRAY_SESSION_COUNT_SCOPE : EMPTY_TRAY_SESSION_COUNT_SCOPE,
+        traySessionCountScope,
     );
     // The status task's params from the one spec builder (scoped to the app's Home); the native
     // side replays them in menu-bar mode.

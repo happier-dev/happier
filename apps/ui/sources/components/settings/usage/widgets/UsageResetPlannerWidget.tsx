@@ -14,7 +14,7 @@ import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
-import { useSession } from '@/sync/domains/state/storage';
+import { useSessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { getPreferredLanguage, t } from '@/text';
 import { usageSignatureAccent } from '../usageAccent';
@@ -475,7 +475,7 @@ function WaitingRow(
     testID: string;
   }>,
 ) {
-  const session = useSession(props.sessionId, props.serverId);
+  const session = useSessionDisplayNameSource(props.sessionId, props.serverId);
   const isSessionVisible = useSessionRecordingVisibility();
   const text = usePlanText();
   const action = useUsagePlanAction();

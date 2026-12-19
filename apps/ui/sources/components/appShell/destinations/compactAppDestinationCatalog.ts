@@ -56,11 +56,19 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import type { KeyboardCommand, KeyboardCommandId } from '@/keyboard/types';
 import { appDestinationKeyboardCommandId, readAppDestinationKeyboardCommand } from '@/keyboard/appDestinationCommands';
 import { selectPluginRightSidebarTabPlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
-import { getStorage, useStorage, selectSessionDisplayNameSource, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import {
+    buildSessionDisplayNameSubscriptionScope,
+    getStorage,
+    selectSessionDisplayNameSource,
+    useActiveServerAccountScopeLifetime,
+    useStorage,
+} from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { t, tLoose, type TranslationKeyNoParams } from '@/text';
 import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { UNIVERSAL_SEARCH_ROUTE } from '@/components/appShell/search/universalSearchRoutePresentation';
@@ -1477,9 +1485,120 @@ function resolveSettingsEntityInstanceTitle(ref: DestinationRef, state: ReturnTy
     return server ? mcpServerDisplayName(server) : null;
 }
 
-function subscribeSettingsEntityTitles(listener: () => void): () => void {
-    const disposers = [subscribeProfileCatalogSnapshots(listener), subscribeProviderCatalogSnapshots(listener), subscribeMcpServerCatalogSnapshots(listener)];
-    return () => disposers.forEach(dispose => dispose());
+type SettingsEntityTitleKind = NonNullable<ReturnType<typeof readSettingsEntityTitleDemand>>['kind'];
+
+const EMPTY_SETTINGS_ENTITY_KINDS: readonly SettingsEntityTitleKind[] = Object.freeze([]);
+const NOOP_UNSUBSCRIBE = () => {};
+
+function subscribeSettingsEntityTitleKinds(kinds: readonly SettingsEntityTitleKind[], listener: () => void): (() => void) | null {
+    if (kinds.length === 0) return null;
+    const disposers: (() => void)[] = [];
+    if (kinds.includes('profile')) disposers.push(subscribeProfileCatalogSnapshots(listener));
+    if (kinds.includes('provider')) disposers.push(subscribeProviderCatalogSnapshots(listener));
+    if (kinds.includes('mcp')) disposers.push(subscribeMcpServerCatalogSnapshots(listener));
+    return disposers.length === 1 ? disposers[0]! : () => disposers.forEach(dispose => dispose());
+}
+
+type DestinationTitleSubscriptionDemand = Readonly<{
+    storageScope: StorageSubscriptionScope;
+    settingsKinds: readonly SettingsEntityTitleKind[];
+    hasSessionPrivacy: boolean;
+}>;
+
+const DESTINATION_TITLE_SUBSCRIPTION = Symbol('destinationTitleSubscription');
+
+type ScopedDestinationInstanceTitleSource = DestinationInstanceTitleSource & Readonly<{
+    [DESTINATION_TITLE_SUBSCRIPTION]?: DestinationTitleSubscriptionDemand;
+}>;
+
+function mergeStorageSubscriptionScopes(scopes: readonly StorageSubscriptionScope[]): StorageSubscriptionScope {
+    const merged: Record<string, true | PropertyKey[]> = {};
+    const seenByKey = new Map<string, Set<PropertyKey>>();
+    for (const scope of scopes) {
+        for (const key in scope) {
+            if (!Object.hasOwn(scope, key)) continue;
+            const entry = scope[key as keyof StorageSubscriptionScope];
+            if (entry === undefined) continue;
+            if (entry === true) {
+                merged[key] = true;
+                seenByKey.delete(key);
+                continue;
+            }
+            if (merged[key] === true) continue;
+            let list = merged[key] as PropertyKey[] | undefined;
+            let seen = seenByKey.get(key);
+            if (!list || !seen) {
+                list = [];
+                seen = new Set<PropertyKey>();
+                merged[key] = list;
+                seenByKey.set(key, seen);
+            }
+            for (const subKey of entry) {
+                if (!seen.has(subKey)) {
+                    seen.add(subKey);
+                    list.push(subKey);
+                }
+            }
+        }
+    }
+    return merged as StorageSubscriptionScope;
+}
+
+function buildDestinationTitleSubscriptionDemand(
+    projection: ReturnType<typeof createDestinationInstanceTitleProjection>,
+    runScopeKey: string | null,
+    hasSessionPrivacy: boolean,
+): DestinationTitleSubscriptionDemand {
+    const { ref } = projection.entry;
+    const scopes: StorageSubscriptionScope[] = [PROFILE_SCOPE_ONLY];
+    if (projection.session && ref.params.id) {
+        const normalizedId = normalizeSessionId(ref.params.id);
+        const deletedIds = normalizedId && normalizedId !== ref.params.id
+            ? [ref.params.id, normalizedId]
+            : [ref.params.id];
+        scopes.push(
+            buildSessionDisplayNameSubscriptionScope(normalizedId ? [normalizedId] : [], ref.params.serverId ?? null),
+            { deletedSessionIds: deletedIds },
+        );
+    }
+    if (ref.kind === 'project') {
+        scopes.push({ projectAccountRows: true });
+    }
+    if (projection.artifactId) {
+        scopes.push({
+            artifacts: [projection.artifactId],
+            ...(ref.kind === 'workflow'
+                ? { artifactsLoaded: true, artifactBrowserLoaded: true, artifactInventoryKindsLoaded: true }
+                : ref.kind === 'artifacts'
+                    ? { artifactsLoaded: true }
+                    : {}),
+        });
+    }
+    if (runScopeKey) {
+        scopes.push({ workflowRunsById: [runScopeKey] });
+    }
+    return {
+        storageScope: scopes.length === 1 ? PROFILE_SCOPE_ONLY : mergeStorageSubscriptionScopes(scopes),
+        settingsKinds: projection.settingsDemand ? [projection.settingsDemand.kind] : EMPTY_SETTINGS_ENTITY_KINDS,
+        hasSessionPrivacy,
+    };
+}
+
+function subscribeDestinationTitleDemands(demands: readonly DestinationTitleSubscriptionDemand[], listener: () => void): () => void {
+    if (demands.length === 0) return NOOP_UNSUBSCRIBE;
+    const storageScope = demands.length === 1
+        ? demands[0]!.storageScope
+        : mergeStorageSubscriptionScopes(demands.map(demand => demand.storageScope));
+    const settingsKinds = new Set<SettingsEntityTitleKind>();
+    let hasSessionPrivacy = false;
+    for (const demand of demands) {
+        for (const kind of demand.settingsKinds) settingsKinds.add(kind);
+        if (demand.hasSessionPrivacy) hasSessionPrivacy = true;
+    }
+    const stopStore = getStorage().subscribe(listener, storageScope);
+    const stopSettings = subscribeSettingsEntityTitleKinds([...settingsKinds], listener);
+    const stopPrivacy = hasSessionPrivacy ? subscribeSessionRecordingVisibility(listener) : null;
+    return () => { stopStore(); stopSettings?.(); stopPrivacy?.(); };
 }
 
 /** A built-in Workflow is a protocol catalog entry, never an Account artifact: its tab names the entry. */
@@ -1573,7 +1692,8 @@ function createDestinationInstanceTitleProjection(catalog: readonly CompactAppDe
     const settingsDemand = readSettingsEntityTitleDemand(ref);
     const session = isSessionTitleRef(ref);
     const managedRunId = ref.kind === 'workflowRun' && readWorkflowRunTarget(ref.params)?.kind === 'managed' ? ref.params.runId : undefined;
-    const artifactId = ref.kind === 'workflow' || ref.kind === 'artifacts' || isApprovalInstanceRef(ref) ? ref.params.id : undefined;
+    const artifactId = ((ref.kind === 'workflow' && !resolveBuiltinWorkflowTitle(ref)) || ref.kind === 'artifacts' || isApprovalInstanceRef(ref))
+        ? ref.params.id : undefined;
     let storeInputs: readonly unknown[] | undefined;
     let inputs: readonly unknown[] | undefined;
     let projection: ReturnType<typeof project> | undefined;
@@ -1590,15 +1710,18 @@ function createDestinationInstanceTitleProjection(catalog: readonly CompactAppDe
     let titleInputs: readonly unknown[] | undefined;
     let title: string | null = null;
     return {
-        entry, catalog, fallbackTitle, settingsDemand, session, managedRunId, route,
+        entry, catalog, fallbackTitle, settingsDemand, session, managedRunId, artifactId, route,
         read(state: ReturnType<typeof readRegisteredStorageState>, published?: WorkspaceDestinationTitle) {
             // Producer-owned record/container identities decide whether canonical lookup is needed.
+            const normalizedSessionId = session && ref.params.id ? normalizeSessionId(ref.params.id) ?? ref.params.id : null;
             const nextStoreInputs = [state?.profileScope, isApprovalInstanceRef(ref) ? published : null,
                 artifactId ? state?.artifacts[artifactId] : null,
                 managedRunId && state?.profileScope ? state.workflowRunsById[workflowRunStoreKey(managedRunId, state.profileScope)] : null,
                 ref.kind === 'project' ? state?.projectAccountRows : null,
-                session ? state?.sessions : null, session ? state?.sessionListRowsByServerId : null,
-                session ? state?.ordinarySessionListMembershipByServerId : null, session ? state?.deletedSessionIds : null,
+                normalizedSessionId ? state?.sessions[normalizedSessionId] : null, session ? state?.sessionListRowsByServerId : null,
+                session ? state?.sessionListIndexByServerId : null, session ? state?.concurrentSessionListCacheByServerId : null,
+                session ? state?.ordinarySessionListMembershipByServerId : null,
+                session && ref.params.id ? state?.deletedSessionIds[ref.params.id] : null,
                 artifactId ? state?.artifactsLoaded : null, artifactId ? state?.artifactBrowserLoaded : null,
                 artifactId ? state?.artifactInventoryKindsLoaded : null];
             if (projection && storeInputs && shallow(storeInputs, nextStoreInputs)) return projection;
@@ -1664,22 +1787,26 @@ export function useDestinationInstanceTitles(
 
 export function useDestinationInstanceTitleSnapshots(
     sources: ReadonlyMap<string, DestinationInstanceTitleSource>,
-    entries: readonly DestinationInstanceTitleEntry[],
+    _entries: readonly DestinationInstanceTitleEntry[],
 ): ReadonlyMap<string, string> {
     const source = React.useMemo(() => {
         let titles: ReadonlyMap<string, string> = new Map();
+        const demands: DestinationTitleSubscriptionDemand[] = [];
+        const customSources: DestinationInstanceTitleSource[] = [];
+        for (const item of sources.values()) {
+            const demand = (item as ScopedDestinationInstanceTitleSource)[DESTINATION_TITLE_SUBSCRIPTION];
+            if (demand) demands.push(demand);
+            else customSources.push(item);
+        }
         return {
             subscribe(listener: () => void) {
-                const stopStore = getStorage().subscribe(listener, {
-                    profileScope: true, projectAccountRows: true, sessions: true,
-                    sessionListRowsByServerId: true, ordinarySessionListMembershipByServerId: true,
-                    deletedSessionIds: true, artifacts: true, artifactsLoaded: true,
-                    artifactBrowserLoaded: true, artifactInventoryKindsLoaded: true, workflowRunsById: true,
-                });
-                const stopSettings = subscribeSettingsEntityTitles(listener);
-                const stopPrivacy = entries.some(entry => readDestinationSessionAddress(entry.ref))
-                    ? subscribeSessionRecordingVisibility(listener) : null;
-                return () => { stopStore(); stopSettings(); stopPrivacy?.(); };
+                if (demands.length === 0 && customSources.length === 0) return NOOP_UNSUBSCRIBE;
+                const stopDemands = demands.length > 0 ? subscribeDestinationTitleDemands(demands, listener) : null;
+                const stopCustom = customSources.map(item => item.subscribe(listener));
+                return () => {
+                    stopDemands?.();
+                    for (const stop of stopCustom) stop();
+                };
             },
             read() {
                 const next = new Map<string, string>();
@@ -1837,6 +1964,7 @@ export function useDestinationInstanceTitleSources(
         content: string | null | undefined;
         icon: DestinationInstanceTitleSource['icon'];
         pending: boolean;
+        runScopeKey: string | null;
         source: DestinationInstanceTitleSource;
     }>;
     const previousSources = React.useRef(new Map<string, TitleSourceEntry>());
@@ -1855,31 +1983,32 @@ export function useDestinationInstanceTitleSources(
             const old = previousSources.current.get(entry.key);
             const pending = catalogPending && !projection.route.destination
                 && (entry.ref.kind === 'plugins' || readWorkspacePluginAppPageAddress(entry.ref) !== null);
+            const runScopeKey = projection.managedRunId && runProfileScope
+                && (!entry.ref.params.serverId || areServerProfileIdentifiersEquivalent(entry.ref.params.serverId, runProfileScope.serverId))
+                ? workflowRunStoreKey(projection.managedRunId, runProfileScope)
+                : null;
             const source: DestinationInstanceTitleSource = old?.projection === projection && old.published === published
-                && old.content === content && old.icon === icon && old.pending === pending ? old.source : {
-                href: projection.route.href,
-                icon,
-                getSnapshot: () => {
-                    if (address && !readSessionRecordingVisibility()(address)) return t('session.untitled');
-                    const state = readRegisteredStorageState();
-                    return projection.title(projection.read(state, published), projection.readSettings(state), content, published, pending);
-                },
-                subscribe: (listener: () => void) => {
-                    const stopStore = getStorage().subscribe(listener, {
-                        profileScope: true, projectAccountRows: true, sessions: true,
-                        sessionListRowsByServerId: true, ordinarySessionListMembershipByServerId: true,
-                        deletedSessionIds: true, artifacts: true, artifactsLoaded: true,
-                        artifactBrowserLoaded: true, artifactInventoryKindsLoaded: true, workflowRunsById: true,
-                    });
-                    const stopSettings = projection.settingsDemand ? subscribeSettingsEntityTitles(listener) : null;
-                    const stopPrivacy = address ? subscribeSessionRecordingVisibility(listener) : null;
-                    return () => { stopStore(); stopSettings?.(); stopPrivacy?.(); };
-                },
-            };
-            next.set(entry.key, { projection, published, content, icon, pending, source });
+                && old.content === content && old.icon === icon && old.pending === pending && old.runScopeKey === runScopeKey
+                ? old.source
+                : (() => {
+                    const demand = buildDestinationTitleSubscriptionDemand(projection, runScopeKey, address !== null);
+                    const created: ScopedDestinationInstanceTitleSource = {
+                        href: projection.route.href,
+                        icon,
+                        [DESTINATION_TITLE_SUBSCRIPTION]: demand,
+                        getSnapshot: () => {
+                            if (address && !readSessionRecordingVisibility()(address)) return t('session.untitled');
+                            const state = readRegisteredStorageState();
+                            return projection.title(projection.read(state, published), projection.readSettings(state), content, published, pending);
+                        },
+                        subscribe: (listener: () => void) => subscribeDestinationTitleDemands([demand], listener),
+                    };
+                    return created;
+                })();
+            next.set(entry.key, { projection, published, content, icon, pending, runScopeKey, source });
             sources.set(entry.key, source);
         }
         previousSources.current = next;
         return sources;
-    }, [catalogPending, projections, discussionEntries, discussionTitles, boardItemEntries, boardItems, destinationTitles, isBoardItemVisible]);
+    }, [catalogPending, projections, discussionEntries, discussionTitles, boardItemEntries, boardItems, destinationTitles, isBoardItemVisible, runProfileScope]);
 }

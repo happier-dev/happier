@@ -696,29 +696,34 @@ export async function registerPushTokenIfAvailable(params: {
         confirmedRegistrations.clear();
         clearActivityNotificationContext();
         const tokens = loadExpoPushTokensToUnregister();
-        let cleanupFailed = false;
-        const profiles = listServerProfiles();
-        let allHomesReachable = profiles.length > 0;
-        for (const profile of profiles) {
-            const profileScopeId = resolveServerProfileScopeId(profile);
-            const serverCredentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, {
-                serverId: profileScopeId,
-            }).catch(() => null);
-            if (!serverCredentials) {
-                allHomesReachable = false;
-                continue;
+        if (tokens.length > 0) {
+            let cleanupFailed = false;
+            const profiles = listServerProfiles();
+            let allHomesReachable = profiles.length > 0;
+            const cleanupResults = await Promise.allSettled(profiles.map(async (profile) => {
+                const profileScopeId = resolveServerProfileScopeId(profile);
+                const serverCredentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, {
+                    serverId: profileScopeId,
+                }).catch(() => null);
+                if (!serverCredentials) {
+                    allHomesReachable = false;
+                    return;
+                }
+                for (const token of tokens) {
+                    const cleaned = await unregisterPushTokenForHomeBestEffort({
+                        credentials: serverCredentials,
+                        token,
+                        serverUrl: profile.serverUrl,
+                        profile,
+                    });
+                    cleanupFailed = cleanupFailed || !cleaned;
+                }
+            }));
+            if (cleanupResults.some((result) => result.status === 'rejected')) {
+                cleanupFailed = true;
             }
-            for (const token of tokens) {
-                const cleaned = await unregisterPushTokenForHomeBestEffort({
-                    credentials: serverCredentials,
-                    token,
-                    serverUrl: profile.serverUrl,
-                    profile,
-                });
-                cleanupFailed = cleanupFailed || !cleaned;
-            }
+            if (allHomesReachable && !cleanupFailed) clearLastRegisteredExpoPushToken();
         }
-        if (tokens.length > 0 && allHomesReachable && !cleanupFailed) clearLastRegisteredExpoPushToken();
         log.log(`Push notification permission not granted (${permission.permission.status}); remote registrations withdrawn where reachable`);
         return;
     }

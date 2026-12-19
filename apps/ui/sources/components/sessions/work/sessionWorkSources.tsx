@@ -19,10 +19,13 @@ import {
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { getStorage, useStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay,
     type SessionRelationRecord, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import { resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { EMPTY_SESSION_RELATION_FACTS } from '@/sync/store/domains/sessionRelations';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -38,7 +41,11 @@ import { describeActionOperationStatusLabel, resolveActionOperationStatus } from
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { useSessionActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import {
+    areServerProfileIdentifiersEquivalent,
+    captureServerProfileScopeResolver,
+    resolveServerProfileScopeIdForIdentifier,
+} from '@/sync/domains/server/serverProfiles';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { registerMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
 export { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
@@ -97,7 +104,8 @@ export function useSessionWorkSources(): SessionWorkSources | null {
 
 const EMPTY_SESSIONS: readonly (SessionPresentationRecord | undefined)[] = Object.freeze([]);
 const EMPTY_STRINGS: readonly (string | null)[] = Object.freeze([]);
-const EMPTY_STORAGE_SCOPE = Object.freeze({});
+const EMPTY_SCOPE_KEYS: readonly string[] = Object.freeze([]);
+const EMPTY_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
 
 function mapReportInputs<T>(inputs: readonly (SessionPresentationRecord | undefined)[], serverId: string | null,
     project: (source: SessionRelationRecord) => T): T[] {
@@ -221,16 +229,45 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         enabled,
     });
     const managedRuns = useSessionManagedWorkflowRuns({ sessionId: params.sessionId, serverId: params.serverId, enabled });
+    const normalizedServerId = params.serverId?.trim() ?? '';
+    const profilesGeneration = useServerProfilesGeneration(enabled);
+    const activeServerId = useActiveServerSnapshot(enabled).serverId;
+    const effectiveServerId = normalizedServerId || activeServerId;
+    const homeKeys = React.useMemo(
+        () => (enabled && normalizedServerId
+            ? resolveSessionListHomeSubscriptionKeys(normalizedServerId, captureServerProfileScopeResolver())
+            : EMPTY_SCOPE_KEYS),
+        [enabled, normalizedServerId, profilesGeneration],
+    );
+    const effectiveHomeKeys = React.useMemo(
+        () => (enabled && effectiveServerId
+            ? resolveSessionListHomeSubscriptionKeys(effectiveServerId, captureServerProfileScopeResolver())
+            : EMPTY_SCOPE_KEYS),
+        [effectiveServerId, enabled, profilesGeneration],
+    );
+    const targetsActiveServer = React.useMemo(() => {
+        if (!enabled || !effectiveServerId) return false;
+        if (!normalizedServerId) return true;
+        return Boolean(activeServerId
+            && areServerProfileIdentifiersEquivalent(normalizedServerId, activeServerId, captureServerProfileScopeResolver()));
+    }, [activeServerId, effectiveServerId, enabled, normalizedServerId, profilesGeneration]);
     // Select the admitted inputs before walking the inventory. Other domains and Homes can publish
     // without changing this subtree's source references.
+    const relationsScope = React.useMemo<StorageSubscriptionScope>(
+        () => (enabled && homeKeys.length > 0 ? { sessionRelationsByServerId: homeKeys } : EMPTY_STORAGE_SCOPE),
+        [enabled, homeKeys],
+    );
     const relations = useStorage((state) => {
-        const key = enabled ? resolveSessionListHomeKey(state.sessionRelationsByServerId, params.serverId) : null;
+        if (!enabled || homeKeys.length === 0) return EMPTY_SESSION_RELATION_FACTS;
+        const key = resolveSessionListHomeKey(state.sessionRelationsByServerId, params.serverId);
         return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
-    }, enabled ? undefined : EMPTY_STORAGE_SCOPE);
+    }, relationsScope);
     const reportIds = React.useMemo(() => selectSessionReportIds(relations, params.sessionId), [relations, params.sessionId]);
-    const reportSessionsScope = React.useMemo(
-        () => (enabled && reportIds.length > 0 ? { sessions: reportIds } : EMPTY_STORAGE_SCOPE),
-        [enabled, reportIds],
+    const reportSessionsScope = React.useMemo<StorageSubscriptionScope>(
+        () => (enabled && reportIds.length > 0
+            ? { sessions: reportIds, sessionListRowsByServerId: homeKeys }
+            : EMPTY_STORAGE_SCOPE),
+        [enabled, homeKeys, reportIds],
     );
     const reportSessions = useStorage(useShallow((state) => (enabled && reportIds.length > 0) ? reportIds.flatMap(id => {
         const input = readSessionRelationRecord(state.sessions, id, params.serverId, state.sessionListRowsByServerId);
@@ -238,26 +275,46 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     }) : EMPTY_SESSIONS), reportSessionsScope);
     // Identity also depends on the named machine/workspace, not just the Session record. Only
     // changed displayed facts invalidate Work; unrelated machine or settings updates stay local.
+    const reportContextsScope = React.useMemo<StorageSubscriptionScope>(() => {
+        if (!enabled || reportSessions.length === 0) return EMPTY_STORAGE_SCOPE;
+        if (effectiveHomeKeys.length === 0) return { sessions: reportIds };
+        return {
+            sessions: reportIds,
+            sessionListRowsByServerId: effectiveHomeKeys,
+            sessionListIndexByServerId: effectiveHomeKeys,
+            machineListByServerId: effectiveHomeKeys,
+            machineListStatusByServerId: effectiveHomeKeys,
+            ...(targetsActiveServer ? {} : { machines: EMPTY_SCOPE_KEYS }),
+        };
+    }, [effectiveHomeKeys, enabled, reportIds, reportSessions.length, targetsActiveServer]);
     const reportContexts = useStorage(useShallow(() => (!enabled || reportSessions.length === 0)
         ? EMPTY_STRINGS
         : mapReportInputs(reportSessions, params.serverId, input => {
             const display = readSessionPresentationInputDisplay(input);
             return getSessionWorkContextParts(display, display.serverId).locationLabel;
-        })), !enabled || reportSessions.length === 0 ? EMPTY_STORAGE_SCOPE : undefined);
+        })), reportContextsScope);
     // The lead's own machine and the latest update each report sent it, read where the Work tab shows them.
-    const leadSessionScope = React.useMemo(
-        () => (enabled && params.sessionId ? { sessions: [params.sessionId] as const } : EMPTY_STORAGE_SCOPE),
-        [enabled, params.sessionId],
-    );
+    const leadSessionScope = React.useMemo<StorageSubscriptionScope>(() => {
+        if (!enabled || !params.sessionId) return EMPTY_STORAGE_SCOPE;
+        if (effectiveHomeKeys.length === 0) return { sessions: [params.sessionId] as const };
+        return {
+            sessions: [params.sessionId] as const,
+            sessionListRowsByServerId: effectiveHomeKeys,
+            sessionListIndexByServerId: effectiveHomeKeys,
+            machineListByServerId: effectiveHomeKeys,
+            machineListStatusByServerId: effectiveHomeKeys,
+            ...(targetsActiveServer ? {} : { machines: EMPTY_SCOPE_KEYS }),
+        };
+    }, [effectiveHomeKeys, enabled, params.sessionId, targetsActiveServer]);
     const leadLocation = useStorage((state) => {
-        const lead = enabled ? state.sessions[params.sessionId] : undefined;
+        const lead = enabled && params.sessionId ? state.sessions[params.sessionId] : undefined;
         return lead ? getSessionWorkContextParts(lead, lead.serverId).locationLabel : null;
     }, leadSessionScope);
-    const transcriptScope = React.useMemo(
+    const transcriptScope = React.useMemo<StorageSubscriptionScope>(
         () => (enabled && params.sessionId ? { sessions: [params.sessionId] as const, sessionMessages: [params.sessionId] as const } : EMPTY_STORAGE_SCOPE),
         [enabled, params.sessionId],
     );
-    const workerUpdateHeadlines = useStorage((state) => (enabled
+    const workerUpdateHeadlines = useStorage((state) => (enabled && params.sessionId
         ? readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId))?.latestWorkerUpdates?.session
         : undefined), transcriptScope);
     const ownTriggerRunIds = React.useMemo(

@@ -354,12 +354,27 @@ export function useSelectionListDynamicSections(params: {
             const seed = deriveSeed(section, inputBehavior, inputValue);
             const isVisible = !section.visibleWhen || section.visibleWhen(inputValue);
             const previousInputs = lastInputsByIdRef.current.get(id);
+            const currentState = currentStateRef.current.get(id);
             // A sibling's identity/visibility change reruns this effect, but is not a
             // new request for this section. Keep its pending or settled work intact.
+            // A `refreshOnInputChange: false` section that already settled for this
+            // resolver and seed stays settled across hide/reveal toggles (the render
+            // plan still hides it via `visibleWhen`), so clearing and re-typing within
+            // one open list does not refetch the same constant-seed catalogue.
+            const keepSettledAcrossVisibility = section.refreshOnInputChange === false
+                && currentState?.status === 'success'
+                && currentState.notFound !== true
+                && currentState.seed === seed;
             if (previousInputs?.resolverKey === currentResolverKey
-                && previousInputs.seed === seed && previousInputs.visible === isVisible
+                && previousInputs.seed === seed
+                && (previousInputs.visible === isVisible || keepSettledAcrossVisibility)
                 && (section.refreshOnInputChange === false
-                    || (previousInputs.inputValue === inputValue && previousInputs.inputBehavior === inputBehavior))) continue;
+                    || (previousInputs.inputValue === inputValue && previousInputs.inputBehavior === inputBehavior))) {
+                if (previousInputs.visible !== isVisible) {
+                    lastInputsByIdRef.current.set(id, { resolverKey: currentResolverKey, seed, visible: isVisible, inputValue, inputBehavior });
+                }
+                continue;
+            }
             lastInputsByIdRef.current.set(id, { resolverKey: currentResolverKey, seed, visible: isVisible, inputValue, inputBehavior });
 
             // R16a (was R9 blocker 2): if the section's EXPLICIT `resolverKey`

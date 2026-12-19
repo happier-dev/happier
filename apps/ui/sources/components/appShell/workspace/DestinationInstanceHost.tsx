@@ -361,7 +361,7 @@ export function useDestinationGlobalParams<T extends Record<string, string | str
     // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
     const focused = useWorkspaceFocusedRoute();
     // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const params = useGlobalSearchParams();
+    const params = focused ? null : useGlobalSearchParams();
     if (focused) return focused.target.params as T;
     return params as T;
 }
@@ -381,8 +381,8 @@ export function useDestinationGlobalParamsSelector<T>(select: (params: Destinati
         route ? select(route.target.params) : NO_FOCUSED_SELECTION, [select]));
     // Without a focused tab Expo's route is current (no workspace leads it); it moves only on Expo navigation.
     // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const params = useGlobalSearchParams();
-    return focused === NO_FOCUSED_SELECTION ? select(params) : focused as T;
+    const params = focused === NO_FOCUSED_SELECTION ? useGlobalSearchParams() : null;
+    return focused === NO_FOCUSED_SELECTION ? select(params!) : focused as T;
 }
 const NO_FOCUSED_SELECTION: unique symbol = Symbol('no focused route');
 

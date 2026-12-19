@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useShallow } from 'zustand/react/shallow';
 
 import { HappierStatusCapsule } from '@happier-dev/plugin-ui/presentation';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -11,9 +12,12 @@ import {
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useFloatingChromeClearance, usePageBottomSeat } from '@/components/ui/layout/useFloatingChromeClearance';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { useSession } from '@/sync/store/hooks';
+import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import {
+  getSessionStatus,
   useSessionStatus,
 } from '@/utils/sessions/sessionUtils';
 import type { SessionAwarenessPresentationStateV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
@@ -21,6 +25,141 @@ import type { SessionAwarenessPresentationStateV1 } from '@happier-dev/protocol/
 import { usePhoneAskSheet } from './phoneAskSheetState';
 
 export type PhoneWorkingCapsuleKind = 'working' | 'queued' | 'needsYou';
+
+type PhoneWorkingCapsuleSessionKey = Readonly<{
+  id: string;
+  serverId: string | undefined;
+  agentId: string | null;
+  state: SessionAwarenessPresentationStateV1;
+  active: boolean;
+  archivedAt: number | null | undefined;
+  presenceOnline: boolean;
+  activeAtWhenOffline: number | null;
+  thinking: boolean;
+  thinkingAt: number;
+  optimisticThinkingAt: number | null | undefined;
+  resumingAt: number | null | undefined;
+  latestTurnStatus: Session['latestTurnStatus'];
+  latestTurnStatusObservedAt: number | null | undefined;
+  runtimeActivityState: Session['runtimeActivityState'];
+  runtimeActivityActiveCount: number | null | undefined;
+  runtimeActivityScheduledWake: Session['runtimeActivityScheduledWake'];
+  runtimeActivityObservedAt: number | null | undefined;
+  runtimeActivityRevision: number | null | undefined;
+  agentState: Session['agentState'];
+  pendingPermissionRequestCount: number | undefined;
+  pendingUserActionRequestCount: number | undefined;
+  pendingRequestObservedAt: number | null | undefined;
+  pendingCountPositive: boolean;
+}>;
+
+type PhoneWorkingCapsuleSessionProjection = Readonly<{
+  session: Session;
+  agentId: string | null;
+}>;
+
+function readPhoneWorkingCapsuleSessionKey(session: Session): PhoneWorkingCapsuleSessionKey {
+  const resolved = readSessionRuntimeObservation(session);
+  const status = getSessionStatus(resolved);
+  const presenceOnline = resolved.presence === 'online';
+  return {
+    id: resolved.id,
+    serverId: resolved.serverId,
+    agentId: readSessionPresentationAgentId(resolved),
+    state: status.state,
+    active: resolved.active,
+    archivedAt: resolved.archivedAt,
+    presenceOnline,
+    activeAtWhenOffline: presenceOnline ? null : resolved.activeAt,
+    thinking: resolved.thinking,
+    thinkingAt: resolved.thinkingAt,
+    optimisticThinkingAt: resolved.optimisticThinkingAt,
+    resumingAt: resolved.resumingAt,
+    latestTurnStatus: resolved.latestTurnStatus,
+    latestTurnStatusObservedAt: resolved.latestTurnStatusObservedAt,
+    runtimeActivityState: resolved.runtimeActivityState,
+    runtimeActivityActiveCount: resolved.runtimeActivityActiveCount,
+    runtimeActivityScheduledWake: resolved.runtimeActivityScheduledWake,
+    runtimeActivityObservedAt: resolved.runtimeActivityObservedAt,
+    runtimeActivityRevision: resolved.runtimeActivityRevision,
+    agentState: resolved.agentState,
+    pendingPermissionRequestCount: resolved.pendingPermissionRequestCount,
+    pendingUserActionRequestCount: resolved.pendingUserActionRequestCount,
+    pendingRequestObservedAt: resolved.pendingRequestObservedAt,
+    pendingCountPositive: (resolved.pendingCount ?? 0) > 0,
+  };
+}
+
+function arePhoneWorkingCapsuleSessionKeysEqual(
+  left: PhoneWorkingCapsuleSessionKey,
+  right: PhoneWorkingCapsuleSessionKey,
+): boolean {
+  return left.id === right.id
+    && left.serverId === right.serverId
+    && left.agentId === right.agentId
+    && left.state === right.state
+    && left.active === right.active
+    && left.archivedAt === right.archivedAt
+    && left.presenceOnline === right.presenceOnline
+    && left.activeAtWhenOffline === right.activeAtWhenOffline
+    && left.thinking === right.thinking
+    && left.thinkingAt === right.thinkingAt
+    && left.optimisticThinkingAt === right.optimisticThinkingAt
+    && left.resumingAt === right.resumingAt
+    && left.latestTurnStatus === right.latestTurnStatus
+    && left.latestTurnStatusObservedAt === right.latestTurnStatusObservedAt
+    && left.runtimeActivityState === right.runtimeActivityState
+    && left.runtimeActivityActiveCount === right.runtimeActivityActiveCount
+    && left.runtimeActivityScheduledWake === right.runtimeActivityScheduledWake
+    && left.runtimeActivityObservedAt === right.runtimeActivityObservedAt
+    && left.runtimeActivityRevision === right.runtimeActivityRevision
+    && left.agentState === right.agentState
+    && left.pendingPermissionRequestCount === right.pendingPermissionRequestCount
+    && left.pendingUserActionRequestCount === right.pendingUserActionRequestCount
+    && left.pendingRequestObservedAt === right.pendingRequestObservedAt
+    && left.pendingCountPositive === right.pendingCountPositive;
+}
+
+/**
+ * Projects only the status-source and agent-identity facts the phone working capsule renders.
+ * Streaming `seq`, `draft`, `updatedAt`, `meaningfulActivityAt`, online `activeAt`, and unrelated
+ * metadata summary ticks retain the prior projection so active turns cause 0 redundant commits.
+ */
+function usePhoneWorkingCapsuleSession(
+  sessionId: string,
+  serverId: string | null,
+): PhoneWorkingCapsuleSessionProjection | null {
+  const select = React.useMemo(() => {
+    let retainedSession: Session | null = null;
+    let retainedKey: PhoneWorkingCapsuleSessionKey | null = null;
+    let retainedProjection: PhoneWorkingCapsuleSessionProjection | null = null;
+    return (session: Session | null): PhoneWorkingCapsuleSessionProjection | null => {
+      if (!session) {
+        retainedSession = null;
+        retainedKey = null;
+        retainedProjection = null;
+        return null;
+      }
+      if (session === retainedSession && retainedProjection) {
+        return retainedProjection;
+      }
+      const nextKey = readPhoneWorkingCapsuleSessionKey(session);
+      if (
+        retainedKey
+        && arePhoneWorkingCapsuleSessionKeysEqual(retainedKey, nextKey)
+        && retainedProjection
+      ) {
+        retainedSession = session;
+        return retainedProjection;
+      }
+      retainedSession = session;
+      retainedKey = nextKey;
+      retainedProjection = { session, agentId: nextKey.agentId };
+      return retainedProjection;
+    };
+  }, []);
+  return useSessionSelector(sessionId, serverId, useShallow(select));
+}
 
 /** How the canonical Session status reads in the capsule; anything else means the turn has settled. */
 export function resolvePhoneWorkingCapsuleKind(
@@ -49,8 +188,8 @@ export function PhoneWorkingCapsule(
 ): React.ReactElement | null {
   const sheet = usePhoneAskSheet();
   const working = sheet?.phase === 'working';
-  const session = useSession(working ? props.sessionId : '', props.serverId);
-  const status = useSessionStatus(session);
+  const capsuleSession = usePhoneWorkingCapsuleSession(working ? props.sessionId : '', props.serverId);
+  const status = useSessionStatus(capsuleSession?.session ?? null, { subscribeToSession: false });
   const kind = status ? resolvePhoneWorkingCapsuleKind(status.state) : null;
 
   // The capsule follows one turn: once the Session has been seen working, a settled status ends it.
@@ -64,8 +203,8 @@ export function PhoneWorkingCapsule(
     else if (seenRef.current) sheet?.finish();
   }, [kind, sheet, working]);
 
-  if (!working || !kind || !session) return null;
-  const agentId = readSessionPresentationAgentId(session);
+  if (!working || !kind || !capsuleSession) return null;
+  const agentId = capsuleSession.agentId;
   return (
     <PhoneWorkingCapsuleView
       kind={kind}

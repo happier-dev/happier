@@ -433,7 +433,16 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
         const homePrivacyMode = admission.privacyModeFor(candidate);
         return homePrivacyMode ? { candidate, homePrivacyMode } : null;
     }, [localSettings, resolveAccountSettings, source.audienceScopes, unfilteredOverview]);
-    const pinnedSession = useSession(pinnedTarget?.sessionId ?? '', pinnedTarget?.serverId);
+    const overviewPinnedCandidate = React.useMemo(
+        () => pinnedTarget
+            ? unfilteredOverview.candidates.find(value => areSessionAddressesEqual(value.address, pinnedTarget)) ?? null
+            : null,
+        [pinnedTarget, unfilteredOverview.candidates],
+    );
+    const pinnedSession = useSession(
+        pinnedTarget && !overviewPinnedCandidate ? pinnedTarget.sessionId : '',
+        pinnedTarget && !overviewPinnedCandidate ? pinnedTarget.serverId : undefined,
+    );
     const pinnedAdmission = React.useMemo(() => pinnedTarget ? admitPinnedTarget(pinnedTarget, pinnedSession) : null,
         [admitPinnedTarget, pinnedSession, pinnedTarget]);
     const pinnedCandidate = pinnedAdmission?.candidate;

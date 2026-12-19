@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, useWindowDimensions, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import {
@@ -13,6 +13,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useIsTablet } from '@/utils/platform/responsive';
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
 import {
   resolveSessionListDensityViewState,
@@ -120,7 +121,7 @@ export const SessionListGroupMoreRow = React.memo(function SessionListGroupMoreR
 }>) {
   const { theme } = useUnistyles();
   const isTablet = useIsTablet();
-  const { width: windowWidth } = useWindowDimensions();
+  const windowWidth = useWindowWidth();
   const textScale = useSessionListGroupRowTextScale();
   const { itemDensity, densityViewState, readableNativePhoneMinimal, titleTextMetrics } =
     resolveSessionListGroupRowGeometry(props.density, { isTablet, windowWidth, ...textScale });

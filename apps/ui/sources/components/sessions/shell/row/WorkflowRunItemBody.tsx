@@ -24,10 +24,13 @@ import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRow
 import { CollectionRequestPeek } from '@/components/ui/lists/collection/CollectionRequestPeek';
 import type { CollectionRequestRef } from '@/components/ui/lists/collection/collectionRequestRef';
 import { getStorage, selectSessionDisplayNameSource, useStorage, useWorkflowRun, useUser } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { resolveEditedByLabel } from '@/components/workflows/run/workflowEditedBy';
 import { readQuietWorkflowRunRowSubtitle } from '@/components/workflows/run/workflowRunDetailPresentation';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowRunListRowRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
@@ -96,6 +99,15 @@ const styles = StyleSheet.create((theme) => ({
     // The same quiet rail a Session report sits on (`SessionItem` `reportsConnector`).
     guide: { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.subtle },
 }));
+
+const EMPTY_SCOPE_KEYS: readonly string[] = Object.freeze([]);
+const EMPTY_BOT_FACE_SCOPE: StorageSubscriptionScope = Object.freeze({
+    sessions: EMPTY_SCOPE_KEYS,
+    sessionListRowsByServerId: EMPTY_SCOPE_KEYS,
+    sessionListIndexByServerId: EMPTY_SCOPE_KEYS,
+    concurrentSessionListCacheByServerId: EMPTY_SCOPE_KEYS,
+    profileScope: EMPTY_SCOPE_KEYS,
+});
 
 /** Only the age leaf observes the existing shared clock; hidden rows keep a frozen snapshot. */
 function WorkflowRunRowAge(props: Readonly<{
@@ -184,6 +196,19 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     const originSessionId = summary?.origin.originSessionId ?? '';
     const faceKey = `${scopeKey ?? ''}\u0000${originSessionId}`;
     const retainedFace = React.useRef<Readonly<{ key: string; face: SessionBotFaceFacts | null }> | null>(null);
+    const watchOriginSession = dataActive && Boolean(originSessionId) && scope !== null;
+    const profilesGeneration = useServerProfilesGeneration(watchOriginSession);
+    const botFaceScope = React.useMemo<StorageSubscriptionScope>(() => {
+        if (!watchOriginSession) return EMPTY_BOT_FACE_SCOPE;
+        const homeKeys = resolveSessionListHomeSubscriptionKeys(props.serverId, captureServerProfileScopeResolver());
+        return {
+            sessions: [originSessionId],
+            sessionListRowsByServerId: homeKeys,
+            sessionListIndexByServerId: homeKeys,
+            concurrentSessionListCacheByServerId: homeKeys,
+            profileScope: true,
+        };
+    }, [originSessionId, profilesGeneration, props.serverId, watchOriginSession]);
     // The existing origin relation identifies the Bot; a missing or ordinary Session keeps the workflow glyph.
     // Hidden rows keep their last face without observing Session updates, just as they keep their Run body.
     const botFace = useStorage(state => {
@@ -191,7 +216,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
         const source = originSessionId && scope && areServerAccountScopesEqual(state.profileScope, scope)
             ? selectSessionDisplayNameSource(state, originSessionId, props.serverId) : null;
         return source ? readSessionBotFaceFacts(source, props.serverId) : null;
-    }, { sessions: dataActive && originSessionId ? [originSessionId] : [], profileScope: true }, areSessionBotFaceFactsEqual);
+    }, botFaceScope, areSessionBotFaceFactsEqual);
     retainedFace.current = { key: faceKey, face: botFace };
     const runRoute = row ? createWorkflowRunListRowRoute(row, props.serverId) : createWorkflowRunRoute(props.runId, props.serverId);
     const cachedSourceProfile = useUser(props.sourceProfile === undefined && summary?.sourceSavedBy?.kind === 'person' ? summary.sourceSavedBy.accountId : '');

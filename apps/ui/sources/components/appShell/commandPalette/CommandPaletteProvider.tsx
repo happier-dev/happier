@@ -526,21 +526,24 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         const unsubscribeFavorites = subscribeModelFavorites(openModal.activeSessionId, openModal.scope.serverId, refreshOpenPaletteCommands);
         const unsubscribeContext = currentUiContextReader?.subscribe(refreshOpenPaletteCommands);
         const unsubscribeSettingsPresentation = subscribeSettingsPagePresentation(refreshOpenPaletteCommands);
-        const unsubscribeSessions = storage.subscribe(() => {
-            const openModal = openUniversalSearchModalRef.current;
-            const previous = openPaletteSessionFacts.current;
-            if (openModal && previous) {
-                const next = readOpenPaletteSessionFacts(openModal.activeSessionId);
-                if (next.length === previous.length && next.every((fact, index) => fact === previous[index])) return;
-            }
-            refreshOpenPaletteCommands();
-        }, { sessions: true });
+        const openSessionId = normalizeSessionId(openModal.activeSessionId);
+        const unsubscribeSessions = openSessionId
+            ? storage.subscribe(() => {
+                const openModal = openUniversalSearchModalRef.current;
+                const previous = openPaletteSessionFacts.current;
+                if (openModal && previous) {
+                    const next = readOpenPaletteSessionFacts(openModal.activeSessionId);
+                    if (next.length === previous.length && next.every((fact, index) => fact === previous[index])) return;
+                }
+                refreshOpenPaletteCommands();
+            }, { sessions: [openSessionId] })
+            : undefined;
         refreshOpenPaletteCommands();
         return () => {
             unsubscribeFavorites?.();
             unsubscribeContext?.();
             unsubscribeSettingsPresentation();
-            unsubscribeSessions();
+            unsubscribeSessions?.();
         };
     }, [currentUiContextReader, paletteOpen, refreshOpenPaletteCommands, subscribeModelFavorites]);
 

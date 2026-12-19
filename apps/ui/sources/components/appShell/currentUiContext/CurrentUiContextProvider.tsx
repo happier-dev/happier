@@ -32,7 +32,9 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { CurrentUiContextCommandsProvider, CurrentUiContextWorkspaceCommandsBoundary, useCurrentUiContextCommandInventory } from './CurrentUiContextCommands';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
-import { useMachine, useSessionDisplayNameSource, useSetting } from '@/sync/store/hooks';
+import { useServerScopedMachine, useSessionDisplayNameSource, useSetting } from '@/sync/store/hooks';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { projectParameterFreeRoute } from '@/track/parameterFreeRouteProjection';
 import { readHostActivelyViewed, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -438,6 +440,11 @@ type CurrentUiContextNavigationObserverProps = Readonly<{
     syncLocalCommands: () => void;
 }>;
 
+function selectCurrentUiContextMachineIdentity(record: Machine | null): string | null {
+    if (!record) return null;
+    return `${record.id}\u0000${readMachineName(record) ?? ''}`;
+}
+
 /**
  * Isolated sibling observer leaf: subscribes to route, modal, pane, tab, session, machine, voice,
  * settings, and plugin-projection hooks without re-rendering `CurrentUiContextProviderContent` or
@@ -479,7 +486,18 @@ function CurrentUiContextNavigationObserver(
     // subscribe to the Session or machine collections merely to enrich its
     // already-current framework snapshot.
     const session = useSessionDisplayNameSource(sessionRouteId);
-    const machine = useMachine(routeEntityId ?? '', isMachineRoute);
+    const machineIdentity = useServerScopedMachine(
+        undefined,
+        isMachineRoute ? routeEntityId : '',
+        selectCurrentUiContextMachineIdentity,
+    );
+    const machine = React.useMemo(() => {
+        if (machineIdentity === null) return null;
+        const separator = machineIdentity.indexOf('\u0000');
+        const id = machineIdentity.slice(0, separator);
+        const name = machineIdentity.slice(separator + 1);
+        return name ? { id, metadata: { displayName: name } } : { id };
+    }, [machineIdentity]);
     const sessionActive = hasCurrentSessionRoute(focusedSessionId, sessionRouteId);
     const machineActive = isMachineRoute && machine !== null;
     const voiceSettings = useSetting('voice');
