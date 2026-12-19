@@ -18,7 +18,7 @@ import { db, isPrismaUniqueConstraintError } from "@/storage/db";
 import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
 import { readPrismaDriverErrorCause } from '@/storage/prismaErrors';
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
-import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 import { AsyncLock } from "@/utils/runtime/lock";
 import { nativeUsageBatchReader } from "./readNativeUsageBatchRows";
@@ -645,33 +645,59 @@ async function hasNativeSessionLinkWitnessInTx(tx: Tx, accountId: string, subjec
 export async function deleteNativeUsageHistory(accountId: string, request: UsageNativeHistoryDeleteRequest): Promise<Readonly<{ ok: true; deletedEventCount: number } | { ok: false; error: 'machine-not-found' }>> {
     return inTx(async (tx) => {
         if (!(await tx.machine.findFirst({ where: { id: request.machineId, accountId }, select: { id: true } }))) return { ok: false, error: 'machine-not-found' };
-        const candidates = await tx.usageEvent.findMany({
-            where: { accountId, machineId: request.machineId, observedAt: {
+        const where: Prisma.UsageEventWhereInput = {
+            accountId, machineId: request.machineId,
+            observedAt: {
                 ...(request.dateRange?.startMs !== undefined ? { gte: new Date(request.dateRange.startMs) } : {}),
                 ...(request.dateRange?.endMs !== undefined ? { lte: new Date(request.dateRange.endMs) } : {}),
-            }, AND: [
+            },
+            AND: [
                 { metadata: jsonPathEquals(['captureOrigin'], 'native') },
                 { metadata: jsonPathEquals(['accountingSubject', 'sourceRootKey'], request.sourceRootKey) },
-            ] },
-            select: { id: true, metadata: true, sessionId: true, teamCredentialResourceId: true, observedAt: true },
-        });
-        const matched = candidates.flatMap(({ metadata, ...row }) => {
-            const subject = readStoredNativeSubject(metadata);
-            if (subject?.machineId !== request.machineId || subject.sourceRootKey !== request.sourceRootKey) return [];
-            return [{ ...row, sessionId: row.sessionId ?? subject.linkedSessionId }];
-        });
+            ],
+        };
+        const pageSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 });
+        const resourceIds = new Set<string>();
+        const sessionIds = new Set<string>();
+        let earliestObservedAt: Date | undefined;
+        let latestObservedAt: Date | undefined;
+        let deletedEventCount = 0;
+        let afterId: string | undefined;
+        do {
+            const pageWhere: Prisma.UsageEventWhereInput = afterId === undefined ? where : { ...where, id: { gt: afterId } };
+            const candidates = await tx.usageEvent.findMany({
+                where: pageWhere,
+                orderBy: { id: 'asc' },
+                take: pageSize,
+                select: { id: true, metadata: true, sessionId: true, teamCredentialResourceId: true, observedAt: true },
+            });
+            const ids: string[] = [];
+            for (const row of candidates) {
+                const subject = readStoredNativeSubject(row.metadata);
+                if (subject?.machineId !== request.machineId || subject.sourceRootKey !== request.sourceRootKey) continue;
+                ids.push(row.id);
+                const sessionId = row.sessionId ?? subject.linkedSessionId;
+                if (sessionId) sessionIds.add(sessionId);
+                if (row.teamCredentialResourceId) resourceIds.add(row.teamCredentialResourceId);
+                if (earliestObservedAt === undefined || row.observedAt < earliestObservedAt) earliestObservedAt = row.observedAt;
+                if (latestObservedAt === undefined || row.observedAt > latestObservedAt) latestObservedAt = row.observedAt;
+            }
+            if (ids.length > 0) {
+                const result = await tx.usageEvent.deleteMany({ where: { accountId, id: { in: ids } } });
+                // A competing delete invalidated this page. Replay the entire transaction
+                // so the refresh scope contains only rows this attempt deleted.
+                if (result.count !== ids.length) throw new TransactionReplayRequiredError('usage-native-delete-overlap');
+                deletedEventCount += result.count;
+            }
+            // Advance past every candidate, including rows the stored subject excluded.
+            afterId = candidates.length === pageSize ? candidates.at(-1)?.id : undefined;
+        } while (afterId !== undefined);
         const droppedCoverage = await deleteNativeUsageSourceCoverage(tx, accountId, request.machineId, request.sourceRootKey);
-        if (matched.length === 0 && !droppedCoverage) return { ok: true, deletedEventCount: 0 };
-        for (const chunk of portableQueryChunks({ values: matched, bindingsPerValue: 1, fixedBindings: 1 })) {
-            const result = await tx.usageEvent.deleteMany({ where: { accountId, id: { in: chunk.map(row => row.id) } } });
-            // A competing delete changed the selection. Roll back every chunk and
-            // reselect so the refresh scope contains only rows this attempt deleted.
-            if (result.count !== chunk.length) throw new TransactionReplayRequiredError('usage-native-delete-overlap');
-        }
+        if (deletedEventCount === 0 && !droppedCoverage) return { ok: true, deletedEventCount: 0 };
         await refreshTeamCredentialUsageCountersInTx(tx, {
-            resourceIds: matched.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),
-            sessionIds: matched.flatMap(row => row.sessionId ? [row.sessionId] : []),
-            changedObservedAts: matched.map(row => row.observedAt),
+            resourceIds: [...resourceIds],
+            sessionIds: [...sessionIds],
+            changedObservedAts: earliestObservedAt && latestObservedAt ? [earliestObservedAt, latestObservedAt] : [],
         });
         await recordUsageAccountingChange(tx, accountId);
         afterTx(tx, () => eventRouter.emitEphemeral({
@@ -679,7 +705,7 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
             payload: buildUsageEphemeral(null, 'native_history_deleted', { total: 0 }, { total: 0 }, undefined, { sessionId: null }, true),
             recipientFilter: { type: 'user-scoped-only' },
         }));
-        return { ok: true, deletedEventCount: matched.length };
+        return { ok: true, deletedEventCount };
     });
 }
 
