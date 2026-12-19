@@ -29,7 +29,61 @@ import { SESSION_SYSTEM_RECORDS_BATCH_PATH, SessionSystemRecordStoredBatchUpsert
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol';
 import { SessionPermissionMediationRecordIdentityV1Schema } from '@happier-dev/protocol/sessions/permissions/mediationRecordsV1';
 import { type Fastify } from "../../types";
+import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
+
+function createSessionSystemRecordEntityTagOnSend(
+    namespace: string,
+    extraVaryHeaders: readonly string[] = [],
+) {
+    const normalizedExtraHeaders = extraVaryHeaders.map((header) => header.toLowerCase());
+    return createScopedHttpEntityTagOnSend({
+        varyHeaders: ["Authorization", ...extraVaryHeaders],
+        resolveScopeKey: (request) => {
+            const authRequest = request as {
+                url?: string;
+                userId?: string;
+                authTokenKind?: string;
+                authAuthority?: string;
+                authMachineId?: string | null;
+                apiTokenPrincipal?: { principalId?: string; credentialId?: string };
+                sessionRuntimePrincipal?: { sessionId?: string; machineId?: string };
+            };
+            if (!authRequest.userId) return null;
+            return JSON.stringify([
+                namespace,
+                authRequest.url ?? null,
+                authRequest.userId,
+                authRequest.authTokenKind ?? null,
+                authRequest.authAuthority ?? null,
+                authRequest.authMachineId ?? null,
+                authRequest.apiTokenPrincipal?.principalId ?? null,
+                authRequest.apiTokenPrincipal?.credentialId ?? null,
+                authRequest.sessionRuntimePrincipal?.sessionId ?? null,
+                authRequest.sessionRuntimePrincipal?.machineId ?? null,
+                ...normalizedExtraHeaders.map((header) => request.headers[header] ?? null),
+            ]);
+        },
+    });
+}
+
+const permissionMediationListEntityTagOnSend = createSessionSystemRecordEntityTagOnSend(
+    "session-permission-mediation-records:v2",
+);
+const permissionMediationReadEntityTagOnSend = createSessionSystemRecordEntityTagOnSend(
+    "session-permission-mediation-record:v2",
+);
+const systemRecordListEntityTagOnSend = createSessionSystemRecordEntityTagOnSend(
+    "session-system-records:v2",
+    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PLUGIN_ID_HEADER],
+);
+const systemRecordReadEntityTagOnSend = createSessionSystemRecordEntityTagOnSend(
+    "session-system-record:v2",
+    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PLUGIN_ID_HEADER],
+);
+const systemRecordLatestEntityTagOnSend = createSessionSystemRecordEntityTagOnSend(
+    "session-system-record-latest:v2",
+);
 
 const PERMISSION_MEDIATION_RECORD_ERROR_RESPONSE_SCHEMA = z.strictObject({
     error: z.string(),
@@ -130,6 +184,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
     // plugin namespace.
     app.get("/v2/sessions/:sessionId/permission-mediation-records", {
         preHandler: app.authenticate,
+        onSend: permissionMediationListEntityTagOnSend,
         config: {
             allowApiToken: true,
             restrictedCredentialBinding: { scope: "session", session: "params.sessionId" },
@@ -139,6 +194,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
             querystring: SessionPermissionMediationRecordListQuerySchema,
             response: {
                 200: SessionPermissionMediationRecordListResponseSchema,
+                304: z.undefined(),
                 400: PERMISSION_MEDIATION_RECORD_ERROR_RESPONSE_SCHEMA,
                 403: PERMISSION_MEDIATION_RECORD_ERROR_RESPONSE_SCHEMA,
                 404: PERMISSION_MEDIATION_RECORD_ERROR_RESPONSE_SCHEMA,
@@ -162,6 +218,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
 
     app.get("/v2/sessions/:sessionId/permission-mediation-records/:turnId/:requestId", {
         preHandler: app.authenticate,
+        onSend: permissionMediationReadEntityTagOnSend,
         config: {
             allowApiToken: true,
             restrictedCredentialBinding: { scope: "session", session: "params.sessionId" },
@@ -170,6 +227,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
             params: PERMISSION_MEDIATION_RECORD_ROUTE_PARAMS_SCHEMA,
             response: {
                 200: SessionPermissionMediationRecordReadResponseSchema,
+                304: z.undefined(),
                 400: PERMISSION_MEDIATION_RECORD_ERROR_RESPONSE_SCHEMA,
                 403: PERMISSION_MEDIATION_RECORD_ERROR_RESPONSE_SCHEMA,
                 404: PERMISSION_MEDIATION_RECORD_ERROR_RESPONSE_SCHEMA,
@@ -255,6 +313,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
 
     app.get("/v2/sessions/:sessionId/system-records", {
         preHandler: app.authenticate,
+        onSend: systemRecordListEntityTagOnSend,
         errorHandler: handleSystemRecordRouteError,
         config: {
             allowApiToken: true,
@@ -269,6 +328,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
             ])),
             response: {
                 200: z.union([SessionSystemRecordCountResponseSchema, SessionSystemRecordStoredPageResponseSchema, LegacyHostSessionSystemRecordPageResponseSchema]),
+                304: z.undefined(),
                 400: withPluginRecordError(z.object({ error: z.literal("Invalid parameters") })),
                 403: withPluginRecordError(z.object({ error: z.literal("Forbidden") })),
                 404: withPluginRecordError(z.object({ error: z.enum(["Session not found", "not_found"]) })),
@@ -341,6 +401,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
 
     app.get("/v2/sessions/:sessionId/system-records/record", {
         preHandler: app.authenticate,
+        onSend: systemRecordReadEntityTagOnSend,
         errorHandler: handleSystemRecordRouteError,
         config: {
             allowApiToken: true,
@@ -351,6 +412,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
             querystring: z.union([SessionSystemRecordAddressSchema, LegacyHostSessionSystemRecordLookupQuerySchema]),
             response: {
                 200: z.union([SessionSystemRecordStoredReadResponseSchema, LegacyHostSessionSystemRecordLookupResponseSchema]),
+                304: z.undefined(),
                 400: withPluginRecordError(z.object({ error: z.literal("Invalid parameters") })),
                 403: withPluginRecordError(z.object({ error: z.literal("Forbidden") })),
                 404: withPluginRecordError(z.object({ error: z.enum(["Session not found", "not_found"]) })),
@@ -405,6 +467,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
 
     app.get("/v2/sessions/:sessionId/system-records/latest", {
         preHandler: app.authenticate,
+        onSend: systemRecordLatestEntityTagOnSend,
         errorHandler: handleLegacySystemRecordRouteError,
         config: {
             allowApiToken: true,
@@ -415,6 +478,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
             querystring: LegacyHostSessionSystemRecordLatestQuerySchema,
             response: {
                 200: LegacyHostSessionSystemRecordLatestResponseSchema,
+                304: z.undefined(),
                 400: z.object({ error: z.literal("Invalid parameters") }),
                 403: z.object({ error: z.literal("Forbidden") }),
                 404: z.object({ error: z.literal("Session not found") }),

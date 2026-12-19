@@ -19,6 +19,8 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { applyHttpEntityTagPolicy } from "@/app/api/utils/httpEntityTag";
+import { createScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
+import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { requireNonMachinePresentUserSignIn, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
@@ -1415,6 +1417,49 @@ export function machinesRoutes(app: Fastify) {
     // GET /v1/machines/:id - Get single machine by ID
     app.get('/v1/machines/:id', {
         preHandler: app.authenticate,
+        onSend: createScopedHttpEntityTagOnSend({
+            varyHeaders: [
+                'Authorization',
+                'Accept',
+                MACHINE_ACCESS_CLASS_HTTP_HEADER_V1,
+                ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
+            ],
+            resolveScopeKey: (request) => {
+                const authRequest = request as {
+                    url?: string;
+                    userId?: string;
+                    authTokenKind?: string;
+                    authAuthority?: string;
+                    authMachineId?: string | null;
+                    apiTokenPrincipal?: { principalId?: string; credentialId?: string };
+                    sessionRuntimePrincipal?: { sessionId?: string; machineId?: string };
+                    externalActionExecutionAuthorized?: boolean;
+                    externalActionExecutionAuthorizationBinding?: { actionId?: string };
+                };
+                if (!authRequest.userId) return null;
+                return JSON.stringify([
+                    'machine-detail:v1',
+                    authRequest.url ?? null,
+                    authRequest.userId,
+                    authRequest.authTokenKind ?? null,
+                    authRequest.authAuthority ?? null,
+                    authRequest.authMachineId ?? null,
+                    authRequest.apiTokenPrincipal?.principalId ?? null,
+                    authRequest.apiTokenPrincipal?.credentialId ?? null,
+                    authRequest.sessionRuntimePrincipal?.sessionId ?? null,
+                    authRequest.sessionRuntimePrincipal?.machineId ?? null,
+                    typeof request.headers.accept === 'string' ? request.headers.accept : null,
+                    typeof request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === 'string'
+                        ? request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]
+                        : null,
+                    typeof request.headers[ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER] === 'string'
+                        ? request.headers[ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER]
+                        : null,
+                    authRequest.externalActionExecutionAuthorized === true,
+                    authRequest.externalActionExecutionAuthorizationBinding?.actionId ?? null,
+                ]);
+            },
+        }),
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "machines"),
         },

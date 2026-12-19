@@ -767,8 +767,10 @@ export async function requireCurrentManagedMachineInTx(tx: Tx, input: ManagedCur
 }
 
 /** Uses the exact row already read by the caller in this snapshot. */
-export async function requireCurrentManagedMachineRowInTx(tx: Tx, row: StoredManagedMachine,
-    input: Omit<ManagedCurrentnessInput, 'homeId' | 'managedId'>, options: ManagedCurrentnessOptions = {}): Promise<StoredManagedMachine> {
+export async function requireCurrentManagedMachineRowInTx<
+    Row extends Pick<StoredManagedMachine, 'homeId' | 'controllerMachineId' | 'controllerInstallationId' | 'admittedInput' | 'admittedActionRequestId' | 'creationState' | 'archivedAt' | 'intentRevision'>,
+>(tx: Tx, row: Row,
+    input: Omit<ManagedCurrentnessInput, 'homeId' | 'managedId'>, options: ManagedCurrentnessOptions = {}): Promise<Row> {
     // Native work was admitted with the controller's then-current authority.
     // Follow-ups prove the retained controller identity below; fresh admission
     // and the signed-request verifier own controller lifecycle, not this check.

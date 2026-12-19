@@ -702,6 +702,34 @@ export async function resolveQualifiedConnectedAccountHostReferenceInTx(
         : Object.freeze({ status: "unavailable" as const });
 }
 
+/** Set-oriented companion to `resolveQualifiedConnectedAccountHostReferenceInTx`. */
+export async function resolveQualifiedConnectedAccountHostReferencesInTx(
+    tx: Pick<Tx, "serviceAccountToken">,
+    params: Readonly<{ accountId: string; targetIds: readonly string[] }>,
+): Promise<ReadonlyMap<string, Readonly<{ status: "available" }> | Readonly<{ status: "unavailable" }>>> {
+    const uniqueIds = [...new Set(params.targetIds)];
+    const results = new Map<string, Readonly<{ status: "available" }> | Readonly<{ status: "unavailable" }>>();
+    if (uniqueIds.length === 0) return results;
+
+    const available = Object.freeze({ status: "available" as const });
+    const unavailable = Object.freeze({ status: "unavailable" as const });
+    const foundIds = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const credentials = await tx.serviceAccountToken.findMany({
+            where: {
+                id: { in: [...chunk] },
+                accountId: params.accountId,
+            },
+            select: { id: true },
+        });
+        for (const credential of credentials) foundIds.add(credential.id);
+    }
+    for (const id of uniqueIds) {
+        results.set(id, foundIds.has(id) ? available : unavailable);
+    }
+    return results;
+}
+
 /** Reads the existing source lifetime without disclosing credential material. */
 export type QualifiedConnectedAccountSourceIdentity = Readonly<{
     incarnation: string;

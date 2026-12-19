@@ -221,7 +221,7 @@ import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_ACQU
 import { isManagedPresetAcquireInputV1, ManagedAdmissionInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmission, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
-import { ManagedMachineError, hasBoundManagedLifecycle, requireCurrentManagedMachineInTx, sameManagedInput, readManagedMachineInTx, readManagedAdmissionState, readManagedEnrollmentAccountId, projectManagedMachine,
+import { ManagedMachineError, hasBoundManagedLifecycle, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, sameManagedInput, readManagedMachineInTx, readManagedAdmissionState, readManagedEnrollmentAccountId, projectManagedMachine,
     readMachineDevcontainerWorkspaceSyncRouteInTx, readMachineDevcontainerWorkspaceSyncEndpointInTx,
     managedWorkspaceSyncStorageSelect } from '@/app/machines/managed/managedRows';
 import { resolveManagedGuestActivityAdmissionInTx } from '@/app/machines/managed/managedGuestActivity';
@@ -1888,12 +1888,34 @@ export async function readCurrentManagedGuestActivityInTx(reader: Tx,
         || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return null;
     try {
         if (!await verifyCurrentExternalActionPrincipalInTx(reader, binding)) return null;
-        const enrolled = await reader.managedMachine.findUnique({ where: { enrolledMachineId: machineId } });
+        const enrolled = await reader.managedMachine.findUnique({
+            where: { enrolledMachineId: machineId },
+            select: {
+                id: true,
+                homeId: true,
+                custodianAccountId: true,
+                controllerMachineId: true,
+                controllerInstallationId: true,
+                admittedActionRequestId: true,
+                admittedInput: true,
+                presetId: true,
+                launch: true,
+                allocation: true,
+                creationState: true,
+                resource: true,
+                enrolledMachineId: true,
+                desired: true,
+                desiredWhen: true,
+                intentRevision: true,
+                archivedAt: true,
+            },
+        });
         if (!enrolled || enrolled.homeId !== binding.serverIdentityId || enrolled.custodianAccountId !== binding.custodianAccountId) return null;
+        if (target && (target.homeId !== enrolled.homeId || target.managedId !== enrolled.id)) return null;
         const currentTarget = target ?? { homeId: enrolled.homeId, managedId: enrolled.id, expectedRevision: enrolled.intentRevision,
             ...(enrolled.controllerMachineId === null ? {} : {
                 controller: { machineId: binding.machineId, installationId: binding.installationId } }) };
-        const row = await requireCurrentManagedMachineInTx(reader, { ...currentTarget,
+        const row = await requireCurrentManagedMachineRowInTx(reader, enrolled, { ...currentTarget,
             expectedIntentRevision: currentTarget.expectedRevision, requestId: binding.requestId });
         const admission = readManagedAdmissionState(row.admittedInput).currentAdmission;
         const accountExecutor = row.controllerMachineId === null && row.custodianAccountId === binding.accountId
@@ -3960,13 +3982,32 @@ async function isContributedRootEnvironmentRead(verified: VerifiedSignedChildReq
                 contentArtifactId: artifactId,
                 ...(binding.environmentId === undefined ? {} : { environmentId: binding.environmentId }),
                 targetLink: { activeDeployment: { contentArtifactId: artifactId } },
-            }, select: { id: true, targetLinkId: true, environment: true } });
+            }, select: {
+                id: true,
+                environmentId: true,
+                targetLinkId: true,
+                contentArtifactId: true,
+                contentHeaderVersion: true,
+                contentBodyVersion: true,
+                environment: {
+                    select: {
+                        id: true,
+                        deletedAt: true,
+                        runtimeTargetLinkId: true,
+                        controllerMachineId: true,
+                        revision: true,
+                        contentArtifactId: true,
+                        contentHeaderVersion: true,
+                        contentBodyVersion: true,
+                    },
+                },
+            } });
             if (!receipt) return false;
             const scope = await readDeploymentTargetAuthorizationInTx(db, receipt.environment, {
                 actionId: ACTION_INVOKE_ACTION_ID_V1, environmentId: receipt.environment.id,
                 deploymentId: receipt.id, targetLinkId: receipt.targetLinkId,
                 machineId: binding.machineId, installationId: binding.installationId,
-            });
+            }, undefined, undefined, undefined, receipt);
             if (scope?.ok !== true || !scope.artifactIds.includes(artifactId)) return false;
             environmentId = receipt.environment.id;
         }
@@ -4545,36 +4586,74 @@ async function readDeploymentBackupHttpPurpose(verified: VerifiedSignedChildRequ
         return { acceptedDeploymentReceipt: { read: { environmentId: read.environmentId!,
             ...('deploymentId' in read ? { deploymentId: read.deploymentId } : {}), contentCustody: true } } };
     }
-    for (const scope of scopes) {
-        const environment = await db.deploymentEnvironment.findUnique({ where: { id: scope.environmentId },
-            select: { projectSourceId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
-        const link = await db.deploymentTargetLink.findFirst({ where: { id: scope.targetLinkId,
-            environmentId: scope.environmentId }, select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true, activeDeploymentId: true } });
-        if (!environment || !link) continue;
+    if (verified.effectActionId !== verified.binding.actionId) return false;
+    const method = proof.method.toUpperCase();
+    const isWorkspaceListPost = method === 'POST'
+        && (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` || proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`);
+    if (isWorkspaceListPost && !isDeploymentWorkspaceListHttpPurpose(verified.binding.serverIdentityId, proof)) return false;
+    let parsedSecret: ReturnType<typeof EnvironmentSecretLaunchAdmissionInputV1Schema.parse> | undefined;
+    let candidateScopes = scopes;
+    if (method === 'POST' && !isWorkspaceListPost) {
+        const secret = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
+        if (!secret.success) return false;
+        const body = secret.data;
+        if (body.serverId !== verified.binding.serverIdentityId
+            || body.machineId !== admission.machineId
+            || body.installationId !== admission.installationId
+            || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, body)) return false;
+        candidateScopes = scopes.filter(scope =>
+            proof.path === `/v1/deployments/environments/${encodeURIComponent(scope.environmentId)}/secret-launch-admission`
+            && body.environmentId === scope.environmentId && body.targetLinkId === scope.targetLinkId);
+        if (candidateScopes.length === 0) return false;
+        parsedSecret = body;
+    } else if (method !== 'POST') {
+        if (!isReadOnlyArtifactHttpPurpose(proof)) return false;
+    }
+    const environmentIds = [...new Set(candidateScopes.map(scope => scope.environmentId))];
+    const targetLinkIds = [...new Set(candidateScopes.map(scope => scope.targetLinkId))];
+    const [environments, links] = await Promise.all([
+        environmentIds.length === 1
+            ? db.deploymentEnvironment.findUnique({ where: { id: environmentIds[0]! },
+                select: { id: true, projectSourceId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } })
+                .then(row => (row ? [row] : []))
+            : db.deploymentEnvironment.findMany({ where: { id: { in: environmentIds } },
+                select: { id: true, projectSourceId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } }),
+        candidateScopes.length === 1
+            ? db.deploymentTargetLink.findFirst({ where: { id: candidateScopes[0]!.targetLinkId, environmentId: candidateScopes[0]!.environmentId },
+                select: { id: true, environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true, activeDeploymentId: true } })
+                .then(row => (row ? [row] : []))
+            : db.deploymentTargetLink.findMany({ where: { id: { in: targetLinkIds }, environmentId: { in: environmentIds } },
+                select: { id: true, environmentId: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true, activeDeploymentId: true } }),
+    ]);
+    const environmentsById = new Map(environments.map(row => [row.id, row]));
+    const linksByKey = new Map(links.map(row => [`${row.environmentId}\0${row.id}`, row]));
+    const loadReceipts = async (scope: (typeof scopes)[number], activeDeploymentId: string | null) => {
+        if (admission.deploymentId === undefined) return [];
         // The root admitted this exact capture. Only its source Environment can
         // read it; secret delivery for the incumbent still uses its selected Link.
         const readsCapture = !copySource || scope.secretKind === 'copySourceRead';
         const captureLink = admission.kind === 'restore' && admission.source.kind === 'repository'
             ? {} : { targetLinkId: scope.targetLinkId };
-        const receipts = admission.deploymentId === undefined ? [] : await db.deployment.findMany({ where: { environmentId: scope.environmentId, OR: [
+        const orConditions = [
             ...(readsCapture ? [{ id: admission.deploymentId, ...captureLink }] : []),
-            ...(scope.secretKind !== 'copySourceRead' && link.activeDeploymentId
-                ? [{ id: link.activeDeploymentId, targetLinkId: scope.targetLinkId }] : []),
-        ] },
+            ...(scope.secretKind !== 'copySourceRead' && activeDeploymentId
+                ? [{ id: activeDeploymentId, targetLinkId: scope.targetLinkId }] : []),
+        ];
+        if (orConditions.length === 0) return [];
+        return db.deployment.findMany({ where: { environmentId: scope.environmentId, OR: orConditions },
             select: { id: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true, actionOperationId: true } });
-        if (verified.effectActionId !== verified.binding.actionId) continue;
-        if (proof.method.toUpperCase() === 'POST') {
-            if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` || proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
-                return isDeploymentWorkspaceListHttpPurpose(verified.binding.serverIdentityId, proof) ? {} : false;
-            }
-            const secret = EnvironmentSecretLaunchAdmissionInputV1Schema.safeParse(proof.body);
-            if (!secret.success) continue;
-            const body = secret.data, materialization = secret.data.materialization;
-            if (proof.path !== `/v1/deployments/environments/${encodeURIComponent(scope.environmentId)}/secret-launch-admission`
-                || body.serverId !== verified.binding.serverIdentityId || body.environmentId !== scope.environmentId
-                || body.targetLinkId !== scope.targetLinkId || body.machineId !== admission.machineId
-                || body.installationId !== admission.installationId
-                || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, body)) continue;
+    };
+    const liveScopes = candidateScopes.flatMap(scope => {
+        const environment = environmentsById.get(scope.environmentId);
+        const link = linksByKey.get(`${scope.environmentId}\0${scope.targetLinkId}`);
+        return environment && link ? [{ scope, environment, link }] : [];
+    });
+    if (liveScopes.length === 0) return false;
+    const isEncryptionCurrentnessRead = method !== 'POST' && isAccountEncryptionCurrentnessHttpRead(proof);
+    if (isWorkspaceListPost || isEncryptionCurrentnessRead) return {};
+    if (parsedSecret !== undefined) {
+        const materialization = parsedSecret.materialization;
+        for (const { scope, link } of liveScopes) {
             // Receipt-free work reaches this branch only after Home admitted the exact managed link.
             if (admission.deploymentId === undefined) {
                 if (materialization.kind === 'managedBackupRepository') {
@@ -4586,34 +4665,45 @@ async function readDeploymentBackupHttpPurpose(verified: VerifiedSignedChildRequ
                 continue;
             }
             if (materialization.kind === 'dataRole') {
-                if (scope.secretKind === 'deployment' && admission.kind === 'restore' && admission.mode === 'confirm'
+                if (!(scope.secretKind === 'deployment' && admission.kind === 'restore' && admission.mode === 'confirm'
                     && admission.destination?.kind === 'database' && !('targetLinkId' in materialization)
-                    && materialization.service === admission.destination.service
-                    && receipts.some(receipt => receipt.id === link.activeDeploymentId
-                        && receipt.id === materialization.deploymentId)) return {};
+                    && materialization.service === admission.destination.service)) continue;
+                const receipts = await loadReceipts(scope, link.activeDeploymentId);
+                if (receipts.some(receipt => receipt.id === link.activeDeploymentId
+                    && receipt.id === materialization.deploymentId)) return {};
                 continue;
             }
             if (materialization.kind !== scope.secretKind) continue;
             if (materialization.kind !== 'deployment' && materialization.kind !== 'copySourceRead') continue;
+            const receipts = await loadReceipts(scope, link.activeDeploymentId);
             const generation = receipts.find(receipt => receipt.id === (scope.secretKind === 'copySourceRead'
                 ? admission.deploymentId : link.activeDeploymentId));
             if (generation && materialization.deploymentId === generation.id
                 && materialization.actionOperationId === generation.actionOperationId) return {};
-            continue;
         }
-        if (!isReadOnlyArtifactHttpPurpose(proof)) return false;
-        if (isAccountEncryptionCurrentnessHttpRead(proof)) return {};
-        const artifact = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path);
-        const content = artifact && [environment, link, ...receipts].find(
-            (reference): reference is typeof reference & { contentArtifactId: string } =>
-                hasDeploymentReceiptContentV1(reference) && encodeURIComponent(reference.contentArtifactId) === artifact[1]);
-        if (content) return copySource ? { deploymentChildArtifactRead: { content, requesterAccountId: verified.binding.accountId } } : {};
-        if (!copySource && artifact) {
-            let artifactId: string;
-            try { artifactId = decodeURIComponent(artifact[1]); } catch { return false; }
-            const admitted = await readAdmittedDeploymentScopeInTx(db, verified.binding,
-                undefined, undefined, undefined, { artifactId });
-            if (admitted?.artifactIds.has(artifactId)) return {};
+        return false;
+    }
+    const artifact = method !== 'POST' ? /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path) : null;
+    if (artifact) {
+        for (const { environment, link } of liveScopes) {
+            const directContent = [environment, link].find(
+                (reference): reference is typeof reference & { contentArtifactId: string } =>
+                    hasDeploymentReceiptContentV1(reference) && encodeURIComponent(reference.contentArtifactId) === artifact[1]);
+            if (directContent) return copySource ? { deploymentChildArtifactRead: { content: directContent, requesterAccountId: verified.binding.accountId } } : {};
+        }
+        for (const { scope, link } of liveScopes) {
+            const receipts = await loadReceipts(scope, link.activeDeploymentId);
+            const receiptContent = receipts.find(
+                (reference): reference is typeof reference & { contentArtifactId: string } =>
+                    hasDeploymentReceiptContentV1(reference) && encodeURIComponent(reference.contentArtifactId) === artifact[1]);
+            if (receiptContent) return copySource ? { deploymentChildArtifactRead: { content: receiptContent, requesterAccountId: verified.binding.accountId } } : {};
+            if (!copySource) {
+                let artifactId: string;
+                try { artifactId = decodeURIComponent(artifact[1]); } catch { return false; }
+                const admitted = await readAdmittedDeploymentScopeInTx(db, verified.binding,
+                    undefined, undefined, undefined, { artifactId });
+                if (admitted?.artifactIds.has(artifactId)) return {};
+            }
         }
     }
     return false;

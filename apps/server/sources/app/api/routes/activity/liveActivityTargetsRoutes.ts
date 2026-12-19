@@ -7,6 +7,9 @@ import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Fastify } from "../../types";
+import { createAccountScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
+
+const liveActivityTargetsEntityTagOnSend = createAccountScopedHttpEntityTagOnSend("live-activity-targets:v1");
 import {
     buildLiveActivityTargetIdentityHash,
     LiveActivityTargetRegistrationSchema,
@@ -424,6 +427,7 @@ export function liveActivityTargetsRoutes(app: Fastify) {
 
     app.get("/v1/live-activity-targets", {
         preHandler: app.authenticate,
+        onSend: liveActivityTargetsEntityTagOnSend,
     }, async (request, reply) => {
         const targets = await db.accountLiveActivityTarget.findMany({
             where: { accountId: request.userId, endedAt: null },

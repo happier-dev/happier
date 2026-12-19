@@ -18,6 +18,10 @@ import { redactSentryLogAttributes } from "@/app/monitoring/sentryLogRedaction";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { recordAssembledResponse } from "@/app/api/utils/enableSchemaValidation";
+import { createAccountScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
+
+const deliveryPresenceEntityTagOnSend = createAccountScopedHttpEntityTagOnSend('account-activity-delivery-presence:v1');
+const pushTokensEntityTagOnSend = createAccountScopedHttpEntityTagOnSend('push-tokens:v1');
 
 const PushTokenSuccessResponse200Schema = z.object({
     success: z.literal(true),
@@ -42,10 +46,12 @@ export function pushRoutes(app: Fastify) {
         schema: {
             response: {
                 200: AccountActivityDeliveryPresenceV1Schema,
+                304: z.undefined(),
                 403: z.object({ error: z.enum(['forbidden', 'account_inactive']) }),
             },
         },
         preHandler: app.authenticate,
+        onSend: deliveryPresenceEntityTagOnSend,
     }, async (request, reply) => {
         if (request.externalActionExecutionAuthorized === true
             || request.authTokenKind !== 'account' && request.authTokenKind !== 'terminal')
@@ -207,7 +213,8 @@ export function pushRoutes(app: Fastify) {
     // Get Push Tokens API
     app.get('/v1/push-tokens', {
         schema: { querystring: z.object({ projectionVersion: z.optional(z.coerce.number().check(z.int())), suppressIfComputerFocused: z.optional(z.enum(['0', '1'])) }) },
-        preHandler: app.authenticate
+        preHandler: app.authenticate,
+        onSend: pushTokensEntityTagOnSend,
     }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);
         const userId = request.userId;

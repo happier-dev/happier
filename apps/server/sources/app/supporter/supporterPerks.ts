@@ -2,6 +2,7 @@ import { z } from "zod/mini";
 
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { httpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import { isActiveSupporterRecord, SUPPORTER_RECORD_SELECT } from "@/app/billing/supporterRecords";
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
@@ -93,11 +94,12 @@ export function registerSupporterPerkRoutes(app: Fastify, env: NodeJS.ProcessEnv
     });
 
     app.get("/v1/supporters/public", {
+        onSend: httpEntityTagOnSend,
         schema: { response: { 200: z.strictObject({
             total: z.int().check(z.nonnegative()),
             entries: z.array(publicEntrySchema),
             githubLabels: z.array(z.string()),
-        }) } },
+        }), 304: z.undefined() } },
     }, async (_request, reply) => {
         const active = { number: { not: null }, revokedAt: null } as const;
         const [total, rows] = await Promise.all([
@@ -108,6 +110,7 @@ export function registerSupporterPerkRoutes(app: Fastify, env: NodeJS.ProcessEnv
                 select: { number: true, grantedAt: true, publicName: true, githubLogin: true },
             }),
         ]);
+        reply.header("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
         return reply.send({
             total,
             entries: rows.flatMap((row) => row.number && row.publicName && row.grantedAt ? [{

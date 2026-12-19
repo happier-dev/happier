@@ -6,6 +6,7 @@ import { deriveAccountPetEncryptedLimitsV1 } from '@happier-dev/protocol/pets/ac
 
 import { readPetsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { createAccountScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
 import type { Fastify } from "@/app/api/types";
 
 import { listAccountPetsForAccount, readAccountPetAssetForAccount } from "./accountPetLibraryReadService";
@@ -41,15 +42,19 @@ function sendAssetHeaders(reply: { header: (name: string, value: string) => unkn
     reply.header("Cache-Control", "private");
 }
 
+const accountPetsEntityTagOnSend = createAccountScopedHttpEntityTagOnSend("account-pets:v1");
+
 export function registerAccountPetLibraryRoutes(app: Fastify): void {
     app.get("/v1/account/pets", {
         preHandler: app.authenticate,
+        onSend: accountPetsEntityTagOnSend,
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings"),
         },
         schema: {
             response: {
                 200: AccountPetListResponseV1Schema,
+                304: z.undefined(),
                 409: AccountPetListResponseV1Schema,
             },
         },

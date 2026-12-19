@@ -1,4 +1,8 @@
-import { projectAccountLeavingSessionDeadlinesInTx } from '@/app/retention/sessionRetentionNoticeProjection';
+import {
+    createTxAccountLeavingNoticeReader,
+    projectAccountLeavingSessionDeadlinesInTx,
+    type AccountLeavingNoticeReader,
+} from '@/app/retention/sessionRetentionNoticeProjection';
 import type { SessionListOrdinaryPageV1, SessionListQueryResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { isDeepStrictEqual } from 'node:util';
 import { orderAsDeclared } from '@/app/api/utils/enableSchemaValidation';
@@ -145,6 +149,7 @@ type SharedListingSnapshot = Readonly<{
     now: number;
     ruleRows: AccountFollowRuleProjectionRows;
     ruleReceiverCounts: ReturnType<typeof projectAccountFollowRuleReceiverCounts>;
+    readLeavingNotice: AccountLeavingNoticeReader;
 }>;
 
 /** The ordinary owner-or-direct listing (`GET /v2/sessions` and its active/archived siblings). */
@@ -220,7 +225,7 @@ async function listLegacySessionsForAccount(params: Readonly<{
         });
         if (!page) return null;
         const leavingSessions = await projectAccountLeavingSessionDeadlinesInTx(
-            tx, page.sessions, params.userId, new Date(now), params.retentionEnv,
+            tx, page.sessions, params.userId, new Date(now), params.retentionEnv, snapshot?.readLeavingNotice,
         );
         return {
             ...page,
@@ -744,8 +749,11 @@ async function listFilteredSessionsForAccount(params: Readonly<{
         const tagAssignments = membership
             ? await fetchSessionTagAssignmentsForAdmittedSessionsInTx(tx, params.userId, page.sessions.map(row => row.id))
             : undefined;
+        const readLeavingNotice = createTxAccountLeavingNoticeReader(
+            tx, params.userId, new Date(now), params.retentionEnv,
+        );
         const leavingSessions = await projectAccountLeavingSessionDeadlinesInTx(
-            tx, page.sessions, params.userId, new Date(now), params.retentionEnv,
+            tx, page.sessions, params.userId, new Date(now), params.retentionEnv, readLeavingNotice,
         );
         const sessions = await projectSessionManagerForRowsInTx(tx, {
                 accountId: params.userId,
@@ -776,7 +784,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
         const ordinary = await listLegacySessionsForAccount({ ...params, source: {
             kind: "legacy", storage: "active", limit: ordinaryPage.limit, includeAttention: ordinaryPage.includeAttention,
             includeActive: ordinaryPage.includeActive,
-        } }, { tx, now, ruleRows, ruleReceiverCounts });
+        } }, { tx, now, ruleRows, ruleReceiverCounts, readLeavingNotice });
         return ordinary && { ...response, ordinary: projectOrdinarySessionListPage(ordinary, response.sessions) };
     }));
 }

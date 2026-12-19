@@ -8,7 +8,7 @@ import { createSessionDataKeyEnvelopeViewerSelect, resolveViewerSessionContentRe
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { readArtifactContentAvailabilityForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { artifactContextStorageAdapter } from '@/app/artifacts/artifactContextInjection';
-import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContextInjection';
+import { mayInjectResourceContextInTx, mayInjectSessionContextForSourcesInTx } from '@/app/session/access/sessionContextInjection';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { resolveDiscussionDocSourcesBatchInTx, type DiscussionArtifactSource } from './docPassages';
@@ -37,13 +37,37 @@ export async function resolveDiscussionQuoteSourcesInTx(tx: Tx, groups: readonly
     const anchors = new Map<string, { source: Extract<DiscussionQuoteSource, { kind: 'session' }>; rootId: string }>();
     // List, history, attention and Follow already hold the parent. Only quoted
     // Session anchors need their first-message identity; Docs use reply ancestry.
-    const candidates = groups.filter(group => {
-        if (!(group.rows ?? group.storedTargets).length) return false;
-        if (!group.discussion) return true;
+    const knownDiscussionIds = new Set<string>();
+    const knownSessionAnchors = new Map<string, Extract<DiscussionQuoteSource, { kind: 'session' }>>();
+    const unknownAnchorDiscussionIds = new Set<string>();
+    for (const group of groups) {
+        if (!(group.rows ?? group.storedTargets).length) continue;
+        if (!group.discussion) {
+            if (!knownDiscussionIds.has(group.discussionId)) unknownAnchorDiscussionIds.add(group.discussionId);
+            continue;
+        }
+        knownDiscussionIds.add(group.discussionId);
+        unknownAnchorDiscussionIds.delete(group.discussionId);
         const anchor = DiscussionAnchorV1Schema.safeParse(group.discussion.anchorV1);
-        return anchor.success && anchor.data.kind === 'session' && Boolean(anchor.data.messageId);
-    });
-    for (const ids of portableQueryChunks({ values: candidates.map(group => group.discussionId), bindingsPerValue: 1, fixedBindings: 1 })) {
+        if (anchor.success && anchor.data.kind === 'session' && anchor.data.messageId) {
+            knownSessionAnchors.set(group.discussionId, {
+                kind: 'session',
+                sessionId: anchor.data.sessionId,
+                messageId: anchor.data.messageId,
+            });
+        }
+    }
+    for (const ids of portableQueryChunks({ values: [...knownSessionAnchors.keys()], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const roots = await tx.discussionMessage.findMany({
+            where: { discussionId: { in: [...ids] }, seq: 1 },
+            select: { discussionId: true, id: true },
+        });
+        for (const root of roots) {
+            const source = knownSessionAnchors.get(root.discussionId);
+            if (source) anchors.set(root.discussionId, { source, rootId: root.id });
+        }
+    }
+    for (const ids of portableQueryChunks({ values: [...unknownAnchorDiscussionIds], bindingsPerValue: 1, fixedBindings: 1 })) {
         const discussions = await tx.discussion.findMany({ where: { id: { in: [...ids] } }, select: {
             id: true, anchorV1: true, messages: { where: { seq: 1 }, select: { id: true } },
         } });
@@ -82,38 +106,113 @@ export async function admitDiscussionQuoteSourcesInTx(tx: Tx, input: Readonly<{
 }>): Promise<void> {
     const sources = new Map<string, DiscussionQuoteSource>();
     for (const source of input.sources) if (source && !input.admissions.has(discussionQuoteSourceKey(source))) sources.set(discussionQuoteSourceKey(source), source);
+    if (sources.size === 0) return;
+
     const sessions = [...sources.values()].filter((source): source is Extract<DiscussionQuoteSource, { kind: 'session' }> => source.kind === 'session');
     const sessionIds = [...new Set(sessions.map(source => source.sessionId))];
-    const access = await resolveEffectiveSessionAccessForSessionsInTx(tx, { accountId: input.actorAccountId, sessionIds, authentication: input.authentication });
     const readySessions = new Map<string, 'plain' | 'encrypted'>();
-    for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-        const rows = await tx.session.findMany({ where: { id: { in: [...ids] } }, select: withSessionContentSelect({
-            id: true, ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: input.actorAccountId }),
-            accountId: true, account: { select: RECIPIENT_READINESS_SELECT },
-        }) }).then(decodeSessionStoredContent);
-        for (const row of rows) if (access.get(row.id)?.capabilities.readTranscript
-            && resolveViewerSessionContentReadAvailability(row, input.actorAccountId)) readySessions.set(row.id, row.encryptionMode === 'plain' ? 'plain' : 'encrypted');
-    }
-    const readableMessages = new Set<string>();
-    for (const chunk of portableQueryChunks({ values: sessions, bindingsPerValue: 2, fixedBindings: 1 })) {
-        const rows = await tx.sessionMessage.findMany({ where: { OR: chunk.map(source => ({ sessionId: source.sessionId, id: source.messageId })) },
-            select: { contentBytes: true, id: true, sessionId: true, content: true } }).then(row => decodeStoredSessionMessages(row));
-        for (const row of rows) {
-            const envelope = SessionStoredMessageContentSchema.safeParse(row.content);
-            if (envelope.success && envelope.data.t === readySessions.get(row.sessionId)) readableMessages.add(`session:${row.sessionId}:${row.id}`);
+    if (sessionIds.length > 0) {
+        const access = await resolveEffectiveSessionAccessForSessionsInTx(tx, {
+            accountId: input.actorAccountId,
+            sessionIds,
+            authentication: input.authentication,
+        });
+        const readableSessionIds = sessionIds.filter(id => access.get(id)?.capabilities.readTranscript === true);
+        for (const ids of portableQueryChunks({ values: readableSessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            const rows = await tx.session.findMany({ where: { id: { in: [...ids] } }, select: withSessionContentSelect({
+                id: true, ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: input.actorAccountId }),
+                accountId: true, account: { select: RECIPIENT_READINESS_SELECT },
+            }) }).then(decodeSessionStoredContent);
+            for (const row of rows) if (resolveViewerSessionContentReadAvailability(row, input.actorAccountId)) {
+                readySessions.set(row.id, row.encryptionMode === 'plain' ? 'plain' : 'encrypted');
+            }
         }
     }
-    const readableDocs = await readArtifactContentAvailabilityForCallerInTx(tx, { actorAccountId: input.actorAccountId,
-        artifactIds: [...sources.values()].flatMap(source => source.kind === 'doc' ? [source.doc.ref.artifactId] : []) });
+
+    const readableMessages = new Set<string>();
+    const readySources = sessions.filter(source => readySessions.has(source.sessionId));
+    if (readySources.length > 0) {
+        const requestedKeys = new Set(readySources.map(source => discussionQuoteSourceKey(source)));
+        const messageIds = [...new Set(readySources.map(source => source.messageId))];
+        for (const ids of portableQueryChunks({ values: messageIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.sessionMessage.findMany({
+                where: { id: { in: [...ids] } },
+                select: { contentBytes: true, id: true, sessionId: true, content: true },
+            }).then(row => decodeStoredSessionMessages(row));
+            for (const row of rows) {
+                const key = `session:${row.sessionId}:${row.id}`;
+                if (!requestedKeys.has(key)) continue;
+                const envelope = SessionStoredMessageContentSchema.safeParse(row.content);
+                if (envelope.success && envelope.data.t === readySessions.get(row.sessionId)) readableMessages.add(key);
+            }
+        }
+    }
+
+    const docArtifactIds = [...new Set([...sources.values()].flatMap(source => source.kind === 'doc' ? [source.doc.ref.artifactId] : []))];
+    const readableDocs = docArtifactIds.length > 0
+        ? await readArtifactContentAvailabilityForCallerInTx(tx, { actorAccountId: input.actorAccountId, artifactIds: docArtifactIds })
+        : new Set<string>();
+
+    const preliminary = new Map<string, Readonly<{ source: DiscussionQuoteSource; admission: DiscussionResult<void> }>>();
     for (const [key, source] of sources) {
-        let admission: DiscussionResult<void> = (source.kind === 'doc' ? readableDocs.has(source.doc.ref.artifactId) : readableMessages.has(key))
+        const admission: DiscussionResult<void> = (source.kind === 'doc' ? readableDocs.has(source.doc.ref.artifactId) : readableMessages.has(key))
             ? discussionSuccess(undefined) : discussionFailure('discussion_content_unavailable');
-        if (admission.ok && input.authentication.contentDisclosureSessionId) {
-            const disclosure = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId, authentication: input.authentication,
-                source: source.kind === 'doc' ? { kind: 'resource', resourceId: source.doc.ref.artifactId, adapter: artifactContextStorageAdapter }
-                    : { kind: 'session', sessionId: source.sessionId },
-                destination: { kind: 'session', sessionId: input.authentication.contentDisclosureSessionId } });
-            if (!disclosure.ok) admission = discussionFailure('discussion_access_forbidden');
+        preliminary.set(key, { source, admission });
+    }
+
+    const destinationSessionId = input.authentication.contentDisclosureSessionId;
+    if (!destinationSessionId) {
+        for (const [key, entry] of preliminary) input.admissions.set(key, entry.admission);
+        return;
+    }
+
+    const otherSessionIds = new Set<string>();
+    let needsSelfSessionDisclosure = false;
+    const admittedDocArtifactIds = new Set<string>();
+    for (const { source, admission } of preliminary.values()) {
+        if (!admission.ok) continue;
+        if (source.kind === 'session') {
+            if (source.sessionId === destinationSessionId) needsSelfSessionDisclosure = true;
+            else otherSessionIds.add(source.sessionId);
+        } else {
+            admittedDocArtifactIds.add(source.doc.ref.artifactId);
+        }
+    }
+    const sessionDisclosures = otherSessionIds.size > 0
+        ? await mayInjectSessionContextForSourcesInTx(tx, {
+            configuringAccountId: input.actorAccountId,
+            authentication: input.authentication,
+            sourceSessionIds: [...otherSessionIds],
+            destinationSessionId,
+        })
+        : null;
+    const selfSessionDisclosure = needsSelfSessionDisclosure
+        ? await mayInjectResourceContextInTx(tx, {
+            configuringAccountId: input.actorAccountId,
+            authentication: input.authentication,
+            source: { kind: 'session', sessionId: destinationSessionId },
+            destination: { kind: 'session', sessionId: destinationSessionId },
+        })
+        : null;
+    const docDisclosures = new Map<string, boolean>();
+    for (const artifactId of admittedDocArtifactIds) {
+        const disclosure = await mayInjectResourceContextInTx(tx, {
+            configuringAccountId: input.actorAccountId,
+            authentication: input.authentication,
+            source: { kind: 'resource', resourceId: artifactId, adapter: artifactContextStorageAdapter },
+            destination: { kind: 'session', sessionId: destinationSessionId },
+        });
+        docDisclosures.set(artifactId, disclosure.ok);
+    }
+    for (const [key, entry] of preliminary) {
+        let admission = entry.admission;
+        if (admission.ok) {
+            const allowed = entry.source.kind === 'doc'
+                ? docDisclosures.get(entry.source.doc.ref.artifactId) === true
+                : entry.source.sessionId === destinationSessionId
+                    ? selfSessionDisclosure?.ok === true
+                    : sessionDisclosures?.get(entry.source.sessionId)?.ok === true;
+            if (!allowed) admission = discussionFailure('discussion_access_forbidden');
         }
         input.admissions.set(key, admission);
     }

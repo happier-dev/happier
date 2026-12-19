@@ -4,6 +4,7 @@ import { resolveDiscussionQuoteReadabilityInTx } from '@/app/discussions/quoteRe
 import type { DiscussionResult } from '@/app/discussions/serviceTypes';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readStorageInventoryInTx } from './artifactStorageService';
 
 /** Bill the admitted owner for all files, while participants see only their readable messages. */
@@ -22,12 +23,31 @@ export async function readDiscussionStorageInventoryInTx(tx: Tx, input: Readonly
     }
     const admissions = new Map<string, DiscussionResult<void>>();
     const readWithheld = async (messageIds?: readonly string[]) => {
-        const storedTargets = await tx.discussionMessage.findMany({
-            where: { discussionId, ...(messageIds ? { id: { in: [...messageIds] } } : { attachments: { some: { removedByAccountId: null } } }) },
-            select: { id: true, replyTargetV1: true },
-        });
+        if (messageIds !== undefined && messageIds.length === 0) return new Set<string>();
+        const storedTargets: Array<{ id: string; replyTargetV1: unknown }> = [];
+        if (messageIds !== undefined) {
+            for (const ids of portableQueryChunks({ values: [...new Set(messageIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
+                storedTargets.push(...await tx.discussionMessage.findMany({
+                    where: { discussionId, id: { in: [...ids] } },
+                    select: { id: true, replyTargetV1: true },
+                }));
+            }
+        } else {
+            storedTargets.push(...await tx.discussionMessage.findMany({
+                where: { discussionId, attachments: { some: { removedByAccountId: null } } },
+                select: { id: true, replyTargetV1: true },
+            }));
+        }
+        if (storedTargets.length === 0) return new Set<string>();
         const quotes = await resolveDiscussionQuoteReadabilityInTx(tx, {
-            actorAccountId: accountId, authentication, groups: [{ discussionId, storedTargets }], admissions,
+            actorAccountId: accountId,
+            authentication,
+            groups: [{
+                discussionId,
+                ...(discussion.discussionRow ? { discussion: discussion.discussionRow } : {}),
+                storedTargets,
+            }],
+            admissions,
         });
         return quotes.ok ? new Set(quotes.value.failures.keys()) : null;
     };

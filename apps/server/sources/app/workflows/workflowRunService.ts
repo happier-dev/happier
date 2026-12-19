@@ -4488,8 +4488,13 @@ export async function recoverWorkflowInvocations(params: Readonly<{
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         const maximum = await tx.workflowRunInvocation.aggregate({ where: { runId: params.runId }, _max: { sequence: true } });
         const firstSequence = (maximum._max.sequence ?? -1n) + 1n;
-        const created: InvocationRow[] = [];
         const replacementByPriorId = new Map<string, string>();
+        const planned: Array<Readonly<{
+            recovery: (typeof params.recoveries)[number];
+            previous: InvocationRow;
+            parentRecordId: string | null;
+            newSequence: bigint;
+        }>> = [];
         for (const [index, recovery] of params.recoveries.entries()) {
             const previous = priorById.get(recovery.invocationId);
             if (!previous
@@ -4503,11 +4508,18 @@ export async function recoverWorkflowInvocations(params: Readonly<{
                 ? null
                 : replacementByPriorId.get(previous.parentRecordId) ?? previous.parentRecordId;
             const newSequence = firstSequence + BigInt(index);
-            if (!await isCurrentWorkflowInvocationTx(tx, previous)) throw new WorkflowRunServiceError("ineligible_state");
-            const superseded = await tx.workflowRunInvocation.updateMany({ where: { id: previous.id,
-                runId: params.runId, attempt: previous.attempt, lifecycle: previous.lifecycle,
-                contentRevision: previous.contentRevision }, data: { lifecycle: "superseded", contentRevision: { increment: 1 } } });
-            if (superseded.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+            planned.push({ recovery, previous, parentRecordId, newSequence });
+            replacementByPriorId.set(previous.id, recovery.newInvocationId);
+        }
+        try {
+            await assertCurrentWorkflowInvocationsBatchTx(tx, params.runId, planned.map(({ previous }) => previous));
+        } catch (error) {
+            if (error instanceof WorkflowRunServiceError && error.code === "currentness_conflict") {
+                throw new WorkflowRunServiceError("ineligible_state");
+            }
+            throw error;
+        }
+        for (const { recovery, previous, parentRecordId, newSequence } of planned) {
             assertWorkflowStoredEnvelopeOuterForMode({
                 raw: recovery.contentEnvelope,
                 mode,
@@ -4523,28 +4535,64 @@ export async function recoverWorkflowInvocations(params: Readonly<{
                     attempt: (previous.attempt + 1n).toString(),
                 },
             });
-            created.push(await tx.workflowRunInvocation.create({
-                data: {
-                    id: recovery.newInvocationId,
+        }
+        for (const chunk of portableQueryChunks({ values: planned, bindingsPerValue: 4, fixedBindings: 3 })) {
+            const superseded = await tx.workflowRunInvocation.updateMany({
+                where: {
                     runId: params.runId,
-                    sequence: newSequence,
-                    parentRecordId,
-                    memberOrdinal: previous.memberOrdinal,
-                    attempt: previous.attempt + 1n,
-                    lifecycle: "pending",
-                    contentEnvelope: recovery.contentEnvelope,
+                    OR: chunk.map(({ previous }) => ({
+                        id: previous.id,
+                        attempt: previous.attempt,
+                        lifecycle: previous.lifecycle,
+                        contentRevision: previous.contentRevision,
+                    })),
                 },
-                select: invocationSelect,
-            }) as InvocationRow);
-            if (previous.parentRecordId === null) {
+                data: { lifecycle: "superseded", contentRevision: { increment: 1 } },
+            });
+            if (superseded.count !== chunk.length) throw new WorkflowRunServiceError("currentness_conflict");
+        }
+        const now = new Date();
+        const created: InvocationRow[] = planned.map(({ recovery, previous, parentRecordId, newSequence }) => ({
+            id: recovery.newInvocationId,
+            runId: params.runId,
+            sequence: newSequence,
+            parentRecordId,
+            memberOrdinal: previous.memberOrdinal,
+            attempt: previous.attempt + 1n,
+            contentRevision: 0n,
+            lifecycle: "pending",
+            contentEnvelope: recovery.contentEnvelope,
+            createdAt: now,
+            updatedAt: now,
+        }));
+        for (const chunk of portableQueryChunks({ values: created, bindingsPerValue: 11 })) {
+            await tx.workflowRunInvocation.createMany({ data: [...chunk] });
+        }
+        const rootReplacements = new Map<string, string>();
+        for (const { recovery, previous } of planned) {
+            if (previous.parentRecordId === null) rootReplacements.set(previous.id, recovery.newInvocationId);
+        }
+        if (rootReplacements.size > 0) {
+            const copiedDestinations: Array<{ rootRecordId: string; ordinal: number; contentEnvelope: string }> = [];
+            for (const rootIds of portableQueryChunks({ values: [...rootReplacements.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
                 const destinations = await tx.workflowRunDestination.findMany({
-                    where: { rootRecordId: previous.id }, select: { ordinal: true, contentEnvelope: true },
+                    where: { rootRecordId: { in: [...rootIds] } },
+                    select: { rootRecordId: true, ordinal: true, contentEnvelope: true },
                 });
-                if (destinations.length) await tx.workflowRunDestination.createMany({
-                    data: destinations.map(destination => ({ ...destination, rootRecordId: recovery.newInvocationId })),
-                });
+                for (const destination of destinations) {
+                    const newRootId = rootReplacements.get(destination.rootRecordId);
+                    if (newRootId) {
+                        copiedDestinations.push({
+                            rootRecordId: newRootId,
+                            ordinal: destination.ordinal,
+                            contentEnvelope: destination.contentEnvelope,
+                        });
+                    }
+                }
             }
-            replacementByPriorId.set(previous.id, recovery.newInvocationId);
+            for (const chunk of portableQueryChunks({ values: copiedDestinations, bindingsPerValue: 3 })) {
+                await tx.workflowRunDestination.createMany({ data: [...chunk] });
+            }
         }
         const updatedParent = await tx.automationRun.findUniqueOrThrow({ where: { id: params.runId }, select: workflowRunSelect });
         const cursor = await markWorkflowRunChangedTx(tx, ownerAccountId, params.runId, deliveryBefore, false, undefined,
