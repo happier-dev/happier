@@ -13,6 +13,9 @@ import { createHappierTempDir, getHappierTempDirOwnerPath } from '@happier-dev/c
 import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
 import { adoptDependencyInstallation } from '../proc/dependency_refresh.mjs';
 
+// Allocated space observed in a live exact-tree phase on nl3, 2026-12-19.
+const measuredValidationScratchBytes = 2_352_234_496;
+
 test('disk admission applies the configured host floor in addition to class demand', async () => {
   const totalBytes = 100_000_000_000;
   const minimumFreeBytes = 25_000_000_000;
@@ -25,8 +28,7 @@ test('disk admission applies the configured host floor in addition to class dema
   assert.equal(below.minimumFreeBytes, minimumFreeBytes);
   assert.equal(below.filesystems[0].availableBytes, availableBytes);
   assert.match(below.reason, /25000000000/);
-  const knownValidationScratch = 1_931_718_656;
-  availableBytes = minimumFreeBytes + knownValidationScratch - 1;
+  availableBytes = minimumFreeBytes + measuredValidationScratchBytes - 1;
   assert.equal((await inspectWorkerDiskBudget(options)).admitted, false);
   availableBytes++;
   assert.equal((await inspectWorkerDiskBudget(options)).admitted, true);
@@ -163,20 +165,21 @@ test('read-only disk checks refuse exhausted filesystems without running reclama
   await mkdir(bin);
   const reads = join(root, 'reads');
   const owner = fileURLToPath(new URL('./worker_disk_budget.mjs', import.meta.url));
-  for (const free of [0, 1, 1_886_445]) {
+  const requiredKiB = Math.ceil(measuredValidationScratchBytes / 1024);
+  for (const free of [0, 1, requiredKiB - 1, requiredKiB]) {
     await writeFile(reads, '');
     await writeFile(join(bin, 'df'), `#!/bin/sh\nprintf '%s\\n' "$2" >> "$DISK_READS"\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 4000000 999999 ${free} 100%% /\\n'\n`, { mode: 0o700 });
     const result = spawnSync(process.execPath, [owner, '--check', '--class=validation',
       `--repo=${root}`, `--cache=${root}`, '--minimum-free-bytes=0'], {
       encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DISK_READS: reads },
     });
-    assert.equal(result.status, free > 1_886_444 ? 0 : 76, result.stderr);
-    assert.equal(JSON.parse(result.stdout).admitted, free > 1_886_444);
-    if (free > 1_886_444) {
+    assert.equal(result.status, free >= requiredKiB ? 0 : 76, result.stderr);
+    assert.equal(JSON.parse(result.stdout).admitted, free >= requiredKiB);
+    if (free >= requiredKiB) {
       assert.equal(result.stderr, '');
     } else {
       assert.match(result.stderr, new RegExp(
-        `^HSTACK_WORKER_DISK_REFUSED filesystem=/ freeBytes=${free * 1024} floorBytes=0 requiredAdditionalBytes=1931718656$`, 'm'));
+        `^HSTACK_WORKER_DISK_REFUSED filesystem=/ freeBytes=${free * 1024} floorBytes=0 requiredAdditionalBytes=${measuredValidationScratchBytes}$`, 'm'));
     }
     // WSL also probes the Windows volume that holds its virtual disk.
     const probes = (await readFile(reads, 'utf8')).trim().split('\n');
@@ -214,18 +217,15 @@ esac
 
 test('validation refuses less than the measured validation scratch footprint on its write filesystem', async () => {
   const { inspectWorkerDiskBudget } = await import('./worker_disk_budget.mjs');
-  // mac2-linux, 2026-11-01: the largest observed executor validation TMPDIR
-  // occupied 1,886,444 KiB; this is future scratch demand for another run.
-  const measuredScratchBytes = 1_931_718_656;
   for (const commandClass of ['validation', 'targeted-validation', 'full-validation', 'native-source-test', 'focused-validation', 'entry-loads']) {
-    for (const availableBytes of [209 * 1024 * 1024, measuredScratchBytes - 1, measuredScratchBytes, measuredScratchBytes + 1]) {
+    for (const availableBytes of [209 * 1024 * 1024, measuredValidationScratchBytes - 1, measuredValidationScratchBytes, measuredValidationScratchBytes + 1]) {
       const options = { repoDir: '/fixture/repo', cacheBaseDir: '/fixture/cache', scratchRoot: '/fixture/scratch', commandClass,
         observeFilesystem: path => ({ device: path, availableBytes,
           totalBytes: 248505155584 }) };
       const result = await inspectWorkerDiskBudget(options);
-      assert.equal(result.admitted, availableBytes >= measuredScratchBytes, `${commandClass}: free=${availableBytes}`);
-      if (!result.admitted) assert.match(result.reason, /measured.*1931718656/);
-      assert.equal((await inspectWorkerDiskBudget({ ...options, requiredAdditionalBytes: measuredScratchBytes + 2 })).admitted, false,
+      assert.equal(result.admitted, availableBytes >= measuredValidationScratchBytes, `${commandClass}: free=${availableBytes}`);
+      if (!result.admitted) assert.match(result.reason, new RegExp(`measured.*${measuredValidationScratchBytes}`));
+      assert.equal((await inspectWorkerDiskBudget({ ...options, requiredAdditionalBytes: measuredValidationScratchBytes + 2 })).admitted, false,
         'larger measured demand remains authoritative');
     }
   }
@@ -247,10 +247,10 @@ test('every admission resource class has executable disk admission', async () =>
 test('validation preserves larger explicit additional-write measurements', async () => {
   const { inspectWorkerDiskBudget } = await import('./worker_disk_budget.mjs');
   for (const commandClass of ['validation', 'targeted-validation', 'full-validation', 'native-source-test', 'focused-validation', 'entry-loads']) {
-    for (const availableBytes of [0, 1, 1_931_718_657]) {
+    for (const availableBytes of [0, 1, measuredValidationScratchBytes + 1]) {
       const options = { repoDir: '/fixture/repo', cacheBaseDir: '/fixture/cache', commandClass,
         observeFilesystem: () => ({ device: 'fixture', availableBytes, totalBytes: 248505155584 }) };
-      assert.equal((await inspectWorkerDiskBudget(options)).admitted, availableBytes >= 1_931_718_656, `${commandClass} at ${availableBytes}`);
+      assert.equal((await inspectWorkerDiskBudget(options)).admitted, availableBytes >= measuredValidationScratchBytes, `${commandClass} at ${availableBytes}`);
       assert.equal((await inspectWorkerDiskBudget({ ...options, requiredAdditionalBytes: availableBytes + 1 })).admitted, false,
         'measured additional writes still require actual room');
     }
@@ -259,9 +259,9 @@ test('validation preserves larger explicit additional-write measurements', async
 
 test('native source tests retain validation disk admission including exhausted filesystems', async () => {
   const { inspectWorkerDiskBudget } = await import('./worker_disk_budget.mjs');
-  for (const availableBytes of [1_931_718_657, 0]) {
+  for (const availableBytes of [measuredValidationScratchBytes + 1, 0]) {
     const options = { repoDir: '/fixture/repo', cacheBaseDir: '/fixture/cache',
-      observeFilesystem: path => ({ device: path, availableBytes, totalBytes: 2e9 }) };
+      observeFilesystem: path => ({ device: path, availableBytes, totalBytes: 4e9 }) };
     const expected = await inspectWorkerDiskBudget({ ...options, commandClass: 'validation' });
     assert.deepEqual(await inspectWorkerDiskBudget({ ...options, commandClass: 'native-source-test' }), expected);
     assert.equal(expected.admitted, availableBytes > 0);
@@ -528,7 +528,7 @@ test('available filesystem space admits work without resident dependency or cach
   const options = { repoDir, cacheBaseDir, scratchRoot, observeFilesystem: path => ({ device: path, availableBytes: 1, totalBytes: 2000000 }) };
   for (const commandClass of ['dependency-install', 'runtime-build', 'source-bundle', 'source-web-export', 'package-dist', 'compilation', 'validation']) {
     const classOptions = commandClass === 'validation' ? { ...options,
-      observeFilesystem: path => ({ device: path, availableBytes: 1_931_718_657, totalBytes: 4e9 }) } : options;
+      observeFilesystem: path => ({ device: path, availableBytes: measuredValidationScratchBytes + 1, totalBytes: 4e9 }) } : options;
     assert.equal((await inspectWorkerDiskBudget({ ...classOptions, commandClass })).admitted, true, `${commandClass} must not reserve an unmeasured resident closure`);
   }
   const separateFilesystems = { ...options, observeFilesystem: path => ({ device: path, availableBytes: path === repoDir ? 1 : 0, totalBytes: 2000000 }) };
@@ -572,7 +572,7 @@ test('resident dependencies and caches do not become additional disk demand', as
   const options = { repoDir, cacheBaseDir, observeFilesystem: () => ({ device: 'fixture', availableBytes: 4096, totalBytes: 2e9 }) };
   for (const commandClass of ['dependency-install', 'runtime-build', 'package-dist', 'compilation', 'validation']) {
     const classOptions = commandClass === 'validation' ? { ...options,
-      observeFilesystem: () => ({ device: 'fixture', availableBytes: 1_931_718_657, totalBytes: 4e9 }) } : options;
+      observeFilesystem: () => ({ device: 'fixture', availableBytes: measuredValidationScratchBytes + 1, totalBytes: 4e9 }) } : options;
     assert.equal((await inspectWorkerDiskBudget({ ...classOptions, commandClass })).admitted, true, `${commandClass} reuses the existing install`);
   }
 });

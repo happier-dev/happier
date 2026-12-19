@@ -22,9 +22,9 @@ const writeRootsByClass = {
   compilation: ['repoDir'],
 };
 
-// Largest observed validation TMPDIR on mac2-linux (2026-11-01):
-// 1,886,444 KiB allocated. Leave room for another run before placing work.
-const measuredValidationScratchBytes = 1_931_718_656;
+// Largest of five active exact validation phases sampled on nl3 (2026-12-19).
+// This includes the materialized checkout and preparation outputs.
+const measuredValidationScratchBytes = 2_352_234_496;
 // Full-tree entry-load extraction on the loaded 0.3 worker, 2026-12-13.
 const measuredEntryLoadScratchBytes = 1_400_000_000;
 

@@ -1954,11 +1954,10 @@ its finite exit-event bridge wakes the broker without a periodic reaper.
 
 Linux worker disk admission uses `worker_disk_budget.mjs` to observe free bytes on
 the command's known write filesystems. It refuses an already exhausted filesystem.
-Validation classes also require more than 1,931,718,656 free bytes: the largest
-observed validation temporary root on mac2-linux occupied 1,886,444 KiB during the
-2026-11-01 ENOSPC incident. Placement and host admission consume this same owner
-decision; larger explicitly measured additional writes still govern. This is a
-measured minimum for another validation run, not a peak guarantee or a reservation.
+Validation reserves 2,352,234,496 bytes for additional writes, the largest of five
+live exact validation phases measured on nl3 on 2026-12-19. The reservation reflects
+the sampled checkout and preparation footprint. Placement and host admission use
+the same scratch policy, and larger explicitly measured writes still govern.
 Resident dependencies, caches and retained outputs do not establish additional writes.
 Insufficient measured headroom triggers
 ordered custody reclamation of retired runtime-build staging and stale lane scratch.
