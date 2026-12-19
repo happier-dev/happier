@@ -4,11 +4,12 @@ import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1, AutomationSessionSendSe
     from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { admitAutomationActionOccurrencesV1, selectProtectedSessionSendAutomations } from '@/app/automations/automationActionAdmissionService';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import type { Fastify } from '../../types';
 
 export function registerAutomationSessionSendSelectionRoute(app: Fastify): void {
     app.get(AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1, { preHandler: app.authenticate,
-        schema: { response: { 200: AutomationSessionSendSelectionV1Schema } },
+        schema: { response: { 200: AutomationSessionSendSelectionV1Schema, 403: AccountRouteAuthenticationForbiddenResponseSchema } },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
         const binding = request.externalActionExecutionAuthorizationBinding;

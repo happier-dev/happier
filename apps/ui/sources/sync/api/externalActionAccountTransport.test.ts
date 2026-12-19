@@ -814,6 +814,7 @@ describe('captured Account Action response decoding', () => {
                 installationPrivateKey: installation.secretKey });
             guest.credentials = received?.credentials;
             if (!received?.credentials.encryption) throw new Error('Expected predecessor requester credentials');
+            if (!executionAuthorization) throw new Error('Expected the signed execution authorization');
             const request = ExternalActionRequestEnvelopeV2Schema.parse(envelope);
             const predecessorMaterial = { type: 'dataKey' as const, machineKey: decodeBase64(received.credentials.encryption.machineKey) };
             const invocationMaterial = openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization,
