@@ -105,7 +105,8 @@ it('registers a daemon Action that saves the cutout and restores the original wi
         options?.onProgress?.({ phase: 'needs_runtime' });
         options?.onProgress?.({ phase: 'needs_runtime', current: 64, total: 128 });
         options?.onProgress?.({ phase: 'needs_download', current: 50 });
-        options?.onProgress?.({ phase: 'needs_download', current: 50, total: 100 });
+        options?.onProgress?.({ phase: 'needs_download', modelName: 'BiRefNet General' });
+        options?.onProgress?.({ phase: 'needs_download', modelName: 'BiRefNet General', current: 50, total: 100 });
         return { image: { mimeType: 'image/png', bytes: cutout.bytes } };
     });
     const { kit, run, writes, homes } = await fixture(infer, 'owner', { update });
@@ -117,7 +118,8 @@ it('registers a daemon Action that saves the cutout and restores the original wi
             { phase: 'needs_runtime', label: expect.stringMatching(/runtime/i) },
             { current: 64, total: 128, label: expect.stringMatching(/runtime/i) },
             { phase: 'needs_download', label: expect.stringMatching(/model/i) },
-            { current: 50, total: 100, label: expect.stringMatching(/model/i) },
+            { phase: 'needs_download', label: expect.stringContaining('BiRefNet General') },
+            { current: 50, total: 100, label: expect.stringContaining('BiRefNet General') },
         ]);
         expect(run).toHaveBeenCalledOnce();
         expect(run).toHaveBeenCalledWith({ task: 'background-removal', input: {

@@ -53,8 +53,10 @@ export const designBackgroundRemovalActions = {
                 ...(model === undefined ? {} : { model }),
             }, {
                 signal,
-                onProgress: ({ phase, current, total }) => {
-                    const label = phase === 'needs_runtime' ? 'Installing local ML runtime' : 'Downloading background removal model';
+                onProgress: ({ phase, current, total, modelName }) => {
+                    const label = phase === 'needs_runtime'
+                        ? 'Installing local ML runtime'
+                        : modelName ? `Downloading ${modelName}` : 'Downloading background removal model';
                     if (current !== undefined && total !== undefined && total > 0) {
                         operation?.update({ current, total, label });
                     } else {
