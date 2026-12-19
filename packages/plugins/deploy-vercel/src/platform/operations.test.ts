@@ -273,6 +273,28 @@ describe('Vercel internal platform producer', () => {
     ]);
   });
 
+  it('preserves a structured installation_not_found 404 as needsGitAccess instead of falling back to project.link', async () => {
+    const h = boundary([
+      { body: project },
+      { status: 404, body: { error: { code: 'installation_not_found', message: 'private' } } },
+    ]);
+    await expect(provider.prepareVercelProject(selection, h.context)).rejects.toMatchObject({
+      code: 'needsGitAccess',
+      data: {
+        details: {
+          phase: 'link',
+          reason: 'vercel_github_app_required',
+          grantUrl: 'https://github.com/apps/vercel/installations/new',
+        },
+        failureCause: { errorCode: 'installation_not_found', httpStatus: 404 },
+      },
+    });
+    expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['GET', '/v9/projects/prj_exact'],
+      ['GET', '/v1/integrations/search-repo'],
+    ]);
+  });
+
   it('passes namespaceId and installationId from project.link to search-repo when present', async () => {
     const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/qa-delta-deploy-core-a-1211-public' };
     const orgProject = {

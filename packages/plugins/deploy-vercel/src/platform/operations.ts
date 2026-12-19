@@ -175,7 +175,8 @@ async function send(context: VercelPlatformContext, url: string, operation: Verc
   if (uncertainWrite || nativeError) {
     // Vercel owns repository access and the one-time provider connection grant.
     const needsGitAccess = !uncertainWrite && (nativeError?.action === 'Install GitHub App'
-      || nativeError?.action === 'Add a Login Connection' || nativeError?.code === 'repo_not_found');
+      || nativeError?.action === 'Add a Login Connection' || nativeError?.code === 'repo_not_found'
+      || nativeError?.code === 'installation_not_found');
     throw withActionFailureDiagnostic(new PluginError({ code: uncertainWrite ? 'outcome_unknown' : needsGitAccess ? 'needsGitAccess'
       : response.status === 401 || response.status === 403 ? 'deployment_access_denied'
       : response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed', retryable: false,
