@@ -7510,7 +7510,7 @@ describe('native Agent session host adapter', () => {
         expect(attestations).not.toContainEqual(expect.objectContaining({ phase: 'prepare' }));
     });
 
-    it.each(['before-open', 'factory-open', 'outcome-unknown', 'action-outcome-unknown', 'after-commit', 'commit-ack-lost', 'typed-startup', 'typed-startup-cleanup-fails', 'attestation-unavailable'] as const)(
+    it.each(['before-open', 'factory-open', 'outcome-unknown', 'action-outcome-unknown', 'after-commit', 'commit-ack-lost', 'typed-startup', 'typed-startup-cleanup-fails', 'startup-child-exit', 'attestation-unavailable'] as const)(
         'preserves native startup outcome for %s without exposing the native error body', async phase => {
         const agentId = 'acme-failed-construction';
         const contributions = createExternalContributionFixtures(agentId);
@@ -7524,6 +7524,11 @@ describe('native Agent session host adapter', () => {
                     watch: () => ({ dispose: () => undefined }), dispose: async () => undefined };
                 if (phase === 'outcome-unknown') throw createNativeAgentSessionEffectBoundaryError('outcome_unknown_after_dispatch');
                 if (phase === 'action-outcome-unknown') throw new PluginError({ code: 'action_outcome_unknown', message: 'PRIVATE_ACTION_BODY' });
+                if (phase === 'startup-child-exit') throw Object.assign(new Error('PRIVATE_NATIVE_CONSTRUCTION'), {
+                    failureCause: { code: 'agent_startup_transport_failed', phase: 'client_start',
+                        failureReason: 'unclassified_provider_error', providerErrorCode: 1,
+                        providerErrorMessage: 'Native initialization refused\napi_key=[REDACTED]' },
+                });
                 if (typedStartup) throw new PluginError({ code: 'agent_startup_failed',
                     message: 'PRIVATE_NATIVE_CONSTRUCTION', details: { failureCause: { code: 'agent_startup_failed',
                         phase: 'client_start', failureReason: 'unclassified_provider_error',
@@ -7560,6 +7565,13 @@ describe('native Agent session host adapter', () => {
         if (phase === 'outcome-unknown' || phase === 'action-outcome-unknown' || phase === 'after-commit' || phase === 'commit-ack-lost' || phase === 'attestation-unavailable') {
             expect(attestations).not.toContainEqual(expect.objectContaining({ phase: 'refused' }));
             if (phase === 'after-commit' || phase === 'commit-ack-lost') expect(attestations).toContainEqual(expect.objectContaining({ phase: 'commit' }));
+        } else if (phase === 'startup-child-exit') {
+            expect(attestations).toContainEqual(expect.objectContaining({ phase: 'refused',
+                failure: expect.objectContaining({ failureCause: expect.objectContaining({
+                    code: 'agent_startup_transport_failed', phase: 'client_start', providerErrorCode: 1,
+                    providerErrorMessage: expect.stringContaining('Native initialization refused'),
+                }) }),
+            }));
         } else {
             expect(attestations).toContainEqual(expect.objectContaining({ phase: 'refused',
                 request: { kind: 'create', sessionId: 'failed-construction', cwd: '/repo' }, providerSessionId: null,

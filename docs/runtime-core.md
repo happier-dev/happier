@@ -241,9 +241,16 @@ facts before the generic fallback; raw exception context is not retained.
 Native startup failures retain a redacted native code and the first message line
 through the shared startup diagnostic projection. The classifier publishes these
 as `failureCause.providerErrorCode` and `providerErrorMessage`; the construction
-file log uses that same cause. Native data, stderr and stacks are excluded from
-this projection, which reuses the Session issue preview budget. Daemon open
-attestation continues to omit provider prose.
+file log uses that same cause. Native exception data and stacks are excluded
+from this projection, which reuses the Session issue preview budget.
+
+An observed failed startup process can supply a bounded, redacted stderr tail
+in the existing `providerErrorMessage` diagnostic. Detached launches use the
+tracked runner's own stream. Hosted launches use the owning Agent's typed
+failure record. The Start failure retains the diagnostic and the shared
+provider classifier can use the tail to recognize an explicit authentication
+failure. The published turn uses the existing content-free projection of the
+classified cause.
 
 Native startup authentication reasons and safe recovery text are projected by
 the Agent plugin before host classification. The host consumes their typed source

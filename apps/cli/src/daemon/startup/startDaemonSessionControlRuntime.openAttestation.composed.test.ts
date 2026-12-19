@@ -102,9 +102,11 @@ it('settles native-open exit from the captured runner cause while Home exit publ
 });
 
 it.each([
-  { code: 23, signal: null },
-  { code: null, signal: 'SIGKILL' },
-] as const)('publishes the tracked native startup exit ($code, $signal) on the committed Session turn', async childExit => {
+  { label: 'exit code', exit: { code: 23, signal: null } },
+  { label: 'signal', exit: { code: null, signal: 'SIGKILL' } },
+  { label: 'classified stderr', exit: { code: 1, signal: null }, tail: 'Authentication failed', phase: 'authentication', reason: 'authentication_required' },
+  { label: 'unclassified stderr', exit: { code: 1, signal: null }, tail: 'Native initialization refused', phase: 'client_start', reason: 'unclassified_provider_error' },
+] as const)('publishes the tracked native startup exit ($label) on the committed Session turn', async ({ exit: childExit, ...input }) => {
   const fixture = await createInstalledProjectAgentDaemonFixture(
     () => boundary.control as Parameters<typeof startDaemonControlServer>[0]);
   const { tracked, sessionId, daemon } = fixture;
@@ -130,7 +132,7 @@ it.each([
       return observed;
     },
   });
-  // This child already registered its Session. Only its OS disposition is supplied at the exit boundary.
+  // This child already registered its Session. Inject only the OS exit observation and its stderr.
   tracked.agentRuntimeDaemonServiceAuthorityFilePath = join(fixture.f.directory, 'pending-open-authority.json');
   tracked.childProcess = new ChildProcess();
   const result = spawn({ directory: fixture.cwd, existingSessionId: sessionId });
@@ -140,15 +142,38 @@ it.each([
       exitCode: { value: childExit.code },
       signalCode: { value: childExit.signal },
     });
-    await daemon.onChildExited(tracked.pid, { reason: 'process-exited', ...childExit });
+    const childDiagnostic = 'isolated startup diagnostic';
+    await daemon.onChildExited(tracked.pid, { reason: 'process-exited', ...childExit,
+      ...('tail' in input ? { stderrTail: 'early noise\n'.repeat(300) + input.tail + '\n' + childDiagnostic
+        + '\napi_key=synthetic-private-exit-token' } : {}) });
     const failure = await result;
     if (failure.type !== 'error') throw new Error('Expected a failure after the runner exited');
-    await settleCommittedSessionLaunchFailure({ token: 'fixture-token', sessionId, failure });
-    expect(mutations).toContainEqual(expect.objectContaining({ action: 'fail', sessionId,
-      issue: expect.objectContaining({ failureCause: expect.objectContaining({ phase: 'client_start',
-        providerErrorCode: childExit.code ?? childExit.signal }) }),
-    }));
     expect(failure.errorDetail).toMatchObject({ kind: 'launch_error', code: 'agent_startup_failed', childExit });
+    if ('tail' in input) {
+      expect(failure.errorDetail).toMatchObject({ failureCause: {
+        phase: input.phase, failureReason: input.reason, providerErrorCode: childExit.code,
+        providerErrorMessage: expect.stringContaining(input.tail),
+      } });
+      if (failure.errorDetail?.kind !== 'launch_error') throw new Error('Expected a launch error');
+      const message = failure.errorDetail.failureCause?.providerErrorMessage ?? '';
+      expect(message).toContain(childDiagnostic);
+      expect(Buffer.byteLength(message)).toBeLessThanOrEqual(2048);
+      expect(JSON.stringify(failure)).not.toContain('synthetic-private-exit-token');
+    }
+
+    await settleCommittedSessionLaunchFailure({ token: 'fixture-token', sessionId, failure });
+    const cause = {
+      providerErrorCode: childExit.code ?? childExit.signal,
+      ...('tail' in input ? { phase: input.phase, failureReason: input.reason } : { phase: 'client_start' }),
+    };
+    expect(mutations).toContainEqual(expect.objectContaining({ action: 'fail', sessionId,
+      issue: expect.objectContaining({ failureCause: expect.objectContaining(cause) }),
+    }));
+    if ('tail' in input) {
+      const mutation = mutations.find(event => event.action === 'fail');
+      expect(mutation?.issue.failureCause?.providerErrorMessage).toBeUndefined();
+      expect(JSON.stringify(mutations)).not.toContain(childDiagnostic);
+    }
   } finally {
     controller.abort();
     await result.catch(() => undefined);

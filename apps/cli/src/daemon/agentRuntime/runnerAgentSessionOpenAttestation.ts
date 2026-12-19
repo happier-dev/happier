@@ -198,7 +198,8 @@ export async function awaitTrackedRunnerAgentSessionOpen(
       const issue = tracked ? await input.readStartupFailure?.(tracked) : null;
       input.signal?.throwIfAborted();
       const nativeAuthCode = issue && readSessionRuntimeIssueNativeAuthAgentId(issue) !== null ? issue.code : null;
-      const runtimeStartupCode = issue?.source === 'agent_session_error' && issue.failureCause?.phase === 'client_start'
+      const runtimeStartupCode = issue?.source === 'agent_session_error' && (issue.failureCause?.phase === 'client_start'
+        || issue.failureCause?.phase === 'authentication')
         ? issue.code : null;
       const code = readTeamCredentialLaunchFailureCode(issue?.code) ?? readAgentStartupFailureCode(issue?.code)
         ?? nativeAuthCode ?? runtimeStartupCode;
@@ -214,14 +215,21 @@ export async function awaitTrackedRunnerAgentSessionOpen(
         && issue.status === 'failed' && sourceMatches
         && typeof runnerStartTimeMs === 'number' && Number.isFinite(runnerStartTimeMs)
         && issue.occurredAt >= runnerStartTimeMs) {
+        const cause = issue.failureCause;
+        const retainedCause = cause && failureCause?.providerErrorMessage && !cause.providerErrorMessage
+          && (cause.failureReason === 'unknown' || cause.failureReason === 'unclassified_provider_error')
+          ? { ...cause, phase: failureCause.phase, failureReason: failureCause.failureReason,
+            providerErrorMessage: failureCause.providerErrorMessage }
+          : cause ?? failureCause;
         return Object.freeze({ status: 'runner_exited' as const, code,
-          ...(issue.failureCause ? { failureCause: issue.failureCause } : {}), ...observedExit });
+          ...(retainedCause ? { failureCause: retainedCause } : {}), ...observedExit });
       }
     } catch {
       input.signal?.throwIfAborted();
       // A failed diagnostic read cannot turn an observed runner exit into open.
     }
     return Object.freeze({ status: 'runner_exited' as const,
+      ...(failureCause ? { failureCause } : {}),
       ...(observedExit.childExit ? { code: 'agent_startup_failed', ...observedExit } : {}) });
   };
   // Subscribe before reading custody: a commit between subscription and the

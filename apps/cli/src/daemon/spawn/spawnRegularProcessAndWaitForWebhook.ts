@@ -429,7 +429,8 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
     const stderrTail = sanitizeChildStderrTail(capturedStderr.tail, sanitizeDiagnosticText);
     params.logDebug(`[DAEMON RUN] ${started.hosted ? `Hosted Session ${trackingKey} of PID` : 'Child PID'} ${pid} exited with code ${code}, signal ${signal}`, stderrTail ? { stderrTail } : undefined);
     if (pid) {
-      const failure = buildChildExitBeforeWebhookFailure({ pid, code, signal, stderrTail: capturedStderr.head,
+      const failure = buildChildExitBeforeWebhookFailure({ pid, code, signal, stderrHead: capturedStderr.head,
+        stderrTail: trackedSession.agentRuntimeDaemonServiceSessionOpenAttestation ? null : capturedStderr.tail,
         failureCause: capturedStderr.failureCause }, sanitizeDiagnosticText);
       const reason = hostLost && code === null && signal === null
         ? 'process-missing'

@@ -41,7 +41,7 @@ export const SESSION_RUNNER_EXIT_CODES = Object.freeze({
 
 const SESSION_RUNNER_FAILURE_CAUSE_PREFIX = 'happier-session-runner-failure-cause:';
 
-/** Content-free terminal diagnostic on the runner's existing stderr transport. */
+/** Typed, redacted terminal diagnostic on the runner's existing stderr transport. */
 export function formatSessionRunnerFailureCause(
   cause: NonNullable<SessionSpawnLaunchErrorV1['failureCause']>,
 ): string {
@@ -58,6 +58,10 @@ export function readSessionRunnerFailureCause(stderr: string): SessionSpawnLaunc
     } catch { /* Incomplete stream records remain ordinary stderr evidence. */ }
   }
   return undefined;
+}
+
+export function omitSessionRunnerFailureCauseRecords(stderr: string): string {
+  return stderr.split(/\r?\n/u).filter(line => !line.startsWith(SESSION_RUNNER_FAILURE_CAUSE_PREFIX)).join('\n');
 }
 
 const NativeForkProviderSessionIdSchema = z.string().check(z.minLength(1), z.maxLength(2_000), z.refine((value) => value === value.trim(), 'Provider session id must not contain leading or trailing whitespace'));

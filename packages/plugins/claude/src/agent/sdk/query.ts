@@ -1,11 +1,11 @@
-import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
+import { projectProviderSessionFailureCause, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { randomUUID } from 'node:crypto';
 import { createClaudePromptSettlementTracker, type ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 export type { ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 import { readSessionHookSidechainAgentId } from '../hooks/sidechain.js';
 import { buildClaudeSdkSessionHooks, CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID } from '../hooks/settings.js';
 
-import { redactBugReportSensitiveText, type LoggerService } from '@happier-dev/plugin-sdk';
+import { redactBugReportSensitiveText, trimBugReportTextToMaxBytes, type LoggerService } from '@happier-dev/plugin-sdk';
 import { createClaudeManagedMcpPolicyConflictError, createClaudeMcpConfigUnavailableError } from '../mcp/managedPolicy.js';
 
 import type {
@@ -282,19 +282,21 @@ function formatExitStatus(result: ClaudeSdkExecResult): string {
     return 'exitCode=null';
 }
 
-function sanitizeStderrPreview(stderr: string): string {
-    const trimmed = stderr.trim();
-    if (trimmed.length === 0) return '';
-    const redacted = redactBugReportSensitiveText(trimmed)
+function redactStderr(stderr: string): string {
+    return redactBugReportSensitiveText(stderr.trim())
         .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/giu, 'Bearer [redacted]')
         .replace(AUTH_ENV_ASSIGNMENT_PATTERN, '$1$2[redacted]$2')
         .replace(/\bsk-ant-[A-Za-z0-9._~+/=-]+/giu, 'sk-ant-[redacted]');
+}
+
+function sanitizeStderrPreview(stderr: string): string {
+    const redacted = redactStderr(stderr);
     return redacted.length > STDERR_PREVIEW_MAX_LENGTH
         ? `${redacted.slice(0, STDERR_PREVIEW_MAX_LENGTH)}...`
         : redacted;
 }
 
-export function createClaudeSdkNoResultError(result: ClaudeSdkExecResult | null | undefined): Error {
+export function createClaudeSdkNoResultError(result: ClaudeSdkExecResult | null | undefined, initializing = false): Error {
     if (result?.stderr.includes('You cannot use --strict-mcp-config when an enterprise MCP config is present')
         || result?.stderr.includes('You cannot dynamically configure MCP servers when an enterprise MCP config is present')) {
         // Managed policy can retain its own servers and exceptions, so it cannot replace
@@ -305,16 +307,31 @@ export function createClaudeSdkNoResultError(result: ClaudeSdkExecResult | null 
         return createClaudeMcpConfigUnavailableError();
     }
     const status = result ? ` (${formatExitStatus(result)})` : '';
+    if (initializing && result) {
+        const tail = trimBugReportTextToMaxBytes(redactStderr(result.stderr), STDERR_PREVIEW_MAX_LENGTH).trim();
+        if (tail) {
+            const cause = {
+                code: 'agent_startup_transport_failed',
+                phase: 'client_start',
+                failureReason: 'unclassified_provider_error',
+                providerErrorCode: result.exitCode ?? result.signal ?? undefined,
+                providerErrorMessage: tail,
+            } as const;
+            return Object.assign(new Error(`Claude Agent SDK process exited during initialization${status}`), {
+                failureCause: projectProviderSessionFailureCause({ failureCause: cause }, cause.phase, { authenticationEvidence: tail }) ?? cause,
+            });
+        }
+    }
     const stderr = result ? sanitizeStderrPreview(result.stderr) : '';
     const detail = stderr.length > 0 ? `: ${stderr}` : '';
     return new Error(`Claude Agent SDK process exited before emitting a result${status}${detail}`);
 }
 
-function formatProcessExitFailure(result: ClaudeSdkExecResult): Error | null {
+function formatProcessExitFailure(result: ClaudeSdkExecResult, initializing: boolean): Error | null {
     if (result.exitCode === 0 && !result.signal) {
         return null;
     }
-    return createClaudeSdkNoResultError(result);
+    return createClaudeSdkNoResultError(result, initializing);
 }
 
 class AsyncMessageQueue implements AsyncIterableIterator<SDKMessage> {
@@ -684,16 +701,18 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         this.unsubscribe = handle.client.subscribe((record) => {
             void this.handleRecord(record);
         });
+        let initializing = Boolean(options.onSessionHook);
         handle.process.exit.then(
             async (result) => {
                 // Observable before cleanup settles: a retained idle query is never reused once its process exited.
                 this.exitResult = result;
+                const startupFailure = initializing;
                 await cleanup().catch(() => undefined);
-                const failure = formatProcessExitFailure(result);
+                const failure = formatProcessExitFailure(result, startupFailure);
                 this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
                 this.config.onProcessExited?.(result);
                 this.rejectPendingControlResponses(
-                    new Error('Claude SDK process exited before control response.'),
+                    (startupFailure ? failure : null) ?? new Error('Claude SDK process exited before control response.'),
                 );
                 if (failure) {
                     this.messages.fail(failure);
@@ -711,6 +730,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         if (options.onSessionHook) {
             const initializeStartedAt = performance.now();
             await this.requestControl({ subtype: 'initialize', hooks: buildClaudeSdkSessionHooks() }, handle);
+            initializing = false;
             recordPhase('sdk_initialize_reply', initializeStartedAt);
         }
         void this.pumpPrompt(handle.client, this.config.prompt, options.abort);

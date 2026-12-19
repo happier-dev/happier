@@ -6862,11 +6862,12 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             exceptionDiagnostic = nativeMessage && /^[$\p{ID_Start}][$\p{ID_Continue}]* is not defined$/u.test(nativeMessage)
                                 ? `ReferenceError: ${redactTranscriptSecrets(nativeMessage)}` : 'ReferenceError';
                         }
-                        const nativeProcessFailure = failure instanceof PluginExecClientError
+                        const nativeProcessFailure = (typedCause?.code === 'agent_startup_transport_failed' && typedCause.providerErrorMessage !== undefined)
+                            || failure instanceof PluginExecClientError
                             || (failure instanceof Error && 'syscall' in failure && failure.syscall === 'spawn');
                         const failureCause = issue.failureCause && {
                             ...projectedCause, ...issue.failureCause,
-                            // Native codes carry the existing owner's redacted, bounded diagnostic.
+                            // Launch owners can supply a bounded process diagnostic as a typed cause.
                             providerErrorMessage: exceptionDiagnostic ?? (nativeProcessFailure
                                 ? issue.failureCause.providerErrorMessage : undefined),
                             ...(internalException ? { actionCause: {

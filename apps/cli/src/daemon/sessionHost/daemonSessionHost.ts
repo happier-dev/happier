@@ -367,7 +367,7 @@ export function createDaemonSessionHost(params: Readonly<{
       launched.launch.flushDiagnostics();
       const stderr = launched.launch.readStderr();
       return buildChildExitBeforeWebhookFailure({ pid: launchedPid, ...exit,
-        stderrTail: stderr.head, failureCause: stderr.failureCause });
+        stderrHead: stderr.head, failureCause: stderr.failureCause });
     }
     const host = createRunningHost(pid, { pid: launchedPid, exited });
     host.subscribeExit(exit => {
