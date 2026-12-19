@@ -8,6 +8,7 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { forgeCiJobKeyV1, forgeCiRunKeyV1, forgeCiSelectionKeyV1, readForgeCiSelectionRunV1 } from './identity.js';
 import type { ForgeCiLogIndexV1, ForgeCiLogLineV1 } from './logs/index.js';
 import { selectForgeCiLogLinesV1 } from './logs/selection.js';
+import { utf8ByteLength } from './logs/utf8.js';
 
 export type ForgeCiFailureSummaryInputV1 = Readonly<{
   run: ForgeCiRunV1; selection: ForgeCiSelectionV1; jobs: readonly ForgeCiJobV1[];
@@ -133,9 +134,22 @@ export function buildForgeCiFailureSummaryV1(input: ForgeCiFailureSummaryInputV1
     if (truncated) omittedEvidence.push(truncationReason);
     for (const { index, lines } of selectedLogs) {
       let previous: ForgeCiLogLineV1 | undefined;
+      let current: { startLine: number; endLine: number; startByte: number; endByte: number; parts: string[] } | undefined;
       let count = 0;
       let omittedFirst: number | undefined;
       let omittedLast: number | undefined;
+      const flushCurrent = () => {
+        if (!current) return;
+        excerptValues.push({
+          job: index.job,
+          startLine: current.startLine,
+          endLine: current.endLine,
+          startByte: current.startByte,
+          endByte: current.endByte,
+          text: current.parts.length === 1 ? current.parts[0]! : current.parts.join('\n'),
+        });
+        current = undefined;
+      };
       for (const { line, slot: value } of lines) {
         if (value.offset >= included && value.text.length > 0) {
           count += 1;
@@ -144,14 +158,19 @@ export function buildForgeCiFailureSummaryV1(input: ForgeCiFailureSummaryInputV1
           continue;
         }
         const text = readSlot(value, included);
-        const last = excerptValues.at(-1);
-        if (previous && last && forgeCiJobKeyV1(last.job) === forgeCiJobKeyV1(index.job) && line.number === previous.number + 1
+        if (previous && current && line.number === previous.number + 1
           && line.startByte >= previous.endByte && line.startByte - previous.endByte <= 2) {
-          excerptValues[excerptValues.length - 1] = { ...last, endLine: line.number, endByte: line.endByte, text: last.text + '\n' + text };
-        } else excerptValues.push({ job: index.job, startLine: line.number, endLine: line.number, startByte: line.startByte, endByte: line.endByte, text });
+          current.endLine = line.number;
+          current.endByte = line.endByte;
+          current.parts.push(text);
+        } else {
+          flushCurrent();
+          current = { startLine: line.number, endLine: line.number, startByte: line.startByte, endByte: line.endByte, parts: [text] };
+        }
         if (text.length < value.text.length) omittedEvidence.push(`${index.job.jobId}:partial_line:${line.number}`);
         previous = line;
       }
+      flushCurrent();
       if (count > 0) omittedEvidence.push(`${index.job.jobId}:omitted_log_lines:${count}:first:${omittedFirst}:last:${omittedLast}`);
     }
     return {
@@ -168,8 +187,7 @@ export function buildForgeCiFailureSummaryV1(input: ForgeCiFailureSummaryInputV1
       excerpts: excerptValues, missing, ambiguous, omitted: omittedEvidence, continuation,
     };
   };
-  const encoder = new TextEncoder();
-  const measureSummary = (value: ForgeCiFailureSummaryV1) => encoder.encode(JSON.stringify(value)).byteLength;
+  const measureSummary = (value: ForgeCiFailureSummaryV1) => utf8ByteLength(JSON.stringify(value));
   // The canonical carrier nests the result as JSON, not an escaped JSON string.
   // Measure its exact additive framing from this projection; no guessed reserve
   // or copied allowance competes with either caller or transport ownership.

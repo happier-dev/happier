@@ -3,6 +3,7 @@ import type { ForgeCiJobRefV1, ForgeCiLogV1, ForgeCiStepV1 } from '@happier-dev/
 import { forgeCiJobKeyV1 } from '../identity.js';
 import { buildForgeCiLogGroupsV1, type ForgeCiLogGroupV1 } from './groups.js';
 import { readForgeCiLogAttributionV1, segmentForgeCiLogTimestampsV1, type ForgeCiLogAttributionV1, type ForgeCiLogStepWindowV1 } from './segmentation.js';
+import { newlineCount, utf8ByteLength } from './utf8.js';
 
 type AvailableLog = Extract<ForgeCiLogV1, {kind:'available'}>;
 type DecodedLine = Readonly<{
@@ -68,7 +69,6 @@ function sameAnsi(left: AnsiTokenizerState, right: AnsiTokenizerState): boolean 
     && left.style.strikethrough === right.style.strikethrough && left.style.foreground === right.style.foreground && left.style.background === right.style.background;
 }
 const EMPTY_ANSI: AnsiTokenizerState = { style: {}, pending: '', offset: 0 };
-const encoder = new TextEncoder();
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))[ \t]/u;
 type LogFragment = Readonly<{ text: string; startLine: number; startByte: number }>;
 // Parser continuation belongs to this in-process index, never to a consumer or a persisted carrier.
@@ -78,7 +78,7 @@ function appendedFragments(log: LogContentV1, baseline: LogIndexV1): readonly Lo
   if (log.startLine !== baseline.log.startLine || log.startByte !== baseline.log.startByte) return null;
   const last = baseline.lines.at(-1);
   const end = { startLine: last ? last.number + (last.lineEnding === '' ? 0 : 1) : log.startLine,
-    startByte: last ? last.originalStartByte + encoder.encode(last.originalText).length : log.startByte };
+    startByte: last ? last.originalStartByte + utf8ByteLength(last.originalText) : log.startByte };
   if ('text' in log) {
     if (!('text' in baseline.log) || !log.text.startsWith(baseline.log.text)) return null;
     return [{ ...end, text: log.text.slice(baseline.log.text.length) }];
@@ -131,7 +131,7 @@ export function buildLogIndexV1<Content extends LogContentV1>(input: Readonly<{
   const last = baseline?.lines.at(-1);
   const firstAppend = appended?.[0];
   const replacesTail = appended !== null && last?.lineEnding === '' && firstAppend !== undefined
-    && firstAppend.startByte === last.originalStartByte + encoder.encode(last.originalText).length && firstAppend.startLine === last.number;
+    && firstAppend.startByte === last.originalStartByte + utf8ByteLength(last.originalText) && firstAppend.startLine === last.number;
   const retainedCount = appended !== null ? baseline!.lines.length - (replacesTail ? 1 : 0) : 0;
   const previousLines = appended === null ? new Map(baseline?.lines.map(line => [line.id, line])) : null;
   const previousNativeLines = appended === null ? new Map(baseline?.lines.map(line => [line.number, line])) : null;
@@ -146,41 +146,50 @@ export function buildLogIndexV1<Content extends LogContentV1>(input: Readonly<{
     const fragments = appended === null ? 'text' in log ? [{ text: log.text, startLine: log.startLine, startByte: log.startByte }] : log.fragments
       : replacesTail ? [{ text: last!.originalText + firstAppend!.text, startLine: last!.number, startByte: last!.originalStartByte }, ...appended.slice(1)] : appended;
     const retainedLast = retainedCount > 0 ? baseline!.lines[retainedCount - 1] : undefined;
-    let expectedByte = retainedLast ? retainedLast.originalStartByte + encoder.encode(retainedLast.originalText).length : appended !== null ? baseline!.log.startByte : 0;
+    const retainedLastEndByte = retainedLast ? retainedLast.originalStartByte + utf8ByteLength(retainedLast.originalText) : undefined;
+    let expectedByte = retainedLastEndByte ?? (appended !== null ? baseline!.log.startByte : 0);
     let expectedLine = retainedLast ? retainedLast.number + (retainedLast.lineEnding === '' ? 0 : 1) : appended !== null ? baseline!.log.startLine : 1;
     hasCompletePrefix = appended !== null ? baseline!.hasCompletePrefix : input.positionBasis === 'source';
     // Contiguous fragments of a carrier-split single line are one original line, not extra log lines.
     const ranges: Array<{ text: string; startLine: number; startByte: number; endByte: number }> = [];
     for (const fragment of fragments) {
       const previous = ranges.at(-1);
-      const endByte = fragment.startByte + encoder.encode(fragment.text).length;
+      const endByte = fragment.startByte + utf8ByteLength(fragment.text);
       if (fragment.startByte !== expectedByte || fragment.startLine !== expectedLine) hasCompletePrefix = false;
       expectedByte = endByte;
-      expectedLine = fragment.startLine;
-      for (const character of fragment.text) if (character === '\n') expectedLine += 1;
+      expectedLine = fragment.startLine + newlineCount(fragment.text);
       if (previous && previous.endByte === fragment.startByte && !previous.text.endsWith('\n')) {
         previous.text += fragment.text;
         previous.endByte = endByte;
       } else ranges.push({ ...fragment, endByte });
     }
     let ansi = retainedLast?.ansiEnd ?? EMPTY_ANSI;
-    let previousEndByte = retainedLast ? retainedLast.originalStartByte + encoder.encode(retainedLast.originalText).length : undefined;
+    let previousEndByte = retainedLastEndByte;
+    const lineIdPrefix = `${input.sourceKey}:${encodeURIComponent(log.logId)}:`;
     for (const range of ranges) {
       if (range.startByte !== previousEndByte) ansi = EMPTY_ANSI;
       let offset = range.startByte;
       let lineNumber = range.startLine;
-      const rawLines = range.text.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
-      for (const original of rawLines) {
-        const terminated = original.endsWith('\n');
-        const lineEnding = terminated ? original.endsWith('\r\n') ? '\r\n' : '\n' : '';
-        let rawText = terminated ? original.slice(0, -1).replace(/\r$/u, '') : original;
+      let pos = 0;
+      while (pos < range.text.length) {
+        const nl = range.text.indexOf('\n', pos);
+        const next = nl === -1 ? range.text.length : nl + 1;
+        const original = range.text.slice(pos, next);
+        pos = next;
+        const terminated = nl !== -1;
+        const lineEnding = terminated
+          ? original.length >= 2 && original.charCodeAt(original.length - 2) === 13 ? '\r\n' : '\n'
+          : '';
+        let rawText = lineEnding.length > 0 ? original.slice(0, original.length - lineEnding.length) : original;
         let startByte = offset;
-        if (offset === 0 && rawText.startsWith('\ufeff')) { rawText = rawText.slice(1); startByte += 3; }
-        const id = `${input.sourceKey}:${encodeURIComponent(log.logId)}:${lineNumber}:${startByte}`;
+        let bomBytes = 0;
+        if (offset === 0 && rawText.charCodeAt(0) === 0xfeff) { rawText = rawText.slice(1); startByte += 3; bomBytes = 3; }
+        const id = `${lineIdPrefix}${lineNumber}:${startByte}`;
         const old = previousLine(id, lineNumber);
+        const rawByteLength = utf8ByteLength(rawText);
         if (old && old.rawText === rawText && sameAnsi(old.ansiStart, ansi)) {
           decoded.push(old.id === id && old.originalText === original && old.originalStartByte === offset ? old
-            : { ...old, id, startByte, endByte: startByte + encoder.encode(rawText).length,
+            : { ...old, id, startByte, endByte: startByte + rawByteLength,
               originalText: original, originalStartByte: offset, lineEnding });
           ansi = old.ansiEnd;
         } else {
@@ -190,14 +199,14 @@ export function buildLogIndexV1<Content extends LogContentV1>(input: Readonly<{
           const body = timestamp !== null ? rawText.slice(match![0].length) : rawText;
           const tokenized = tokenizeAnsiText(body, { ...ansi, offset: 0 });
           const end = { ...tokenized.state, offset: 0 };
-          decoded.push({ id, number: lineNumber, startByte, endByte: startByte + encoder.encode(rawText).length, rawText,
+          decoded.push({ id, number: lineNumber, startByte, endByte: startByte + rawByteLength, rawText,
             originalText: original, originalStartByte: offset, lineEnding,
             plainText: tokenized.plainText, timestamp, timestampMs: timestamp === null ? null : parsed,
             tokens: tokenized.tokens, ansiStart: ansi, ansiEnd: end });
           ansi = end;
           decodedLines += 1;
         }
-        offset += encoder.encode(original).length;
+        offset += bomBytes + rawByteLength + lineEnding.length;
         lineNumber += 1;
       }
       previousEndByte = offset;
