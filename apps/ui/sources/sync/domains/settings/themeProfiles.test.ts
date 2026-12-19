@@ -10,14 +10,14 @@ const scope = { serverId: 'server', accountId: 'account' };
 const empty = { profiles: [], activeProfileIds: { light: null, dark: null } };
 
 describe('account theme profile view', () => {
-    it('does not resurrect an acknowledged legacy profile from its cleanup backup', () => {
-        const view = resolveAccountThemeProfileView({ profiles: [profile('same', 'Cloud')],
+    it('uses the current library while retaining the acknowledged legacy selection mapping', () => {
+        const view = resolveAccountThemeProfileView({ profiles: [profile('same', 'Cloud'), profile('same_2', 'Migrated'), profile('arrived')],
             legacy: { ...empty, profiles: [profile('same', 'Legacy')] }, legacyScope: scope, scope,
             selection: { light: null, dark: { legacyProfileId: 'same' } },
             pendingProfiles: [profile('same', 'Cloud')],
             pendingIntent: { acknowledged: true, edits: [], legacyProfileIds: { same: 'same_2' } } });
-        expect(view.state.profiles).toEqual([profile('same', 'Cloud')]);
-        expect(view.state.activeProfileIds.dark).toBeNull();
+        expect(view.state.profiles).toEqual([profile('same', 'Cloud'), profile('same_2', 'Migrated'), profile('arrived')]);
+        expect(view.state.activeProfileIds.dark).toBe('same_2');
         expect(view.legacyProfileIds.size).toBe(0);
     });
 

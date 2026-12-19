@@ -7,9 +7,11 @@ import {
 } from '@happier-dev/protocol';
 
 import type { Message } from '@/sync/domains/messages/messageTypes';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import type { AgentRequestKind } from '@/utils/sessions/permissions/permissionPromptPolicy';
+import { getSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
 import type { ActivityLocalNotificationEvent } from './runtime/activityLocalNotificationBus';
 
@@ -23,14 +25,7 @@ type ActivityLocalNotificationContent = Readonly<{
     }>;
 }>;
 
-function resolveSessionNotificationTitle(session: Session | null | undefined): string {
-    const summaryText = typeof session?.metadata?.summary?.text === 'string'
-        ? session.metadata.summary.text.trim()
-        : '';
-    if (summaryText) return summaryText;
-
-    return t('notifications.activity.defaultSessionTitle');
-}
+type NotificationSessionLike = Session | SessionListRenderableSession;
 
 function summarizeReadyPreviewText(messages?: Message[]): string | null {
     const latestAssistantText = Array.isArray(messages)
@@ -61,13 +56,13 @@ function summarizeAgentRequestBody(requestKind: AgentRequestKind, toolName: stri
 
 export function buildActivityLocalNotificationContent(params: Readonly<{
     event: ActivityLocalNotificationEvent;
-    session: Session | null | undefined;
+    session: NotificationSessionLike | null | undefined;
     serverUrl: string;
     accountId?: string;
     includeReadyMessageText?: boolean;
     includeRequestMessageText?: boolean;
 }>): ActivityLocalNotificationContent {
-    const title = resolveSessionNotificationTitle(params.session);
+    const title = getSessionDisplayTitle(params.session) ?? t('notifications.activity.defaultSessionTitle');
     const baseData = {
         sessionId: params.event.sessionId,
         serverUrl: params.serverUrl,
