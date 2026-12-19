@@ -16340,7 +16340,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
     });
     const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
     const respondToPermission = (payload: unknown) => permissionSession.rpcHandlerManager.invokeLocal('permission', payload);
-    let currentPermissionMode: 'default' | 'yolo' = 'default';
+    let currentPermissionMode: 'default' | 'yolo' | 'read-only' = 'default';
     const runtime = createOpenCodeServerRuntime({
       directory: '/tmp',
       session,
@@ -16442,6 +16442,35 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         expect(client.questionReply).toHaveBeenNthCalledWith(2, { requestId: 'q_keep_answer', answers: [['Option A']] });
         expect(Object.keys(agentState.requests ?? {})).not.toContain('q_keep_answer');
         expect(sentAgentMessagesOfType(session, 'tool-result').length).toBe(toolResultsBeforeQuestion + 1);
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // Conversely, a failed permissive-mode (`yolo`) automatic approval must revalidate against a
+        // stricter mode on retry: switching `yolo` -> `read-only` before inventory refresh sends `reject`.
+        currentPermissionMode = 'yolo';
+        let releaseAutoApproveList!: (rows: Array<Record<string, unknown>>) => void;
+        client.permissionReply
+          .mockResolvedValueOnce(false)
+          .mockResolvedValueOnce(true);
+        client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
+          releaseAutoApproveList = resolve;
+        }));
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_auto_tighten', sessionID: 'ses_1', permission: 'bash', patterns: ['echo hi'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(3);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(3, { requestId: 'perm_auto_tighten', reply: 'once' });
+        expect(runtime.canSteerPrompt()).toBe(false);
+
+        currentPermissionMode = 'read-only';
+        releaseAutoApproveList([
+          { id: 'perm_auto_tighten', sessionID: 'ses_1', permission: 'bash', patterns: ['echo hi'], always: [], metadata: {} },
+        ]);
+        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(4);
+        expect(client.permissionReply).toHaveBeenNthCalledWith(4, { requestId: 'perm_auto_tighten', reply: 'reject' });
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
       } finally {
         await runtime.cancel().catch(() => {});

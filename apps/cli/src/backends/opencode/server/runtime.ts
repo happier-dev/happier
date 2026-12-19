@@ -4563,7 +4563,14 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
     if (mode === 'yolo' || mode === 'acceptEdits' || mode === 'bypassPermissions') {
-      await sendRecordedPermissionReply(c, 'once');
+      // Do not cache mode-derived automatic approvals: if delivery fails and the session switches
+      // to a stricter mode (`read-only`, `plan`, or `default`) before retry, revalidate the mode
+      // rather than replaying a stale permissive-mode approval.
+      assertProviderRequestReplyAcknowledged(
+        await c.permissionReply({ requestId: req.id, reply: 'once' }),
+        'permissionReply',
+        req.id,
+      );
       return;
     }
 
