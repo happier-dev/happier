@@ -25,7 +25,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
 
   async function openFixture(
     outcome: 'success' | 'stalled' | 'ambiguous' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
-    { modelId, modelCatalogStatus = 200, modeId = null }: { modelId?: string; modelCatalogStatus?: number; modeId?: string | null } = {},
+    { modelId, modelCatalogStatus = 200, modeId = null, createRefusal }:
+      { modelId?: string; modelCatalogStatus?: number; modeId?: string | null;
+        createRefusal?: { body: unknown; headers: Record<string, string> } } = {},
   ) {
     const calls: [method: string, path: string, bodyOrCursor: unknown][] = [];
     const submissions: string[] = [];
@@ -59,6 +61,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         }
         if (request.method === 'POST') {
           submissions.push(body.prompt.text);
+          if (path === '/v1/agents' && createRefusal) {
+            return { status: 400, finalUrl: request.url, headers: createRefusal.headers, body: json(createRefusal.body) };
+          }
           if (outcome === 'ambiguous') throw new Error('Connection lost after the vendor received the body');
         }
         const run = (id: string) => ({ id, agentId, status: 'CREATING' });
@@ -288,6 +293,27 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       const replay = await session.readCloudTranscript!({ after: null, signal });
       if (first.status !== 'replay' || replay.status !== 'replay') throw new Error('Expected the exact Cursor result');
       cloudProviderConformance.stableReplay(first.events, replay.events, 'run-one');
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('preserves the Cursor v1 creation refusal and its request ID without copying credentials', async () => {
+    const { session, calls, send } = await openFixture('success', { createRefusal: {
+      body: { error: { code: 'validation_error', message: '[invalid_argument] Error\nAuthorization: Bearer synthetic-credential', context: 'private' } },
+      headers: { 'x-request-id': 'req-cloud-123', authorization: 'Bearer another-synthetic-credential' },
+    } });
+    try {
+      const result = await send('first', 'Start here');
+      expect(result).toMatchObject({ status: 'rejected', diagnostic: {
+        code: 'validation_error', severity: 'error',
+        details: { httpStatus: 400, requestId: 'req-cloud-123' },
+      } });
+      if (result.status !== 'rejected') throw new Error('Expected the creation refusal');
+      expect(result.diagnostic.message).toContain('[invalid_argument] Error');
+      expect(result.diagnostic.details).toEqual({ httpStatus: 400, requestId: 'req-cloud-123' });
+      expect(JSON.stringify(result)).not.toContain('synthetic-credential');
+      expect(calls.filter(([method]) => method === 'POST')).toHaveLength(1);
     } finally {
       await session.dispose();
     }

@@ -1,5 +1,5 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
-import type { HttpRequest, HttpService } from '@happier-dev/plugin-sdk/http';
+import { isRecord, PluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
+import type { HttpRequest, HttpResponse, HttpService } from '@happier-dev/plugin-sdk/http';
 
 import { CURSOR_CLOUD_ORIGIN } from '../connectedAccount.js';
 import { CURSOR_CLOUD_SESSION_PURPOSE } from '../cloudIdentity.js';
@@ -10,6 +10,29 @@ const decoder = new TextDecoder();
 export function cursorCloudRequestBinding(method: 'GET' | 'POST') {
   return { kind: 'connectedAccountPurpose', purpose: CURSOR_CLOUD_SESSION_PURPOSE.purpose,
     origin: CURSOR_CLOUD_ORIGIN, method, headerNames: ['authorization'] } as const;
+}
+
+function readBadRequest(response: HttpResponse): PluginError | undefined {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(decoder.decode(response.body));
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(payload) || !isRecord(payload.error)) return undefined;
+  const { code, message, requestId: errorRequestId } = payload.error;
+  if (typeof code !== 'string' || !/^[a-z][a-z0-9_]*$/i.test(code) || typeof message !== 'string') return undefined;
+  const safeMessage = redactBugReportSensitiveText(message).trim();
+  if (!safeMessage) return undefined;
+  const requestId = [errorRequestId, payload.requestId, response.headers['x-request-id']].find(
+    (value): value is string => typeof value === 'string' && /^[a-z0-9][a-z0-9._-]*$/i.test(value),
+  );
+  return new PluginError({
+    code,
+    message: requestId ? `${safeMessage} (Cursor request ID ${requestId})` : safeMessage,
+    details: { httpStatus: response.status, ...(requestId ? { requestId } : {}) },
+    effectAttempted: false,
+  });
 }
 
 export function createCursorCloudHttp(http: Pick<HttpService, 'request'>) {
@@ -31,7 +54,12 @@ export function createCursorCloudHttp(http: Pick<HttpService, 'request'>) {
   }
 
   async function json(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
-    return readJson(await request(method, path, signal, body));
+    const response = await request(method, path, signal, body);
+    if (method === 'POST' && path === '/v1/agents' && response.status === 400) {
+      const refusal = readBadRequest(response);
+      if (refusal) throw refusal;
+    }
+    return readJson(response);
   }
 
   return { request, readJson, json };
