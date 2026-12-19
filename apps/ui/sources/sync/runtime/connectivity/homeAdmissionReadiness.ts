@@ -1,6 +1,6 @@
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { HomeCarrierPolicyError } from "@happier-dev/cli-common/homeEnrollment";
-import { IrohError, IROH_HOME_TUNNEL_PROBE_FAILED_ERROR } from '@happier-dev/iroh-native';
+import { IrohError } from '@happier-dev/iroh-native';
 import {
     AnyClientUpgradeRequiredV1Schema,
     CLIENT_UPGRADE_REQUIRED_HTTP_STATUS,
@@ -15,7 +15,7 @@ import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client'
 import { HappyError } from '@/utils/errors/errors';
 import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
 import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
-import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
+import { HomeCarrierAuthenticationRefusal, ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { HOME_IDENTITY_MISMATCH_AUTH_CODE } from '@/auth/flows/authenticationFailure';
 import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
 import { retireHomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
@@ -23,12 +23,9 @@ import { readRegisteredStorageState } from '@/sync/domains/state/storageStateRea
 import type { AppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
 import type { AcquiredHomeCarrier } from '@/sync/runtime/homeCarrierPolicy';
-import type { IrohHomeTunnelProbeFailureReason } from '@/sync/runtime/nativeIrohTunnels/probe';
 
 import { isAuthenticationResponseStatus } from './authErrors';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from './transientConnectivityErrors';
-
-const HOME_CARRIER_AUTH_REFUSAL = 'auth-failed' satisfies IrohHomeTunnelProbeFailureReason;
 
 type CarrierSelection = Extract<AcquiredHomeCarrier, { kind: 'https' | 'native_iroh' | 'browser_iroh' }>['kind'];
 
@@ -38,7 +35,7 @@ export type HomeAdmissionVerdict =
     | Readonly<{ kind: 'unavailable'; code: string; carrier?: 'iroh'; retryable: true }>
     | Readonly<{ kind: 'fail_closed'; code: string; fallbackAllowed: boolean; retryable: false }>
     | Readonly<{ kind: 'offline'; code: typeof SERVER_UNREACHABLE_ERROR_CODE; retryable: true }>
-    | Readonly<{ kind: 'auth_failed'; code: typeof HOME_CARRIER_AUTH_REFUSAL | 'unauthorized' | 'forbidden' | 'credential_scope_retired' | 'account_mode_downgrade_unverified'; status?: 401 | 403; retryable: false }>
+    | Readonly<{ kind: 'auth_failed'; code: HomeCarrierAuthenticationRefusal['code'] | 'unauthorized' | 'forbidden' | 'credential_scope_retired' | 'account_mode_downgrade_unverified'; status?: 401 | 403; retryable: false }>
     | Readonly<{ kind: 'refused'; code: 'credential_request_redirect_refused' | 'account-encryption-currentness-unavailable'
         | AccountEncryptionMaterialUnavailableError['code'] | AccountEncryptionCurrentnessErrorResponse['recipientEnvelopeReadiness']['reason']; status?: number; retryable: false }>
     | Readonly<{ kind: 'update_required'; status: number; requirement: AnyClientUpgradeRequiredV1 | OperationUpdateRequiredV1; retryable: false }>
@@ -56,9 +53,8 @@ export type HomeAdmissionReadObservation = Readonly<{
 }>;
 
 function readHomeCarrierAuthenticationRefusal(error: unknown): HomeAdmissionFailure | null {
-    // The carrier supervisor serializes its verified endpoint probe's refusal into this error message.
-    if (error instanceof Error && error.message === `${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:${HOME_CARRIER_AUTH_REFUSAL}`) {
-        return { kind: 'auth_failed', code: HOME_CARRIER_AUTH_REFUSAL, retryable: false };
+    if (error instanceof HomeCarrierAuthenticationRefusal) {
+        return { kind: 'auth_failed', code: error.code, retryable: false };
     }
     return null;
 }

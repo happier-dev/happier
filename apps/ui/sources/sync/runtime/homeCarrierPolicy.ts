@@ -7,13 +7,19 @@ import {
     resolveHomeCarrierPreferredTransport,
     type HomeApplicationCarrierEligibility,
 } from '@happier-dev/cli-common/homeEnrollment';
-import { classifyIrohHomeCarrierFailure, IrohError, IROH_HOME_TUNNEL_PROBE_FAILED_ERROR } from '@happier-dev/iroh-native';
+import {
+    classifyIrohHomeCarrierFailure,
+    IrohError,
+    IROH_HOME_TUNNEL_PROBE_FAILED_ERROR,
+    type IrohHomeCarrierFailureClassification,
+} from '@happier-dev/iroh-native';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { isLiteralLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getSavedHomeConnectionSnapshot } from '@/sync/domains/server/serverProfiles';
+import { HomeCarrierAuthenticationRefusal } from '@/sync/runtime/homeCarrier';
 import {
     acquireBrowserIrohHomeCarrier,
     resolveBrowserIrohHomeCarrierEligibility,
@@ -38,6 +44,13 @@ export type AcquiredHomeCarrier =
     | Readonly<{ kind: 'https'; runtimeOrigin: string }>
     | Readonly<{ kind: 'unavailable'; error: unknown }>
     | Readonly<{ kind: 'fail_closed'; error: unknown; fallbackAllowed: boolean }>;
+
+function homeCarrierFailure(
+    error: unknown,
+    classification?: IrohHomeCarrierFailureClassification,
+): unknown {
+    return classification?.authRefusal ? new HomeCarrierAuthenticationRefusal(classification.authRefusal, error) : error;
+}
 
 export type HomeCarrierAcquisitionInput = Readonly<{
     applicationCarrierEligibility?: HomeApplicationCarrierEligibility;
@@ -135,9 +148,10 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
             try {
                 await verifyApplicationOrigin(runtimeOrigin);
             } catch (error) {
-                return classifyIrohHomeCarrierFailure(error).fallbackAllowed
+                const classification = classifyIrohHomeCarrierFailure(error);
+                return classification.fallbackAllowed
                     ? { kind: 'unavailable', error }
-                    : { kind: 'fail_closed', error, fallbackAllowed: false };
+                    : { kind: 'fail_closed', error: homeCarrierFailure(error, classification), fallbackAllowed: false };
             }
         }
         handOffVerifiedLease(runtimeOrigin);
@@ -165,13 +179,14 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 handOffVerifiedLease(canonical.origin);
                 return { kind: 'https', runtimeOrigin: canonical.origin };
             } catch (error) {
-                if (!classifyIrohHomeCarrierFailure(error).fallbackAllowed) {
-                    return { kind: 'fail_closed', error, fallbackAllowed: false };
+                const classification = classifyIrohHomeCarrierFailure(error);
+                if (!classification.fallbackAllowed) {
+                    return { kind: 'fail_closed', error: homeCarrierFailure(error, classification), fallbackAllowed: false };
                 }
             }
         }
     }
-    const result = await acquireHomeCarrierByPolicy<UiIrohCarrierValue>({
+    const result = await acquireHomeCarrierByPolicy<UiIrohCarrierValue, IrohHomeCarrierFailureClassification>({
         applicationCarrierEligibility: readHomeApplicationCarrierEligibility() === 'standard_only'
             ? 'standard_only'
             : input.applicationCarrierEligibility ?? 'automatic',
@@ -216,7 +231,14 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     });
 
     if (result.kind === 'https') return await admitApplicationOrigin(result.runtimeOrigin);
-    if (result.kind !== 'iroh') return result;
+    if (result.kind === 'fail_closed') {
+        return {
+            kind: result.kind,
+            error: homeCarrierFailure(result.error, result.classification),
+            fallbackAllowed: result.fallbackAllowed,
+        };
+    }
+    if (result.kind === 'unavailable') return result;
     if (result.carrier.value.kind === 'browser') {
         const carrier = { ...result.carrier.value.carrier, release: result.release };
         return { kind: 'browser_iroh', carrier, release: result.release };

@@ -463,10 +463,14 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         name: string;
         failure: unknown;
         transportUnavailable?: true;
+        openFailure?: Readonly<{ kind: 'auth_failed' | 'failed' | 'unavailable'; code: string }>;
     }>> = [
-        { name: 'authenticated ping denial', failure: new Error('iroh_home_tunnel_probe_failed:auth-failed') },
-        { name: 'probe identity mismatch', failure: new Error('iroh_home_tunnel_probe_failed:identity-mismatch') },
-        { name: 'features probe unavailable', failure: new Error('iroh_home_tunnel_probe_failed:features-unavailable'), transportUnavailable: true },
+        { name: 'authenticated ping denial', failure: new Error('iroh_home_tunnel_probe_failed:auth-failed'),
+            openFailure: { kind: 'auth_failed', code: 'auth-failed' } },
+        { name: 'probe identity mismatch', failure: new Error('iroh_home_tunnel_probe_failed:identity-mismatch'),
+            openFailure: { kind: 'failed', code: 'restore_failed' } },
+        { name: 'features probe unavailable', failure: new Error('iroh_home_tunnel_probe_failed:features-unavailable'), transportUnavailable: true,
+            openFailure: { kind: 'unavailable', code: 'transport_unavailable' } },
         { name: 'native identity mismatch', failure: new IrohError('identity_mismatch', 'native lease does not match the requested Home identity') },
         { name: 'invalid descriptor', failure: new IrohError('invalid_descriptor', 'descriptor rejected') },
         { name: 'invalid preamble', failure: new IrohError('invalid_preamble', 'bad preamble byte'), transportUnavailable: true },
@@ -481,7 +485,7 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         { name: 'unknown native failure (not a typed auth refusal)', failure: new Error('iroh relay admission rejected'), transportUnavailable: true },
     ];
 
-    it.each(failClosedFailures)('fails closed on $name and never switches to the unsafe target', async ({ failure, transportUnavailable }) => {
+    it.each(failClosedFailures)('fails closed on $name and never switches to the unsafe target', async ({ failure, transportUnavailable, openFailure }) => {
         mockActiveSnapshot({
             serverId: 'srv_home_a',
             serverUrl: 'https://iroh-fail.example.test',
@@ -511,11 +515,19 @@ describe('switchConnectionToActiveServer Iroh lease acquisition', () => {
         }));
 
         const { switchConnectionToActiveServer } = await import('./connectionManager');
+        const { ServerScopedTransportUnavailableError } = await import('@/sync/runtime/homeCarrier');
+        const switched = switchConnectionToActiveServer();
         if (transportUnavailable) {
-            const { ServerScopedTransportUnavailableError } = await import('@/sync/runtime/homeCarrier');
-            await expect(switchConnectionToActiveServer()).rejects.toBeInstanceOf(ServerScopedTransportUnavailableError);
+            await expect(switched).rejects.toBeInstanceOf(ServerScopedTransportUnavailableError);
+        } else if (openFailure?.kind === 'auth_failed') {
+            await expect(switched).rejects.toMatchObject({ code: openFailure.code, cause: failure });
         } else {
-            await expect(switchConnectionToActiveServer()).rejects.toBe(failure);
+            await expect(switched).rejects.toBe(failure);
+        }
+        if (openFailure) {
+            const { readHomeOpenFailure } = await import('../connectivity/homeAdmissionReadiness');
+            const error = await switched.catch((error: unknown) => error);
+            expect(readHomeOpenFailure(error)).toMatchObject(openFailure);
         }
 
         expect(ensureHomeTunnel).toHaveBeenCalledTimes(1);

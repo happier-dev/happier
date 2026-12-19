@@ -15,6 +15,8 @@
  * (which must stay lazily loaded).
  */
 
+import type { IrohHomeCarrierFailureClassification } from '@happier-dev/iroh-native';
+
 /**
  * Engine.IO's `createSocket` contract, narrowed to what a carrier supplies:
  * given the URI Engine.IO wants to reach, return a `WebSocket`-like object.
@@ -31,6 +33,13 @@ export class ServerScopedTransportUnavailableError extends Error {
     constructor() {
         super('No verified transport is available for the target Home');
         this.name = 'ServerScopedTransportUnavailableError';
+    }
+}
+
+export class HomeCarrierAuthenticationRefusal extends Error {
+    constructor(readonly code: NonNullable<IrohHomeCarrierFailureClassification['authRefusal']>, cause: unknown) {
+        super('Home carrier authentication was refused', { cause });
+        this.name = 'HomeCarrierAuthenticationRefusal';
     }
 }
 

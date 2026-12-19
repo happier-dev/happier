@@ -41,13 +41,19 @@ export type HomeCarrierPolicyIrohLease<Value> = Readonly<{
   release(): Promise<void>;
 }>;
 
-export type HomeCarrierPolicyResult<Value> =
+export type HomeCarrierPolicyResult<
+  Value,
+  Classification extends HomeCarrierPolicyFailureClassification = HomeCarrierPolicyFailureClassification,
+> =
   | Readonly<{ kind: 'iroh'; carrier: HomeCarrierPolicyIrohLease<Value>; release(): Promise<void> }>
   | Readonly<{ kind: 'https'; runtimeOrigin: string }>
   | Readonly<{ kind: 'unavailable'; error: unknown }>
-  | Readonly<{ kind: 'fail_closed'; error: unknown; fallbackAllowed: boolean }>;
+  | Readonly<{ kind: 'fail_closed'; error: unknown; fallbackAllowed: boolean; classification?: Classification }>;
 
-export type HomeCarrierPolicyInput<Value> = Readonly<{
+export type HomeCarrierPolicyInput<
+  Value,
+  Classification extends HomeCarrierPolicyFailureClassification = HomeCarrierPolicyFailureClassification,
+> = Readonly<{
   /** Missing legacy inputs retain the established automatic behavior. */
   applicationCarrierEligibility?: HomeApplicationCarrierEligibility;
   descriptor: HomeConnectionDescriptorV1;
@@ -58,7 +64,7 @@ export type HomeCarrierPolicyInput<Value> = Readonly<{
     descriptor: HomeConnectionDescriptorV1;
     endpoint: IrohEndpointDescriptorV1;
   }>): Promise<HomeCarrierPolicyIrohLease<Value>>;
-  classifyFailure(error: unknown): HomeCarrierPolicyFailureClassification;
+  classifyFailure(error: unknown): Classification;
 }>;
 
 export class HomeCarrierPolicyError extends Error {
@@ -177,9 +183,12 @@ export function hasRemoteHomeApplicationCarrier(
  * recovery. Identity mismatch remains fail-closed and released physical leases
  * remain in retryable cleanup custody.
  */
-export async function acquireHomeCarrierByPolicy<Value>(
-  input: HomeCarrierPolicyInput<Value>,
-): Promise<HomeCarrierPolicyResult<Value>> {
+export async function acquireHomeCarrierByPolicy<
+  Value,
+  Classification extends HomeCarrierPolicyFailureClassification = HomeCarrierPolicyFailureClassification,
+>(
+  input: HomeCarrierPolicyInput<Value, Classification>,
+): Promise<HomeCarrierPolicyResult<Value, Classification>> {
   const expectedPreference = resolveHomeCarrierPreferredTransport(input.descriptor);
   if (input.preferredTransport !== expectedPreference) {
     return {
@@ -222,7 +231,7 @@ export async function acquireHomeCarrierByPolicy<Value>(
     } catch (error) {
       const classification = input.classifyFailure(error);
       if (!classification.fallbackAllowed) {
-        return { kind: 'fail_closed', error, fallbackAllowed: false };
+        return { kind: 'fail_closed', error, fallbackAllowed: false, classification };
       }
       applicationOrigin = null;
     }
@@ -260,6 +269,6 @@ export async function acquireHomeCarrierByPolicy<Value>(
         ? { kind: 'https', runtimeOrigin: applicationOrigin }
         : { kind: 'unavailable', error };
     }
-    return { kind: 'fail_closed', error, fallbackAllowed: classification.fallbackAllowed };
+    return { kind: 'fail_closed', error, fallbackAllowed: false, classification };
   }
 }

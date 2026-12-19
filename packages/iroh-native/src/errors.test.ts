@@ -57,7 +57,6 @@ describe('classifyIrohHomeCarrierFailure', () => {
       { error: new IrohError('relay_auth_failed', 'relay denied'), failureClass: 'identity-auth' },
       { error: new IrohError('cancelled', 'cancelled'), failureClass: 'unclassified' },
       { error: new DOMException('cancelled', 'AbortError'), failureClass: 'unclassified' },
-      { error: new Error(`${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:auth-failed`), failureClass: 'identity-auth' },
       { error: new Error(`${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:identity-mismatch`), failureClass: 'identity-auth' },
       { error: new Error(IROH_HOME_TUNNEL_INVALID_ENDPOINT_ERROR), failureClass: 'descriptor-integrity' },
       { error: new Error(IROH_HOME_TUNNEL_STALE_GENERATION_ERROR), failureClass: 'stale-target' },
@@ -66,6 +65,11 @@ describe('classifyIrohHomeCarrierFailure', () => {
     for (const { error, failureClass } of cases) {
       expect(classifyIrohHomeCarrierFailure(error)).toEqual({ fallbackAllowed: false, failureClass });
     }
+  });
+
+  it('carries the verified Home sign-in refusal separately from identity and relay failures', () => {
+    expect(classifyIrohHomeCarrierFailure(new Error(`${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:auth-failed`)))
+      .toEqual({ fallbackAllowed: false, failureClass: 'identity-auth', authRefusal: 'auth-failed' });
   });
 
   it('never reflects error messages or other input-derived data in its outcome', () => {
