@@ -157,8 +157,8 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const model = useHappierCollection<ReviewRow>({
         items, keyOf, groups, window, openKey, onOpenChange: open,
     });
-    // The Artifact owner opens sealed headers; the collection only presents those exact titles.
-    const { titles } = view;
+    // The Artifact owner opens the sealed titles and subject kinds.
+    const { titles, comparisonSubjects } = view;
     const anatomy = React.useMemo((): CollectionAnatomy<ReviewRow> => {
         const factCache = new WeakMap<ReviewRow, ReturnType<typeof reviewRowFact>>();
         const rowFactOf = (item: ReviewRow) => {
@@ -183,7 +183,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
                 entityTitle={titleOf(item)} entityItem={scope ? { kind: 'artifact', scope, artifactId: item.reviewId } : null}>
                 {children}
             </WorkspaceDestinationRow>,
-            glyph: item => <Icon name={reviewSubjectIcon(item)} size={ICON_SIZE.sm} color={glyphColor} />,
+            glyph: item => <Icon name={reviewSubjectIcon(item, comparisonSubjects.get(item.reviewId))} size={ICON_SIZE.sm} color={glyphColor} />,
             title: titleOf,
             // A long title ellipsizes on its one line on every Reviews list; the row keeps its height (N3).
             titleTruncates: true,
@@ -197,7 +197,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
             age: ageOf,
             testID: item => `${surface === 'hub' ? 'reviews:home:row' : surface === 'column' ? 'reviews:column:row' : 'reviews:row'}:${item.reviewId}`,
         };
-    }, [glyphColor, narrowRows, reviewLabel, scope, surface, titles]);
+    }, [comparisonSubjects, glyphColor, narrowRows, reviewLabel, scope, surface, titles]);
     const rowSecondaryActions = React.useMemo((): readonly ReviewRowSecondaryAction[] => {
         const actions: ReviewRowSecondaryAction[] = [
             ...view.spaces.filter(space => resolveReviewSpaceAddEligibility(space, view.activeSpace?.id ?? null) === 'allowed').map(space => ({

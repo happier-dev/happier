@@ -253,7 +253,7 @@ describe('/reviews live host', () => {
             needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
                 pendingDecisions: false, canSubmitVerdict: false },
         });
-        const items = hasReviews ? [row('latest'), row('older')] : [];
+        const items = hasReviews ? [row('latest'), row('older'), row('branch'), row('commit')] : [];
         homes.answer(serverId, 'POST /v1/reviews/list', { body: { items, cursor: null } });
         const opened: string[] = [];
         const detailAnswer = (includeContentArtifact: boolean) => ({ select: (input: unknown) => {
@@ -270,7 +270,8 @@ describe('/reviews live host', () => {
         for (const item of items) homes.artifacts(serverId).replaceStoredRow({ id: item.reviewId, ownerAccountId: 'alice', access: 'owner',
             publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1,
             createdAt: 1, updatedAt: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: item.reviewId, title: `Exact ${item.reviewId}` }),
+            header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: item.reviewId, title: `Exact ${item.reviewId}`,
+                ...((item.reviewId === 'branch' || item.reviewId === 'commit') ? { comparisonSubjectKind: item.reviewId } : {}) }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [] }) }) });
         const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
         await sync.awaitBootstrapForegroundAcquisition();
@@ -309,16 +310,17 @@ describe('/reviews live host', () => {
             expect(textIn(region('test:page'))).toContain('Exact latest');
             expect(region('test:page').findAllByType(PageHeaderMarkIcon).map(mark => mark.props.name))
                 .toContain('git-pull-request');
-            for (const [id, glyph] of [['latest', 'git-pull-request'], ['older', 'chat-circle']]) {
+            for (const [id, glyph] of [['latest', 'git-pull-request'], ['older', 'chat-circle'], ['branch', 'git-branch'], ['commit', 'git-commit']]) {
                 const row = screen.findHostByTestId(`reviews:column:row:${id}`);
                 expect(row?.findAllByType(Icon).map(icon => icon.props.name)).toContain(glyph);
             }
             expect(screen.findByTestId('reviews:none-open')).toBeNull();
             expect(opened).toEqual(['latest']);
-            expect(homes.requests.filter(request => request.serverId === serverId && request.path === '/v1/artifacts/read')
-                .flatMap(request => (request.input as { artifactIds: string[] }).artifactIds)).toEqual(['older']);
-            expect(homes.requests.filter(request => request.serverId === serverId && request.path === '/v1/artifacts/read'
-                && (request.input as { projection?: string })?.projection !== 'headers')).toEqual([]);
+            const artifactReads = homes.requests.filter(request => request.serverId === serverId && request.path === '/v1/artifacts/read');
+            expect(artifactReads).toHaveLength(1);
+            const read = artifactReads[0]?.input as { artifactIds: string[]; projection: string };
+            expect(read.projection).toBe('headers');
+            expect([...read.artifactIds].sort()).toEqual(['branch', 'commit', 'older']);
             await screen.pressByTestIdAsync('review-detail:more.trigger');
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:share')).not.toBeNull());
             expect(screen.findByTestId('review-detail:edit-reviewers')).not.toBeNull();

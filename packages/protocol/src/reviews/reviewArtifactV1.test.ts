@@ -26,6 +26,21 @@ function fixture() {
 }
 
 describe('durable Review rounds', () => {
+  it.each([{ kind: 'branch', base: 'main', head: 'feature' }, { kind: 'commit', commit: 'abc123' }] as const)(
+    'persists a cold $kind subject from the creation capture across later rounds', async source => {
+      const f = fixture();
+      const comparisonId = 'a'.repeat(64);
+      const start = { reviewId: 'captured-subject', title: 'Review', subjectKind: 'comparison' as const,
+        sourceKind: 'direct' as const, reviewerIds: [], startedAt: 1, initialState: 'completed' as const };
+      await f.records.start({ ...start, comparisonId, comparisonCapture: {
+        target: { kind: 'machine', machineId: 'source-machine' },
+        input: { cwd: '/checkout', source, comparisonId },
+      } });
+      await f.records.start({ ...start, newRound: true, startedAt: 2 });
+      expect((await f.transport.read(start.reviewId))?.header).toMatchObject({ comparisonSubjectKind: source.kind });
+      expect(await f.records.read(start.reviewId)).toMatchObject({ comparisonSubjectKind: source.kind });
+    },
+  );
   it.each(['completed', 'cancelled'] as const)('retains the admitted workflow when a replay immediately settles as %s', async outcome => {
     const f = fixture();
     const input = { reviewId: 'replay-review', title: 'Review', subjectKind: 'repository' as const,

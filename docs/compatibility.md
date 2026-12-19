@@ -660,6 +660,12 @@ later revision remains protected by the existing compare-and-swap check.
 The scoped-clean `../0.2` frontier
 `d95c9376b0f4aa80b5e78aa5ab82fac103f369f4` has no Review Artifact record contract.
 
+A new branch or commit Review records its comparison subject kind in the
+protected Review Artifact header. The list opens the same headers it uses for
+titles. Older branch and commit Reviews still open with the existing comparison fallback.
+Earlier strict 0.3 development readers reject a header carrying the field.
+Reload matching 0.3 readers and writers together under the unpublished direct cut.
+
 Workflow replay carries the existing `review_reviewer_retry_unavailable` refusal
 through the closed Workflow failure envelope. Matching 0.3 Protocol and UI
 readers reload together under the unpublished direct cut; earlier development

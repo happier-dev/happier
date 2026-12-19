@@ -23,7 +23,8 @@ import type {
 import type { ResourceSpaceMembershipMutationV1 } from '@happier-dev/protocol/collections/spaces/resourceSpaceMembershipV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
+import { useArtifactTitleProjections, useOpenedArtifactHeaderProjections } from '@/components/artifacts/useArtifactTitleProjections';
+import { ReviewArtifactHeaderV1Schema, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { COLLECTION_SPACE_KIND_PRESENTATION } from '@/components/settings/session/collectionSpaceKindPresentation';
 import { projectActionOutcome } from '@/components/sessions/shell/dropPreview/sessionListActionOutcome';
@@ -133,9 +134,20 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
   const setMembership = useReviewSpaceMembership();
   const artifactIds = React.useMemo(() => list.items?.map(item => item.reviewId) ?? [], [list.items]);
   const openedTitles = useArtifactTitleProjections(list.scope, artifactIds, focused, openLatest ? artifactIds[0] : undefined);
-  // `undefined`: the sealed title hasn't opened yet; `null`: opened without one.
+  const openedSubjects = useOpenedArtifactHeaderProjections(list.scope, artifactIds, artifact => {
+    const subject = ReviewArtifactHeaderV1Schema.shape.comparisonSubjectKind.safeParse(artifact.rawHeader?.comparisonSubjectKind);
+    return subject.success ? subject.data : undefined;
+  });
   const titles = React.useMemo(() => new Map(artifactIds.map((id, index) =>
     [id, openedTitles[index]] as const)), [artifactIds, openedTitles]);
+  const comparisonSubjects = React.useMemo(() => {
+    const subjects = new Map<string, NonNullable<ReviewArtifactV1['comparisonSubjectKind']>>();
+    artifactIds.forEach((id, index) => {
+      const subject = openedSubjects[index];
+      if (subject) subjects.set(id, subject);
+    });
+    return subjects;
+  }, [artifactIds, openedSubjects]);
   const { searchQuery, setSearchQuery } = binding;
   useCurrentUiContextLocalCommands(focused && commandOwner ? [{
     key: 'reviews.query',
@@ -167,6 +179,7 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
     list,
     items,
     titles,
+    comparisonSubjects,
     searchQuery,
     setSearchQuery,
     filters: binding.filters,
@@ -180,7 +193,7 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
     spacesReady: binding.spacesReady,
     spaceSettingsScope: binding.spaceSettingsScope,
     setMembership,
-  }), [focused, list, items, titles, searchQuery, setSearchQuery, binding.filters, isFirstRun, binding.setFilters,
+  }), [focused, list, items, titles, comparisonSubjects, searchQuery, setSearchQuery, binding.filters, isFirstRun, binding.setFilters,
     binding.spaces, binding.selectedSpaceId, binding.selectedSpace, activeSpace, binding.spacesEnabled,
     binding.spacesReady, binding.spaceSettingsScope, setMembership]);
 }

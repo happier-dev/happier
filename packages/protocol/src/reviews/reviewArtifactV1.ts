@@ -77,7 +77,9 @@ export type ReviewRoundStartMetadataV1 = z.infer<typeof ReviewRoundStartMetadata
 export const ReviewMetadataWriteV1Schema = z.union([ReviewRoundStartMetadataV1Schema, ReviewRoundSettlementMetadataV1Schema]);
 export type ReviewMetadataWriteV1 = z.infer<typeof ReviewMetadataWriteV1Schema>;
 export const ReviewArtifactHeaderV1Schema = z.strictObject({ kind: z.literal(REVIEW_ARTIFACT_KIND_V1), v: z.literal(1),
-  reviewId: z.string(), title: z.string(), requestedBy: z.optional(ActionActorV1Schema) });
+  reviewId: z.string(), title: z.string(), requestedBy: z.optional(ActionActorV1Schema),
+  // Only the subject's kind goes in the sealed header. Branch names and commit IDs stay in the round.
+  comparisonSubjectKind: z.optional(z.enum(['branch', 'commit'])) });
 const ReviewRoundReviewerQualityV1Schema = lazyZodSchema(() => z.strictObject({
   reviewerId: z.string().check(z.minLength(1)),
   displayName: z.optional(z.string().check(z.minLength(1))), ...ReviewQualityV1Schema.shape,
@@ -330,9 +332,13 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         const reviewMetadata = reviewRoundStartMetadata(input, ordinal);
         const workflowRunId = input.roundWorkflowRunId ?? input.workflowRunId;
         const requestedBy = previous ? previous.requestedBy : input.requestedBy;
+        const capturedKind = input.comparisonCapture?.input.source.kind;
+        const comparisonSubjectKind = previous ? previous.comparisonSubjectKind
+          : capturedKind === 'branch' || capturedKind === 'commit' ? capturedKind : undefined;
         const next: ReviewArtifactV1 = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: input.reviewId,
           // Later writers and rounds cannot replace the person who requested this Review.
           ...(requestedBy ? { requestedBy } : {}),
+          ...(comparisonSubjectKind ? { comparisonSubjectKind } : {}),
           title: previous?.title ?? input.title, rounds: [...previous?.rounds ?? [], { ordinal,
             ...(comparisonId ? { comparisonId } : {}),
             ...(input.reviewedHead ? { reviewedHead: input.reviewedHead } : {}),

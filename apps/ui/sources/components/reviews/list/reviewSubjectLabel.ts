@@ -19,13 +19,13 @@ export function reviewSubjectLabel(kind: ReviewSubjectKindV1): string {
 /** The list knows the Review's metadata. An opened record can identify its exact comparison. */
 export function reviewSubjectIcon(
   review: Pick<ReviewMetadataV1, 'subjectKind' | 'sourceSessionId'>,
-  source?: ScmComparisonSource,
+  sourceKind?: ScmComparisonSource['kind'],
 ): IconName {
   if (review.subjectKind === 'pull_request') return 'git-pull-request';
   if (review.subjectKind === 'repository') return 'folder';
-  if (source?.kind === 'branch') return 'git-branch';
-  if (source?.kind === 'commit') return 'git-commit';
-  if (source?.kind === 'session' || source?.kind === 'turnCheckpoint' || (!source && review.sourceSessionId)) return 'chat-circle';
+  if (sourceKind === 'branch') return 'git-branch';
+  if (sourceKind === 'commit') return 'git-commit';
+  if (sourceKind === 'session' || sourceKind === 'turnCheckpoint' || (!sourceKind && review.sourceSessionId)) return 'chat-circle';
   return 'git-diff';
 }
 
