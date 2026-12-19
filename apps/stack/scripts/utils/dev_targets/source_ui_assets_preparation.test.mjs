@@ -10,7 +10,7 @@ import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { prepareRemoteValidationWorkspace } from './remote_validation_preparation.mjs';
 import { resolveDirectVitestConfig, resolvePackageCommandPolicy, resolveRemoteCommandPolicy } from './remote_commands.mjs';
 import { DEV_TARGET_MUTAGEN_IGNORE_PATHS } from './mutagen_ignore_paths.mjs';
-import { SOURCE_UI_ASSET_OUTPUT_PATHS } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
+import { SOURCE_UI_ASSET_OUTPUT_PATHS, UI_BROWSER_BUNDLE_PATHS } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
 
 /** The glyph typeface producer reads the real mono face; the fixture carries a copy. */
 function writeGlyphFace(ui) {
@@ -97,20 +97,34 @@ test('ordinary UI unit preparation leaves browser bundles to the package script'
   for (const file of ['package.json', 'vitest.config.ts']) {
     cpSync(fileURLToPath(new URL(`../../../../ui/${file}`, import.meta.url)), join(ui, file));
   }
-  writeFileSync(bundles, `
-    import { appendFileSync } from 'node:fs';
-    import { fileURLToPath } from 'node:url';
-    export function prepareUiBrowserBundles() {
-      appendFileSync(new URL('../bundles-built', import.meta.url), 'once\n');
-    }
-    if (process.argv[1] === fileURLToPath(import.meta.url)) prepareUiBrowserBundles();
-  `.replace("'once\n'", "'once\\n'"));
+  // Launch the real producer through an alias, as on macOS (/var → /private/var).
+  const alias = fixture.path('linked-ui');
+  symlinkSync(ui, alias, 'junction');
+  cpSync(fileURLToPath(new URL('../../../../ui/scripts/prepareUiBrowserBundles.mjs', import.meta.url)), bundles);
+  for (const file of ['apps/ui/scripts/sourceUiAssetPaths.mjs', 'apps/ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs',
+    'apps/ui/tools/stream/buildStreamWebViewBundle.mjs', 'packages/plugin-sdk/scripts/buildHostedHtmlGuestBootstrap.mjs']) {
+    mkdirSync(dirname(fixture.path(file)), { recursive: true });
+    writeFileSync(fixture.path(file), `export * from ${JSON.stringify(new URL('../../../../../' + file, import.meta.url).href)};`);
+  }
+  for (const [file, contents] of [
+    ['packages/plugin-sdk/src/ui/hostedHtmlGuestEntry.ts', 'window.fixtureGuest = true;'],
+    ['packages/plugin-ui/src/hostedHtml/hostedHtmlKit.ts', 'export function installHappierHtmlKit() {}'],
+    ['apps/ui/sources/components/stream/renderers/webview/entry.tsx', 'window.fixtureStream = true;'],
+  ]) {
+    mkdirSync(dirname(fixture.path(file)), { recursive: true });
+    writeFileSync(fixture.path(file), contents);
+  }
+  const guest = join(ui, UI_BROWSER_BUNDLE_PATHS.hostedGuest);
+  mkdirSync(dirname(guest), { recursive: true });
+  mkdirSync(join(ui, 'sources/components/artifacts'), { recursive: true });
   const policy = await resolvePackageCommandPolicy(['pnpm', 'run', 'test:unit:local'],
     { cwd: ui, repoRoot: fixture.root });
   await prepareRemoteValidationWorkspace({ repoDir: fixture.root, componentRelativeDir: policy.component,
     validationKind: policy.kind, uiAssetPreparation: policy.uiAssetPreparation, focusedTest: true });
-  execFileSync(process.execPath, [bundles], { cwd: ui });
-  assert.equal(readFileSync(join(ui, 'bundles-built'), 'utf8'), 'once\n');
+  assert.equal(existsSync(guest), false, 'the preparation must leave the build to the package command');
+  execFileSync(process.execPath, [join(alias, 'scripts/prepareUiBrowserBundles.mjs')], { cwd: ui });
+  assert.match(readFileSync(guest, 'utf8'), /fixtureGuest/);
+  assert.match(readFileSync(join(ui, UI_BROWSER_BUNDLE_PATHS.stream), 'utf8'), /fixtureStream/);
 });
 
 test('source sync preserves usable worker-local UI assets while updating their authored inputs', async t => {
