@@ -15,6 +15,7 @@ export type HappierProcessRootSource = Readonly<{
     processStartTimeMs?: number; ownerCreatedAtMs?: number; ownerCreatedStartTimeMs?: number;
     live?: boolean; endedAtMs?: number; workspacePath?: string;
     state?: HappierProcessRoot['state'];
+    ancestryOnly?: HappierProcessRoot['ancestryOnly'];
     stoppedByPresentPerson?: HappierProcessRoot['stoppedByPresentPerson'];
     containment?: HappierProcessRoot['containment']; stop?: HappierProcessRoot['stop'];
     /** Actual physical launch unit retained by the incumbent launch owner, not inferred from a Session ID. */
@@ -116,7 +117,9 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
             pid: terminal.pid, start: native.start, workspacePath: terminal.workspacePath,
             ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}) });
     }
-    sources.push(...input.managedServices ?? [], ...input.executionRuns ?? [], ...input.helperProcesses ?? [], ...input.endedRoots ?? []);
+    const executionRuns = input.executionRuns ?? [];
+    const executionRunByOwner = new Map(executionRuns.map(source => [processOwnerKey(source.owner), source]));
+    sources.push(...input.managedServices ?? [], ...executionRuns, ...input.helperProcesses ?? [], ...input.endedRoots ?? []);
     if (platform === 'linux') for (const source of input.nativeContainers ?? []) {
         const row = index.byPid.get(source.pid);
         if (!row?.cgroup?.startsWith('/') || !/^[a-f0-9]{64}$/u.test(source.owner.containerId)) continue;
@@ -136,12 +139,25 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
         const tag = parseProcessOwnerTag(row.ownerTag);
         if (!tag || tag.daemonScopeKey !== scope || !self || row.pid === selfPid
             || compareProcessPrincipals(row.principal, self.principal) !== 'self') continue;
+        const parent = index.byPid.get(row.ppid ?? -1);
+        if (tag.owner.kind === 'run') {
+            // A hosted Run's activity marker names the host. Its first tagged child
+            // supplies the native root while the marker supplies the lifecycle owner.
+            const run = executionRunByOwner.get(processOwnerKey(tag.owner));
+            if (!run || run.live === false || run.pid === row.pid || parent?.ownerTag === row.ownerTag) continue;
+            const host = ancestorsOf(index, row.pid).find(ancestor => ancestor.pid === run.pid);
+            if (!host || compareProcessPrincipals(host.principal, self.principal) !== 'self'
+                || row.start.startTimeMs < host.start.startTimeMs
+                || (run.start !== undefined && !equalProcessStart(run.start, host.start))
+                || (run.processStartTimeMs !== undefined && host.start.startTimeMs !== run.processStartTimeMs)) continue;
+            sources.push({ ...run, pid: row.pid, start: row.start, processStartTimeMs: row.start.startTimeMs, ancestryOnly: true });
+            continue;
+        }
         if (tag.owner.kind !== 'happier' && tag.owner.kind !== 'workspace_sync' && tag.owner.kind !== 'browser_sidecar') continue;
         const underCurrentDaemon = ancestorsOf(index, row.pid).some(ancestor => ancestor.pid === selfPid && equalProcessStart(ancestor.start, self.start));
         // Fixed daemon/helper tags identify previous incumbents only when the native
         // generation predates this daemon. Post-start detached tags remain unknown.
         if (!underCurrentDaemon && row.start.startTimeMs >= self.start.startTimeMs) continue;
-        const parent = index.byPid.get(row.ppid ?? -1);
         // Inherited helper tags name one root; descendants remain members of that root.
         if (parent?.ownerTag === row.ownerTag) continue;
         sources.push({ owner: tag.owner, pid: row.pid, start: row.start,
@@ -179,7 +195,7 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
             ...(source.workspacePath ? { workspacePath: source.workspacePath } : {}),
             ...(source.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: source.requesterWorkAttributionV1 } : {}),
             ...(source.startAgain ? { startAgain: source.startAgain } : {}),
-            ...(source.containment ? { containment: source.containment } : {}), ...(source.stop ? { stop: source.stop } : {}) };
+            ...(source.ancestryOnly ? { ancestryOnly: true } : {}), ...(source.stop ? { stop: source.stop } : {}) };
         // Fence membership is observed on the real root and then checked by every row.
         const parts = row?.cgroup?.split('/') ?? [];
         const canObserveUnit = platform === 'linux' && currentGeneration && self
@@ -196,7 +212,7 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
                 ? processOwnerKey(parsed.owner) === processOwnerKey(root.owner)
                 : part === source.linuxLaunchUnit && (source.start !== undefined || source.processStartTimeMs !== undefined);
         }) : -1;
-        const containment = root.containment ?? (unitIndex >= 0
+        const containment = source.ancestryOnly ? undefined : source.containment ?? (unitIndex >= 0
             ? { kind: 'linux_unit' as const, prefix: parts.slice(0, unitIndex + 1).join('/') } : undefined);
         const key = `${processOwnerKey(root.owner)}:${root.pid}`;
         const previous = out.get(key);

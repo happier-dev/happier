@@ -12,6 +12,8 @@ export type HappierProcessRoot = Readonly<{
     live: boolean;
     /** Current native generation has an existing lifecycle stop request in flight. */
     state?: 'stopping';
+    /** A hosted provider is attributed only through its exact native root chain. */
+    ancestryOnly?: true;
     ownerCreatedAtMs: number;
     /** Linux's persisted witness is boot-relative; compare in that clock domain. */
     ownerCreatedStartTimeMs?: number;

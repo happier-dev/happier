@@ -172,6 +172,52 @@ describe('listHappierProcessRoots', () => {
                 .some(root => root.owner.kind === kind && root.live)).toBe(true);
         }
     });
+    it('attributes a hosted Run to its tagged provider tree inside the shared Happier scope', () => {
+        const run = { kind: 'run', runId: 'delegated-run', sessionId: 'parent-session' } as const;
+        const sibling = { kind: 'run', runId: 'sibling-run', sessionId: 'another-session' } as const;
+        const sharedTag = `v1.${scope}.happier.daemon`;
+        const sharedUnit = `/user.slice/${createHappierLinuxScopeName(sharedTag)}`;
+        const runTag = `v1.${scope}.run.${run.runId}`;
+        const siblingTag = `v1.${scope}.run.${sibling.runId}`;
+        const observed = snapshot([
+            row(10, 1, sharedTag), row(20, 10, sharedTag), row(21, 20, runTag), row(22, 21, runTag),
+            row(23, 20, siblingTag), row(24, 10, runTag), row(25, 20, `v1.${scope}.run.unadmitted`),
+            { ...row(26, 20, runTag), principal: { kind: 'uid' as const, value: '1001' } },
+        ].map(process => ({ ...process, cgroup: sharedUnit })));
+        const roots = listHappierProcessRoots({ snapshot: observed, selfPid: 10, daemonScopeKey: scope,
+            platform: 'linux', bootTimeMs: 10000,
+            executionRuns: [{ owner: run, pid: 20, ownerCreatedAtMs: 10205, live: true },
+                { owner: sibling, pid: 20, ownerCreatedAtMs: 10210, live: true }] });
+
+        expect(roots.filter(root => root.owner.kind === 'run').map(root => ({ owner: root.owner, pid: root.pid })))
+            .toEqual([{ owner: run, pid: 21 }, { owner: sibling, pid: 23 }]);
+        const ownership = resolveProcessOwnership({ snapshot: observed, roots, daemonPrincipal: principal,
+            daemonScopeKey: scope, platform: 'linux' });
+        expect(ownership.find(process => process.pid === 20)?.owner).toEqual({ kind: 'happier' });
+        expect(ownership.find(process => process.pid === 22)).toMatchObject({ owner: run, level: 'proven' });
+        expect(ownership.find(process => process.pid === 23)).toMatchObject({ owner: sibling, level: 'proven' });
+    });
+    it('requires the hosted provider chain for Run ownership without a native fence', () => {
+        const run = { kind: 'run', runId: 'delegated-run', sessionId: 'parent-session' } as const;
+        const runTag = `v1.${scope}.run.${run.runId}`;
+        const observed = snapshot([
+            row(10, 1), row(20, 10), row(21, 20, runTag), row(22, 21),
+            row(24, 1, runTag), row(30, 10), row(31, 30, runTag),
+        ]);
+        const roots = listHappierProcessRoots({ snapshot: observed, selfPid: 10, daemonScopeKey: scope,
+            platform: 'darwin', trackedSessions: [{ pid: 30, happySessionId: run.sessionId, processStartTimeMs: 300 }],
+            executionRuns: [{ owner: run, pid: 20, ownerCreatedAtMs: 205, live: true }] });
+        const ownership = resolveProcessOwnership({ snapshot: observed, roots, daemonPrincipal: principal,
+            daemonScopeKey: scope, platform: 'darwin' });
+
+        expect(ownership.find(process => process.pid === 22)).toMatchObject({ owner: run, level: 'proven' });
+        const offHost = ownership.find(process => process.pid === 24);
+        expect(offHost).toMatchObject({ owner: null, level: 'not_happier' });
+        expect(offHost?.evidence).toContainEqual(expect.objectContaining({ kind: 'marker', state: 'not_met' }));
+        const sessionMember = ownership.find(process => process.pid === 31);
+        expect(sessionMember).toMatchObject({ owner: { kind: 'session', sessionId: run.sessionId }, level: 'proven' });
+        expect(sessionMember?.evidence).toContainEqual(expect.objectContaining({ kind: 'marker', state: 'not_met' }));
+    });
     it('refuses recycled terminal registrations while accepting the incumbent native terminal tag', () => {
         const terminalRegistry = createTerminalProcessRegistry();
         terminalRegistry.registerTerminalProcesses({ terminalKey: 'one', terminalId: 't1', workspacePath: '/repo', pids: [20] });
