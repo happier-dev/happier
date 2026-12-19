@@ -1060,8 +1060,6 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
     let updateIssued: ReturnType<typeof createDeferred<void>> | null = null;
     let updateReceipt: ReturnType<typeof createDeferred<void>> | null = null;
     let updateCommitted: ReturnType<typeof createDeferred<void>> | null = null;
-    let readGate: ReturnType<typeof createDeferred<void>> | null = null;
-    let readIssued: ReturnType<typeof createDeferred<void>> | null = null;
     let artifactReadUnavailable = false;
     const boundary = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workflow-mcp.test',
         accountId: 'account-a', currentAccount: true, settings, accountMode, encryptionCurrentness: () => currentness,
@@ -1173,11 +1171,6 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
             if (artifactReadUnavailable) {
                 return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
             }
-            const gate = readGate;
-            readGate = null;
-            readIssued?.resolve();
-            readIssued = null;
-            await gate?.promise;
             return Response.json(artifact);
         }
         if (request.method !== 'POST') return undefined;
@@ -1230,11 +1223,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         creates.splice(0);
     }
     return { ...boundary, scope, artifact, updates, creates, automationCreates, automations: automationBoundary.rows, artifactCreated: artifactCreated.promise,
-        setReadUnavailable: (unavailable: boolean) => { artifactReadUnavailable = unavailable; }, holdNextRead: () => {
-        readGate = createDeferred<void>();
-        readIssued = createDeferred<void>();
-        return { ...readGate, issued: readIssued.promise };
-    }, holdNextUpdate: () => {
+        setReadUnavailable: (unavailable: boolean) => { artifactReadUnavailable = unavailable; }, holdNextUpdate: () => {
         updateGate = createDeferred<void>();
         updateIssued = createDeferred<void>();
         return { ...updateGate, issued: updateIssued.promise };
@@ -3128,7 +3117,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.updates).toHaveLength(1);
     });
 
-    it.each(['UI', 'CLI'] as const)('Copy retires a conflict Test Run read and lets B open its own Test Run (%s)', async surface => {
+    it.each(['UI', 'CLI'] as const)('Copy resolves the conflict and Test run belongs to the copy (%s)', async surface => {
         nativeRouteBoundary.width = 390;
         const boundary = await serveMountedDraftActionHome();
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
@@ -3151,41 +3140,27 @@ describe('WorkflowEditorHostScreen composition', () => {
                 saveConflict: { currentRevision: { headerVersion: 2, bodyVersion: 2 }, currentDraft: { name: 'A changed elsewhere' } },
             }] },
         });
-        const gate = boundary.holdNextRead();
-        try {
-            await act(async () => { readBodyProps()!.onTestRun!(); });
-            await gate.issued;
-            expect(readBodyProps()!.testRunPending).toBe(true);
-            const copyControl = screen.findAllByType(WorkflowEditorBody)[0]!.findAll(node =>
-                typeof node.props.testID === 'string' && node.props.testID.endsWith('-save-as-copy')
-                && typeof node.props.onPress === 'function')[0];
-            expect(copyControl).toBeDefined();
-            await act(async () => {
-                if (surface === 'UI') await invokeTestInstanceHandler(copyControl!, 'onPress');
-                else {
-                    const reverseExecutor = createDefaultActionExecutor({ admittedClientActionId: WORKFLOW_AUTHORING_ACTION_ID.draftSave });
-                    const result = await reverseExecutor.execute(WORKFLOW_AUTHORING_ACTION_ID.draftSave, { ...address, asCopy: true }, context);
-                    expect(result.ok ? result.result : result).toEqual({ status: 'applied' });
-                }
-            });
-            await vi.waitFor(() => expect(readBodyProps()!.savePending).toBe(false));
-            expect(boundary.creates).toHaveLength(1);
-            expect(boundary.updates).toHaveLength(1);
-            expect(readBodyProps()!.saveConflict).toBeNull();
-            gate.resolve();
-            await flushHookEffects();
-            expect(readBodyProps()!.testRunPending).toBe(false);
-            expect(readBodyProps()!.runPending).toBe(false);
-            expect(readCustomModal('workflow-run-inputs-modal')).toBeUndefined();
-            await act(async () => { readBodyProps()!.onTestRun!(); });
-            await flushHookEffects();
-            expect(readCustomModal('workflow-run-inputs-modal')?.props?.sourceArtifactId).toBe(boundary.creates[0]!.id);
-            expect(readCustomModal('workflow-run-inputs-modal')?.props?.workflowName).toBe('B local changes');
-            expect(readBodyProps()!.testRunPending).toBe(false);
-            await act(async () => readCustomModal('workflow-run-inputs-modal')?.onRequestClose?.());
-        } finally {
-            gate.resolve();
-        }
+        const copyControl = screen.findAllByType(WorkflowEditorBody)[0]!.findAll(node =>
+            typeof node.props.testID === 'string' && node.props.testID.endsWith('-save-as-copy')
+            && typeof node.props.onPress === 'function')[0];
+        expect(copyControl).toBeDefined();
+        await act(async () => {
+            if (surface === 'UI') await invokeTestInstanceHandler(copyControl!, 'onPress');
+            else {
+                const reverseExecutor = createDefaultActionExecutor({ admittedClientActionId: WORKFLOW_AUTHORING_ACTION_ID.draftSave });
+                const result = await reverseExecutor.execute(WORKFLOW_AUTHORING_ACTION_ID.draftSave, { ...address, asCopy: true }, context);
+                expect(result.ok ? result.result : result).toEqual({ status: 'applied' });
+            }
+        });
+        await vi.waitFor(() => expect(readBodyProps()!.savePending).toBe(false));
+        expect(boundary.creates).toHaveLength(1);
+        expect(boundary.updates).toHaveLength(1);
+        expect(readBodyProps()!.saveConflict).toBeNull();
+        await act(async () => { readBodyProps()!.onTestRun!(); });
+        await flushHookEffects();
+        expect(readCustomModal('workflow-run-inputs-modal')?.props?.sourceArtifactId).toBe(boundary.creates[0]!.id);
+        expect(readCustomModal('workflow-run-inputs-modal')?.props?.workflowName).toBe('B local changes');
+        await act(async () => readCustomModal('workflow-run-inputs-modal')?.onRequestClose?.());
     });
     it.each([false, true])('Copy retires the original Agent revision and keeps copy memory retry (memory failure=%s)', async (memoryFailure) => {
         const boundary = await serveMountedDraftActionHome();
@@ -6927,7 +6902,8 @@ describe('WorkflowEditorHostScreen composition', () => {
 
         await screen.pressByTestIdAsync('workflow-editor-menu.trigger');
         await settlePopoverLayout(screen);
-        await screen.pressByTestIdAsync('workflow-editor-menu-test-draft');
+        await screen.pressByTestIdAsync('workflow-editor-test-run');
+        await vi.waitFor(() => expect(screen.findAllByType(WorkflowRunComposer)[0]?.props.inputs).toMatchObject([{ name: 'topic' }]));
         await act(async () => invokeTestInstanceHandler(runComposerInput(screen), 'onChangeText', 'Changed files'));
         await pressRunStart(screen);
 

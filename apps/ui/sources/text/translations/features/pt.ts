@@ -23310,11 +23310,8 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
     },
     testRun: {
         title: "Execução de teste",
-        draftTitle: "Testar rascunho",
-        draftNotice: "Executa mesmo o rascunho atual. As alterações ficam por guardar.",
-        draftResultsNotice: "Resultados do rascunho testado aqui · última execução.",
-        savedNotice: "Executa a versão salva de verdade. As alterações não salvas ficam aqui.",
-        resultsNotice: "Resultados da versão salva · última execução. As alterações não salvas não foram executadas.",
+        notice: "Executa o fluxo de trabalho de verdade, como está nesta página. Os resultados aparecem aqui.",
+        resultsNotice: "Resultados do seu último teste · última execução.",
         recordedDuration: ({ seconds }) => `Tempo decorrido registrado · ${seconds} s`,
         loading: "Carregando os resultados do teste…",
     },

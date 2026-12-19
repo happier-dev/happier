@@ -23342,11 +23342,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
     },
     testRun: {
         title: "Execució de prova",
-        draftTitle: "Prova l’esborrany",
-        draftNotice: "Executa l’esborrany actual de debò. Els canvis queden sense desar.",
-        draftResultsNotice: "Resultats de l’esborrany provat aquí · última execució.",
-        savedNotice: "Executa la versió desada de debò. Els canvis sense desar es queden aquí.",
-        resultsNotice: "Resultats de la versió desada · darrera ocurrència. Els canvis sense desar no s’han executat.",
+        notice: "Executa el flux de treball de debò, tal com és en aquesta pàgina. Els resultats apareixen aquí.",
+        resultsNotice: "Resultats de la teva última prova · darrera ocurrència.",
         recordedDuration: ({ seconds }) => `Temps transcorregut registrat · ${seconds} s`,
         loading: "Carregant els resultats de la prova…",
     },

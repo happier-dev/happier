@@ -454,11 +454,9 @@ export type WorkflowEditorBodyProps = Readonly<{
     onRunNow?: () => void;
     /** Runs the saved revision for real without replacing or saving this draft. */
     onTestRun?: () => void;
-    testRunPending?: boolean;
     /** This editor's latest test run, whose step outputs the Step I/O overlay shows when no Run is debugged. */
     testRunId?: string | null;
     testRunDefinition?: WorkflowDefinitionV1 | null;
-    testRunSource?: 'saved' | 'draft';
     /** The Step I/O overlay's Test step: the host's one test-run start, with this device's pins as mock outputs. */
     onTestStep?: (request: WorkflowTestStepRequest) => void;
     testStepPending?: boolean;
@@ -1583,7 +1581,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const testRunSelected = props.testRunId != null && props.testRunId === stepIoRunId;
     const runDefinition = inspectedRun.detail?.definition ?? (testRunSelected ? props.testRunDefinition ?? null : null);
     const testRunPresentation = useWorkflowTestRunPresentation({ runId: testRunSelected ? stepIoRunId : null,
-        definition: runDefinition, editable: documentEditable, source: props.testRunSource,
+        definition: runDefinition, editable: documentEditable,
         history: inspectedRun.history, lifetime: inspectedRun.lifetime });
     const documentPresentation = testRunSelected ? testRunPresentation : props.documentPresentation;
     const stepIoPinScope = React.useMemo(() => props.currentWorkflowRef && navigationScope
@@ -1859,7 +1857,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // Test run stands beside Run now while the band holds a page's one toolbar row; narrower, it waits in `⋯`
     // as on a phone, so the view switch keeps room for the open view's name.
     const testRunBeside = toolBand && !bandNarrow;
-    const testRunDisabled = props.testRunPending === true || runPending === true;
     // A phone's bar holds one primary: Undo and Redo lead "…", so an edit never pushes Run now out of it (FINAL-1211).
     const phoneHistory = phoneNavigation && hasPageCommands ? props.history : undefined;
     const { canUndo, canRedo } = useWorkflowEditorHistoryAvailability(phoneHistory);
@@ -1871,7 +1868,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         // On a phone Test run is an occasional check in `⋯`, its launcher anchored to that menu. The wide band
         // draws it as the bordered secondary beside Run now (lab `wc-eh`).
         ...(props.onTestRun !== undefined && !testRunBeside ? [{ id: 'test-run', title: t('workflows.testRun.title'),
-            testID: `${testIDPrefix}-test-run`, disabled: testRunDisabled,
+            testID: `${testIDPrefix}-test-run`, disabled: runPending === true,
             onSelect: props.onTestRun }] : []),
         // Workflow settings: the transient drawer (a sheet on a phone), closed with Esc.
         { id: 'workflow-settings', title: t('workflows.run.stepIo.workflowSettings'), testID: `${testIDPrefix}-workflow-settings`,
@@ -1934,7 +1931,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <View ref={props.testRunAnchorRef} collapsable={false}>
             <RoundButton testID={`${testIDPrefix}-test-run`} display="secondary" title={t('workflows.testRun.title')}
                 leading={<Icon name="flask" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
-                disabled={testRunDisabled} onPress={props.onTestRun} />
+                disabled={runPending === true} onPress={props.onTestRun} />
         </View>
     );
     const band = !toolBand ? null : {

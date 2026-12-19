@@ -211,11 +211,8 @@ export const en = {
     bi: biCopy,
     testRun: {
         title: 'Test run',
-        draftTitle: 'Test draft',
-        draftNotice: 'Runs the current draft for real. Your edits stay unsaved.',
-        draftResultsNotice: 'Results from the draft tested here · latest occurrence.',
-        savedNotice: 'Runs the saved version for real. Unsaved edits stay here.',
-        resultsNotice: 'Results from the saved version · latest occurrence. Unsaved edits were not run.',
+        notice: 'Runs the workflow as it is on this page, for real. The results appear here.',
+        resultsNotice: 'Results of your last test run · latest occurrence.',
         recordedDuration: ({ seconds }: { seconds: number }) => `Recorded elapsed time · ${seconds} s`,
         loading: 'Loading test results…',
     },

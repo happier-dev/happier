@@ -23220,11 +23220,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
     },
     testRun: {
         title: "測試執行",
-        draftTitle: "測試草稿",
-        draftNotice: "實際執行目前的草稿。你的編輯不會儲存。",
-        draftResultsNotice: "在此測試的草稿結果 · 最近一次執行",
-        savedNotice: "實際執行已儲存的版本。未儲存的編輯會留在這裡。",
-        resultsNotice: "已儲存版本的結果 · 最近一次執行。未儲存的編輯未參與執行。",
+        notice: "依此頁面上的內容實際執行工作流程。結果會顯示在這裡。",
+        resultsNotice: "上次測試執行的結果 · 最近一次執行。",
         recordedDuration: ({ seconds }) => `記錄的耗時 · ${seconds} 秒`,
         loading: "正在載入測試結果…",
     },

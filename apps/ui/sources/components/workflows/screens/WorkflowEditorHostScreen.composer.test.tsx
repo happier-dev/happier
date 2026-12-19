@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { Alert, StyleSheet, View } from 'react-native';
 import { invokeTestInstanceHandler, renderScreen as renderTestScreen } from '@/dev/testkit/render/renderScreen';
+import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
@@ -1203,11 +1204,18 @@ describe('editor workflow composer', () => {
         expectNoWorkflowWrites();
     });
 
-    it('tests the saved revision in place while preserving the unsaved editor document', async () => {
+    it('Test run tests the page as it is, in place, and saves nothing', async () => {
+        const endpoint = runBoundaries.get(new URL(appliedHome.serverUrl).origin);
+        if (!endpoint) throw new Error('Missing Workflow start fixture');
+        const machine = endpoint.machine;
+        home.answer(appliedHome.serverId, `GET /v1/machines/${machine.id}/access`, { body: {
+            machineId: machine.id, custodian: machine.access.custodian, access: machine.access,
+            canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+        } });
         const definitionId = '8fab3a81-5e64-4000-8000-000000000001';
         const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'review',
             document: { text: 'Saved contents', references: [], attachments: [] } }] });
-        const saved = await seedSavedDefinition(definitionId, definition);
+        await seedSavedDefinition(definitionId, definition);
         runStart.mockImplementation(async (request) => {
             return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId, sourceArtifactId: definitionId }) };
         });
@@ -1250,19 +1258,19 @@ describe('editor workflow composer', () => {
             } }] });
             changeWhere({ machineId: 'machine-1', directory: '/repo' });
         });
-        // Test run lives in the page's `⋯` (DESIGN-13 header, lab E1's action set); its item is the
-        // menu's own action, chosen as the menu would.
-        const pageMenu = screen.root.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props.actions))[0];
-        const testRun = (pageMenu?.props.actions as ReadonlyArray<{ id: string; disabled?: boolean; onSelect: () => void }> | undefined)
-            ?.find((action) => action.id === 'test-run');
-        expect(testRun?.disabled).not.toBe(true);
         const { router } = await import('expo-router');
         vi.mocked(router.push).mockClear();
-        await act(async () => { testRun!.onSelect(); });
-        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await screen.pressByTestIdAsync('workflow-editor-test-run');
+        await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+        const start = await vi.waitFor(() => {
+            const button = screen.findHostByTestId('workflow-run-inputs-run');
+            expect(button?.props.disabled).toBe(false);
+            return button!;
+        });
+        await act(async () => { invokeTestInstanceHandler(start, 'onPress'); });
+        await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
         expect(startRequests()[0]).toMatchObject({
-            source: { kind: 'saved', definitionId, revision: { headerVersion: saved.headerVersion, bodyVersion: saved.bodyVersion } },
+            source: { kind: 'inline', sourceArtifactId: definitionId, definition: { blocks: [{ id: 'review', document: { text: 'Unsaved changes' } }] } },
         });
         expect(readWait().document.text).toBe('Unsaved changes');
         expect(router.push).not.toHaveBeenCalled();
@@ -1646,53 +1654,96 @@ describe('editor workflow composer', () => {
         expect(screen.root.findByType(WorkflowRunComposer).props.preview).toBe('Builds the release candidate before you tag it.');
     });
 
-    it('reviews an unresolved saved-revision Test as the revision it sent, after leaving and a newer save', async () => {
+    it.each(['test', 'run'] as const)('settles an unresolved editor start as originally launched (%s)', async mode => {
+        const endpoint = runBoundaries.get(new URL(appliedHome.serverUrl).origin);
+        if (!endpoint) throw new Error('Missing Workflow start fixture');
+        const machine = endpoint.machine;
+        home.answer(appliedHome.serverId, `GET /v1/machines/${machine.id}/access`, { body: {
+            machineId: machine.id, custodian: machine.access.custodian, access: machine.access,
+            canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+        } });
         home.answer(appliedHome.serverId, storageRoute, { status: 404, body: { error: 'run_not_found' } });
         const definitionId = '8fab3a81-5e64-4000-8000-000000000003';
         const waitDefinition = (text: string) => createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'review',
             document: { text, references: [], attachments: [] } }] });
         await seedSavedDefinition(definitionId, waitDefinition('Reviewed revision'), 'Tested draft');
+        home.answer(appliedHome.serverId, `/v1/artifacts/${definitionId}/access/grants`, { body: { artifactId: definitionId,
+            ownerAccountId: 'account-a', access: 'owner', grants: [] } });
         runFailure = { errorCode: 'workflow_outcome_unresolved', error: 'Lost reply' };
         runStart.mockImplementation(async () => null);
         const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
         const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const current = await getWorkflowDefinition({ definitionId });
         const mount = () => renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
             createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
         });
-        const pressTest = async (screen: Awaited<ReturnType<typeof mount>>) => {
-            const pageMenu = screen.root.findAll((node) => node.props?.testID === 'workflow-editor-menu' && Array.isArray(node.props.actions))[0];
-            const testRun = (pageMenu?.props.actions as ReadonlyArray<{ id: string; onSelect: () => void }> | undefined)?.find((action) => action.id === 'test-run');
-            await act(async () => { testRun!.onSelect(); });
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const open = async (screen: Awaited<ReturnType<typeof mount>>, launch: typeof mode) => {
+            const body = screen.root.findByType(WorkflowEditorBody);
+            const launchReview = launch === 'test' ? body.props.onTestRun : body.props.onRunNow;
+            if (launchReview === undefined) throw new Error(`Missing ${launch} review entry`);
+            await act(async () => { launchReview(); });
         };
         const screen = await mount();
-        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
-        await act(async () => { screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget?.({ machineId: 'machine-1', directory: '/repo' }); });
-        await pressTest(screen);
-        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync('workflow-run-inputs-run');
-        await vi.waitFor(() => expect(screen.root.findByType(WorkflowRunComposer).props.retainedRequest?.unresolved).toBe(true));
+        await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.saveStatus.kind).toBe('saved'));
+        const reviewedProject = { machineId: machine.id, directory: '/repo/reviewed' };
+        await act(async () => { screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget?.(reviewedProject); });
+        await open(screen, mode);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        act(() => screen.pressByTestId('workflow-run-inputs-run'));
+        await waitForHomeGovernance(() => {
+            const review = screen.root.findByType(WorkflowRunComposer).props;
+            expect({
+                dispatched: startRequests().length > 0,
+                unresolved: review.retainedRequest?.unresolved,
+                refusal: review.startProblem?.code,
+            }).toEqual(expect.objectContaining({ dispatched: true, unresolved: true }));
+        });
         const original = startRequests()[0]!;
-        expect(original.source).toMatchObject({ kind: 'saved', definitionId });
+        expect(original.source).toMatchObject({ kind: 'inline', sourceArtifactId: definitionId });
+        await act(async () => { screen.root.findByType(WorkflowRunComposer).props.onCancel(); });
+        await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
+        // Undo the local Where edit through the editor, so draft recovery can load the newer save.
+        const history = screen.root.findByType(WorkflowEditorBody).props.history;
+        if (!history) throw new Error('Missing editor history');
+        await act(async () => { await history.undo(); });
+        await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.saveStatus.kind).toBe('saved'));
         await screen.unmount();
 
-        // The saved definition moves on (revision N+1) while the Test of revision N is unknown.
-        const current = await getWorkflowDefinition({ definitionId });
+        // The saved definition moves on while the original Start outcome is unknown.
         const { updateWorkflowDefinition: update } = await import('@/sync/domains/workflows/workflowDefinitionActions');
-        await update({ definitionId, definition: waitDefinition('Saved later'), metadata: { title: 'Tested draft' }, expectedRevision: current.revision });
+        const savedLater = await update({ definitionId, definition: waitDefinition('Saved later'),
+            metadata: { title: 'Tested draft' }, expectedRevision: current.revision });
+        expect(savedLater.definition.blocks[0]).toMatchObject({ document: { text: 'Saved later' } });
 
         const returned = await mount();
-        await vi.waitFor(() => expect(returned.root.findByType(WorkflowEditorBody).props.draftStore.get().blocks[0]).toMatchObject({ document: { text: 'Saved later' } }));
-        await pressTest(returned);
-        await vi.waitFor(() => expect(returned.root.findByType(WorkflowRunComposer).props.retainedRequest?.input).toEqual(original));
+        await waitForHomeGovernance(() => expect(returned.root.findByType(WorkflowEditorBody).props.draftStore.get().blocks[0]).toMatchObject({ document: { text: 'Saved later' } }));
+        await open(returned, mode === 'test' ? 'run' : 'test');
+        await waitForHomeGovernance(() => expect(returned.root.findByType(WorkflowRunComposer).props.retainedRequest?.input).toEqual(original));
         const review = returned.root.findByType(WorkflowRunComposer).props;
-        // The review is revision N as tested, never the newer save.
+        expect(review.retainedRequest?.project).toEqual(reviewedProject);
+        // The review is the page as tested, never the newer save.
         expect(review.definition?.blocks[0]).toMatchObject({ document: { text: 'Reviewed revision' } });
-        expect(review.notice).toBe('workflows.testRun.savedNotice');
         expect(returned.findByTestId('workflow-run-inputs-run')?.props.accessibilityLabel).toBe('workflows.start.retry.action');
+        const { router } = await import('expo-router');
+        const { createWorkflowRunRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
+        vi.mocked(router.push).mockClear();
+        runFailure = null;
+        runStart.mockImplementation(async request => ({
+            admission: 'existing', run: createWorkflowRunSummaryFixture({ id: request.runId, sourceArtifactId: definitionId }),
+        }));
         const sent = startRequests().length;
-        await returned.pressByTestIdAsync('workflow-run-inputs-run');
-        await vi.waitFor(() => expect(startRequests().length).toBeGreaterThan(sent));
+        act(() => returned.pressByTestId('workflow-run-inputs-run'));
+        await waitForHomeGovernance(() => expect(startRequests().length).toBeGreaterThan(sent));
         expect(startRequests().every((request) => JSON.stringify(request) === JSON.stringify(original))).toBe(true);
+        if (mode === 'test') {
+            await waitForHomeGovernance(() => expect(returned.root.findByType(WorkflowEditorBody).props.testRunId).toBe(original.runId));
+            expect(router.push).not.toHaveBeenCalled();
+        } else {
+            expect(returned.root.findByType(WorkflowEditorBody).props.testRunId ?? null).toBeNull();
+            await waitForHomeGovernance(() => expect(router.push).toHaveBeenCalledWith(
+                createWorkflowRunRoute(original.runId, getStorage().getState().profileScope!.serverId)));
+        }
         await returned.unmount();
     });
 

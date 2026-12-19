@@ -281,7 +281,7 @@ it.each(variants)('captures D6 source surfaces beside their existing Work-row re
                 stepsUnsaved={false} whereTarget={null} whereSummary={null} inputs={[]} /></section>
             <section><h2>Test run · pending composer (placement requires reload)</h2>
                 <WorkflowRunComposer workflowName="Daily digest" inputs={[]} values={{}} pending
-                    notice={t('workflows.testRun.savedNotice')}
+                    notice={t('workflows.testRun.notice')}
                     onChangeValues={noop} onRun={noop} onCancel={noop} />
             </section>
             {(['flow', 'steps', 'activity'] as const).map(view => <section key={view} className="wide"><h2>Run detail · {view}</h2>

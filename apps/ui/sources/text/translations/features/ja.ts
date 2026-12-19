@@ -23260,11 +23260,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
     },
     testRun: {
         title: "テスト実行",
-        draftTitle: "下書きをテスト",
-        draftNotice: "現在の下書きを実際に実行します。編集内容は保存されません。",
-        draftResultsNotice: "ここでテストした下書きの結果 · 最新の実行",
-        savedNotice: "保存済みのバージョンを実際に実行します。未保存の編集はここに残ります。",
-        resultsNotice: "保存済みバージョンの結果 · 最新の実行。未保存の編集は実行されていません。",
+        notice: "このページに表示されている内容でワークフローを実際に実行します。結果はここに表示されます。",
+        resultsNotice: "前回のテスト実行の結果 · 最新の実行。",
         recordedDuration: ({ seconds }) => `記録された経過時間 · ${seconds} 秒`,
         loading: "テスト結果を読み込み中…",
     },

@@ -23404,11 +23404,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
     },
     testRun: {
         title: "Exécution de test",
-        draftTitle: "Tester le brouillon",
-        draftNotice: "Exécute réellement le brouillon actuel. Vos modifications restent non enregistrées.",
-        draftResultsNotice: "Résultats du brouillon testé ici · dernière exécution.",
-        savedNotice: "Exécute réellement la version enregistrée. Les modifications non enregistrées restent ici.",
-        resultsNotice: "Résultats de la version enregistrée · dernière exécution. Les modifications non enregistrées n’ont pas été exécutées.",
+        notice: "Exécute réellement le flux de travail tel qu’il est sur cette page. Les résultats s’affichent ici.",
+        resultsNotice: "Résultats de votre dernier test · dernière exécution.",
         recordedDuration: ({ seconds }) => `Durée écoulée enregistrée · ${seconds} s`,
         loading: "Chargement des résultats du test…",
     },

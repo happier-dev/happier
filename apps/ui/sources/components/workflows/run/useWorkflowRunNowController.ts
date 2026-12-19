@@ -78,6 +78,8 @@ export type WorkflowRunNowRequest = Readonly<{
      * reviewed, not a newer revision read since.
      */
     reviewedDefinition?: WorkflowDefinitionV1;
+    /** Keep a full Test run in the editor even when its admission is resumed after navigation. */
+    editorTestRun?: true;
     /**
      * The invoking session, stamped as host context `defaultSessionId`: FIN's one origin producer
      * records it as the Run's `origin.originSessionId` (`origin_session` steps, result delivery).
@@ -171,7 +173,9 @@ function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<
             project: projectAcceptedWorkflowRunTarget(request.project),
         } }),
     };
-    return { input, context, ...(request.reviewedDefinition === undefined ? {} : { reviewedDefinition: request.reviewedDefinition }) };
+    return { input, context,
+        ...(request.reviewedDefinition === undefined ? {} : { reviewedDefinition: request.reviewedDefinition }),
+        ...(request.editorTestRun === true ? { editorTestRun: true as const } : {}) };
 }
 
 type PreparedWorkflowRunNowRequest = ReturnType<typeof prepareWorkflowRunNowRequest>;
@@ -184,13 +188,16 @@ export type WorkflowRunNowRetainedRequest = Readonly<{
     unresolved: boolean;
     /** The reviewed definition of a by-reference source, when its sender supplied it. */
     reviewedDefinition?: WorkflowDefinitionV1;
+    /** The presentation selected when this admission first started. */
+    editorTestRun?: true;
 }>;
 
 function projectRetainedRequest(request: PreparedWorkflowRunNowRequest | null | undefined, unresolved: boolean): WorkflowRunNowRetainedRequest | null {
     if (request == null) return null;
     const project = request.context?.externalActionTarget?.project;
     return { input: request.input, ...(project === undefined ? {} : { project }), unresolved,
-        ...(request.reviewedDefinition === undefined ? {} : { reviewedDefinition: request.reviewedDefinition }) };
+        ...(request.reviewedDefinition === undefined ? {} : { reviewedDefinition: request.reviewedDefinition }),
+        ...(request.editorTestRun === true ? { editorTestRun: true } : {}) };
 }
 
 type PendingAdmission = {

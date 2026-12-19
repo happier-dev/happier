@@ -23324,11 +23324,8 @@ const it = translated(workflowValueReferenceTranslations.it, {
     },
     testRun: {
         title: "Esecuzione di prova",
-        draftTitle: "Prova la bozza",
-        draftNotice: "Esegue davvero la bozza corrente. Le modifiche restano non salvate.",
-        draftResultsNotice: "Risultati della bozza provata qui · ultima esecuzione.",
-        savedNotice: "Esegue davvero la versione salvata. Le modifiche non salvate restano qui.",
-        resultsNotice: "Risultati della versione salvata · ultima esecuzione. Le modifiche non salvate non sono state eseguite.",
+        notice: "Esegue davvero il flusso di lavoro così com’è in questa pagina. I risultati compaiono qui.",
+        resultsNotice: "Risultati del tuo ultimo test · ultima esecuzione.",
         recordedDuration: ({ seconds }) => `Tempo trascorso registrato · ${seconds} s`,
         loading: "Caricamento dei risultati della prova…",
     },

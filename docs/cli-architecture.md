@@ -7228,8 +7228,8 @@ while that finding is current. The existing Session-addressed change and
 reconnect signals invalidate it. Older Homes omit the field and the host uses
 the existing delivery reader.
 
-The editor's in-place Test run admits `source: saved` with the exact reviewed
-Artifact revision, not the unsaved editor document. Its results use the existing
+The editor's in-place Test run admits `source: inline` with the reviewed editor
+document, as Run now does, and binds a saved Workflow as `sourceArtifactId`. Its results use the existing
 `workflow.run.invocations.list` Action's opt-in `includeContent` page, incumbent
 mode-aware progress opening and Account-scoped invocation fact store. The
 default page remains an index-only read. No new activity stream or per-card

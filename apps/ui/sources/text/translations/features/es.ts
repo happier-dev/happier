@@ -23264,11 +23264,8 @@ const es = translated(workflowValueReferenceTranslations.es, {
     },
     testRun: {
         title: "Ejecución de prueba",
-        draftTitle: "Probar borrador",
-        draftNotice: "Ejecuta de verdad el borrador actual. Tus cambios quedan sin guardar.",
-        draftResultsNotice: "Resultados del borrador probado aquí · última ejecución.",
-        savedNotice: "Ejecuta de verdad la versión guardada. Los cambios sin guardar se quedan aquí.",
-        resultsNotice: "Resultados de la versión guardada · última ejecución. Los cambios sin guardar no se ejecutaron.",
+        notice: "Ejecuta de verdad el flujo de trabajo tal como está en esta página. Los resultados aparecen aquí.",
+        resultsNotice: "Resultados de tu última prueba · última ejecución.",
         recordedDuration: ({ seconds }) => `Tiempo transcurrido registrado · ${seconds} s`,
         loading: "Cargando los resultados de la prueba…",
     },

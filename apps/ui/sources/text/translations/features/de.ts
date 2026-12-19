@@ -22826,11 +22826,8 @@ const de = translated(workflowValueReferenceTranslations.de, {
     },
     testRun: {
         title: "Testlauf",
-        draftTitle: "Entwurf testen",
-        draftNotice: "Führt den aktuellen Entwurf tatsächlich aus. Deine Änderungen bleiben ungespeichert.",
-        draftResultsNotice: "Ergebnisse des hier getesteten Entwurfs · letzter Durchlauf.",
-        savedNotice: "Führt die gespeicherte Version tatsächlich aus. Ungespeicherte Änderungen bleiben hier.",
-        resultsNotice: "Ergebnisse der gespeicherten Version · letzter Durchlauf. Ungespeicherte Änderungen wurden nicht ausgeführt.",
+        notice: "Führt den Workflow so, wie er auf dieser Seite steht, wirklich aus. Die Ergebnisse erscheinen hier.",
+        resultsNotice: "Ergebnisse deines letzten Testlaufs · letzter Durchlauf.",
         recordedDuration: ({ seconds }) => `Aufgezeichnete Laufzeit · ${seconds} s`,
         loading: "Testergebnisse werden geladen…",
     },

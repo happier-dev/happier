@@ -98,10 +98,9 @@ short sets can use segments. The choices come from the selected Agent and model.
 
 ### Test a Workflow and inspect its steps (development source)
 
-Choose **Test draft** from the editor menu to run your current edits. Review
-the inputs and target before starting. The results appear in the editor and
-your changes stay unsaved. Choose **Test run** to run the saved version
-instead. Both tests can run real Actions.
+Choose **Test run** to run the Workflow as it is on the page, including edits
+you haven't saved. Review the inputs and target before starting. The results
+appear in the editor, and nothing is saved. A test can run real Actions.
 
 Open a step in the Workflow editor to see its **Step I/O**. In **Input**, use
 **Schema** to see how values are defined. Use **Values** to inspect data from
@@ -219,11 +218,11 @@ use the normal Workflow Actions after Send; editing operates on the saved
 revision, not your local unsaved draft. Starting the Workflow is a separate
 explicit Run action.
 
-### Try a saved workflow in place
+### Try a workflow in place
 
-In current 0.3 development source, **Test run** runs the saved version for real
-after you review its inputs and target. It does not save or run your unsaved
-edits, and keeps the editor open. Step cards show the latest recorded occurrence's
+In current 0.3 development source, **Test run** runs the Workflow on the page
+for real after you review its inputs and target. It includes your unsaved
+edits, saves nothing, and keeps the editor open. Step cards show the latest recorded occurrence's
 status, output preview, and elapsed interval from creation to last update,
 including admission and waiting. This is not execution-only time. Open the step's
 details to review the full retained result or respond when the run needs you.

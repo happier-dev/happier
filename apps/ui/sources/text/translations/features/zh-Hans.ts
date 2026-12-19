@@ -23200,11 +23200,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
     },
     testRun: {
         title: "测试运行",
-        draftTitle: "测试草稿",
-        draftNotice: "实际运行当前草稿。你的修改不会保存。",
-        draftResultsNotice: "在此测试的草稿结果 · 最近一次运行",
-        savedNotice: "实际运行已保存的版本。未保存的编辑会留在这里。",
-        resultsNotice: "已保存版本的结果 · 最近一次执行。未保存的编辑未参与运行。",
+        notice: "按此页面上的内容实际运行工作流。结果会显示在这里。",
+        resultsNotice: "上次测试运行的结果 · 最近一次执行。",
         recordedDuration: ({ seconds }) => `记录的耗时 · ${seconds} 秒`,
         loading: "正在加载测试结果…",
     },

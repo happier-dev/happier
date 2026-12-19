@@ -23352,11 +23352,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
     },
     testRun: {
         title: "Uruchomienie próbne",
-        draftTitle: "Przetestuj wersję roboczą",
-        draftNotice: "Uruchamia bieżącą wersję roboczą. Zmiany pozostają niezapisane.",
-        draftResultsNotice: "Wyniki testowanej tu wersji roboczej · ostatnie uruchomienie.",
-        savedNotice: "Naprawdę uruchamia zapisaną wersję. Niezapisane zmiany zostają tutaj.",
-        resultsNotice: "Wyniki zapisanej wersji · ostatnie uruchomienie. Niezapisane zmiany nie zostały uruchomione.",
+        notice: "Naprawdę uruchamia przepływ pracy w postaci widocznej na tej stronie. Wyniki pojawią się tutaj.",
+        resultsNotice: "Wyniki ostatniego testu · ostatnie uruchomienie.",
         recordedDuration: ({ seconds }) => `Zarejestrowany czas wykonania · ${seconds} s`,
         loading: "Ładowanie wyników próby…",
     },
