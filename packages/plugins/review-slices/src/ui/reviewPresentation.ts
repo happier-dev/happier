@@ -20,6 +20,14 @@ const runtime: PluginDynamicResourceRuntime = {
         if (typeof value === 'string' && value.length > 0) children.push({ kind: 'group', title: label,
           children: [{ kind: 'text', text: value }] });
       }
+      if (typeof evidence.featureId === 'string' && evidence.featureId.length > 0) {
+        children.push({
+          kind: 'action',
+          hostAction: 'clipboard.write',
+          label: 'Copy slice ID',
+          input: { text: evidence.featureId },
+        });
+      }
     } else if (review?.kind === 'engineOptions') {
       children.push({ kind: 'text', text: 'clawpatch uses the selected provider, model and repository slices.' });
       for (const [field, label] of [['provider', 'Native provider'], ['model', 'Model'], ['featureIds', 'Selected slices']] as const) {
