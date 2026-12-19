@@ -225,7 +225,8 @@ export function declareMachineMcpEvents(input: Readonly<{
     if (!ingested.ok) return null;
     const loaded: LoadedPlugin = { pluginId, pluginRootPath: input.cliRoot, manifestPath: input.cliRoot,
         daemonEntryPath: input.cliRoot, devDaemonEntryPath: null, manifest: ingested.manifest,
-        sourceSpec: { kind: 'bundled', locator: input.cliRoot, trustPolicy: 'local_trusted', installPolicy: 'link' } };
+        sourceSpec: { kind: 'bundled', locator: input.cliRoot, trustPolicy: 'local_trusted', installPolicy: 'link',
+            resolvedVersion: ingested.manifest.version } };
     const loadResult = { loadedPlugins: [loaded], diagnosticsByPluginId: {} };
     const projection = projectPluginContributionRegistry({ ...loadResult, canonicalize: (_entry, value) => value, contributionDomain: 'daemonRuntime' });
     const contributes = projectLoadedPluginRegistry({ loadResult, pluginRegistry: projection, provenance: 'first_party', contributionDomain: 'daemonRuntime' });
