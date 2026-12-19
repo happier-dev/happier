@@ -796,9 +796,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                                     if (!session?.observeSourceTranscript) throw new Error('external_session_terminal_source_observation_unavailable');
                                                     await session.observeSourceTranscript(input);
                                                 },
-                                                projectRuntimeEvent: (event, admission, sourceReplayLocalId) => projectRuntimeTranscriptEvent({
+                                                projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
                                                     session: runTranscriptSession, provider: nativeIdentity.agentId, event,
-                                                    ...(sourceReplayLocalId === undefined ? {} : { sourceReplayLocalId }),
+                                                    ...source,
                                                     ...(admission ? { admission } : {}),
                                                 }),
                                             }),

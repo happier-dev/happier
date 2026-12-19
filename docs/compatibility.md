@@ -18070,6 +18070,26 @@ The nullable `SessionMessage.authorAccountId` relation is derived from the immut
 
 The Session record also carries an optional `hasOtherNamedCollaborator` audience-existence signal: true when the current authorized human audience contains another Account besides the requesting viewer. It is presentation-only (the transcript self-byline "You" suppression), independent of live presence, and never a roster, authorization input, or grant source. Omitted means the producer did not project it; consumers preserve the last known value instead of asserting a solo Session, and an explicit boolean always replaces it.
 
+### Recovered session transcript delivery (0.3 development)
+
+The released server v0.2.1 relay accepts live messages but its acknowledgement
+cannot confirm the original timestamps or provenance of recovered transcript
+rows. The runtime journal holds those rows while live messages continue over the
+released relay. It resumes historical delivery when the connection negotiates
+transcript observations. Recovered observations and live writes use the same
+process-wide delivery budget. Waiting for an independent historical
+acknowledgement leaves this Session's ordered live dispatcher available while
+there is delivery capacity.
+
+The same runtime journal saves recovered rows in the `recovered-history`
+subdirectory beside its ordinary queue file. A downgraded CLI v0.2.27 reads
+only the ordinary filename, so it can still drain live rows. When a current CLI
+restores both files, it preserves the relative order of surviving rows from the
+last shared snapshot. Existing recovered rows in the ordinary file move to the
+protected file before the ordinary file is rewritten. A live enqueue or
+acknowledgement that leaves the recovered rows and their order unchanged skips
+writing the protected file. Daemon terminal custody keeps its existing file format and location.
+
 ### Session visual references (0.3 development)
 
 These are development source contracts, not released availability or deployment

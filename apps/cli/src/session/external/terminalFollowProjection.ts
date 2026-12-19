@@ -14,10 +14,17 @@ export type ExternalSessionTerminalRuntimeEventProjectionResult =
   | Readonly<{ projected: false; reason: string }>;
 
 export type ExternalSessionTerminalFollowProjectionAdmission = CommittedTranscriptAdmission & Readonly<{
+  /** The source binding’s lifetime extends beyond any individual admission deadline. */
+  sourceLifetime?: AbortSignal;
   /** The follow owner captured fresh catch-up before its source admission settled. */
   replay?: true;
   /** A bound runtime already supplies the live tools and their turn identities. */
   runtimeOwnsLiveToolEvents?: true;
+}>;
+
+export type RuntimeTranscriptSource = Readonly<{
+  sourceReplayLocalId?: string;
+  historicalSource?: true;
 }>;
 
 export type ExternalSessionTerminalFollowProjector = (
@@ -201,24 +208,56 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
   projectRuntimeEvent(
     event: AgentSessionRuntimeEvent,
     admission?: ExternalSessionTerminalFollowProjectionAdmission,
-    sourceReplayLocalId?: string,
+    source?: RuntimeTranscriptSource,
   ): Promise<ExternalSessionTerminalRuntimeEventProjectionResult>;
 }>): ExternalSessionTerminalFollowProjector {
   let sequence = 0;
   return async (event, admission) => {
     if (event.kind !== 'data') return;
+    const project = async (
+      runtimeEvent: AgentSessionRuntimeEvent,
+      source?: RuntimeTranscriptSource,
+      custody: CommittedTranscriptAdmission | undefined = admission,
+    ) => {
+      sequence = runtimeEvent.sequence;
+      const historical = source?.historicalSource === true;
+      const result = await params.projectRuntimeEvent(runtimeEvent, custody ? {
+        ...custody,
+        requireDelivery: !historical,
+        ...(historical ? { reconcileNativeReplay: true } : {}),
+      } : undefined, source);
+      if (!result.projected) {
+        throw new Error('external_session_terminal_transcript_projection_rejected');
+      }
+    };
     for (const item of event.items) {
       if (item.kind === 'source_observation') {
         if (!event.providerSessionId || !params.observeSourceTranscript) {
           throw new Error('external_session_terminal_source_observation_unavailable');
         }
         if (admission?.signal.aborted) throw admission.signal.reason;
-        await params.observeSourceTranscript({
-          providerSessionId: event.providerSessionId,
-          sourceId: item.id,
-          row: item.data,
-          ...(event.phase ? { phase: event.phase } : {}),
-        });
+        let observing = true;
+        try {
+          await params.observeSourceTranscript({
+            providerSessionId: event.providerSessionId,
+            sourceId: item.id,
+            row: item.data,
+            ...(event.phase ? { phase: event.phase } : {}),
+            publishHistorical: async (historicalEvent) => {
+              const sourceLifetime = admission?.sourceLifetime;
+              if (!observing && !sourceLifetime) throw new Error('external_session_terminal_source_binding_unavailable');
+              const custody = observing ? admission : sourceLifetime && { signal: sourceLifetime };
+              custody?.signal.throwIfAborted();
+              await project(parseRuntimeTranscriptEvent({
+                ...historicalEvent,
+                sessionId: params.sessionId,
+                sequence: sequence + 1,
+              }), { historicalSource: true }, custody);
+            },
+          });
+        } finally {
+          observing = false;
+        }
         continue;
       }
       const runtimeEvent = toRuntimeTranscriptEvent({
@@ -229,14 +268,11 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
         ...(event.phase ? { phase: event.phase } : {}),
       });
       if (!runtimeEvent) continue;
-      const result = await params.projectRuntimeEvent(runtimeEvent, admission
-        ? { ...admission, requireDelivery: true }
-        : undefined, event.phase === 'initial_replay' || admission?.replay
-          ? item.localId ?? item.id : undefined);
-      if (!result.projected) {
-        throw new Error('external_session_terminal_transcript_projection_rejected');
-      }
-      sequence = runtimeEvent.sequence;
+      const historical = event.phase === 'initial_replay';
+      await project(runtimeEvent, historical || admission?.replay ? {
+        sourceReplayLocalId: item.localId ?? item.id,
+        ...(historical ? { historicalSource: true } : {}),
+      } : undefined);
       if (item.toolResultMedia) {
         if (!event.providerSessionId || !event.source || !params.materializeTranscriptMedia) {
           throw new Error('external_session_transcript_media_unavailable');

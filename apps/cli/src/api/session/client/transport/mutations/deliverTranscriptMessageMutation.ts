@@ -31,6 +31,11 @@ export type TranscriptMessageMutationDeliveryResult =
             | 'transcript_message_transport_unavailable'
             | 'transcript_message_invalid_observation'
             | 'transcript_message_delivery_failed';
+    }>
+    | Readonly<{
+        delivered: false;
+        reason: 'transcript_message_parked';
+        parkingReason: TranscriptMessageMutationParkingReason;
     }>;
 
 export type TranscriptMessageMutationDeliveryAck = Readonly<{
@@ -202,6 +207,25 @@ function toTranscriptMessageMutationDeliveryResult(
         : { delivered: false, reason: 'transcript_message_delivery_failed' };
 }
 
+export type TranscriptMessageMutationParkingReason =
+    | 'recovered_history_requires_observation_transport'
+    | 'split_tool_output_requires_observation_v2';
+
+export function readTranscriptMessageMutationParkingReason(
+    mutation: PersistedTranscriptMessageAppendMutationV1,
+    contract: SessionClientConnectionContractResult | null | undefined,
+): TranscriptMessageMutationParkingReason | null {
+    const mode = contract?.transcriptTransport.mode;
+    if (mode === 'released_server_v0_2_1' && mutation.provenance?.source === 'history') {
+        return 'recovered_history_requires_observation_transport';
+    }
+    if ((mode === 'released_server_v0_2_1' || mode === 'session_transcript_observation_v1')
+        && mutation.toolOutputPart !== undefined) {
+        return 'split_tool_output_requires_observation_v2';
+    }
+    return null;
+}
+
 export async function deliverTranscriptMessageMutation(params: Readonly<{
     token: string;
     socket: SessionClientDurableMutationSocket | null;
@@ -218,9 +242,8 @@ export async function deliverTranscriptMessageMutation(params: Readonly<{
         provenance: parsedProvenance.data,
     };
     const mode = params.connectionContract?.transcriptTransport.mode;
-    if (mutation.toolOutputPart !== undefined && mode !== 'session_transcript_observation_v2') {
-        return { delivered: false, reason: 'transcript_message_transport_unavailable' };
-    }
+    const parkingReason = readTranscriptMessageMutationParkingReason(mutation, params.connectionContract);
+    if (parkingReason) return { delivered: false, reason: 'transcript_message_parked', parkingReason };
     if (mode === 'released_server_v0_2_1') {
         const releasedResult = params.socket
             ? await tryReleasedServerV021TranscriptMutation({ socket: params.socket, mutation, signal: params.signal })
@@ -264,7 +287,8 @@ export async function deliverTranscriptMessageMutationBatch(params: Readonly<{
     const sessionId = first?.sessionId;
     if (!sessionId
         || second?.sessionId !== sessionId
-        || (version !== 2 && (first.toolOutputPart !== undefined || second.toolOutputPart !== undefined))) {
+        || readTranscriptMessageMutationParkingReason(first, params.connectionContract)
+        || readTranscriptMessageMutationParkingReason(second, params.connectionContract)) {
         return null;
     }
     const members: TranscriptMessageAppendMutationV1[] = [];
@@ -272,7 +296,7 @@ export async function deliverTranscriptMessageMutationBatch(params: Readonly<{
     let encodedBytes = Buffer.byteLength(JSON.stringify([SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1,
         { v: 1, sessionId, observations: [] }]));
     for (const persisted of params.mutations) {
-        if (persisted.sessionId !== sessionId || (version !== 2 && persisted.toolOutputPart !== undefined)) break;
+        if (persisted.sessionId !== sessionId || readTranscriptMessageMutationParkingReason(persisted, params.connectionContract)) break;
         const provenance = SessionTranscriptObservationProvenanceV1Schema.safeParse(persisted.provenance);
         if (!provenance.success) break;
         const mutation: TranscriptMessageAppendMutationV1 = { ...persisted, provenance: provenance.data };

@@ -322,6 +322,7 @@ export { AgentSessionRealtimeStartResultV1Schema } from '../../agentRuntime/proj
 export type { AgentSessionRealtimeStopResult } from '../../agentRuntime/projections.js';
 export type { AgentSessionRunnerFactoryLocatorV1 } from '../../agentRuntime/projections.js';
 export type { AgentSessionRuntime } from '../../agentRuntime/projections.js';
+export type { AgentHistoricalSourceTranscriptEvent, AgentSourceTranscriptObservation } from '../../agentRuntime/projections.js';
 export type { AgentAuthoredSessionRuntimeCapabilities } from '../../agentRuntime/projections.js';
 export type { AgentSessionRuntimeCapabilitySupportLevel } from '../../agentRuntime/projections.js';
 export type { AgentSessionRuntimeAuthApplyRequest } from '../../agentRuntime/projections.js';

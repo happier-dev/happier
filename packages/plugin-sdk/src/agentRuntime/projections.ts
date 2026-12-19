@@ -330,6 +330,7 @@ export type {
 } from './registration.js';
 export type {
   AgentConfigurationScalar,
+  AgentHistoricalSourceTranscriptEvent,
   AgentLaunchEnvironment,
   AgentPermissionIntent,
   AgentSessionCancelResult,
@@ -358,6 +359,7 @@ export type {
   AgentSessionSendRequest,
   AgentSessionSendResult,
   AgentSessionStartupInstructions,
+  AgentSourceTranscriptObservation,
   TimestampedAgentValue,
 } from './session.js';
 export type {

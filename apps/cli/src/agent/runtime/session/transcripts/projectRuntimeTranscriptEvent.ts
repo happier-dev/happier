@@ -215,7 +215,7 @@ function hasOwn(value: object, key: PropertyKey): boolean {
 
 function resolveCommittedTranscriptObservation(event: Readonly<{
   emittedAtMs: number;
-}>): Readonly<{
+}>, historicalSource?: true): Readonly<{
   createdAt: number;
   updatedAt: number;
   provenance: SessionTranscriptObservationProvenanceV1;
@@ -223,7 +223,7 @@ function resolveCommittedTranscriptObservation(event: Readonly<{
   return {
     createdAt: event.emittedAtMs,
     updatedAt: event.emittedAtMs,
-    provenance: { kind: 'non_dependent', source: 'external' },
+    provenance: { kind: 'non_dependent', source: historicalSource ? 'history' : 'external' },
   };
 }
 
@@ -739,6 +739,7 @@ export function projectRuntimeTranscriptEvent(params: Readonly<{
   admission?: CommittedTranscriptAdmission;
   /** Native replay identity, carried by the host follow adapter without filtering source evidence. */
   sourceReplayLocalId?: string;
+  historicalSource?: true;
   replayCloudTranscript?: true;
   normalizedToolTurnChangeTracker?: NormalizedToolTurnChangeTracker;
   /** Foreground checkpoint finalization joins native evidence before publishing the single card. */
@@ -777,7 +778,7 @@ async function projectRuntimeTranscriptEventNow(
     return { projected: false, reason: 'session_mismatch' };
   }
   const replayLocalId = params.sourceReplayLocalId;
-  if ((!replayLocalId && !params.replayCloudTranscript)
+  if ((!replayLocalId && !params.historicalSource && !params.replayCloudTranscript)
     || event.kind !== 'tool-call' && event.kind !== 'tool-result') {
     return projectRuntimeTranscriptEventContent(params, cancellationMarker);
   }
@@ -981,7 +982,7 @@ async function projectRuntimeTranscriptEventContent(
   }
   if (event.kind === 'tool-call') {
     let assistantReceipt: Readonly<{ finalAssistantMessageSeq?: number }> = {};
-    if (isForegroundTurnRuntimeTranscriptEvent(event) && params.runtimeMessageDeltaBridge) {
+    if (!params.historicalSource && isForegroundTurnRuntimeTranscriptEvent(event) && params.runtimeMessageDeltaBridge) {
       assistantReceipt = await flushRequiredRuntimeTranscriptSegments({
         bridge: params.runtimeMessageDeltaBridge,
         reason: 'tool-call-boundary',
@@ -1007,7 +1008,9 @@ async function projectRuntimeTranscriptEventContent(
       },
       meta: buildRuntimeToolMeta(event, 'tool-call', false),
       ...(params.toolNormalizationSource ? { toolNormalizationSource: params.toolNormalizationSource } : {}),
-      provenance: { kind: 'non_dependent', source: event.sidechainId ? 'sidechain' : 'external' },
+      ...(params.historicalSource
+        ? resolveCommittedTranscriptObservation(event, params.historicalSource)
+        : { provenance: { kind: 'non_dependent', source: event.sidechainId ? 'sidechain' : 'external' } }),
       eventKind: event.kind,
       ...(holderReplay ? { holderReplay } : {}),
       ...(params.admission === undefined ? {} : { admission: params.admission }),
@@ -1015,7 +1018,7 @@ async function projectRuntimeTranscriptEventContent(
     if (receipt.delivered && transcriptProjections.get(params.session)?.sessionScopedToolIds) {
       getSessionCommittedTranscriptLocalIds(params.session).add(localId);
     }
-    if (!sessionScopedTranscript && isRecord(event.input)) {
+    if (!params.historicalSource && !sessionScopedTranscript && isRecord(event.input)) {
       params.normalizedToolTurnChangeTracker?.observeToolCall({
         callId: event.toolCallId,
         toolName: event.toolName,
@@ -1032,7 +1035,7 @@ async function projectRuntimeTranscriptEventContent(
     const launchSidechainId = !event.sidechainId && isRecord(event.output)
       ? event.output.sidechainId
       : undefined;
-    if (typeof launchSidechainId === 'string' && params.runtimeMessageDeltaBridge) {
+    if (!params.historicalSource && typeof launchSidechainId === 'string' && params.runtimeMessageDeltaBridge) {
       const summaries = await params.runtimeMessageDeltaBridge.flushAll({
         reason: 'turn-end',
         selectStream: stream => stream.sidechainId === launchSidechainId && stream.messageId === undefined,
@@ -1057,7 +1060,7 @@ async function projectRuntimeTranscriptEventContent(
       ...(params.toolNormalizationSource ? { toolNormalizationSource: params.toolNormalizationSource } : {}),
       createdAt,
       updatedAt: Math.max(createdAt, event.emittedAtMs),
-      provenance: { kind: 'non_dependent', source: event.sidechainId ? 'sidechain' : 'external' },
+      provenance: { kind: 'non_dependent', source: params.historicalSource ? 'history' : event.sidechainId ? 'sidechain' : 'external' },
       eventKind: event.kind,
       ...(holderReplay ? { holderReplay } : {}),
       ...(params.admission === undefined ? {} : { admission: params.admission }),
@@ -1065,7 +1068,7 @@ async function projectRuntimeTranscriptEventContent(
     if (receipt.delivered && transcriptProjections.get(params.session)?.sessionScopedToolIds) {
       getSessionCommittedTranscriptLocalIds(params.session).add(localId);
     }
-    if (!sessionScopedTranscript) params.normalizedToolTurnChangeTracker?.observeToolResult({
+    if (!params.historicalSource && !sessionScopedTranscript) params.normalizedToolTurnChangeTracker?.observeToolResult({
       callId: event.toolCallId,
       isError: event.isError === true,
       result: readNormalizedToolChangeResult(event.output),
@@ -1263,7 +1266,7 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: false, reason: 'unsupported_event' };
   }
 
-  const observation = resolveCommittedTranscriptObservation(event);
+  const observation = resolveCommittedTranscriptObservation(event, params.historicalSource);
   assertRequiredTranscriptAdmission(params.admission, event.kind);
   const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
   const pending = transcriptProjections.get(params.session)!.commits;
@@ -1290,7 +1293,8 @@ async function projectRuntimeTranscriptEventContent(
         session: params.session,
         text: event.text,
         localId: event.messageId,
-        meta: { happierProvenanceV1: buildSessionTranscriptMessageProvenanceV1('runtimeTranscript') },
+        meta: { happierProvenanceV1: buildSessionTranscriptMessageProvenanceV1('runtimeTranscript'),
+          ...(event.nativeContent ? { nativeContent: event.nativeContent } : {}) },
         ...observation,
         eventKind: event.kind,
         ...(params.admission === undefined ? {} : { admission: params.admission }),
@@ -1300,7 +1304,7 @@ async function projectRuntimeTranscriptEventContent(
     }
     if (!provider) throw new RuntimeTranscriptRequiredAdmissionError('durable_enqueue_unavailable', event.kind);
     // Peer-delivered text is a whole message from another agent, never a stream segment of this Agent's reply.
-    if (params.runtimeMessageDeltaBridge && !event.peer) {
+    if (!params.historicalSource && params.runtimeMessageDeltaBridge && !event.peer) {
       assertRequiredTranscriptAdmission(params.admission, event.kind);
       const summary = await params.runtimeMessageDeltaBridge.finalizeSegment({
         ...buildRuntimeMessageStreamArgs(event, event.role),

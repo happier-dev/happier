@@ -9,12 +9,15 @@ export async function projectRuntimeCompactionEvent(params: Readonly<{
   session: RuntimeTranscriptProjectionSession;
   provider?: string;
   admission?: CommittedTranscriptAdmission;
+  historicalSource?: true;
   event: Extract<AgentSessionRuntimeEvent, { kind: 'context-compaction' }>;
 }>): Promise<RuntimeTranscriptProjectionResult> {
   const { event } = params;
   if (!params.provider || event.phase === 'outcomeUnknown') return { projected: false, reason: 'unsupported_event' };
   const trigger = event.trigger === 'automatic' ? 'auto' : event.trigger;
-  const localId = buildAgentEventLocalId('context-compaction', [trigger, `compaction-${event.compactionId}`, event.phase, event.sequence]);
+  const localId = buildAgentEventLocalId('context-compaction', params.historicalSource
+    ? ['history', `compaction-${event.compactionId}`, event.phase, event.emittedAtMs]
+    : [trigger, `compaction-${event.compactionId}`, event.phase, event.sequence]);
   const diagnostic = 'diagnostic' in event ? event.diagnostic : undefined;
   await commitRuntimeSessionEvent({
     session: params.session,
@@ -39,6 +42,7 @@ export async function projectRuntimeCompactionEvent(params: Readonly<{
     },
     createdAt: event.emittedAtMs,
     updatedAt: event.emittedAtMs,
+    ...(params.historicalSource ? { provenance: { kind: 'non_dependent', source: 'history' } } : {}),
     meta: { source: 'runtime', runtimeEventKind: event.kind,
       ...(event.turnId === undefined ? {} : { runtimeTurnId: event.turnId }) },
     ...(params.admission === undefined ? {} : { admission: params.admission }),

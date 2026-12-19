@@ -8,8 +8,10 @@ import type { SessionFollowTerminalAckFactsV1 } from '@happier-dev/protocol/sess
 export type CommittedTranscriptAdmission = Readonly<{
   signal: AbortSignal;
   deadlineAtMs?: number;
-  /** Ordered terminal observations must reach server custody before later input acceptance. */
+  /** Ordered live terminal observations must reach Home before later input acceptance. */
   requireDelivery?: boolean;
+  /** Initial native replay can reuse an identical source identity the journal already owns. */
+  reconcileNativeReplay?: true;
 }>;
 
 export class CommittedTranscriptAdmissionExpiredError extends Error {

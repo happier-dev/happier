@@ -1,4 +1,3 @@
-import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId } from '../../../../protocol/providerIdentity.js';
 import { isSidechainSessionHook, isClaudeSidechainRuntimeEvidence } from '../../../hooks/sidechain.js';
@@ -20,6 +19,7 @@ import { parseRawJsonLinesObject, parseRawJsonLinesLine } from '../../../transcr
 import { createClaudeJsonlResetReplaySuppressor } from '../../../transcripts/jsonlReplaySuppression.js';
 import type { RawJSONLines } from '../../../transcripts/rawJsonLines.js';
 import type { ClaudeRuntimeLogger } from '../../dependencies.js';
+import type { ClaudeSourceTranscriptObservation } from '../../providerEvents.js';
 
 export const CLAUDE_UNIFIED_TRANSCRIPT_FINAL_DRAIN_TIMEOUT_MS = 750;
 
@@ -44,7 +44,7 @@ export type ClaudeUnifiedProviderTranscriptPublisher = Readonly<{
     transcriptPath: string;
     startAt?: TranscriptFileFollowStartAtV1;
   }>): Promise<ClaudeUnifiedProviderTranscriptBindResult>;
-  observeSourceTranscript(input: Readonly<{ providerSessionId: string; sourceId: string; row: JsonValue; phase?: 'initial_replay' }>): Promise<void>;
+  observeSourceTranscript(input: ClaudeSourceTranscriptObservation): Promise<void>;
   drainNow(): Promise<void>;
   dispose(options?: Readonly<{ drainTimeoutMs?: number }>): Promise<void>;
 }>;
@@ -60,8 +60,9 @@ export type ClaudeUnifiedProviderTranscriptPublisherParams = Readonly<{
    * transcript. This is the single shared raw-row seam where derived work-state
    * sources (e.g. the native `/goal` source, which consumes `goal_status`
    * attachments + the system-init `slash_commands`) observe the stream without
-   * disturbing the lifecycle/message-commit channel. Must be allocation-light
-   * and non-throwing; it runs inside the shared file-follow row callback.
+   * disturbing the lifecycle/message-commit channel. File-follow observations
+   * stay allocation-light and non-throwing; the ordered source also awaits
+   * custody of replay-derived output.
    */
   onObserveRow?: (
     row: RawJSONLines,
@@ -72,6 +73,8 @@ export type ClaudeUnifiedProviderTranscriptPublisherParams = Readonly<{
       phase?: 'initial_replay';
       orderedSource?: true;
       projectedTaskResult?: RawJSONLines | null;
+      projectedTaskResultHistorical?: boolean;
+      publishHistorical?: ClaudeSourceTranscriptObservation['publishHistorical'];
     }>,
   ) => void | Promise<void>;
 }>;
@@ -577,12 +580,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
         && mapClaudeUnifiedTranscriptLifecyclePayload(payload, payload.providerSessionId) !== null);
   }
 
-  async function observeSourceTranscript(input: Readonly<{
-    providerSessionId: string;
-    sourceId: string;
-    row: JsonValue;
-    phase?: 'initial_replay';
-  }>): Promise<void> {
+  async function observeSourceTranscript(input: ClaudeSourceTranscriptObservation): Promise<void> {
     const activeBinding = binding;
     if (
       disposed || !activeBinding || activeBinding.sourceFollowFailure
@@ -597,11 +595,12 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
       const row = parseRawJsonLinesObject(input.row);
       if (row) {
         // Replay settles task results through the same ordered projector as live rows.
-        const projectedTaskResult = activeBinding.taskNotificationProjector.project(row);
+        const projectedTaskResult = activeBinding.taskNotificationProjector.project(row, undefined, activeBinding.providerSessionId);
         await params.onObserveRow?.(row, {
           providerSessionId: activeBinding.providerSessionId, transcriptPath: activeBinding.transcriptPath,
-          historicalReplay: true, phase: 'initial_replay',
-          ...(projectedTaskResult ? { projectedTaskResult: projectedTaskResult.message } : {}),
+          historicalReplay: true, phase: 'initial_replay', publishHistorical: input.publishHistorical,
+          ...(projectedTaskResult ? { projectedTaskResult: projectedTaskResult.message,
+            projectedTaskResultHistorical: projectedTaskResult.historicalProviderSessionId !== undefined } : {}),
         });
       }
       activeBinding.observedSourceIds.add(input.sourceId);
@@ -630,7 +629,9 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
       providerSessionId: activeBinding.providerSessionId, transcriptPath: activeBinding.transcriptPath,
       historicalReplay: false,
       orderedSource: true,
-      ...(projectedTaskResult ? { projectedTaskResult: projectedTaskResult.message } : {}),
+      publishHistorical: input.publishHistorical,
+      ...(projectedTaskResult ? { projectedTaskResult: projectedTaskResult.message,
+        projectedTaskResultHistorical: projectedTaskResult.historicalProviderSessionId !== undefined } : {}),
     });
     if (fact) {
       // The row observer publishes an unlinked hand-back as peer text; it is never a prompt or lifecycle row.

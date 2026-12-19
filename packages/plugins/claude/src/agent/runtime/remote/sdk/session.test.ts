@@ -11,6 +11,7 @@ import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/ag
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
+  AgentHistoricalSourceTranscriptEvent,
   AgentSessionModelsSource,
   AgentSessionHostServices,
   AgentSessionRuntimeContext,
@@ -853,7 +854,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { subscription.dispose(); await session.dispose(); }
   });
 
-  it('projects ordered SDK initial replay task reports and unlinked hand-backs without replaying ordinary tool results', async () => {
+  it.each([false, true])('projects ordered SDK task reports and unlinked hand-backs using historical custody when supplied (%s)', async (historicalCustody) => {
     const exec = createSdkExecFixture();
     const hooks = createSessionHooksFixture();
     let replayBaseline: (() => Promise<void>) | undefined;
@@ -869,6 +870,10 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     const context = { session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } } } as unknown as AgentSessionRuntimeContext;
     const session = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId: 'sdk-replay-handback', cwd: '/tmp/claude-project' }, context);
     const events: AgentSessionRuntimeEvent[] = [];
+    const deferredCustody = createDeferred<void>();
+    const publishHistorical = vi.fn(async (event: AgentHistoricalSourceTranscriptEvent) => {
+      if (event.kind === 'tool-result' && event.toolCallId === 'deferred-tool') await deferredCustody.promise;
+    });
     const subscription = session.watch(event => events.push(event));
     const providerSessionId = 'native-replay-handback';
     replayBaseline = async () => {
@@ -882,10 +887,14 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           summary: 'Early findings', uuid: 'early-terminal', timestamp: '2026-09-30T00:00:00.000Z' },
         { ...claudeAsyncAgentLaunchAck({ taskId: 'early', toolUseId: 'early-tool', uuid: 'late-ack' }),
           timestamp: '2026-10-02T00:00:00.000Z' },
+        { type: 'system', subtype: 'task_notification', task_id: 'deferred', status: 'completed',
+          summary: 'Deferred findings', uuid: 'deferred-terminal', timestamp: '2026-09-29T00:00:00.000Z' },
       ];
       for (const [index, row] of rows.entries()) {
-        await session.observeSourceTranscript({ providerSessionId, sourceId: `history:${index}`, phase: 'initial_replay',
-          row: { session_id: providerSessionId, timestamp: '2026-10-01T00:00:00.000Z', ...row } });
+        const observation = { providerSessionId, sourceId: `history:${index}`, phase: 'initial_replay' as const,
+          row: { session_id: providerSessionId, timestamp: '2026-10-01T00:00:00.000Z', ...row },
+          ...(historicalCustody ? { publishHistorical } : {}) };
+        await session.observeSourceTranscript(observation);
         if (index === 1) expect(events.filter(event => event.kind === 'tool-result' || event.kind === 'transcript-message-committed')).toEqual([]);
       }
     };
@@ -896,15 +905,30 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await hook(providerSessionId, { hook_event_name: 'SessionStart', session_id: providerSessionId,
         source: 'resume', transcript_path: '/tmp/native-replay-handback.jsonl' });
       expect(ctx.agentRuntime.transcripts.followSource).toHaveBeenCalled();
-      expect(events.filter(event => event.kind === 'tool-result')).toEqual([
+      await exec.emit({ type: 'system', subtype: 'init', session_id: providerSessionId });
+      await exec.emit({ ...claudeAsyncAgentLaunchAck({ taskId: 'deferred', toolUseId: 'deferred-tool', uuid: 'live-ack' }),
+        session_id: providerSessionId, timestamp: '2026-10-03T00:00:00.000Z' });
+      await exec.emit(claudeHandbackUserRow({ withReportText: true, taskId: 'live-peer', uuid: 'live-peer', sessionId: providerSessionId }));
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ messageId: 'claude-jsonl:main:user:live-peer' })));
+      const historicalEvents = publishHistorical.mock.calls.map(([event]) => event);
+      const projectedEvents = historicalCustody ? historicalEvents : events.filter(event =>
+        event.kind !== 'transcript-message-committed' || event.messageId !== 'claude-jsonl:main:user:live-peer');
+      expect(projectedEvents.filter(event => event.kind === 'tool-result')).toEqual([
         expect.objectContaining({ toolCallId: 'toolu_a1', output: CLAUDE_HANDBACK_REPORT, emittedAtMs: Date.parse('2026-10-01T00:00:00.000Z') }),
         expect.objectContaining({ toolCallId: 'early-tool', output: 'Early findings', emittedAtMs: Date.parse('2026-09-30T00:00:00.000Z') }),
+        expect.objectContaining({ toolCallId: 'deferred-tool', output: 'Deferred findings',
+          ...(historicalCustody ? { emittedAtMs: Date.parse('2026-09-29T00:00:00.000Z') } : {}) }),
       ]);
-      expect(events.filter(event => event.kind === 'transcript-message-committed')).toEqual([
+      expect(projectedEvents.filter(event => event.kind === 'transcript-message-committed')).toEqual([
         expect.objectContaining({ role: 'assistant', text: CLAUDE_HANDBACK_REPORT, peer: { name: 'general-purpose', handback: true } }),
       ]);
-      expect(events.find(event => event.kind === 'tool-result')).not.toHaveProperty('turnId', expect.any(String));
-    } finally { subscription.dispose(); await session.dispose(); }
+      expect(projectedEvents.find(event => event.kind === 'tool-result')).not.toHaveProperty('turnId', expect.any(String));
+      if (historicalCustody) {
+        expect(events.filter(event => event.kind === 'tool-result' || event.kind === 'transcript-message-committed')).toEqual([
+          expect.objectContaining({ messageId: 'claude-jsonl:main:user:live-peer' }),
+        ]);
+      }
+    } finally { deferredCustody.resolve(); subscription.dispose(); await session.dispose(); }
   });
 
   it.each([true, false, undefined])('issue506 uses exact typed SDK background proof and presentation alias (%s)', async (isBackgrounded) => {

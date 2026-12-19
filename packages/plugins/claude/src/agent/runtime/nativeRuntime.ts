@@ -51,7 +51,7 @@ import type {
   ClaudeRuntimePromptSubmissionOutcome,
   ClaudeRuntimeTurnOperations,
 } from './providerOperations.js';
-import type { ClaudeProviderEvent } from './providerEvents.js';
+import type { ClaudeProviderEvent, ClaudeSourceTranscriptObservation } from './providerEvents.js';
 import { createClaudeConnectedServiceRuntimeAuthAdapter } from '../auth/services/runtime/failure.js';
 import { readClaudeConnectedServiceRuntimeServiceFromEnv } from '../auth/services/runtime/env.js';
 import {
@@ -156,7 +156,7 @@ export type ClaudeNativeSessionOperations = ClaudeRuntimeTurnOperations & Readon
   prepareTerminalPresentation?: AgentSessionRuntime['prepareTerminalPresentation'];
   observeTerminalExecution?: AgentSessionRuntime['observeTerminalExecution'];
   supportsEffort?: boolean;
-  observeSourceTranscript?: AgentSessionRuntime['observeSourceTranscript'];
+  observeSourceTranscript?(input: ClaudeSourceTranscriptObservation): Promise<void>;
   subscribeEffectiveModel?: ClaudeEffectiveModelEvidenceSubscription;
   subscribeUsageObservation?: ClaudeUsageObservationSubscription<ClaudeRuntimeUsageObservation>;
   subscribeCanonicalAgentSessionEvents?: (
@@ -882,7 +882,19 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           ? operations.runtimeAuthIdentity?.observeSource(input) : null;
         if (identity) enqueueOrEmit({kind: 'connected-account-identity-observed',
           service: {pluginId: 'happier.agent.claude', localId: 'claude-subscription'}, ...identity}, identity.observedAtMs);
-        await operations.observeSourceTranscript?.(input);
+        const { publishHistorical, ...observation } = input;
+        await operations.observeSourceTranscript?.({
+          ...observation,
+          ...(publishHistorical ? { publishHistorical: async (event) => {
+            const mapped = mapEvent(event, null);
+            if (!mapped || (mapped.kind !== 'tool-result' && mapped.kind !== 'transcript-message-committed'
+              && !(mapped.kind === 'context-compaction' && mapped.phase === 'completed'))) {
+              throw new Error('Claude historical source emitted an unsupported event.');
+            }
+            const { turnId: _turnId, ...sourceEvent } = mapped;
+            await publishHistorical({ ...sourceEvent, emittedAtMs: event.emittedAtMs });
+          } } : {}),
+        });
       },
     } : {}),
     async connectedServiceApplicationSettled() {

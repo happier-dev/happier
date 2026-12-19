@@ -488,6 +488,79 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
+  it('preserves historical source custody for raw facts released after the live cutoff', async () => {
+    const transcripts = createManualTranscriptFollowFixture();
+    let replayBaseline: (() => Promise<void>) | undefined;
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      transcripts: { ...transcripts.service, followSource: vi.fn(async () => {
+        await replayBaseline?.();
+        return { dispose: vi.fn(async () => undefined) };
+      }) },
+    });
+    const operations = createClaudeUnifiedTerminalProviderOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'unified-historical-source',
+      hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+    });
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
+      kind: 'create', sessionId: 'unified-historical-source', cwd: '/tmp/claude-project',
+    }, { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => events.push(event));
+    const publishHistorical = vi.fn(async (_event: unknown) => undefined);
+    const providerSessionId = 'claude-provider-session-1';
+    const historicalTimestamp = '2026-09-30T00:00:00.000Z';
+    const liveTimestamp = '2026-10-02T00:00:00.000Z';
+    replayBaseline = async () => {
+      const historicalRows = [
+        { type: 'system', subtype: 'task_notification', task_id: 'early', status: 'completed',
+          summary: 'Early findings', uuid: 'early-terminal' },
+        claudeHandbackUserRow({ withReportText: true, taskId: 'old-peer', uuid: 'old-peer' }),
+        { type: 'system', subtype: 'compact_boundary', uuid: 'old-boundary',
+          compactMetadata: { trigger: 'auto', preTokens: 220_000 } },
+      ];
+      for (const [index, raw] of historicalRows.entries()) {
+        const row = { ...raw, sessionId: providerSessionId, timestamp: historicalTimestamp };
+        const observation = { providerSessionId, sourceId: `history:${index}`, phase: 'initial_replay' as const, row, publishHistorical };
+        await session.observeSourceTranscript?.(observation);
+      }
+    };
+    try {
+      await operations.startProviderSession();
+      const hook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0].onSessionHook;
+      if (!hook || !session.observeSourceTranscript) throw new Error('native transcript transport was not registered');
+      await hook(providerSessionId, { hook_event_name: 'SessionStart', session_id: providerSessionId,
+        source: 'resume', transcript_path: '/tmp/claude-provider-session-1.jsonl' });
+
+      const liveRows = [
+        claudeAsyncAgentLaunchAck({ taskId: 'early', toolUseId: 'early-tool', uuid: 'late-ack' }),
+        claudeHandbackUserRow({ withReportText: true, taskId: 'live-peer', uuid: 'live-peer' }),
+      ];
+      for (const [index, raw] of liveRows.entries()) {
+        const row = { ...raw, sessionId: providerSessionId, timestamp: liveTimestamp };
+        const observation = { providerSessionId, sourceId: `live:${index}`, row, publishHistorical };
+        await session.observeSourceTranscript(observation);
+      }
+
+      expect(publishHistorical.mock.calls.map(([event]) => event)).toEqual([
+        expect.objectContaining({ kind: 'transcript-message-committed', messageId: 'claude-jsonl:main:user:old-peer',
+          emittedAtMs: Date.parse(historicalTimestamp) }),
+        expect.objectContaining({ kind: 'context-compaction', compactionId: 'claude:compact_boundary:claude-provider-session-1:old-boundary',
+          phase: 'completed', trigger: 'automatic', tokenCountBefore: 220_000, emittedAtMs: Date.parse(historicalTimestamp) }),
+        expect.objectContaining({ kind: 'tool-result', toolCallId: 'early-tool', output: 'Early findings',
+          emittedAtMs: Date.parse(historicalTimestamp) }),
+      ]);
+      expect(events.filter(event => event.kind === 'tool-result' || event.kind === 'transcript-message-committed'
+        || event.kind === 'context-compaction')).toEqual([
+        expect.objectContaining({ kind: 'transcript-message-committed', messageId: 'claude-jsonl:main:user:live-peer' }),
+      ]);
+    } finally {
+      subscription.dispose();
+      await session.dispose();
+    }
+  });
+
   it('recognizes native generation without turn-start hooks and queues input without interruption', async () => {
     const terminalHost = createTerminalHostFixture();
     terminalHost.service.captureInputState = vi.fn(async () => ({

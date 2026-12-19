@@ -4,7 +4,7 @@ import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWork
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readFile, readdir, unlink } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import { configuration } from '@/configuration';
 import { SessionRoleEditSchema, type SessionRoleEdit } from '@/session/roles/sessionRoleEdit';
@@ -69,11 +69,17 @@ export type SessionClientDurableMutationJournalPaths = Readonly<{
     deadLetterPath: string;
 }>;
 
+type PersistedRecoveredHistory = Readonly<{
+    rows: readonly QueuedSessionClientDurableMutation[];
+    positions: ReadonlyMap<string, number>;
+}>;
+
 export type SessionClientDurableMutationPersistenceContext = Readonly<{
     env?: NodeJS.ProcessEnv;
     custody: SessionClientDurableMutationJournalCustody;
     sessionId: string;
     paths: SessionClientDurableMutationJournalPaths;
+    recoveredHistory: { persisted?: PersistedRecoveredHistory };
     parseQueuedMutation(value: unknown, expectedSessionId: string, stored?: boolean): ParseQueuedResult;
 }>;
 
@@ -258,6 +264,7 @@ export function createSessionClientDurableMutationPersistenceContext(params: Rea
         custody: params.custody,
         sessionId: params.sessionId,
         paths: resolveSessionClientDurableMutationJournalPaths(params),
+        recoveredHistory: {},
         parseQueuedMutation: params.parseQueuedMutation,
     };
 }
@@ -330,6 +337,15 @@ async function readSessionMutationFile(filePath: string): Promise<string | null>
     }
 }
 
+function resolveRecoveredHistoryJournalPath(queuePath: string): string {
+    return join(dirname(queuePath), 'recovered-history', basename(queuePath));
+}
+
+function isRecoveredHistoryMutation(mutation: QueuedSessionClientDurableMutation): boolean {
+    return mutation.kind === 'transcript_message_append'
+        && mutation.payload.provenance?.source === 'history';
+}
+
 async function loadReferencedPrerequisiteMutationIds(
     sessionId: string,
     context?: SessionClientDurableMutationPersistenceContext,
@@ -345,24 +361,22 @@ async function loadReferencedPrerequisiteMutationIds(
         }
         mutationIds.add(mutationId);
     };
-    const fileContents = await readSessionMutationFile(
-        context?.paths.queuePath ?? resolveSessionClientDurableMutationOutboxPath(sessionId),
-    );
-    if (fileContents === null) return { mutationIds, overflowCount };
-    try {
-        const parsed = JSON.parse(fileContents) as unknown;
-        if (!isRecord(parsed) || parsed.v !== 1 || !Array.isArray(parsed.mutations)) {
-            return { mutationIds, overflowCount };
-        }
-        for (const rawMutation of parsed.mutations) {
-            if (!isRecord(rawMutation)) continue;
-            addDependencyMutationIds(rawMutation.dependsOn, add);
-            if (isRecord(rawMutation.payload)) {
-                addDependencyMutationIds(rawMutation.payload.dependsOn, add);
+    const queuePath = context?.paths.queuePath ?? resolveSessionClientDurableMutationOutboxPath(sessionId);
+    const paths = context?.custody === 'daemon' ? [queuePath] : [queuePath, resolveRecoveredHistoryJournalPath(queuePath)];
+    for (const path of paths) {
+        const fileContents = await readSessionMutationFile(path);
+        if (fileContents === null) continue;
+        try {
+            const parsed = JSON.parse(fileContents) as unknown;
+            if (!isRecord(parsed) || parsed.v !== 1 || !Array.isArray(parsed.mutations)) continue;
+            for (const rawMutation of parsed.mutations) {
+                if (!isRecord(rawMutation)) continue;
+                addDependencyMutationIds(rawMutation.dependsOn, add);
+                if (isRecord(rawMutation.payload)) addDependencyMutationIds(rawMutation.payload.dependsOn, add);
             }
+        } catch {
+            // The journal loader owns reporting unreadable rows.
         }
-    } catch {
-        return { mutationIds, overflowCount };
     }
     return { mutationIds, overflowCount };
 }
@@ -1331,12 +1345,49 @@ export function parseDaemonSessionClientDurableMutation(
 export async function loadSessionClientDurableMutationOutbox(
     sessionId: string,
     context?: SessionClientDurableMutationPersistenceContext,
+    onHistoryMigrationRequired?: () => void,
 ): Promise<QueuedSessionClientDurableMutation[]> {
-    const fileContents = await readSessionMutationFile(
-        context?.paths.queuePath ?? resolveSessionClientDurableMutationOutboxPath(sessionId),
+    const queuePath = context?.paths.queuePath ?? resolveSessionClientDurableMutationOutboxPath(sessionId);
+    const regular = await loadSessionMutationOutboxFile(sessionId, queuePath, context);
+    if (context?.custody === 'daemon') return regular;
+    let mutationOrder: readonly string[] = [];
+    const history = await loadSessionMutationOutboxFile(
+        sessionId,
+        resolveRecoveredHistoryJournalPath(queuePath),
+        context,
+        (order) => { mutationOrder = order; },
     );
+    if (regular.some(isRecoveredHistoryMutation)) onHistoryMigrationRequired?.();
+    const positions = new Map(mutationOrder.map((id, index) => [id, index]));
+    if (context && (history.length === 0 || mutationOrder.length > 0)) {
+        context.recoveredHistory.persisted = { rows: history, positions };
+    }
+    if (mutationOrder.length === 0) return [...regular, ...history];
+
+    // The older writer can drain or append ordinary rows while history is protected.
+    // Keep the relative order of every surviving row from the shared snapshot.
+    return [...regular, ...history].sort((left, right) => (
+        (positions.get(left.mutationId) ?? mutationOrder.length)
+        - (positions.get(right.mutationId) ?? mutationOrder.length)
+    ));
+}
+
+async function loadSessionMutationOutboxFile(
+    sessionId: string,
+    filePath: string,
+    context: SessionClientDurableMutationPersistenceContext | undefined,
+    onReadOrder?: (order: readonly string[]) => void,
+): Promise<QueuedSessionClientDurableMutation[]> {
+    const fileContents = await readSessionMutationFile(filePath);
     if (fileContents === null) return [];
-    const parsed = JSON.parse(fileContents) as unknown;
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(fileContents) as unknown;
+    } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        // Quarantine an unreadable partition through the same path as an invalid envelope.
+        parsed = fileContents;
+    }
     if (!isRecord(parsed) || parsed.v !== 1 || !Array.isArray(parsed.mutations)) {
         const deadLetters = [createDeadLetterEntry({
             sessionId,
@@ -1345,9 +1396,14 @@ export async function loadSessionClientDurableMutationOutbox(
             payload: parsed,
         })];
         await appendSessionClientDurableMutationDeadLetters(sessionId, deadLetters, context);
-        await saveSessionClientDurableMutationOutbox(sessionId, [], context);
+        await saveSessionMutationOutboxFile(filePath, []);
         return [];
     }
+    const mutationOrder = onReadOrder && Array.isArray(parsed.mutationOrder)
+        ? parsed.mutationOrder.filter((id): id is string => typeof id === 'string')
+        : undefined;
+    if (mutationOrder) onReadOrder?.(mutationOrder);
+
     const mutations: QueuedSessionClientDurableMutation[] = [];
     const deadLetters: SessionClientDurableMutationDeadLetterEntry[] = [];
     for (const rawMutation of parsed.mutations) {
@@ -1358,7 +1414,7 @@ export async function loadSessionClientDurableMutationOutbox(
     }
     if (deadLetters.length > 0) {
         await appendSessionClientDurableMutationDeadLetters(sessionId, deadLetters, context);
-        await saveSessionClientDurableMutationOutbox(sessionId, mutations, context);
+        await saveSessionMutationOutboxFile(filePath, mutations, mutationOrder);
     }
     return mutations;
 }
@@ -1375,12 +1431,70 @@ export async function saveSessionClientDurableMutationOutbox(
     mutations: readonly QueuedSessionClientDurableMutation[],
     context?: SessionClientDurableMutationPersistenceContext,
 ): Promise<void> {
-    const filePath = context?.paths.queuePath ?? resolveSessionClientDurableMutationOutboxPath(sessionId);
+    const queuePath = context?.paths.queuePath ?? resolveSessionClientDurableMutationOutboxPath(sessionId);
+    if (context?.custody === 'daemon') {
+        await saveSessionMutationOutboxFile(queuePath, mutations);
+        return;
+    }
+    const regular: QueuedSessionClientDurableMutation[] = [];
+    const history: QueuedSessionClientDurableMutation[] = [];
+    for (const mutation of mutations) {
+        (isRecoveredHistoryMutation(mutation) ? history : regular).push(mutation);
+    }
+    const persistedHistory = context?.recoveredHistory.persisted;
+    if (!persistedHistory || !recoveredHistoryStillRepresentsQueue(persistedHistory, history, mutations)) {
+        const mutationOrder = history.length > 0 ? mutations.map(({ mutationId }) => mutationId) : [];
+        // Preserve custody across an interrupted move out of the filename read by released CLIs.
+        await saveSessionMutationOutboxFile(
+            resolveRecoveredHistoryJournalPath(queuePath),
+            history,
+            history.length > 0 ? mutationOrder : undefined,
+        );
+        if (context) {
+            context.recoveredHistory.persisted = {
+                rows: history,
+                positions: new Map(mutationOrder.map((id, index) => [id, index])),
+            };
+        }
+    }
+    await saveSessionMutationOutboxFile(queuePath, regular);
+}
+
+function recoveredHistoryStillRepresentsQueue(
+    persisted: PersistedRecoveredHistory,
+    history: readonly QueuedSessionClientDurableMutation[],
+    mutations: readonly QueuedSessionClientDurableMutation[],
+): boolean {
+    if (persisted.rows.length !== history.length || history.some((row, index) => persisted.rows[index] !== row)) {
+        return false;
+    }
+    if (history.length === 0) return true;
+
+    // The loader already ignores removed IDs and appends new ordinary rows in their file order.
+    // Update the historical partition only when the saved order would restore a different queue.
+    let lastPosition = -1;
+    for (const { mutationId } of mutations) {
+        const position = persisted.positions.get(mutationId) ?? Number.POSITIVE_INFINITY;
+        if (position < lastPosition) return false;
+        lastPosition = position;
+    }
+    return true;
+}
+
+async function saveSessionMutationOutboxFile(
+    filePath: string,
+    mutations: readonly QueuedSessionClientDurableMutation[],
+    mutationOrder?: readonly string[],
+): Promise<void> {
     if (mutations.length === 0) {
         await unlinkIfExists(filePath);
         return;
     }
-    await writeJsonAtomic(filePath, { v: 1, mutations });
+    await writeJsonAtomic(filePath, {
+        v: 1,
+        mutations,
+        ...(mutationOrder ? { mutationOrder } : {}),
+    } satisfies SessionClientDurableMutationOutboxFileV1 & { mutationOrder?: readonly string[] });
 }
 
 async function loadDeadLetterFile(filePath: string): Promise<SessionClientDurableMutationDeadLetterEntry[]> {

@@ -185,7 +185,7 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                             : {};
                         try {
                             if (!admittingSource) {
-                                await params.publish(event, { signal, ...toolPublication });
+                                await params.publish(event, { signal, sourceLifetime: signal, ...toolPublication });
                             } else {
                                 const publication =
                                     await invokeBoundedExternalSessionsOperation({
@@ -200,6 +200,7 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                                             try {
                                                 await params.publish(event, {
                                                     signal: publicationSignal,
+                                                    sourceLifetime: signal,
                                                     deadlineAtMs,
                                                     ...toolPublication,
                                                     ...(isInitialReplay || isFreshAdmission ? { replay: true as const } : {}),

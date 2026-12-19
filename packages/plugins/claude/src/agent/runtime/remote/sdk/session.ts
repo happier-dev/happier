@@ -93,7 +93,9 @@ import {
     ClaudeSdkTurnCheckpointSchema,
     ClaudeSdkUuidSchema,
     readClaudeProviderEvent,
+    type ClaudeHistoricalSourceEvent,
     type ClaudeProviderEvent,
+    type ClaudeSourceTranscriptObservation,
 } from '../../providerEvents.js';
 import {
     buildClaudeSessionRuntimeIssue,
@@ -748,7 +750,11 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
     turnId: string | null;
     toolNameByCallId: Map<string, string>;
     taskNotificationProjector: ReturnType<typeof createClaudeTaskNotificationToolResultProjector>;
-}>): Readonly<{ events: ProviderEventMessage[]; projectedTaskResult: boolean }> {
+}>): Readonly<{
+    events: ProviderEventMessage[];
+    projectedTaskResult: boolean;
+    historical?: Readonly<{ providerSessionId: string; events: ProviderEventMessage[] }>;
+}> {
     const events: ProviderEventMessage[] = [];
     const sidechainId = readSdkSidechainId(params.message);
     for (const block of extractToolUseBlocksFromSdkMessage(params.message)) {
@@ -765,13 +771,20 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
         }));
     }
     const taskProjection = params.taskNotificationProjector.project(params.message, sidechainId ? { sidechainId } : undefined);
-    events.push(...mapSdkToolResultRuntimeEvents({
+    const historicalProviderSessionId = taskProjection?.historicalProviderSessionId;
+    const toolResults = mapSdkToolResultRuntimeEvents({
         message: params.message,
         resultMessage: taskProjection ? taskProjection.message : params.message,
         sessionId: params.sessionId,
-        turnId: params.turnId,
+        turnId: historicalProviderSessionId ? null : params.turnId,
+        ...(historicalProviderSessionId && taskProjection?.message
+            ? { emittedAtMs: readClaudeJsonlRowTimestampMs(taskProjection.message) ?? undefined } : {}),
         toolNameByCallId: params.toolNameByCallId,
-    }));
+    });
+    if (historicalProviderSessionId && toolResults.length > 0) {
+        return { events, projectedTaskResult: true, historical: { providerSessionId: historicalProviderSessionId, events: toolResults } };
+    }
+    events.push(...toolResults);
     return { events, projectedTaskResult: taskProjection !== null };
 }
 
@@ -836,7 +849,7 @@ export type ClaudeAgentSdkNativeOperations = ClaudeRuntimeTurnOperations & Reado
     canSteerPrompt(): boolean;
     setSteerAvailabilityListener(listener: ((available: boolean) => void) | null): void;
     refreshSkills: NonNullable<AgentSessionRuntime['refreshSkills']>;
-    observeSourceTranscript: NonNullable<AgentSessionRuntime['observeSourceTranscript']>;
+    observeSourceTranscript(input: ClaudeSourceTranscriptObservation): Promise<void>;
     subscribeCanonicalAgentSessionEvents: ReturnType<typeof createClaudeRuntimeActivityPublisher>['subscribe'];
     subscribeEffectiveModel: ClaudeEffectiveModelEvidenceSubscription;
     subscribeUsageObservation: ClaudeUsageObservationSubscription;
@@ -992,6 +1005,7 @@ export function createClaudeAgentSdkTurnOperations(
         replay: 'historical' | 'fresh';
         handle: Readonly<{ dispose(): Promise<void> }> | null;
         acquisition: Promise<void> | null;
+        publishHistorical?: ClaudeSourceTranscriptObservation['publishHistorical'];
     } | null = null;
     const providerActivityLedger = createClaudeProviderActivityLedger();
     const taskNotificationProjector = createClaudeTaskNotificationToolResultProjector();
@@ -1450,6 +1464,18 @@ export function createClaudeAgentSdkTurnOperations(
             issue: projectClaudeRuntimeIssueQuotaWindows(event.issue, runtimeAuthIdentity.readQuotaWindows()) };
         for (const listener of Array.from(listeners)) {
             listener(event);
+        }
+    }
+
+    function publishHistoricalSourceEvent(event: ClaudeHistoricalSourceEvent,
+        publishHistorical: ClaudeSourceTranscriptObservation['publishHistorical']): void | Promise<void> {
+        return publishHistorical ? publishHistorical(event) : publishRuntimeEvent(event);
+    }
+
+    async function publishHistoricalToolResults(events: readonly ProviderEventMessage[],
+        publishHistorical: ClaudeSourceTranscriptObservation['publishHistorical']): Promise<void> {
+        for (const event of events) {
+            if (event.kind === 'tool-result') await publishHistoricalSourceEvent(event, publishHistorical);
         }
     }
 
@@ -2302,6 +2328,15 @@ export function createClaudeAgentSdkTurnOperations(
                     for (const runtimeEvent of toolRuntimeEvents?.events ?? []) {
                         publishRuntimeEvent(runtimeEvent);
                     }
+                    const historical = toolRuntimeEvents?.historical;
+                    const sourceBinding = orderedSourceBinding;
+                    if (historical && sourceBinding?.providerSessionId === historical.providerSessionId) {
+                        // The terminal report came from the earlier baseline. Its local custody
+                        // can proceed without blocking the current SDK output stream.
+                        void publishHistoricalToolResults(historical.events, sourceBinding.publishHistorical).catch(error => {
+                            params.ctx.logger.warn('[ClaudeAgentSdk] Historical tool-result custody failed', { error });
+                        });
+                    }
                 }
                 if (completedBackgroundTasks) {
                     completeProviderBackgroundObservation(turnQuery);
@@ -2806,22 +2841,26 @@ export function createClaudeAgentSdkTurnOperations(
             await binding.hooks.dispose();
         },
         async observeSourceTranscript(input) {
+            const sourceBinding = orderedSourceBinding;
             if (runtimeDisposed || input.phase !== 'initial_replay'
-                || input.providerSessionId !== orderedSourceBinding?.providerSessionId) return;
-            const projection = taskNotificationProjector.project(input.row);
+                || input.providerSessionId !== sourceBinding?.providerSessionId) return;
+            if (input.publishHistorical) sourceBinding.publishHistorical = input.publishHistorical;
+            const projection = taskNotificationProjector.project(input.row, undefined, input.providerSessionId);
             const replayRow = projection?.message ?? input.row;
             const emittedAtMs = isRecord(replayRow) ? readClaudeJsonlRowTimestampMs(replayRow) ?? Date.now() : Date.now();
             const publishTranscript = params.publishTranscriptMessages === true || params.publishSdkMessages === true;
             if (publishTranscript && projection?.message) {
-                for (const event of mapSdkToolResultRuntimeEvents({
+                await publishHistoricalToolResults(mapSdkToolResultRuntimeEvents({
                     message: input.row, resultMessage: projection.message,
                     sessionId: readRuntimeEventSessionId(), turnId: null, emittedAtMs,
-                })) publishRuntimeEvent(event);
+                }), input.publishHistorical);
             } else if (publishTranscript && !projection && readClaudeNativePeerMessage(input.row)?.peer.handback) {
                 const event = mapSdkTranscriptEvent({
                     message: input.row, sessionId: readRuntimeEventSessionId(), sequence: 0, turnId: null,
                 });
-                if (event) publishRuntimeEvent({ ...event, emittedAtMs });
+                if (event?.kind === 'transcript-agent-message-committed') {
+                    await publishHistoricalSourceEvent({ ...event, emittedAtMs }, input.publishHistorical);
+                }
             }
             workflowRuntime?.observeTranscriptMessage(input.row, { historicalReplay: true });
             params.observeTodoWrite?.(input.row);
