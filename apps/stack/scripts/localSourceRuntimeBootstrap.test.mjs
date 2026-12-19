@@ -68,7 +68,9 @@ test('a remote Stack preload consumes the admitted revision install for its own 
   const run = toolingRepoDir => spawnSync(process.execPath, ['--conditions=happier-source',
     '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs', entry], {
     cwd: root, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', HAPPIER_DEV_TARGET_EXECUTION: '1',
-      HAPPIER_STACK_COMMITTED_TOOLING_REPO: toolingRepoDir, HAPPIER_STACK_TOOLING_PACKAGES: 'live' },
+      HAPPIER_STACK_COMMITTED_TOOLING_REPO: toolingRepoDir, HAPPIER_STACK_TOOLING_PACKAGES: 'live',
+      HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
+      HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: '', HAPPIER_BUILD_DEPENDENCY_CUSTODY: '' },
   });
 
   const unadmitted = run(sourceBootstrapRepoDir);

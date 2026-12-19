@@ -18,12 +18,11 @@ export async function bootstrapLocalStackSourceRuntime() {
   // can exhaust their observation deadline before the command even starts.
   if (entry === resolve(repoDir, 'apps/stack/scripts/utils/proc/proc.mjs')
       && process.argv[2] === '--happier-foreground-custody') return;
-  const { registerStackToolingPackagePin } = await import('./localToolingPackagePin.mjs');
+  const { registerStackToolingPackagePin, usesCommittedToolingInstall } = await import('./localToolingPackagePin.mjs');
   // Inherited preloads must not turn emitted CLI/server product children into
   // source consumers. Only repository tooling participates in this bootstrap.
   if (!registerStackToolingPackagePin({ repoDir })) return;
-  const committedToolingRoot = process.env.HAPPIER_STACK_COMMITTED_TOOLING_REPO;
-  if (committedToolingRoot && resolve(committedToolingRoot) === resolve(repoDir)) {
+  if (usesCommittedToolingInstall(repoDir)) {
     // The placed Stack owner holds the exact install for this committed root.
     await import(source.href);
   } else {

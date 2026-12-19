@@ -71,6 +71,11 @@ export function synchronousLoadHooksSupported(version = process.versions.node) {
 // TypeScript loader re-imports this module under a query (`?tsx-namespace=`),
 // and a second load hook registered then sits above tsx, replacing its output
 // with raw HEAD TypeScript (P03-ENTRY-PARSE 2026-11-18).
+export function usesCommittedToolingInstall(repoDir, env = process.env) {
+  const root = env.HAPPIER_STACK_COMMITTED_TOOLING_REPO;
+  return Boolean(root && resolve(root) === resolve(repoDir));
+}
+
 const STACK_TOOLING_PIN = Symbol.for('happier.stack.toolingPackagePin');
 /** Bootstrap and inherited raw preloads share one registration. Bootstrap must
  * protect its dependency-custody imports before entering the source runtime. */
