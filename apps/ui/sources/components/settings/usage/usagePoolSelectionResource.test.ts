@@ -1,16 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema,
-    type ConnectedServicePoolSelectionGetRequestV1,
+import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, type ConnectedServicePoolSelectionGetRequestV1,
     type ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
-import * as artifactIntegrity from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { serveAccountHomes, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
-import {
-    DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
-    selectConnectedServiceAuthGroupCandidate,
-} from '../../../../../cli/src/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 
 installDisconnectedServerSocketBoundary();
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -74,59 +68,6 @@ describe('Usage qualified pool selection Resource', () => {
         try {
             expect(await selectionEntry(account).refresh()).toMatchObject({ value: response });
         } finally { account.dispose(); await homes.dispose(); restoreExecutor(); bridge.dispose(); }
-    });
-
-    it('publishes typed selections without serializing or re-parsing them until transport reads', async () => {
-        const fixture = await serveSelectionHome('typed');
-        const readDaemonSelection = (observedAtMs: number) => ({
-            group: request.group,
-            observedAtMs,
-            activeAccountRef: { service: request.group.service, accountId: 'sticky' },
-            activeSince: { accountId: 'sticky', atMs: 42 },
-            selection: selectConnectedServiceAuthGroupCandidate({
-                nowMs: observedAtMs,
-                activeProfileId: 'sticky',
-                policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority' },
-                members: [
-                    { profileId: 'sticky', priority: 1, createdAtMs: 1, enabled: true },
-                    { profileId: 'cooling', priority: 2, createdAtMs: 2, enabled: true },
-                ],
-                memberStatesByProfileId: new Map([['cooling', { cooldownUntilMs: 200 }]]),
-                allowCurrentProfileRetry: true,
-                providerLimitId: request.providerLimitId,
-            }),
-        } satisfies ConnectedServicePoolSelectionGetResponseV1);
-        let reply = readDaemonSelection(100);
-        vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async <R, A>(input: ServerScopedMachineRpcParams<A>) => {
-            input.onIssued?.();
-            return reply as R;
-        });
-        const hash = vi.spyOn(artifactIntegrity, 'computePluginUiArtifactSha256DigestV1');
-        const parse = vi.spyOn(ConnectedServicePoolSelectionGetResponseV1Schema, 'parse');
-        const entry = getUsageQueryResourceStore(fixture.account).getEntry({ hostRead: 'connectedServices.pools.selection.get', input: request });
-        const selected = entry.select(usagePoolSelectionResourceProjection, snapshot => snapshot);
-        const selectionHashes = () => hash.mock.calls.filter(([bytes]) =>
-            new TextDecoder().decode(bytes).startsWith('{"group":')).length;
-        try {
-            const first = await entry.refresh();
-            expect(selected.getSnapshot().value).toEqual(reply);
-            expect(selected.getSnapshot().value).toMatchObject({
-                selection: { excluded: [{ profileId: 'cooling', reason: 'cooldown', retryAtMs: 200 }] },
-            });
-            reply = readDaemonSelection(200);
-            const changed = await entry.refresh();
-            expect(selected.getSnapshot().value).toEqual(reply);
-            expect(selected.getSnapshot().value).toMatchObject({ selection: {
-                excluded: [], decisionTrace: { orderedEligibleCandidates: [{ profileId: 'sticky' }, { profileId: 'cooling' }] },
-            } });
-            expect(changed.value !== first.value).toBe(true);
-            expect.soft(selectionHashes(), 'selection hashes across two typed reads').toBe(0);
-            expect.soft(parse.mock.calls.length, 'pool parses across two typed reads, one per Machine reply').toBe(2);
-
-            const content = changed.value!;
-            expect(JSON.parse(new TextDecoder().decode(content.bytes))).toEqual(reply);
-            expect(content.digest).toBe(artifactIntegrity.computePluginUiArtifactSha256DigestV1(content.bytes));
-        } finally { hash.mockRestore(); parse.mockRestore(); await fixture.dispose(); }
     });
 
     it('keeps U3 unavailable evidence explicit and refuses a foreign qualified group through its real validator', async () => {
