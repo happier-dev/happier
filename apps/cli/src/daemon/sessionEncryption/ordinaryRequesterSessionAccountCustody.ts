@@ -154,9 +154,15 @@ export async function readOrdinaryRequesterSessionAccountOperationContextForHost
   input: Parameters<typeof readOrdinaryRequesterSessionAccountCustodyForHost>[0],
 ): Promise<SavedSecretOperationContextV1 | null> {
   const custody = await readOrdinaryRequesterSessionAccountCustodyForHost(input);
-  if (!custody) return null;
+  return custody ? captureOrdinaryAccountOperationContext(custody, input.signal) : null;
+}
+
+export async function captureOrdinaryAccountOperationContext(
+  custody: OrdinaryRequesterSessionAccountCustody,
+  signal?: AbortSignal,
+): Promise<SavedSecretOperationContextV1> {
   // The invocation context copies mutable catalog keys before it can retire them.
-  const snapshot = await readSettingsForOrdinaryCustody(custody, input.signal);
+  const snapshot = await readSettingsForOrdinaryCustody(custody, signal);
   return createInvocationSavedSecretOperationContextV1({ credentials: custody.credentials, snapshot,
     serverHttpBaseUrl: custody.serverHttpBaseUrl,
     machineAdmission: { actorAccountId: custody.attribution.accountId,

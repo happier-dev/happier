@@ -1,5 +1,7 @@
 import { completeActionResult } from '../resultProjection.js';
-import { parseActionExecuteFailure } from '../../actionExecutionResult.js';
+import { isActionExecuteFailure, parseActionExecuteFailure } from '../../actionExecutionResult.js';
+import { projectPortableSpawnCapabilitiesPreviewV1 } from '../../../mcp/servers/previewV1.js';
+import { resolveSpawnCapabilitiesPreviewPlacementV1 } from '../../specs/sessionCapabilities.js';
 import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1 } from '../../actionIds.js';
 import { listAgentBackendsWithReadinessV1 } from './agentBackendReadiness.js';
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallCancelRequestSchema } from '../../../daemon/agentInstallJobs.js';
@@ -210,11 +212,18 @@ export async function dispatchAgentsCatalog(inv: Pick<CoreInvocation, 'actionId'
         }
 
         if (actionId === 'sessions.spawn.capabilities.preview') {
-          if (!deps.spawnCapabilitiesPreview) return completeActionResult({ ok: false, reason: 'machine_unreachable' });
           const admitted = await resolveProfileSkillSeedsAtAdmissionV1(data, deps, ctx);
           if (!admitted.ok) return completeActionResult({ ok: false, reason: 'invalid_input' });
           ctx.signal?.throwIfAborted();
-          const output = await deps.spawnCapabilitiesPreview(SpawnCapabilitiesPreviewInputV1Schema.parse(admitted.input), ctx);
+          const input = SpawnCapabilitiesPreviewInputV1Schema.parse(admitted.input);
+          if (resolveSpawnCapabilitiesPreviewPlacementV1(input) === 'account') {
+            const account = await deps.readPortableSpawnCapabilities?.({ agentId: input.agentId }, ctx);
+            ctx.signal?.throwIfAborted();
+            if (isActionExecuteFailure(account)) return account;
+            return completeActionResult(account ? projectPortableSpawnCapabilitiesPreviewV1(input, account) : { ok: false, reason: 'invalid_input' });
+          }
+          if (!deps.spawnCapabilitiesPreview) return completeActionResult({ ok: false, reason: 'machine_unreachable' });
+          const output = await deps.spawnCapabilitiesPreview(input, ctx);
           return parseActionExecuteFailure(output) ?? completeActionResult(SpawnCapabilitiesPreviewOutputV1Schema.parse(output));
         }
         if (actionId === 'session.capabilities.get') {

@@ -25,7 +25,7 @@ import { resolveProviderAccountUsageAuthoritativeSource } from '../connectedServ
 import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
 import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveLocalServiceActionCredentials } from '@/daemon/local/services/credentialAdmission';
-import { createDaemonSessionAccountActionAuthorizationPreparer } from './createDaemonSessionAccountActionAuthorizationPreparer';
+import { createDaemonSessionAccountActionAuthorizationPreparer, readDaemonSessionAccountCatalogOperation } from './createDaemonSessionAccountActionAuthorizationPreparer';
 import { resolveGroupRequiredModelIds } from '../connectedServices/runtimeRegistry/resolveGroupRequiredModelIds';
 import { refreshTrackedSessionsRuntimeSnapshot, resolveRespawnSessionOptionsWithRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/respawn';
 import { buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
@@ -12646,11 +12646,11 @@ export async function startDaemonSessionControlRuntime(
       continueConfidentialApprovalRequest: async (...request) => (await load()).continueConfidentialApprovalRequest(...request),
     };
   };
-  const createSessionAccountActionAuthorizationPreparer = (
+  const sessionAccountActionAuthorizationParams = (
     credentials: StoredCredentials,
     requesterRuntime: RequesterSessionRuntimeContext | null,
     serverHttpBaseUrl: string,
-  ) => createDaemonSessionAccountActionAuthorizationPreparer({
+  ): Parameters<typeof createDaemonSessionAccountActionAuthorizationPreparer>[0] => ({
     credentials, requesterRuntime, serverHttpBaseUrl, machineId: params.machineId, serverId: params.serverId,
     requesterSessionCustodyServerId: params.requesterSessionCustodyServerId,
     externalActionAccountId: params.externalActionAccountId,
@@ -12677,6 +12677,7 @@ export async function startDaemonSessionControlRuntime(
           requesterResolved = true;
           const credentials = requesterRuntime?.bootstrap.credentials ?? params.credentials;
           const serverHttpBaseUrl = requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
+          const authorizationParams = sessionAccountActionAuthorizationParams(credentials, requesterRuntime, serverHttpBaseUrl);
           const execute = createDaemonSessionAccountActionExecutor({
             getMachineClient: () => params.getApiMachineForSessions(),
             serverId: params.serverId,
@@ -12709,9 +12710,8 @@ export async function startDaemonSessionControlRuntime(
                 postAgentDiscussionMessage,
                 knownExecutionPlacement,
               ),
-            prepareExternalActionAuthorization: createSessionAccountActionAuthorizationPreparer(
-              credentials, requesterRuntime, serverHttpBaseUrl,
-            ),
+            prepareSessionAccountCatalog: admission => readDaemonSessionAccountCatalogOperation(authorizationParams, admission),
+            prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer(authorizationParams),
           });
           return await withSessionAccountHome(requesterRuntime, () => execute(operation, authority));
         } catch (error) {

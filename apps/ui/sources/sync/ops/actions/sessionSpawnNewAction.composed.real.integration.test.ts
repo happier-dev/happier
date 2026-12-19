@@ -1275,7 +1275,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
 
     it('previews a temporary-computer draft through the real UI Action and Account HTTP SQLite catalogs', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
         const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: endpoint, accountId: owner.id, currentAccount: true,
             serverIdentityId: await getOrCreateServerIdentityId(), credentials: { token } }],
             route: async request => fetch(request.url, { method: request.method, headers: request.headers,

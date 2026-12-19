@@ -18,6 +18,8 @@ import type { ExternalSessionOperationAccountAdmission } from '@/session/actions
 import type { readDeploymentArchiveRpcAdmission } from '@/deployments/targets/ownServer/archiveFilesystemAdmission';
 import { admitExternalActionRequesterInvocationAttributionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutor>[0];
 
@@ -31,6 +33,13 @@ type HostRequesterContext = Pick<RpcHandlerContext, 'authorization' | 'machineAd
 export type RpcActionExecutorContext = ActionExecutorContext & HostRequesterContext & Readonly<{
     /** In-process only. Session admission has already opened the requester's owner metadata. */
     readAdmittedSessionMemoryEnabled?: (sessionId: string, requestId?: ActionExecutorContext['actionRequestId']) => boolean | undefined;
+    /** Local read of the admitted Session's Account catalogs. Never carried by RPC input. */
+    readSessionAccountCatalog?: () => Promise<Readonly<{
+        operation: SavedSecretOperationContextV1;
+        serverIdentityId: string;
+        accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+        release?(): void;
+    }> | null>;
     verifiedExternalActionRequester?: VerifiedExternalActionRequester;
     signal?: AbortSignal;
     operationProgress?: NonNullable<RpcLocalActionContext['operationProgress']>;

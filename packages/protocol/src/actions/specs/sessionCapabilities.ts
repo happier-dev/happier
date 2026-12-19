@@ -10,6 +10,8 @@ import { SessionSkillPlanV1Schema } from '../../prompts/library/skills/resolveSe
 import { ActionRefusalDiagnosticV1Schema } from '../actionRefusalDiagnostic.js';
 import { SessionDirectoryPathIntentV1Schema } from '../../sessions/creation/sessionDirectoryIntentV1.js';
 import { SessionInPlaceWorkspaceSelectionV1Schema } from '../../sessions/creation/sessionPlacementSelectionV1.js';
+import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from '../sessionCapabilitiesActionIdsV1.js';
+import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '../../ephemeralRunner/runnerMcpMaterial.js';
 
 const identity = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 export const CapabilityItemStateV1Schema = lazyZodSchema(() => z.strictObject({
@@ -38,6 +40,10 @@ export const SpawnCapabilitiesPreviewInputV1Schema = lazyZodSchema(() => z.stric
   capabilitySelection: z.optional(SessionCapabilitySelectionAuthoringV1Schema),
 }));
 export type SpawnCapabilitiesPreviewInputV1 = z.infer<typeof SpawnCapabilitiesPreviewInputV1Schema>;
+
+export function resolveSpawnCapabilitiesPreviewPlacementV1(input: Pick<SpawnCapabilitiesPreviewInputV1, 'machineId'>): 'account' | 'machine' {
+  return input.machineId === EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 ? 'account' : 'machine';
+}
 export const SpawnCapabilitiesPreviewSuccessV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true), machinePlatform: z.nullable(z.enum(['win32', 'posix'])),
   mcp: z.strictObject({ strictMode: z.boolean(), items: z.array(CapabilityMcpPreviewItemV1Schema), detected: z.array(DetectedMcpPreviewEntryV1Schema) }),
@@ -80,9 +86,10 @@ const common = { placements: [], requiredAuthority: 'account_automation',
 } as const;
 function createSessionCapabilitiesActionSpecsV1() {
   return [
-  { ...common, id: 'sessions.spawn.capabilities.preview', title: 'Preview session capabilities', safety: 'safe', sideEffectClass: 'read',
-    description: 'Preview the selected Machine’s session capabilities. If preview returns machine_unreachable, ask the person to reconnect the selected Machine before trying again. If it returns invalid_input, ask the person to correct the Machine, Agent or directory selection before trying again.',
-    executionPlacement: 'machine', surfaces: { ...common.surfaces, voice: true },
+  { ...common, id: SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1, title: 'Preview session capabilities', safety: 'safe', sideEffectClass: 'read',
+    description: 'Preview session capabilities for the selected Machine or Temporary Computer. Preview a Temporary Computer from a signed-in Happier app, CLI, or Session with access to the Account. If preview returns machine_unreachable, ask the person to reconnect the selected Machine before trying again. If it returns invalid_input, ask the person to correct the Machine, Agent or directory selection before trying again.',
+    executionPlacement: 'machine', executionPlacements: ['machine', 'account'], surfaces: { ...common.surfaces, voice: true },
+    executionPlacementForInput: input => resolveSpawnCapabilitiesPreviewPlacementV1(SpawnCapabilitiesPreviewInputV1Schema.parse(input)),
     bindings: { mcpToolName: 'sessions_spawn_capabilities_preview', rpcMethod: 'sessions.spawn.capabilities.preview',
       voiceClientToolName: 'previewSpawnCapabilities' },
     examples: { voice: { argsExample: '{"machineId":"{{machineId}}","agentId":"codex","directory":"{{path}}"}' } },

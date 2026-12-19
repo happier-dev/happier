@@ -17,6 +17,7 @@ import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/librar
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineMcpServersRpcHandlers } from '@/api/machine/rpcHandlers.mcpServers';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
@@ -83,6 +84,7 @@ describe('Session capabilities composed Account and Machine seam', () => {
       let catalogRevision = 1;
       const failures: unknown[] = [];
       const rpcResponses: unknown[] = [];
+      let machineRpcCalls = 0;
       let machineOnline = true;
       let sessionActive = false;
       let accountSessionReadable = true;
@@ -196,6 +198,7 @@ describe('Session capabilities composed Account and Machine seam', () => {
           verifyMachineAdmission: async () => true,
         }) });
       socketServer.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL, (request, ack) => {
+        machineRpcCalls++;
         if (!machineOnline) { ack({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' }); return; }
         if (relayMethodNotFound) { ack({ ok: false, error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }); return; }
         if (relayRequestTimeout) { ack({ ok: false, error: 'Deadline exceeded', errorCode: 'RPC_REQUEST_TIMEOUT' }); return; }
@@ -448,6 +451,18 @@ describe('Session capabilities composed Account and Machine seam', () => {
           },
         }, request: { title: 'review', bundleSchemaId: 'skills.skill_md_v1', entries: [{ path: 'SKILL.md',
           contentKind: 'utf8', contentBase64: Buffer.from('---\nname: review\n---\nReview a change.').toString('base64') }] } });
+        const rpcCallsBeforeTemporaryPreview = machineRpcCalls;
+        const portablePreview = await executor.execute('sessions.spawn.capabilities.preview', {
+          machineId: EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1,
+          agentId: 'codex',
+          capabilitySelection: { ...selection, skills: { forceIncludeSkillIds: ['skill-0'] } },
+        }, { ...context, surface: 'cli' });
+        expect(portablePreview).toMatchObject({ ok: true, result: { ok: true, machinePlatform: null,
+          mcp: { detected: [], items: [{ id: 'mcp-linear', selected: true, reason: 'session_added' }] },
+          skills: { items: expect.arrayContaining([expect.objectContaining({ id: 'skill-0', selected: true, reason: 'session_added' })]) },
+          applyTiming: { mcp: { t: 'session_not_running' }, skills: { t: 'session_not_running' } },
+        } });
+        expect(machineRpcCalls).toBe(rpcCallsBeforeTemporaryPreview);
         for (const id of ['happier:happier', 'skill-0']) {
           skillReads.inventory = 0; skillReads.bodies = 0;
           expect(await executor.execute('session.capabilities.set', { sessionId, kind: 'skill', id, state: 'on' }, context))

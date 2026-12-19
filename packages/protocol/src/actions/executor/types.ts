@@ -2841,6 +2841,8 @@ export type ActionExecutorDeps = Readonly<{
     limit?: number;
   }>, context?: ActionExecutorContext) => Promise<unknown>;
   spawnCapabilitiesPreview?: (args: SpawnCapabilitiesPreviewInputV1, context: ActionExecutorContext) => Promise<unknown>;
+  readPortableSpawnCapabilities?: (args: Pick<SpawnCapabilitiesPreviewInputV1, 'agentId'>, context: ActionExecutorContext) =>
+    Promise<import('../../mcp/servers/previewV1.js').PortableSpawnCapabilitiesAccountV1 | ActionExecuteFailure | null>;
   sessionCapabilitiesGet?: (args: SessionCapabilitiesGetInputV1, context: ActionExecutorContext) => Promise<unknown>;
   sessionCapabilities?: SessionCapabilitiesActionPortV1;
   sessionToolsSearch?: (args: AdmittedActionInputById['tools.search'], context: ActionExecutorContext) => Promise<unknown>;

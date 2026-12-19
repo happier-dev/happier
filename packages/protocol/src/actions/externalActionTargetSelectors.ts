@@ -1,5 +1,7 @@
 import type { ActionId } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
+import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from './sessionCapabilitiesActionIdsV1.js';
+import { resolveSpawnCapabilitiesPreviewPlacementV1 } from './specs/sessionCapabilities.js';
 import type { ExternalActionTargetV1 } from './externalActionApi.js';
 import { callerInputSchema } from './executor/callerInput.js';
 import type { ActionExecutorContext } from './executor/types.js';
@@ -71,6 +73,9 @@ export function readActionMachineSelectorIdsV1(
       || actionId === 'machines.provisioners.options'
       ? readNonEmptyString(asRecord(input.controller)?.machineId)
       : null;
+  const machineId = readNonEmptyString(input.machineId);
+  const portablePreview = actionId === SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 && machineId !== null
+    && resolveSpawnCapabilitiesPreviewPlacementV1({ machineId }) === 'account';
   const nestedField = NESTED_MACHINE_SELECTOR_FIELDS[actionId];
   const projectChoice = isProjectFiniteActionIdV1(actionId) ? asRecord(input.choice) : null;
   const exactProjectWorker = projectChoice?.kind === 'workers' ? asRecord(projectChoice.destination) : null;
@@ -82,9 +87,9 @@ export function readActionMachineSelectorIdsV1(
     controllerMachineId,
     // Key preparation executes on the explicitly selected trusted key holder.
     // Its qualified machineId addresses the managed Resource, not that holder.
-    actionId === 'machines.access.prepareKeys' || actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 ? null
+    portablePreview || actionId === 'machines.access.prepareKeys' || actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 ? null
       : isDeploymentActionIdV1(actionId) ? readNonEmptyString(readDeploymentExecutionMachineOperandV1(actionId, input))
-      : readNonEmptyString(input.machineId),
+      : machineId,
     nestedField ? readNonEmptyString(asRecord(input[nestedField])?.machineId) : null,
     exactProjectWorker?.kind === 'machine' ? readNonEmptyString(exactProjectWorker.machineId) : null,
     settingsTarget?.kind === 'daemon' ? settingsTarget.machineId : null,

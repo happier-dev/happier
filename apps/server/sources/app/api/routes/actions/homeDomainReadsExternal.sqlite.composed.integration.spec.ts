@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ACCOUNT_PLAN_GET_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_CAPABILITIES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
+import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HOME_BILLING_QUEUE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
@@ -114,6 +116,21 @@ describe('External Home-domain reads on an encrypted Account', () => {
         expect(response.statusCode, response.body).toBe(403);
         expect(response.json()).toEqual({ error: 'present_user_required' });
         await expect(mcp(actionId, input)).resolves.toMatchObject({ errorCode: 'present_user_required' });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('returns a typed Account custody refusal for a %s Temporary Computer preview', async mode => {
+        const [actionId] = SESSION_CAPABILITIES_ACTION_IDS_V1;
+        const plainAccount = mode === 'plain' ? await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } }) : null;
+        const token = await auth.createToken(plainAccount?.id ?? accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const headers = { authorization: `Bearer ${token}` };
+        const input = { machineId: EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1, agentId: 'codex' };
+        const errorCode = 'client_required';
+        const response = await invoke(actionId, input, headers);
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ execution: { ok: false, errorCode } });
+        await expect(mcp(actionId, input, headers)).resolves.toMatchObject({ errorCode });
     });
 
     it('serves Account Plan without a Machine through both external Action surfaces', async () => {

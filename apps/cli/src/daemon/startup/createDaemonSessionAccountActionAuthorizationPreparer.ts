@@ -25,14 +25,13 @@ import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { resolveExternalActionMachineTarget } from '../externalActions/reconcileExternalActionTarget';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '../externalActions/daemonExternalActionTargetResolver';
-import type { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
+import type { createDaemonSessionAccountActionExecutor, SessionAccountCatalogPreparation } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
 import { projectRequesterAccountActionAuthorization, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
-import { readOrdinaryRequesterSessionAccountCustodyForHost } from '../sessionEncryption/ordinaryRequesterSessionAccountCustody';
+import { captureOrdinaryAccountOperationContext, readOrdinaryRequesterSessionAccountCustodyForHost } from '../sessionEncryption/ordinaryRequesterSessionAccountCustody';
 
-/** Original Session issuer preparation; Home remains the admission and purpose owner. */
-export function createDaemonSessionAccountActionAuthorizationPreparer(params: Readonly<{
+type SessionAccountActionAuthorizationParams = Readonly<{
   credentials: StoredCredentials;
-  requesterRuntime: RequesterSessionRuntimeContext | null;
+  requesterRuntime: Pick<RequesterSessionRuntimeContext, 'bootstrap' | 'readAccountSettingsSnapshot' | 'isCurrent'> | null;
   serverHttpBaseUrl: string;
   machineId: string;
   serverId: string;
@@ -43,7 +42,56 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
   isSessionCallerCurrent: Parameters<typeof createDaemonApprovalExecutionOriginCurrentnessFromCredentials>[0]['isSessionCallerCurrent'];
   isRuntimeCurrent(): boolean;
   readTrackedSessionAttribution(sessionId: string): RequesterWorkAttributionV1 | undefined;
-}>): NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']> {
+}>;
+
+function readOrdinarySessionActionCustody(
+  params: SessionAccountActionAuthorizationParams,
+  { authority, admittedSessionOwnerRead }: Pick<SessionAccountCatalogPreparation, 'authority' | 'admittedSessionOwnerRead'>,
+  origin: CurrentMachineExecutionOriginContext,
+  isCurrent: () => Promise<boolean>,
+) {
+  const { credentials, serverHttpBaseUrl } = params;
+  const custodyServerId = params.requesterSessionCustodyServerId ?? params.serverId;
+  return readOrdinaryRequesterSessionAccountCustodyForHost({
+    happyHomeDir: configuration.happyHomeDir, serverId: custodyServerId, serverHttpBaseUrl,
+    sessionId: authority.sessionId, machineId: params.machineId, hostHomeServerIdentityId: origin.serverIdentityId,
+    sessionCustodianAccountId: params.externalActionAccountId, credentials, admittedSessionOwnerRead,
+    attribution: params.readTrackedSessionAttribution(authority.sessionId),
+    isCurrent: async () => !authority.signal?.aborted && params.isRuntimeCurrent() && await isCurrent()
+      && sameStoredCredentials(credentials, await readStoredCredentialsForServerId(custodyServerId))
+      && isDeepStrictEqual(origin, await params.resolveCurrentMachineExecutionOriginContext?.(authority.signal)),
+    ...(authority.signal ? { signal: authority.signal } : {}),
+  });
+}
+
+/** Account reads use the exact admitted Session custody and its own catalog lifetime. */
+export async function readDaemonSessionAccountCatalogOperation(
+  params: SessionAccountActionAuthorizationParams,
+  admission: SessionAccountCatalogPreparation,
+) {
+  const { authority, isCallerCurrent, admittedSessionOwnerRead, accountEncryptionMode } = admission;
+  const signal = authority.signal;
+  if (!await isCallerCurrent() || !params.isRuntimeCurrent()) return null;
+  const bootstrap = params.requesterRuntime?.bootstrap;
+  if (bootstrap) {
+    if (bootstrap.settingsWithheld || !bootstrap.homeServerIdentityId
+      || bootstrap.getBoundSessionId() !== authority.sessionId
+      || bootstrap.credentials.token !== admittedSessionOwnerRead?.token) return null;
+    return { operation: bootstrap.savedSecretOperationContext, serverIdentityId: bootstrap.homeServerIdentityId,
+      accountEncryptionMode: bootstrap.accountEncryptionMode };
+  }
+  const origin = await params.resolveCurrentMachineExecutionOriginContext?.(signal);
+  if (!origin || origin.machineId !== params.machineId) return null;
+  const custody = await readOrdinarySessionActionCustody(params, admission, origin, isCallerCurrent);
+  if (!custody) return null;
+  const operation = await captureOrdinaryAccountOperationContext(custody, signal);
+  return { operation, serverIdentityId: origin.serverIdentityId, accountEncryptionMode, release: operation.withdrawCatalog };
+}
+
+/** Original Session issuer preparation; Home remains the admission and purpose owner. */
+export function createDaemonSessionAccountActionAuthorizationPreparer(
+  params: SessionAccountActionAuthorizationParams,
+): NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']> {
   const { credentials, requesterRuntime, serverHttpBaseUrl } = params;
   return async ({ operation, authority, isCallerCurrent, sessionActionOrigin, admittedSessionOwnerRead, targetMachineId, workflowTarget }) => {
     const refused = (phase: ExternalActionIssuerRefusal['phase'], requiredFact: string) =>
@@ -273,19 +321,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
           authority.signal,
         );
     else if (authorization) {
-      const custodyServerId = params.requesterSessionCustodyServerId ?? params.serverId;
-      const attribution = params.readTrackedSessionAttribution(authority.sessionId);
-      const isCustodyCurrent = async () => !authority.signal?.aborted
-        && params.isRuntimeCurrent() && await isCurrent()
-        && sameStoredCredentials(credentials, await readStoredCredentialsForServerId(custodyServerId))
-        && isDeepStrictEqual(origin, await params.resolveCurrentMachineExecutionOriginContext?.(authority.signal));
-      const custody = await readOrdinaryRequesterSessionAccountCustodyForHost({
-        happyHomeDir: configuration.happyHomeDir, serverId: custodyServerId, serverHttpBaseUrl,
-        sessionId: sessionActionOrigin.caller.sessionId, machineId: params.machineId,
-        hostHomeServerIdentityId: origin.serverIdentityId, sessionCustodianAccountId: params.externalActionAccountId,
-        credentials, attribution, admittedSessionOwnerRead,
-        isCurrent: isCustodyCurrent, ...(authority.signal ? { signal: authority.signal } : {}),
-      });
+      const custody = await readOrdinarySessionActionCustody(params, { authority, admittedSessionOwnerRead }, origin, isCurrent);
       authorization = custody ? await projectRequesterAccountActionAuthorization({ authorization,
         serverIdentityId: origin.serverIdentityId, bootstrap: custody,
         ...(authority.signal ? { signal: authority.signal } : {}),

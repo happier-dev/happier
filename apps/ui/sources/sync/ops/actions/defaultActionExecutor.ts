@@ -5215,6 +5215,7 @@ function deferActionPort<T>(create: () => T): () => T {
     get sessionCapabilities() { return readSessionCapabilities().sessionCapabilities; },
     get sessionCapabilitiesGet() { return readSessionCapabilities().sessionCapabilitiesGet; },
     get spawnCapabilitiesPreview() { return readSessionCapabilities().spawnCapabilitiesPreview; },
+    get readPortableSpawnCapabilities() { return readSessionCapabilities().readPortableSpawnCapabilities; },
     sessionConnectedServicesAuthSet: setSessionConnectedServiceAuthBinding,
     sessionConnectedServicesAuthOptions: readSessionConnectedServiceAuthOptions,
     sessionModelUnarm: async ({ sessionId, serverId, context }) => {

@@ -3,7 +3,8 @@ import { z } from '../../zodRuntimePolicy.js';
 import { SessionInPlaceWorkspaceSelectionV1Schema } from '../../sessions/creation/sessionPlacementSelectionV1.js';
 
 import { McpDetectedProviderV1Schema } from './daemonRpcV1.js';
-import type { ResolveSessionCapabilitiesV1Result, ResolvedMcpServerV1 } from '../../reach/resolveSessionCapabilitiesV1.js';
+import { resolveSessionCapabilitiesV1, type ResolveSessionCapabilitiesV1Result, type ResolvedMcpServerV1 } from '../../reach/resolveSessionCapabilitiesV1.js';
+import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '../../ephemeralRunner/runnerMcpMaterial.js';
 import { isReachPortableV1, isReachRuleAgentApplicableV1, type ReachContextV1 } from '../../reach/resolveReachV1.js';
 import type { CapabilitySelectionReasonV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import type { ReachPlaceV1 } from '../../reach/reachPlaceV1.js';
@@ -12,7 +13,7 @@ import { inferMcpServerAuthModeV1 } from './authModeV1.js';
 import { McpServerCatalogEntryTransportV1Schema, McpToolLoadingV1Schema, resolveMcpToolLoadingV1 } from './settingsV1.js';
 import { SessionMcpSelectionV1Schema, type SessionMcpSelectionV1 } from './sessionSelectionV1.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
-import { SpawnCapabilitiesPreviewSuccessV1Schema } from '../../actions/specs/sessionCapabilities.js';
+import { SpawnCapabilitiesPreviewSuccessV1Schema, type SpawnCapabilitiesPreviewInputV1 } from '../../actions/specs/sessionCapabilities.js';
 
 export type ManagedSessionMcpAvailabilityV1 = 'active' | 'available' | 'unavailable';
 export type ManagedSessionMcpPortabilityV1 = 'portable' | 'machine_scoped';
@@ -76,6 +77,33 @@ export function projectManagedMcpPreviewEntriesV1(selection: ManagedMcpSelection
     loading: resolveMcpToolLoadingV1(item.effectiveConfig.tools),
     reasonCode: item.reasonCode, portability: item.portability, defaultSelected: item.defaultSelected,
   })).sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/** Before a Temporary Computer exists, only admitted Account catalogs can contribute. */
+export type PortableSpawnCapabilitiesAccountV1 = Readonly<{
+  mcp: Omit<McpServersSettingsV1, 'strictMode'>;
+  skills: NonNullable<Parameters<typeof resolveSessionCapabilitiesV1>[0]['skills']>;
+  agentAcceptsUserMcp: boolean;
+}>;
+
+export function projectPortableSpawnCapabilitiesPreviewV1(input: Pick<SpawnCapabilitiesPreviewInputV1, 'agentId' | 'capabilitySelection'>,
+  account: PortableSpawnCapabilitiesAccountV1): ReturnType<typeof SpawnCapabilitiesPreviewSuccessV1Schema.parse> {
+  const settings = { ...account.mcp, strictMode: false };
+  const context = { machineId: EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1, machinePlatform: null,
+    directory: null, projectKey: null, agentId: input.agentId };
+  const selection = input.capabilitySelection ?? {};
+  const effective = resolveSessionCapabilitiesV1({ context, mcp: settings, skills: account.skills,
+    selection, agentAcceptsUserMcp: account.agentAcceptsUserMcp });
+  const managed = projectManagedMcpPreviewEntriesV1(projectManagedMcpSelectionV1(effective, {
+    settings, context, selection: selection.mcp,
+  }));
+  const managedById = new Map(managed.map(item => [item.serverId, item]));
+  return SpawnCapabilitiesPreviewSuccessV1Schema.parse({ ok: true, machinePlatform: null,
+    mcp: { strictMode: effective.mcp.strictMode, detected: [],
+      items: effective.mcp.items.map(({ effectiveConfig: _config, ...item }) => ({ ...item, preview: managedById.get(item.id) })) },
+    skills: { items: effective.skills.items, plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] } },
+    applyTiming: { mcp: { t: 'session_not_running' }, skills: { t: 'session_not_running' } },
+  });
 }
 
 export const McpPreviewAuthModeV1Schema = lazyZodSchema(() => z.enum(['none', 'savedSecret', 'machineEnv', 'plainText', 'unknown']));

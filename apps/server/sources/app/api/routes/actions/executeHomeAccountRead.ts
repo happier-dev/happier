@@ -7,6 +7,7 @@ import type { ActionExecuteResult, ActionExecutorContext } from "@happier-dev/pr
 import { parseActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { SessionListActionInputV1Schema } from "@happier-dev/protocol/actions/specs/session/reads";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from "@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1";
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
 import { TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
 import {
@@ -242,6 +243,15 @@ function getCatalogActionExecutor() {
 }
 
 const accountReadPorts = new Map<ActionId, HomeAccountRead>([
+    [SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1, {
+        content: "catalog",
+        externalHttp: true,
+        execute: async () => ({
+            ok: false,
+            errorCode: "client_required",
+            error: "Use a signed-in Happier app or CLI to preview capabilities for this Temporary Computer.",
+        }),
+    }],
     [USAGE_PRICE_ACTION_IDS.get, {
         content: "catalog",
         externalHttp: true,

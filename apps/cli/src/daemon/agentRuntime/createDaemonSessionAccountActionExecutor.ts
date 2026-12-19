@@ -78,6 +78,8 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/man
 import { readManagedMachinePreset } from '@/machines/managed/readManagedMachine';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 type SessionActionOperation = Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>;
 type SessionActionAuthority = Readonly<{ sessionId: string; isCurrent(): Promise<boolean>; signal?: AbortSignal;
@@ -120,6 +122,11 @@ export type SessionAccountActionAuthorizationPreparation = Readonly<{
   workflowTarget?: Extract<ExternalActionTargetV1, { kind: 'machine' }>;
 }>;
 
+export type SessionAccountCatalogPreparation = Pick<SessionAccountActionAuthorizationPreparation,
+  'authority' | 'isCallerCurrent' | 'admittedSessionOwnerRead'> & Readonly<{
+    accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
+  }>;
+
 /** Adapts authenticated Session custody to the existing credentialed Account executor. */
 export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   getMachineClient?: () => ClientActionMachineRpc | null | undefined;
@@ -145,6 +152,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   /** Existing Session RPC transport to the actual current client, with this operation's admitted witness. */
   postAgentDiscussionMessage?: (request: DiscussionAgentPublisherRequestV1, witness: SessionActionOperation['witness'],
     options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
+  prepareSessionAccountCatalog?: (admission: SessionAccountCatalogPreparation) =>
+    ReturnType<NonNullable<RpcActionExecutorContext['readSessionAccountCatalog']>>;
   /** Host-only producer of original Home authority; author input cannot install this port. */
   prepareExternalActionAuthorization?: (input: SessionAccountActionAuthorizationPreparation) => Promise<Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1; target: ExternalActionTargetV1;
@@ -251,6 +260,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       sessionOwnerMetadata?: ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
       approvalProfile?: Readonly<{ approvalProfileId: string | null; approvalProfileTeamOrGroupDerived: boolean }> | null;
       sessionEncryptionMode?: ActionExecutorContext['sourceSessionEncryptionMode'];
+      accountEncryptionMode?: AccountEncryptionCurrentnessResponse['mode'];
     } = {};
     const callerRefusal = await runTracedExternalActionStage(
       operation.actionId, operation.requestId, 'session_action.caller_currentness', async (): Promise<SessionAccountActionRefusalReason | null> => {
@@ -268,6 +278,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           admitted.sessionEncryptionMode = session.encryptionMode === undefined
             ? 'unknown' : resolveSessionStoredContentEncryptionMode(session);
           if (credentials && accountEncryptionMode) {
+            admitted.accountEncryptionMode = accountEncryptionMode;
             const metadata = tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode, rawSession: session });
             admitted.sessionOwnerMetadata = metadata;
             admitted.approvalProfile = metadata ? { approvalProfileId: resolveSessionApprovalProfileReferenceV1(metadata, witness.causalPermissionAuthority),
@@ -440,7 +451,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // Fleet Activity joins reads from the requester Home and its exact Machines.
     // No single Machine authorization can admit that Account-wide read.
     const requesterFleetActivityRead = params.credentials !== undefined && operation.actionId === MACHINE_ACTIVITY_LIST_ACTION_ID;
-    const requesterAccountRead = requesterOutputRead || requesterHistoryWorkspace !== undefined || requesterFleetActivityRead;
+    const sessionAccountCatalogRead = operation.actionId === SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 && executionPlacement === 'account';
+    const requesterAccountRead = requesterOutputRead || requesterHistoryWorkspace !== undefined || requesterFleetActivityRead || sessionAccountCatalogRead;
     const requiresMachineAuthorization = executionPlacement !== 'account'
       && executionPlacement !== 'client'
       && !requesterAppReview
@@ -734,6 +746,13 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           sessionId === authority.sessionId && requestId === operation.requestId
             ? readSessionMemoryEnabledV1(admitted.sessionOwnerMetadata) : undefined }
         : {}),
+      ...(sessionAccountCatalogRead ? { readSessionAccountCatalog: async () => {
+        const { accountEncryptionMode, sessionOwnerRead } = admitted;
+        if (!params.prepareSessionAccountCatalog || !accountEncryptionMode || !sessionOwnerRead) return null;
+        return await readRequesterHomeWithinActionLifetime(() => params.prepareSessionAccountCatalog!({
+          authority, isCallerCurrent, admittedSessionOwnerRead: sessionOwnerRead, accountEncryptionMode,
+        }), authority.signal);
+      } } : {}),
       ...(source ? { defaultSessionMachineId: source.machineId } : {}),
       ...(external ? { externalActionExecutionAuthorization: external.authorization, externalActionTarget: external.target } : {}),
       ...(requesterHistoryWorkspace ? { externalActionTarget: {
