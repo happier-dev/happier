@@ -5,6 +5,7 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { StoreProjectScopeChip } from './StoreProjectScopeChip';
 import { StoreCatalogChips } from './StoreCatalogChips';
 import { storeCommunityFacts } from './catalog/storeCommunityFacts';
+import { storeCuratedRegistryItems, storeRegistryCurationIdentity } from './catalog/storeRegistryCuration';
 import { StoreAppDefinitionEntries } from './StoreAppDefinitionEntries';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -481,7 +482,6 @@ const SOURCE_GROUP_PREFIX = 'source:';
 export const isStoreOwnSourceGroup = (row: Readonly<{ group: string; item?: RegistryCatalogItemSummary }>) =>
   row.item !== undefined && row.group === `${SOURCE_GROUP_PREFIX}${row.item.sourceId}`;
 const EMPTY_CURATED: readonly RegistryCatalogItemSummary[] = [];
-const curatedIdentity = (item: RegistryCatalogItemSummary) => JSON.stringify([item.sourceId, item.itemId]);
 
 type ThemeDirectoryRow = DirectoryRow & Readonly<{ card: StoreThemeCardView }>;
 
@@ -644,21 +644,6 @@ function CreatePetEntry(): React.ReactNode {
     onPress={() => fireAndForget(createPet(), { tag: 'StoreKindPage.createPet' })} />;
 }
 
-/** A kind's curated items as summaries, from the words the catalog's curation already holds. */
-function curatedSummaries(curation: RegistryList['curation'], kind: RegistryCatalogItemSummary['kind']): readonly RegistryCatalogItemSummary[] {
-  const seen = new Set<string>();
-  return curation.flatMap(page => page.discovery.items.flatMap((item): RegistryCatalogItemSummary[] => {
-    const reference = item.reference;
-    if (reference.type !== 'registryItem' || reference.kind !== kind) return [];
-    const identity = JSON.stringify([reference.sourceId, reference.itemId]);
-    if (seen.has(identity)) return [];
-    seen.add(identity);
-    return [{ sourceId: reference.sourceId, itemId: reference.itemId, kind, title: item.title,
-      ...(item.description === undefined ? {} : { description: item.description }),
-      ...(reference.version === undefined ? {} : { version: reference.version }), flags: { pick: true } }];
-  }));
-}
-
 /** Happier picks lead, then native App catalogs; within each tier, curated categories precede other catalogs. */
 export function useRegistryRows(
   list: Readonly<{ items: readonly RegistryCatalogItemSummary[]; curation: RegistryList['curation'];
@@ -681,10 +666,10 @@ export function useRegistryRows(
     item: RegistryCatalogItemSummary; group: string; added: boolean; addable: boolean; row: DirectoryRow;
   }>>>(new Map());
   const published = React.useRef<Readonly<{ rows: readonly DirectoryRow[]; groups: readonly DirectoryGroup[] }> | null>(null);
-  const curatedItems = React.useMemo(() => list.curatedKind ? curatedSummaries(list.curation, list.curatedKind) : EMPTY_CURATED,
+  const curatedItems = React.useMemo(() => list.curatedKind ? Array.from(storeCuratedRegistryItems(list.curation, list.curatedKind)) : EMPTY_CURATED,
     [list.curation, list.curatedKind]);
   return React.useMemo(() => {
-    const curatedByIdentity = new Map(curatedItems.map(item => [curatedIdentity(item), item]));
+    const curatedByIdentity = new Map(curatedItems.map(item => [storeRegistryCurationIdentity(item), item]));
     const categories = new Map<
       string,
       Readonly<{ title: string; description?: string; members: Set<string>; category: NonNullable<DirectoryGroup['category']> }>
@@ -698,7 +683,7 @@ export function useRegistryRows(
         for (const id of category.items) {
           const ref = byId.get(id);
           if (ref?.type === 'registryItem')
-            members.add(JSON.stringify([ref.sourceId, ref.itemId]));
+            members.add(storeRegistryCurationIdentity(ref));
         }
         categories.set(storeEditorialGroupKey(page.sourceId, category.id), {
           title: category.title,
@@ -722,12 +707,12 @@ export function useRegistryRows(
     const next = new Map<string, Readonly<{
       item: RegistryCatalogItemSummary; group: string; added: boolean; addable: boolean; row: DirectoryRow;
     }>>();
-    const loaded = new Map(list.items.map(item => [curatedIdentity(item), item]));
+    const loaded = new Map(list.items.map(item => [storeRegistryCurationIdentity(item), item]));
     // Hydration retains the authored pin in its editorial slot; it never appends that row elsewhere.
-    const items = [...curatedItems.map(item => hydrateStoreRegistryIdentity(item, loaded.get(curatedIdentity(item)))),
-      ...list.items.filter(item => !curatedByIdentity.has(curatedIdentity(item)))];
+    const items = [...curatedItems.map(item => hydrateStoreRegistryIdentity(item, loaded.get(storeRegistryCurationIdentity(item)))),
+      ...list.items.filter(item => !curatedByIdentity.has(storeRegistryCurationIdentity(item)))];
     const rows = items.map((item): DirectoryRow => {
-      const identity = JSON.stringify([item.sourceId, item.itemId]);
+      const identity = storeRegistryCurationIdentity(item);
       const categoryKey = item.sourceId === HAPPIER_PICKS_SOURCE_ID ? undefined : categoryByIdentity.get(identity);
       const category = categoryKey === undefined ? null : [categoryKey, categories.get(categoryKey)!] as const;
       const group: DirectoryGroup =

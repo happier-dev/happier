@@ -242,7 +242,7 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
   const image = React.useMemo(() => app ? appListingImage(app.compose) : null, [app]);
   // The sentence the App's row shows, from the curation the Store already reads (S10 fix 8).
   const curation = useRegistryCuration({ ...(props.scope ? { scope: props.scope } : {}) }, presented);
-  const curated = curatedListingSentence(curation.curation, summary);
+  const curated = React.useMemo(() => curatedListingSentence(curation.curation, summary), [curation.curation, summary]);
 
   const catalogSource = useRegistrySourceDescriptor(summary.sourceId, presented, props.scope);
   const catalogFacts = appListingCatalogFacts({ version: summary.version, appVersion: app?.data?.version,

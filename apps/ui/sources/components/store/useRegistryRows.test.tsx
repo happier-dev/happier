@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { curatedListingSentence } from './catalog/storeAppListingFacts';
 import type { RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 
@@ -131,6 +132,21 @@ it('keeps the curated exact version for opening and adding after a newer listing
     await hook.rerender([exact]);
     hook.getCurrent().rows[0]!.open();
     expect(open).toHaveBeenLastCalledWith(exact);
+});
+
+it('uses the App row’s first curated entry for its listing even when a later entry supplies a sentence', async () => {
+    const app: RegistryCatalogItemSummary = { sourceId: 'apps', kind: 'app', itemId: 'monitor', title: 'Monitor' };
+    const reference = { type: 'registryItem' as const, kind: app.kind, sourceId: app.sourceId, itemId: app.itemId };
+    const curatedPage = (sourceId: string, description?: string) => ({ sourceId, discovery: {
+        items: [{ id: `${sourceId}-pick`, title: app.title, reference, ...(description === undefined ? {} : { description }) }],
+        categories: [], jobs: [],
+    } });
+    const curation = [curatedPage('first'), curatedPage('second', 'The second catalog’s sentence.')];
+    const hook = await renderHook(() => useRegistryRows({ items: [app], curation, curatedKind: 'app' }, () => {}, sourceTitle));
+    const rows = hook.getCurrent().rows;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.description).toBeNull();
+    expect(curatedListingSentence(curation, app)).toBe(rows[0]?.description);
 });
 
 it('places native App catalog groups before imported database tools regardless of source arrival order', async () => {

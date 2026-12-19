@@ -1,6 +1,7 @@
 import type { DeploymentTemplateV1 } from '@happier-dev/protocol/registries';
-import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
+import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 import { parseDocument } from 'yaml';
+import { storeCuratedRegistryItems } from './storeRegistryCuration';
 
 /** A catalog pin identifies template content rather than an App release. */
 const CATALOG_PIN = /^(?:sha\d+:)?[0-9a-f]{7,}$/i;
@@ -40,17 +41,14 @@ export function appListingProse(input: Readonly<{ curated?: string | null; summa
   return { purpose: fits ? summary : null, about: fits && about === summary ? null : about ?? (fits ? null : summary) };
 }
 
-type CurationPages = readonly Readonly<{ discovery: Readonly<{ items: readonly Readonly<{
-  reference: MarketplaceCatalogReferenceV1; description?: string }>[] }> }>[];
-
-/** The words the catalog's curation wrote for this exact item (its row's sentence), if any. */
-export function curatedListingSentence(pages: CurationPages,
-  item: Readonly<{ kind: string; sourceId: string; itemId: string }>): string | null {
-  for (const page of pages) for (const entry of page.discovery.items) {
-    const ref = entry.reference;
-    if (ref.type === 'registryItem' && ref.kind === item.kind && ref.sourceId === item.sourceId && ref.itemId === item.itemId) {
-      const sentence = entry.description?.trim();
-      if (sentence) return sentence;
+/** The words the catalog's curation wrote for this exact item's row, if any. */
+export function curatedListingSentence(
+  pages: Parameters<typeof storeCuratedRegistryItems>[0],
+  item: Pick<RegistryCatalogItemSummary, 'kind' | 'sourceId' | 'itemId'>,
+): string | null {
+  for (const entry of storeCuratedRegistryItems(pages, item.kind)) {
+    if (entry.sourceId === item.sourceId && entry.itemId === item.itemId) {
+      return entry.description?.trim() || null;
     }
   }
   return null;
