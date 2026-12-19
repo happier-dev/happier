@@ -49,6 +49,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
     };
     let bootTimeMs = options.bootTimeMs;
     let latestRead: ProcessOwnershipRead | undefined;
+    let latestDiscoveryAtMs: number | undefined;
     let latestMetricAtMs: number | undefined;
     const listeners = new Set<() => void>();
     const allProcessListeners = new Set<() => void>();
@@ -115,7 +116,10 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         }
         latestRead = read;
         latestMetricAtMs = read.status === 'ok' ? read.snapshot.capturedAtMs : undefined;
+        latestDiscoveryAtMs = latestMetricAtMs ?? Date.now();
     };
+    const discoveryExpired = () => latestDiscoveryAtMs !== undefined
+        && Date.now() - latestDiscoveryAtMs >= MACHINE_WATCH_WINDOW_MS;
     const prepare = async () => {
         if (options.platform === 'linux' && bootTimeMs === undefined) bootTimeMs = await readProcessOwnershipBootTimeMs(options.platform);
     };
@@ -258,25 +262,21 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             let firstMetricObservation = true;
             let portsChangedDuringWarmup = false;
             unsubscribeVitals = options.machineVitals.subscribe(() => {
-                const ownership = latestRead;
                 const sample = options.machineVitals.observation();
-                if (ticking || !sample || ownership?.status !== 'ok' || !discovery) return;
+                if (ticking || !sample || !latestRead) return;
                 ticking = (async () => {
                     const vitals = options.machineVitals.state();
-                    // A long-lived equal scoped watch still needs periodic ownership discovery.
-                    const refreshDue = vitals.state === 'reporting'
-                        && Date.now() - ownership.snapshot.capturedAtMs >= MACHINE_WATCH_WINDOW_MS
-                        && demands.size > 0;
+                    // An admitted scoped watch can need discovery even before it has a usable census.
+                    const refreshDue = vitals.state === 'reporting' && demands.size > 0 && discoveryExpired();
                     if (refreshDue) {
                         const read = await captureWatch('fresh', () => !disposed && !controller.signal.aborted && listeners.size > 0);
                         if (disposed || controller.signal.aborted || !listeners.size) return;
+                        retainDiscovery(read);
                         if (read.status !== 'ok') {
                             clearMetrics();
-                            metricError = read.reason;
                             notify();
                             return;
                         }
-                        retainDiscovery(read);
                         await Promise.all([...demands.values()].map(demand => demand.resolve()));
                         if (disposed || controller.signal.aborted || !listeners.size) return;
                     }
@@ -428,7 +428,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
                 if (disposed) clearMetrics();
                 else {
                     metricExpiry = setTimeout(() => {
-                        metricExpiry = undefined; clearMetrics(); latestRead = undefined; discovery = undefined; discoveryIdentities = undefined; scopes.clear(); latestMetricAtMs = undefined; retainPorts(undefined);
+                        metricExpiry = undefined; clearMetrics(); latestRead = undefined; latestDiscoveryAtMs = undefined; discovery = undefined; discoveryIdentities = undefined; scopes.clear(); latestMetricAtMs = undefined; retainPorts(undefined);
                     }, MACHINE_WATCH_WINDOW_MS);
                     metricExpiry.unref?.();
                 }
@@ -507,8 +507,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         await prepare();
         if (disposed || signal?.aborted) return false;
         const retryDiscovery = retryUnavailable && latestRead?.status === 'unavailable';
-        if (!latestRead || discoveryDirty || retryDiscovery || (latestRead.status === 'ok'
-            && Date.now() - latestRead.snapshot.capturedAtMs >= MACHINE_WATCH_WINDOW_MS)) {
+        if (!latestRead || discoveryDirty || retryDiscovery || (latestRead.status === 'ok' && discoveryExpired())) {
             const read = await captureWatch('shared', () => !disposed && !signal?.aborted);
             if (disposed || signal?.aborted) return false;
             retainDiscovery(read);
@@ -734,7 +733,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             unsubscribeVitals?.(); unsubscribeSampling?.(); releaseLive?.(false); activeController?.abort(); portsController?.abort();
             scopes.clear(); discovery = undefined; discoveryIdentities = undefined;
             clearTimeout(metricExpiry); metricExpiry = undefined; clearMetrics();
-            retainPorts(undefined); latestRead = undefined; latestMetricAtMs = undefined; },
+            retainPorts(undefined); latestRead = undefined; latestDiscoveryAtMs = undefined; latestMetricAtMs = undefined; },
     };
 }
 export type MachineProcessesView = ReturnType<typeof createMachineProcessesView>;

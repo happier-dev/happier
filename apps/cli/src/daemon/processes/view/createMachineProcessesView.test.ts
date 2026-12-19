@@ -916,10 +916,14 @@ function createScopedDiscoveryFixture() {
     let native: { pid: number; ppid: number; sessionMarker?: string }[] = [{ pid: 101, ppid: 100 }];
     let cpuTimeUs = 0;
     let discoveries = 0;
+    let discoveryUnavailable = false;
     const selected: number[][] = [];
     boundary.read.mockImplementation(async ({ pids }) => {
         if (pids) selected.push([...pids].sort((a, b) => a - b));
-        else discoveries++;
+        else {
+            discoveries++;
+            if (discoveryUnavailable) return { status: 'unavailable', reason: 'helper_missing' };
+        }
         return { status: 'ok', capturedAtMs: Date.now(), logicalCpus: 2,
             rows: [{ pid: 100, ppid: 1 }, ...native].filter(row => !pids || pids.includes(row.pid))
                 .map(row => ({ pid: row.pid, ppid: row.ppid, start: { startTimeMs: row.pid }, name: 'fixture',
@@ -947,12 +951,54 @@ function createScopedDiscoveryFixture() {
     });
     return { selected, intervalMs, sampler, view, authority, makeSession,
         discoveries: () => discoveries,
+        setDiscoveryUnavailable(unavailable: boolean) { discoveryUnavailable = unavailable; },
         setTracked(session: typeof tracked) { tracked = session; },
         setNative(rows: typeof native) { native = rows; },
         setCpu(cpu: number) { cpuTimeUs = cpu; },
         async stop() { view.dispose(); leftBehind.dispose(); await sampler.stop(); },
     };
 }
+
+it('recovers a cold ownership failure on the same scoped watch after an equal failure', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(100_000);
+    const fixture = createScopedDiscoveryFixture();
+    const { sampler, view, authority, intervalMs, selected } = fixture;
+    const requester = { accountId: 'member-a', custodianAccountId: 'custodian' };
+    const request = { ...authority, kind: 'summary' as const, sessionIds: ['first'] };
+    const controller = new AbortController();
+    fixture.setDiscoveryUnavailable(true);
+    try {
+        await sampler.start();
+        const opened = await view.watchScoped(request, requester);
+        expect(opened).toMatchObject({ changed: true, answer: { sessions: [{ sessionId: 'first',
+            result: { state: 'unavailable', reason: 'helper_missing' } }] } });
+        if (!opened.changed) throw new Error('Expected the cold failure cursor');
+        expect(fixture.discoveries()).toBe(1);
+        const parked = view.watchScoped({ ...request, cursor: opened.cursor }, requester, controller.signal);
+        const published: Awaited<typeof parked>[] = [];
+        void parked.then(answer => { published.push(answer); });
+        await vi.advanceTimersByTimeAsync(intervalMs * 2);
+        expect(sampler.state()).toMatchObject({ state: 'reporting' });
+        expect(fixture.discoveries()).toBe(1);
+        expect(selected).toEqual([]);
+        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS);
+        expect(fixture.discoveries()).toBe(2);
+        expect(published).toEqual([]);
+        expect(selected).toEqual([]);
+
+        fixture.setDiscoveryUnavailable(false);
+        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS + intervalMs);
+        expect(fixture.discoveries()).toBe(3);
+        expect(published).toEqual([expect.objectContaining({ changed: true, answer: { kind: 'summary',
+            sessions: [{ sessionId: 'first', result: expect.objectContaining({ state: 'live',
+                total: expect.objectContaining({ processCount: 1, memoryBytes: expect.objectContaining({ value: 101, state: 'known' }) }) }) }],
+        } })]);
+        expect(selected).toEqual([[100, 101]]);
+        await vi.advanceTimersByTimeAsync(MACHINE_WATCH_WINDOW_MS + intervalMs);
+        expect(fixture.discoveries()).toBe(3);
+        expect(selected).toEqual([[100, 101]]);
+    } finally { controller.abort(); await fixture.stop(); }
+});
 
 it('retires scoped metrics when discovery reassigns the same native birth to a different Session and requester', async () => {
     vi.useFakeTimers(); vi.setSystemTime(100_000);
