@@ -3,7 +3,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
-import { callSocketRpc } from '@happier-dev/sync-client';
+import { callSocketRpc, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
@@ -238,14 +238,19 @@ function createTelemetryCollectorKeyPinPorts(account: LazyActionAccountContext, 
     };
 }
 
-type TelemetryCollectorKeyPinFlight = {
-    promise: Promise<readonly TelemetryCollectorKeyPinV1[]>;
+type ScopedAccountReadFlight<T> = {
+    promise: Promise<T>;
     controller: AbortController;
     waiters: number;
 };
-const inFlightTelemetryCollectorKeyPins = new WeakMap<ServerAccountScopeLifetime, Map<string, TelemetryCollectorKeyPinFlight>>();
+type ScopedAccountReadFlightMap<T> = WeakMap<ServerAccountScopeLifetime, Map<string, ScopedAccountReadFlight<T>>>;
+const inFlightTelemetryCollectorKeyPins: ScopedAccountReadFlightMap<readonly TelemetryCollectorKeyPinV1[]> = new WeakMap();
+const inFlightRequesterSettingsSnapshots: ScopedAccountReadFlightMap<Awaited<ReturnType<LazyActionAccountContext['readRawSettingsSnapshot']>>> = new WeakMap();
+const inFlightLocalProviderDescribeCatalogs: ScopedAccountReadFlightMap<
+    Awaited<ReturnType<typeof import('@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1').loadProviderConnectionsCatalogV1>>
+> = new WeakMap();
 
-function resolveTelemetryCollectorKeyPinOwnerLifetime(account: LazyActionAccountContext): Readonly<{
+function resolveAccountReadOwnerLifetime(account: LazyActionAccountContext): Readonly<{
     lifetime: ServerAccountScopeLifetime;
     shared: boolean;
 }> {
@@ -255,7 +260,7 @@ function resolveTelemetryCollectorKeyPinOwnerLifetime(account: LazyActionAccount
         return { lifetime: readServerAccountScopeOwnerLifetime(account.accountLifetime), shared: false };
     }
     // Neutral Account reads belong to the admitted credential, so concurrent Action invocations for the
-    // same Account share one in-flight Environment collector pin read without creating a TTL cache.
+    // same Account share one in-flight read without creating a TTL cache.
     return {
         lifetime: captureServerCredentialAccountScopeLifetime({
             kind: 'bound',
@@ -266,21 +271,20 @@ function resolveTelemetryCollectorKeyPinOwnerLifetime(account: LazyActionAccount
     };
 }
 
-/** Join concurrent identical collector key-pin reads for the same Account lifetime; no TTL cache. */
-export async function readAccountTelemetryCollectorKeyPins(
+/** Join concurrent identical Account reads for the same Account lifetime; zero TTL cache. */
+async function runScopedAccountReadSingleFlight<T>(
+    flightsByLifetime: ScopedAccountReadFlightMap<T>,
     account: LazyActionAccountContext,
-    environmentIds: readonly string[],
-    signal?: AbortSignal,
-    admitted?: ReturnType<typeof readTelemetryEnvironmentContentV1>,
-): Promise<TelemetryCollectorKeyPinV1[]> {
+    key: string,
+    signal: AbortSignal | undefined,
+    execute: (targetAccount: LazyActionAccountContext, flightSignal: AbortSignal) => Promise<T>,
+): Promise<T> {
     signal?.throwIfAborted();
-    const { lifetime: ownerLifetime, shared } = resolveTelemetryCollectorKeyPinOwnerLifetime(account);
-    const canonicalIds = [...new Set(environmentIds)].sort();
-    const key = JSON.stringify([account.serverIdentityId ?? null, canonicalIds, admitted?.environmentContent]);
-    let flights = inFlightTelemetryCollectorKeyPins.get(ownerLifetime);
+    const { lifetime: ownerLifetime, shared } = resolveAccountReadOwnerLifetime(account);
+    let flights = flightsByLifetime.get(ownerLifetime);
     if (!flights) {
         flights = new Map();
-        inFlightTelemetryCollectorKeyPins.set(ownerLifetime, flights);
+        flightsByLifetime.set(ownerLifetime, flights);
     }
     let flight = flights.get(key);
     if (flight?.controller.signal.aborted) {
@@ -299,26 +303,18 @@ export async function readAccountTelemetryCollectorKeyPins(
                     account.accountLifetime.scope,
                 );
                 try {
-                    return await readTelemetryCollectorKeyPinsV1(
-                        canonicalIds,
-                        createTelemetryCollectorKeyPinPorts(flightAccount, controller.signal),
-                        admitted,
-                    );
+                    return await execute(flightAccount, controller.signal);
                 } finally {
                     flightAccount.dispose();
                 }
             }
-            return await readTelemetryCollectorKeyPinsV1(
-                canonicalIds,
-                createTelemetryCollectorKeyPinPorts(account, controller.signal),
-                admitted,
-            );
+            return await execute(account, controller.signal);
         };
         const sharedPromise = runFlight().finally(() => {
             retirement.dispose();
             if (flights?.get(key)?.promise === sharedPromise) {
                 flights.delete(key);
-                if (flights.size === 0) inFlightTelemetryCollectorKeyPins.delete(ownerLifetime);
+                if (flights.size === 0) flightsByLifetime.delete(ownerLifetime);
             }
         });
         flight = { promise: sharedPromise, controller, waiters: 0 };
@@ -333,12 +329,12 @@ export async function readAccountTelemetryCollectorKeyPins(
         if (flight!.waiters <= 0) {
             if (flights?.get(key) === flight) {
                 flights.delete(key);
-                if (flights.size === 0) inFlightTelemetryCollectorKeyPins.delete(ownerLifetime);
+                if (flights.size === 0) flightsByLifetime.delete(ownerLifetime);
             }
             flight!.controller.abort();
         }
     };
-    const awaitFlight = (): Promise<readonly TelemetryCollectorKeyPinV1[]> => {
+    const awaitFlight = (): Promise<T> => {
         if (!signal) return flight!.promise;
         return new Promise((resolve, reject) => {
             const onAbort = () => {
@@ -363,20 +359,100 @@ export async function readAccountTelemetryCollectorKeyPins(
         });
     };
     try {
-        const pins = await awaitFlight();
+        const result = await awaitFlight();
         account.assertCurrent();
         signal?.throwIfAborted();
-        if (canonicalIds.length === environmentIds.length && canonicalIds.every((id, index) => id === environmentIds[index])) {
-            return [...pins];
-        }
-        const byId = new Map(pins.map((pin) => [pin.environmentId, pin]));
-        return environmentIds.map((id) => byId.get(id)!);
+        return result;
     } finally {
         if (!released) {
             released = true;
             flight.waiters -= 1;
         }
     }
+}
+
+/** Join concurrent identical collector key-pin reads for the same Account lifetime; no TTL cache. */
+export async function readAccountTelemetryCollectorKeyPins(
+    account: LazyActionAccountContext,
+    environmentIds: readonly string[],
+    signal?: AbortSignal,
+    admitted?: ReturnType<typeof readTelemetryEnvironmentContentV1>,
+): Promise<TelemetryCollectorKeyPinV1[]> {
+    const canonicalIds = [...new Set(environmentIds)].sort();
+    const key = JSON.stringify([account.serverIdentityId ?? null, canonicalIds, admitted?.environmentContent]);
+    const pins = await runScopedAccountReadSingleFlight(
+        inFlightTelemetryCollectorKeyPins,
+        account,
+        key,
+        signal,
+        (targetAccount, flightSignal) => readTelemetryCollectorKeyPinsV1(
+            canonicalIds,
+            createTelemetryCollectorKeyPinPorts(targetAccount, flightSignal),
+            admitted,
+        ),
+    );
+    if (canonicalIds.length === environmentIds.length && canonicalIds.every((id, index) => id === environmentIds[index])) {
+        return [...pins];
+    }
+    const byId = new Map(pins.map((pin) => [pin.environmentId, pin]));
+    return environmentIds.map((id) => byId.get(id)!);
+}
+
+function readExternalActionRequesterSettingsSnapshot(
+    account: LazyActionAccountContext,
+    signal?: AbortSignal,
+) {
+    const key = JSON.stringify([account.serverIdentityId ?? null, account.endpointUrl, account.accountId]);
+    return runScopedAccountReadSingleFlight(
+        inFlightRequesterSettingsSnapshots,
+        account,
+        key,
+        signal,
+        (targetAccount) => targetAccount.readRawSettingsSnapshot(),
+    );
+}
+
+function readLocalProviderDescribeCatalog(
+    account: LazyActionAccountContext,
+    identity: AccountEncryptionIdentity,
+    signal?: AbortSignal,
+) {
+    const key = JSON.stringify([
+        account.serverIdentityId ?? null,
+        account.endpointUrl,
+        account.accountId,
+        identity.mode,
+        identity.updatedAt,
+        identity.signingKeyFingerprint ?? null,
+        identity.contentKeyFingerprint ?? null,
+        identity.rotatedContentKeyFingerprint ?? null,
+        identity.pqEnrollmentAvailable ?? null,
+        identity.accountScopedWriteV2At ?? null,
+    ]);
+    return runScopedAccountReadSingleFlight(
+        inFlightLocalProviderDescribeCatalogs,
+        account,
+        key,
+        signal,
+        async (targetAccount, flightSignal) => {
+            const [{ resolveAccountScopedStorageContext }, { loadProviderConnectionsCatalogV1 }, { readProviderCatalogRowInContext }] =
+                await Promise.all([
+                    import('@/sync/encryption/accountStorageContext'),
+                    import('@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1'),
+                    import('@/sync/api/account/apiProviderCatalog'),
+                ]);
+            const storage = await resolveAccountScopedStorageContext(targetAccount.credentials, {
+                serverId: targetAccount.serverId, serverUrl: targetAccount.endpointUrl, request: targetAccount.request, signal: flightSignal,
+                usage: 'identity', readIdentity: async () => identity,
+            });
+            targetAccount.assertCurrent();
+            const catalog = await loadProviderConnectionsCatalogV1({ ...storage, signal: flightSignal,
+                readRow: () => readProviderCatalogRowInContext(targetAccount, flightSignal) });
+            targetAccount.assertCurrent();
+            flightSignal.throwIfAborted();
+            return catalog;
+        },
+    );
 }
 
 /** Home's exact read; `notFound` is its answer that this Account sees no such Machine. */
@@ -638,24 +714,6 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ? projectApiTokenSessionSpawnAdmissionV1(spawnInput, { managedPresetAcquisition: presetAcquisition }) : undefined;
     const retainedRoot = params.workflowPlacement?.retainedRoot;
     const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId: binding.actionId, target: binding.target, input });
-    let accountCrypto: ActionRecipientTransportCrypto | ActionAccountOwnerCrypto | undefined;
-    if (!codecMaterial && params.accountMode === 'e2ee') {
-        try {
-            // An exact build-log link can skip inventory for predecessor requests.
-            // A switched request still needs to know which Account holds the installation.
-            const foreignCustodian = !retainedRoot && (buildLogInstallationId && receivingMachineId && !custody
-                ? async () => (await readActionMachineAtHome(account, receivingMachineId, params.signal)).row?.access?.custodian.accountId !== account.accountId
-                : foreignGuest || Boolean(deploymentReadCarrier && !custody));
-            accountCrypto = await resolveActionTransportCrypto(account, params.signal, retainedRoot ? 'identity' : 'fresh-authority',
-                foreignCustodian, savedProviderDescribe);
-        } catch (error) {
-            if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
-            return parseActionExecuteFailure(error) ?? failure(error instanceof AccountScopedContentRootRequiredError
-                ? error.code : 'content_unavailable');
-        }
-    }
-    const recipientTransport = accountCrypto?.kind === 'recipient_transport' ? accountCrypto : undefined;
-    const transportMaterial = recipientTransport?.material;
     const readLocalProviderDescribe = savedProviderDescribe && !params.invocation?.requesterPolicy;
     const operand = selectedProviderConnectionInputKeyV1(binding.actionId);
     const projection = operand && foreignGuest
@@ -665,18 +723,63 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     if (projection && !sourceConnectionId && projection.connectedAccountTarget === undefined && projection.connectedServices === undefined) {
         return failure('provider_authorization_changed');
     }
-    const providerSelection = sourceConnectionId && receivingMachineId
-        ? selectProviderConnectionForActionV1({ connectionId: sourceConnectionId, machineId: receivingMachineId,
-            snapshot: await readProviderCatalogForAction(account.accountLifetime.scope, params.signal) })
-        : undefined;
-    if (providerSelection && !providerSelection.ok) return { ...failure(providerSelection.error.code), failureCause: providerSelection.error.failureCause };
-    const selectedProviderConnection = providerSelection?.selectedProviderConnection;
     if (sourceConnectionId && !receivingMachineId) return failure('provider_catalog_unavailable');
+    const needsRequesterPolicy = 'authentication' in binding && !params.invocation?.requesterPolicy;
+    const settleRead = <T>(promise: Promise<T>): Promise<Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: unknown }>> =>
+        promise.then((value) => ({ ok: true as const, value }), (error) => ({ ok: false as const, error }));
+    const cryptoPromise = !codecMaterial && params.accountMode === 'e2ee'
+        ? settleRead((() => {
+            // An exact build-log link can skip inventory for predecessor requests.
+            // A switched request still needs to know which Account holds the installation.
+            const foreignCustodian = !retainedRoot && (buildLogInstallationId && receivingMachineId && !custody
+                ? async () => (await readActionMachineAtHome(account, receivingMachineId, params.signal)).row?.access?.custodian.accountId !== account.accountId
+                : foreignGuest || Boolean(deploymentReadCarrier && !custody));
+            return resolveActionTransportCrypto(account, params.signal, retainedRoot ? 'identity' : 'fresh-authority',
+                foreignCustodian, savedProviderDescribe);
+        })())
+        : undefined;
+    const providerCatalogPromise = sourceConnectionId && receivingMachineId
+        ? settleRead(readProviderCatalogForAction(account.accountLifetime.scope, params.signal))
+        : undefined;
+    // Overlap independent Account settings reads with encryption currentness and
+    // provider catalog reads whenever requester policy is already known to be required.
+    const eagerSettingsPromise = needsRequesterPolicy
+        && ((Boolean(savedProviderDescribe) && !codecMaterial && params.accountMode === 'e2ee' && foreignGuest)
+            || Boolean(sourceConnectionId && receivingMachineId))
+        ? settleRead(readExternalActionRequesterSettingsSnapshot(account, params.signal))
+        : undefined;
+    let accountCrypto: ActionRecipientTransportCrypto | ActionAccountOwnerCrypto | undefined;
+    if (cryptoPromise) {
+        const cryptoOutcome = await cryptoPromise;
+        if (!cryptoOutcome.ok) {
+            const error = cryptoOutcome.error;
+            if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+            return parseActionExecuteFailure(error) ?? failure(error instanceof AccountScopedContentRootRequiredError
+                ? error.code : 'content_unavailable');
+        }
+        accountCrypto = cryptoOutcome.value;
+    }
+    const recipientTransport = accountCrypto?.kind === 'recipient_transport' ? accountCrypto : undefined;
+    const transportMaterial = recipientTransport?.material;
+    let selectedProviderConnection: Extract<ReturnType<typeof selectProviderConnectionForActionV1>, { ok: true }>['selectedProviderConnection'] | undefined;
+    if (providerCatalogPromise) {
+        const catalogOutcome = await providerCatalogPromise;
+        if (!catalogOutcome.ok) throw catalogOutcome.error;
+        const providerSelection = selectProviderConnectionForActionV1({
+            connectionId: sourceConnectionId!, machineId: receivingMachineId!, snapshot: catalogOutcome.value,
+        });
+        if (!providerSelection.ok) return { ...failure(providerSelection.error.code), failureCause: providerSelection.error.failureCause };
+        selectedProviderConnection = providerSelection.selectedProviderConnection;
+    }
     if ((recipientTransport || selectedProviderConnection) && 'authentication' in binding && !params.invocation?.requesterPolicy) {
         try {
             // The receiver checks this decision against the Home's Settings version, so read both
             // from the Home: held Settings can be older, or carry a change the Home has not saved.
-            const snapshot = await account.readRawSettingsSnapshot();
+            const snapshotOutcome = eagerSettingsPromise
+                ? await eagerSettingsPromise
+                : await settleRead(readExternalActionRequesterSettingsSnapshot(account, params.signal));
+            if (!snapshotOutcome.ok) throw snapshotOutcome.error;
+            const snapshot = snapshotOutcome.value;
             const settings = resolveExecutorActionsSettingsV1(settingsParse(snapshot.raw));
             account.assertCurrent();
             const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId, account, target: binding.target,
@@ -924,21 +1027,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (readLocalProviderDescribe) {
                     const { identity } = recipientTransport;
                     if (!identity) return failure('requester_account_material_unavailable');
-                    const [{ resolveAccountScopedStorageContext }, { loadProviderConnectionsCatalogV1 }, { readProviderCatalogRowInContext }] =
-                        await Promise.all([
-                            import('@/sync/encryption/accountStorageContext'),
-                            import('@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1'),
-                            import('@/sync/api/account/apiProviderCatalog'),
-                        ]);
-                    const storage = await resolveAccountScopedStorageContext(account.credentials, {
-                        serverId: account.serverId, serverUrl: account.endpointUrl, request: account.request, signal: params.signal,
-                        usage: 'identity', readIdentity: async () => identity,
-                    });
-                    account.assertCurrent();
-                    const catalog = await loadProviderConnectionsCatalogV1({ ...storage, signal: params.signal,
-                        readRow: () => readProviderCatalogRowInContext(account, params.signal) });
-                    account.assertCurrent();
-                    params.signal?.throwIfAborted();
+                    const catalog = await readLocalProviderDescribeCatalog(account, identity, params.signal);
                     if (catalog.status !== 'ready') return { ...failure('provider_catalog_unavailable'),
                         details: { status: catalog.status, ...(catalog.status === 'unavailable' ? { reason: catalog.reason } : {}) } };
                     invocation = attachSavedProviderDescribeV1(invocation, catalog.catalog, savedProviderDescribe);
