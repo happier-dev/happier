@@ -60,15 +60,75 @@ function canIsolateInvocationReadFailure(error: unknown): boolean {
         && (!('workflowInputReason' in cause) || cause.workflowInputReason === undefined);
 }
 
-/** Open exactly the demanded historical attempts. Recovery remains an explicit detail read. */
-export async function readWorkflowRunInvocationProgress(input: Readonly<{
-    runId: string;
-    accountLifetime: ServerAccountScopeLifetime;
-    signal: AbortSignal;
-}> & InvocationProgressSelection): Promise<void> {
-    const { accountLifetime, signal, runId, ...selection } = input;
+type PendingInvocationProgressWaiter = {
+    readonly requestedIds: readonly string[];
+    readonly signal: AbortSignal;
+    aborted: boolean;
+    cleanupAbort: () => void;
+    readonly resolve: () => void;
+    readonly reject: (error: unknown) => void;
+};
+
+type PendingInvocationProgressBatch = {
+    readonly accountLifetime: ServerAccountScopeLifetime;
+    readonly runId: string;
+    readonly waiters: PendingInvocationProgressWaiter[];
+    onWaiterAbort?: () => void;
+};
+
+const pendingProgressBatchesByLifetime = new WeakMap<
+    ServerAccountScopeLifetime,
+    Map<string, PendingInvocationProgressBatch>
+>();
+
+async function flushInvocationProgressBatch(batch: PendingInvocationProgressBatch): Promise<void> {
+    const { accountLifetime, runId } = batch;
+    const byRun = pendingProgressBatchesByLifetime.get(accountLifetime);
+    if (byRun?.get(runId) === batch) {
+        byRun.delete(runId);
+        if (byRun.size === 0) pendingProgressBatchesByLifetime.delete(accountLifetime);
+    }
+
+    const activeWaiters = batch.waiters.filter(waiter => !waiter.aborted && !waiter.signal.aborted);
+    if (activeWaiters.length === 0 || !accountLifetime.isCurrent()) {
+        for (const waiter of batch.waiters) {
+            waiter.cleanupAbort();
+            waiter.resolve();
+        }
+        return;
+    }
+
+    const uniqueIds: string[] = [];
+    const seenIds = new Set<string>();
+    for (const waiter of activeWaiters) {
+        for (const id of waiter.requestedIds) {
+            if (!seenIds.has(id)) {
+                seenIds.add(id);
+                uniqueIds.push(id);
+            }
+        }
+    }
+    if (uniqueIds.length === 0) {
+        for (const waiter of activeWaiters) {
+            waiter.cleanupAbort();
+            waiter.resolve();
+        }
+        return;
+    }
+
+    const batchController = new AbortController();
+    const retirement = accountLifetime.onRetire(() => batchController.abort());
+    batch.onWaiterAbort = () => {
+        if (activeWaiters.every(waiter => waiter.aborted || waiter.signal.aborted)) {
+            batchController.abort();
+        }
+    };
+
+    const selection: InvocationProgressSelection = uniqueIds.length === 1
+        ? { invocationId: uniqueIds[0]! }
+        : { invocationIds: uniqueIds };
     const actions = createWorkflowRunDetailActions({ accountLifetime });
-    const isCurrent = () => !signal.aborted && accountLifetime.isCurrent();
+    const isCurrent = () => !batchController.signal.aborted && accountLifetime.isCurrent();
     const openedList: NonNullable<WorkflowInvocationListResultV1['invocationDetails']> = [];
     let parentRevision = 0;
 
@@ -77,7 +137,7 @@ export async function readWorkflowRunInvocationProgress(input: Readonly<{
         do {
             const page = await actions.listInvocations({
                 runId, ...request, includeContent: true, ...(cursor === undefined ? {} : { cursor }),
-            }, signal);
+            }, batchController.signal);
             if (!isCurrent()) return;
             openedList.push(...(page.invocationDetails ?? []));
             parentRevision = Math.max(parentRevision, page.parentRevision);
@@ -85,22 +145,33 @@ export async function readWorkflowRunInvocationProgress(input: Readonly<{
         } while (cursor !== undefined);
     }
 
+    let batchError: unknown;
+    let hasBatchError = false;
+    const errorByInvocationId = new Map<string, unknown>();
+
     try {
         await readPages(selection);
     } catch (error) {
-        if (!isCurrent()) return;
-        if (!('invocationIds' in selection) || selection.invocationIds.length < 2 || !canIsolateInvocationReadFailure(error)) {
-            throw error;
+        if (isCurrent()) {
+            if (!('invocationIds' in selection) || selection.invocationIds.length < 2 || !canIsolateInvocationReadFailure(error)) {
+                batchError = error;
+                hasBatchError = true;
+            } else {
+                // A page can fail on one unreadable body. Isolate only the records
+                // whose exact progress has not already opened on a completed page.
+                const openedIds = new Set(openedList.map(opened => opened.index.id));
+                const remainingIds = selection.invocationIds.filter(id => !openedIds.has(id));
+                const outcomes = await Promise.allSettled(remainingIds.map(invocationId => readPages({ invocationId })));
+                for (let index = 0; index < remainingIds.length; index += 1) {
+                    const outcome = outcomes[index]!;
+                    if (outcome.status === 'rejected') {
+                        errorByInvocationId.set(remainingIds[index]!, outcome.reason);
+                    }
+                }
+            }
         }
-        // A page can fail on one unreadable body. Isolate only the records
-        // whose exact progress has not already opened on a completed page.
-        const openedIds = new Set(openedList.map(opened => opened.index.id));
-        const remainingIds = selection.invocationIds.filter(id => !openedIds.has(id));
-        const outcomes = await Promise.allSettled(remainingIds.map(invocationId => readPages({ invocationId })));
-        const refusals = outcomes.filter(outcome => outcome.status === 'rejected');
-        const refusal = refusals.find(outcome => !canIsolateInvocationReadFailure(outcome.reason)) ?? refusals[0];
-        if (refusal) throw refusal.reason;
     } finally {
+        retirement.dispose();
         if (isCurrent() && openedList.length > 0) {
             storage.getState().upsertWorkflowRunInvocations({
                 scope: accountLifetime.scope,
@@ -109,5 +180,79 @@ export async function readWorkflowRunInvocationProgress(input: Readonly<{
                 parentRevision,
             });
         }
+        for (const waiter of activeWaiters) {
+            waiter.cleanupAbort();
+            if (waiter.aborted || waiter.signal.aborted || !accountLifetime.isCurrent()) {
+                waiter.resolve();
+                continue;
+            }
+            if (hasBatchError) {
+                waiter.reject(batchError);
+                continue;
+            }
+            if (errorByInvocationId.size > 0) {
+                const failures = waiter.requestedIds
+                    .filter(id => errorByInvocationId.has(id))
+                    .map(id => errorByInvocationId.get(id));
+                if (failures.length > 0) {
+                    const refusal = failures.find(reason => !canIsolateInvocationReadFailure(reason)) ?? failures[0];
+                    waiter.reject(refusal);
+                    continue;
+                }
+            }
+            waiter.resolve();
+        }
     }
+}
+
+/** Open exactly the demanded historical attempts. Same-tick reads for one Run coalesce into one batched request. */
+export function readWorkflowRunInvocationProgress(input: Readonly<{
+    runId: string;
+    accountLifetime: ServerAccountScopeLifetime;
+    signal: AbortSignal;
+}> & InvocationProgressSelection): Promise<void> {
+    const { accountLifetime, signal, runId } = input;
+    const requestedIds = 'invocationId' in input ? [input.invocationId] : input.invocationIds;
+    if (signal.aborted || !accountLifetime.isCurrent() || requestedIds.length === 0) {
+        return Promise.resolve();
+    }
+
+    let byRun = pendingProgressBatchesByLifetime.get(accountLifetime);
+    if (!byRun) {
+        byRun = new Map();
+        pendingProgressBatchesByLifetime.set(accountLifetime, byRun);
+    }
+    let batch = byRun.get(runId);
+    if (!batch) {
+        batch = { accountLifetime, runId, waiters: [] };
+        byRun.set(runId, batch);
+        const scheduled = batch;
+        queueMicrotask(() => {
+            void flushInvocationProgressBatch(scheduled);
+        });
+    }
+
+    const activeBatch = batch;
+    return new Promise<void>((resolve, reject) => {
+        const waiter: PendingInvocationProgressWaiter = {
+            requestedIds,
+            signal,
+            aborted: false,
+            cleanupAbort: () => {},
+            resolve,
+            reject,
+        };
+        const onAbort = () => {
+            if (waiter.aborted) return;
+            waiter.aborted = true;
+            waiter.cleanupAbort();
+            resolve();
+            activeBatch.onWaiterAbort?.();
+        };
+        waiter.cleanupAbort = () => {
+            signal.removeEventListener('abort', onAbort);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        activeBatch.waiters.push(waiter);
+    });
 }
