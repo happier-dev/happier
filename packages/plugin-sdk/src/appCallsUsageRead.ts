@@ -37,8 +37,10 @@ export async function listUsageAppEnvironments(
   environmentIds?: readonly string[],
 ): Promise<readonly UsageAppEnvironment[]> {
   const environments: UsageAppEnvironment[] = [];
-  const pages = readDeploymentEnvironmentInventoryPagesV1({ serverId, ...(environmentIds === undefined ? {} : { environmentIds }) },
-    input => execute('deployments.environments.list', input, signal ? { signal } : undefined));
+  const pages = readDeploymentEnvironmentInventoryPagesV1(
+    { serverId, ...(environmentIds === undefined ? {} : { environmentIds: [...environmentIds] }) },
+    input => execute('deployments.environments.list', input, signal ? { signal } : undefined),
+  );
   for await (const read of pages) {
     if (!read.ok)
       throw failure('errorCode' in read && typeof read.errorCode === 'string' ? read.errorCode : 'deployment_unavailable');
