@@ -113,6 +113,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "multiProviderPools.title": "Multi-provider pools",
   "phoneNav.settings.sourceList": "Session list",
   "phoneNav.settings.sourceRecent": "Recent",
+  "planSurface.contributorRingTitle": "Contributor ring",
   "planSurface.funding.referralTitle": "Referral links",
   "planSurface.packTitle": "Your Supporter pack",
   "profiles.groups.favorites": "Favorites",

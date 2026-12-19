@@ -4,6 +4,9 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { t } from '@/text';
 
+import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { PLAN_SUPPORTER_SETTINGS } from './planSupporterSettings';
+
 import { SupporterCreditsRow } from './SupporterCreditsRow';
 
 /**
@@ -21,37 +24,40 @@ export function SupporterPerkRows(
     hasPublishedPublicProfile?: boolean;
     /** The credits list financial supporters; contributors are credited on /contributors. */
     credits: boolean;
-    /** Settings reads the profile when Credits opens. The thank-you shows its editor inline. */
-    deferCreditsRead?: boolean;
+    /** The Plans destination anchors search and opens the Credits editor on demand. */
+    settingsPage?: boolean;
   }>,
 ) {
   const title = t(
     props.contributorOnly
       ? 'planSurface.contributorRingTitle'
-      : 'planSurface.ringTitle',
+      : PLAN_SUPPORTER_SETTINGS.settings.supporterRing.titleKey,
+  );
+  const ring = (
+    <Item
+      testID="plan-supporter-ring"
+      title={title}
+      subtitle={t(
+        props.hasPublishedPublicProfile
+          ? 'planSurface.thanksPublicProfileRingHint'
+          : 'planSurface.ringSubtitle',
+      )}
+      subtitleLines={0}
+      showChevron={false}
+      rightElement={
+        <Switch
+          testID="plan-supporter-ring-switch"
+          value={props.ring}
+          onValueChange={props.onRingChange}
+          accessibilityLabel={title}
+        />
+      }
+    />
   );
   return (
     <>
-      <Item
-        testID="plan-supporter-ring"
-        title={title}
-        subtitle={t(
-          props.hasPublishedPublicProfile
-            ? 'planSurface.thanksPublicProfileRingHint'
-            : 'planSurface.ringSubtitle',
-        )}
-        subtitleLines={0}
-        showChevron={false}
-        rightElement={
-          <Switch
-            testID="plan-supporter-ring-switch"
-            value={props.ring}
-            onValueChange={props.onRingChange}
-            accessibilityLabel={title}
-          />
-        }
-      />
-      {props.credits ? <SupporterCreditsRow deferRead={props.deferCreditsRead} /> : null}
+      {props.settingsPage ? <SettingAnchor setting={PLAN_SUPPORTER_SETTINGS.settings.supporterRing}>{ring}</SettingAnchor> : ring}
+      {props.credits ? <SupporterCreditsRow settingsPage={props.settingsPage} /> : null}
     </>
   );
 }

@@ -1,6 +1,7 @@
 import { ACCOUNT_SETTINGS } from '@/components/settings/account/accountSettings';
 import { ACCOUNT_SECURITY_SETTINGS } from '@/components/settings/account/accountSecuritySettings';
 import { PLAN_FUNDING_SETTINGS } from '@/components/settings/plans/planFundingSettings';
+import { PLAN_SUPPORTER_SETTINGS } from '@/components/settings/plans/planSupporterSettings';
 import { API_TOKEN_SETTINGS } from '@/components/settings/apiTokens/apiTokensSettings';
 import { EMBED_SETTINGS } from '@/components/settings/embeds/embedsSettings';
 // Named, not spread: a test that imports Appearance first reaches this list through an import cycle
@@ -132,6 +133,7 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
     ACCOUNT_SETTINGS,
     ACCOUNT_SECURITY_SETTINGS,
     PLAN_FUNDING_SETTINGS,
+    PLAN_SUPPORTER_SETTINGS,
     API_TOKEN_SETTINGS,
     EMBED_SETTINGS,
     APPEARANCE_PAGE_SETTINGS,

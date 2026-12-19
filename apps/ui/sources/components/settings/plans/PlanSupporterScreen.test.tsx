@@ -16,10 +16,13 @@ import { AccountAvatar } from '@/components/account/AccountAvatar';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { useResolvedSettingsPageCatalog } from '@/components/settings/catalog/runtime/useResolvedSettingsPageCatalog';
+import { resolveCompactAppDestinations, resolveDestinationRefFromHref } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { CreditsScreen } from '@/components/settings/credits/CreditsScreen';
-import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { pressTestInstanceAsync } from '@/dev/testkit/render/renderScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -410,7 +413,7 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it('reads the Cloud Credits profile only when an existing Supporter opens the editor', async () => {
+    it.each([true, false])('reveals the Credits search result for a Supporter (%s) without eagerly reading the Cloud profile', async (isSupporter) => {
         const accountId = 'cloud-credits-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -430,7 +433,7 @@ describe('PlanSupporterScreen', () => {
             planReads += 1;
             return { body: {
                 ...plan, offers: { ...plan.offers!, billingReference: 'account' },
-                supporter: { active: true, since: 1, number: 7, recurringSince: null },
+                supporter: isSupporter ? { active: true, since: 1, number: 7, recurringSince: null } : plan.supporter,
             } };
         } });
         homes.answer(serverId, 'GET /v1/account/supporter', { select: () => {
@@ -446,10 +449,45 @@ describe('PlanSupporterScreen', () => {
             return { body: { ok: true } };
         } });
         try {
-            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+            const catalog = await renderHook(() => useResolvedSettingsPageCatalog());
+            const route = () => catalog.getCurrent().search(t('planSurface.creditsOptInTitle'))
+                .find(candidate => candidate.setting?.anchor === 'plan.supporterCredits')?.route;
+            let href: string;
             try {
+                await vi.waitFor(() => expect(catalog.getCurrent().presentationStatus).toBe('ready'));
+                expect(route()).toBe('/settings/plan?setting=plan.supporterCredits');
+                href = route()!;
+            } finally {
+                await catalog.unmount();
+            }
+            const destinations = resolveCompactAppDestinations({ pages: [], builtins: {
+                externalSessions: false, inbox: false, workflows: false, friends: false,
+            } });
+            const destination = resolveDestinationRefFromHref(destinations, href);
+            if (!destination) throw new Error('Expected the published Credits setting destination');
+            const screen = await renderScreen(
+                <DestinationInstanceContext.Provider value={{
+                    tabId: 'plans', ref: destination, pathname: '/settings/plan',
+                    focused: true, visible: true, isFocused: () => true, stackOwned: true,
+                }}>
+                    <PlanSupporterScreen plans supporter />
+                </DestinationInstanceContext.Provider>,
+            );
+            try {
+                if (!isSupporter) {
+                    await vi.waitFor(() => expect(planReads).toBe(1));
+                    expect(screen.findByTestId('plan-supporter-credits')).toBeNull();
+                    expect(screen.findByTestId('plan-supporter-perks-availability')).toBeTruthy();
+                    await vi.waitFor(() => expect(screen.findHostByTestId('setting-reveal.plan.supporterPerks')).toBeTruthy());
+                    expect(profileReads).toBe(0);
+                    const beforeOffer = modal.show!.mock.calls.length;
+                    await screen.pressByTestIdAsync('plan-supporter-perks-availability');
+                    expect(modal.show!.mock.calls).toHaveLength(beforeOffer + 1);
+                    return;
+                }
                 await vi.waitFor(() => expect(screen.findByTestId('plan-supporter-credits')).toBeTruthy());
                 await flush();
+                expect(screen.findHostByTestId('setting-reveal.plan.supporterCredits')).toBeTruthy();
                 expect({ planReads, profileReads }).toEqual({ planReads: 1, profileReads: 0 });
                 expect(screen.findAllByTestId('plan-supporter-credits-switch')).toHaveLength(0);
 

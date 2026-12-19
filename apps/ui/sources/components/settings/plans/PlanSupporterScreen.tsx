@@ -35,6 +35,8 @@ import { SupporterPass, type SupporterPassCard, type SupporterPassIdentity } fro
 import { SupporterPassStylePicker } from '@/components/plans/pass/SupporterPassStylePicker';
 import { PassExportActions, type PassWalletAvailability } from '@/components/plans/pass/PassExportActions';
 import { showPasteSupporterCodeModal } from '@/components/plans/offer/PasteSupporterCodeModal';
+import { SettingSection, useRequestedSettingAnchor } from '@/components/settings/shell/SettingRow';
+import { PLAN_SUPPORTER_SETTINGS } from './planSupporterSettings';
 import { SupporterPerkRows } from './SupporterPerkRows';
 import { GithubStarRow } from './GithubStarRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -157,6 +159,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
     const { entry, paidPlans, focused = true, isOfficialCloud } = props;
+    const requestedSetting = useRequestedSettingAnchor();
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const accountId = useStorage(selectPlanSupporterProfileId, PLAN_SUPPORTER_PROFILE_ID_SCOPE);
     const firstName = useStorage(selectPlanSupporterProfileFirstName, PLAN_SUPPORTER_PROFILE_FIRST_NAME_SCOPE);
@@ -584,6 +587,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         ? { number: data.supporter.number!, name: firstName ?? null, sinceMs: data.supporter.since }
         : null;
     const supporterTenure = identity ? formatSupporterTenure(data.supporter) : null;
+    const hasPerks = hasSupporterPerks(data);
+    const requestedPerkUnavailable = (requestedSetting === PLAN_SUPPORTER_SETTINGS.settings.supporterRing.anchor && !hasPerks)
+        || (requestedSetting === PLAN_SUPPORTER_SETTINGS.settings.supporterCredits.anchor && identity === null);
     // A Contributor pass has its own number, beside (never instead of) a financial supporter's.
     const contributorIdentity = data.contributor
         ? { number: data.contributor.number, name: firstName ?? null, sinceMs: parseSinceMs(data.contributor.since) }
@@ -854,21 +860,36 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 </ItemGroup>
             ) : null}
 
-            {props.supporter && hasSupporterPerks(data) ? (
-                <ItemGroup>
-                    <SupporterPerkRows
-                        ring={props.supporterRingVisible}
-                        onRingChange={setRing}
-                        contributorOnly={contributorOnly}
-                        credits={identity !== null}
-                        deferCreditsRead
-                    />
-                    {/* The code carries a Cloud Supporter pack to a self-hosted server, so it is a browser and desktop task. */}
-                    {identity && accountBilling && Platform.OS === 'web' ? <SupporterCodeCopyRow /> : null}
-                </ItemGroup>
-            ) : null}
+            {props.supporter ? (
+                <SettingSection section={PLAN_SUPPORTER_SETTINGS.sectionRefs.supporterPerks}>
+                    {hasPerks ? (
+                    <ItemGroup>
+                        <SupporterPerkRows
+                            ring={props.supporterRingVisible}
+                            onRingChange={setRing}
+                            contributorOnly={contributorOnly}
+                            credits={identity !== null}
+                            settingsPage
+                        />
+                        {/* The code carries a Cloud Supporter pack to a self-hosted server, so it is a browser and desktop task. */}
+                        {identity && accountBilling && Platform.OS === 'web' ? <SupporterCodeCopyRow /> : null}
+                    </ItemGroup>
+                    ) : null}
+                    {contributorIdentity ? null : supportBlock}
+                    {requestedPerkUnavailable && (contributorIdentity || !supportBlock) ? (
+                        <ItemGroup header="none">
+                            <Item
+                                testID="plan-supporter-perks-availability"
+                                title={t('planSurface.supportTitle')}
+                                subtitle={canSupportAgain ? t('planSurface.sheetSubtitle') : t('planSurface.checkoutUnavailable')}
+                                subtitleLines={0}
+                                onPress={canSupportAgain ? () => openSupporterSheet(null) : undefined}
+                            />
+                        </ItemGroup>
+                    ) : null}
+                </SettingSection>
+            ) : contributorIdentity ? null : supportBlock}
 
-            {contributorIdentity ? null : supportBlock}
             {paidPlans ? null : <CompanyPassGroup companyPass={companyPass} />}
 
             {/* Bringing an existing code or a GitHub sponsorship is a browser and desktop task, never on a phone. */}

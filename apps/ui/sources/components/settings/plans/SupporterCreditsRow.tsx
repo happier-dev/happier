@@ -4,6 +4,8 @@ import { z } from 'zod/mini';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
+import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
+import { PLAN_SUPPORTER_SETTINGS } from './planSupporterSettings';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 
@@ -22,23 +24,22 @@ type Status = 'idle' | 'saving' | 'saved' | 'nameInvalid' | 'failed' | 'withdraw
  * sends `publicLink: null` and a link set before that decision does not linger. Reads and writes go
  * through the `supporter.profile.*` Actions, which own the Cloud and self-hosted record paths.
  */
-export function SupporterCreditsRow({ deferRead = false }: Readonly<{ deferRead?: boolean }>) {
+export function SupporterCreditsRow({ settingsPage = false }: Readonly<{ settingsPage?: boolean }>) {
   const [opened, setOpened] = React.useState(false);
-  if (deferRead && !opened) {
+  if (settingsPage && !opened) {
     return (
-      <Item
+      <SettingRow
+        setting={PLAN_SUPPORTER_SETTINGS.settings.supporterCredits}
         testID="plan-supporter-credits"
-        title={t('planSurface.creditsOptInTitle')}
-        subtitle={t('planSurface.creditsOptInSubtitle')}
         subtitleLines={0}
         onPress={() => setOpened(true)}
       />
     );
   }
-  return <SupporterCreditsEditor />;
+  return <SupporterCreditsEditor settingsPage={settingsPage} />;
 }
 
-function SupporterCreditsEditor() {
+function SupporterCreditsEditor({ settingsPage }: Readonly<{ settingsPage: boolean }>) {
   const actions = React.useMemo(() => createDefaultActionExecutor(), []);
   // The name the wall shows now: undefined until read, null when not listed.
   const [saved, setSaved] = React.useState<string | null | undefined>(
@@ -126,31 +127,34 @@ function SupporterCreditsEditor() {
         ? t('planSurface.creditsOptInSaveFailed')
         : null;
 
+  const preference = (
+    <Item
+      testID="plan-supporter-credits"
+      title={t(PLAN_SUPPORTER_SETTINGS.settings.supporterCredits.titleKey)}
+      subtitle={
+        loadFailed
+          ? t('planSurface.creditsOptInLoadFailed')
+          : status === 'withdrawFailed'
+            ? t('planSurface.creditsOptInSaveFailed')
+            : t('planSurface.creditsOptInSubtitle')
+      }
+      subtitleLines={0}
+      showChevron={false}
+      rightElement={
+        <Switch
+          testID="plan-supporter-credits-switch"
+          value={enabled}
+          // Until the current setting is known, a flip could take down a name it never saw.
+          disabled={saved === undefined || status === 'saving'}
+          onValueChange={toggle}
+          accessibilityLabel={t(PLAN_SUPPORTER_SETTINGS.settings.supporterCredits.titleKey)}
+        />
+      }
+    />
+  );
   return (
     <>
-      <Item
-        testID="plan-supporter-credits"
-        title={t('planSurface.creditsOptInTitle')}
-        subtitle={
-          loadFailed
-            ? t('planSurface.creditsOptInLoadFailed')
-            : status === 'withdrawFailed'
-              ? t('planSurface.creditsOptInSaveFailed')
-              : t('planSurface.creditsOptInSubtitle')
-        }
-        subtitleLines={0}
-        showChevron={false}
-        rightElement={
-          <Switch
-            testID="plan-supporter-credits-switch"
-            value={enabled}
-            // Until the current setting is known, a flip could take down a name it never saw.
-            disabled={saved === undefined || status === 'saving'}
-            onValueChange={toggle}
-            accessibilityLabel={t('planSurface.creditsOptInTitle')}
-          />
-        }
-      />
+      {settingsPage ? <SettingAnchor setting={PLAN_SUPPORTER_SETTINGS.settings.supporterCredits}>{preference}</SettingAnchor> : preference}
       {enabled ? (
         <Item
           testID="plan-supporter-credits-name-row"

@@ -1036,6 +1036,24 @@ describe('useResolvedSettingsPageCatalog', () => {
         await hook.unmount();
     });
 
+    it.each([true, false])('uses the Supporter feature to resolve the exact ring and Credits preference routes (%s)', async (enabled) => {
+        featureGateState.enabled = (featureId) => featureId !== 'supporter' || enabled;
+        const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
+        const hook = await renderHook(() => useResolvedSettingsPageCatalog());
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().presentationStatus).toBe('ready'));
+            for (const [query, anchor] of [
+                ['planSurface.ringTitle', 'plan.supporterRing'],
+                ['planSurface.creditsOptInTitle', 'plan.supporterCredits'],
+            ]) {
+                const result = hook.getCurrent().search(query).find(row => row.setting?.anchor === anchor);
+                expect(result?.route).toBe(enabled ? `/settings/plan?setting=${anchor}` : undefined);
+            }
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('finds an individual setting by its own label and points at its row on the page', async () => {
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
         const hook = await renderHook(() => useResolvedSettingsPageCatalog());
