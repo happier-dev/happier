@@ -1390,6 +1390,17 @@ describe('web glass material', () => {
             expect(screen.findAll(hasBackdrop).length > 0).toBe(preset === 'clear');
         }
     });
+    it('backs a dark anchored menu with opaque floating paint so the page cannot read through it', async () => {
+        themeMode.dark = true;
+        useAutoPreset();
+        const { darkTheme } = await import('@/theme');
+        const { FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverlay');
+        const screen = await renderScreen(<FloatingOverlay surfaceChrome="theme" scrollEnabled={false}><DraftInput /></FloatingOverlay>);
+        const painted = screen.findAll((node) => typeof node.type === 'string'
+            && flattenTestStyle(node.props.style)?.backgroundColor === darkTheme.colors.edge.floatingFill);
+        expect(painted).toHaveLength(1);
+        expect(screen.findHostByTestId('draft')).not.toBeNull();
+    });
     it('keeps an explicitly solid floating form opaque even with the auto glass preset', async () => {
         useAutoPreset();
         const screen = await renderScreen(<GlassSurface enabled={false} solidColor="#fefefe" surfaceGroup="floating"><DraftInput /></GlassSurface>);
