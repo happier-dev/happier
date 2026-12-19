@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { doesExternalSessionDestructiveQuiescencePermitAdmissionV1, ExternalSessionDestructiveQuiescenceResultV1Schema } from '@happier-dev/protocol/sessions/external/takeoverV1';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import type { ExternalSessionDestructiveQuiescenceResultV1, ExternalSessionDestructiveQuiescenceStatusV1, ExternalSessionTakeoverResultV1 } from '@happier-dev/protocol';
 
 import {
@@ -13,6 +15,7 @@ import {
   listSessionMarkers,
   type DaemonSessionMarker,
 } from '@/daemon/sessionRegistry';
+import { preservesExternalSessionSourceIdentity } from '@/session/external/sourceIdentity';
 
 import { findTrustedExternalSessionOwners } from './findTrustedExternalSessionOwners';
 import type { LoadedLinkedExternalSession } from './loadLinkedExternalSession';
@@ -35,6 +38,27 @@ export type ExternalSessionDestructiveQuiescenceInspection = Readonly<{
   ownerMarker: DaemonSessionMarker | null;
   observedAtMs: number;
 }>;
+
+function readStoppedNativeWriter(
+  linked: DestructiveQuiescenceLinkedSession,
+  linkedSessionId: string,
+): Readonly<{ pid: number; startedAtMs: number }> | null {
+  const { metadata } = linked;
+  if (metadata.lifecycleState !== 'stopped') return null;
+  const terminal = SessionTerminalMetadataSchema.safeParse(metadata.terminal);
+  const retirement = terminal.data?.controlServiceabilityV1;
+  if (retirement?.retired !== true) return null;
+  const writer = retirement.nativeWriterExitV1;
+  if (!writer
+    || writer.sessionId !== linkedSessionId
+    || writer.address.machineId !== linked.machineId
+    || writer.address.remoteSessionId !== linked.remoteSessionId
+    || !areSameAgentRoutingIdentity(writer.agentId, linked.agentId)
+    || !preservesExternalSessionSourceIdentity(writer.address.source, linked.source)
+    || writer.pid !== metadata.hostPid
+    || writer.startedAtMs !== metadata.hostProcessStartTimeMs) return null;
+  return writer;
+}
 
 export async function inspectExternalSessionDestructiveQuiescence(params: Readonly<{
   linked: DestructiveQuiescenceLinkedSession;
@@ -90,7 +114,7 @@ export async function inspectExternalSessionDestructiveQuiescence(params: Readon
     && retained.data.status === 'verified_stopped'
     && isDeepStrictEqual(retained.data.sourceIdentity, sourceIdentity)
       ? retained.data.processIdentity
-      : null;
+      : ownerMarkers.length === 0 ? readStoppedNativeWriter(params.linked, params.linkedSessionId) : null;
   if (ownerMarkers.length === 0 && !retainedIdentity) return unknown(null);
   let admitted: ExternalSessionDestructiveQuiescenceInspection | null = null;
   // Several Happier processes can resume the same provider Session. Every

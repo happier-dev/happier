@@ -1,5 +1,15 @@
 # Compatibility and version skew
 
+## Retained native writer Stop evidence (unreleased 0.3)
+
+The existing Session owner terminal retirement can carry optional
+`nativeWriterExitV1`. Current readers accept older retirement records and leave
+writer quiescence unknown when this observation is absent. Use matching 0.3
+Protocol and daemon builds, and a matching Home for plaintext owner metadata
+writes. Earlier strict development validators can reject the added field. The
+Session metadata layout and Account key custody are unchanged. Existing rows
+require no migration.
+
 ## Broker-funded Workflow Machines (unreleased 0.3)
 
 Load matching Home, Broker, app and CLI builds for the private E2B pilot. The

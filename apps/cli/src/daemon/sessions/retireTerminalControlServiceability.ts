@@ -7,6 +7,7 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedService
 import type { TerminalMode } from '@/terminal/runtime/terminalConfig';
 import { configuration } from '@/configuration';
 import { isPidPresent } from '@happier-dev/cli-common/process';
+import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
 import { readTerminalHostAttachmentState } from '@/terminal/attachment/terminalAttachmentInfo';
 import { logger } from '@/ui/logger';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -140,6 +141,18 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
             if (params.verifyStrandedEvidence && !await params.verifyStrandedEvidence(metadata)) {
                 throw new Error('terminal_control_serviceability_retirement_runner_or_host_unresolved');
             }
+            const runner = params.expectedRunner;
+            const birth = runner?.startTimeMs;
+            const source = params.stoppedAt !== undefined && runner && !runner.sessionEndObserved && birth !== undefined
+                && metadata.hostPid === runner.pid && metadata.hostProcessStartTimeMs === birth
+                ? deriveLinkFromHostedMetadata(metadata, { requireExactSource: true }) : null;
+            const nativeWriterExitV1 = source && runner && birth !== undefined ? {
+                sessionId: params.sessionId,
+                agentId: source.agentId,
+                address: { machineId: source.machineId, remoteSessionId: source.remoteSessionId, source: source.source },
+                pid: runner.pid,
+                startedAtMs: birth,
+            } : undefined;
             if (params.expectedRunner || params.expectedPlainRetirement !== undefined) {
                 const attachment = await readTerminalHostAttachmentState({
                     happyHomeDir: configuration.happyHomeDir, sessionId: params.sessionId,
@@ -152,10 +165,10 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
                 // historical host projection. A current descriptor or a newer
                 // metadata runner cannot lend authority to this mutation.
                 const terminal = metadata.terminal;
-                // An unrecorded runner or mode-only descriptor has no projection
-                // to clear. Explicit Stop only needs to publish its lifecycle.
-                if (params.expectedPlainRetirement === null || (terminal && typeof terminal === 'object' && !Array.isArray(terminal)
-                    && !('controlServiceabilityV1' in terminal))) {
+                // A mode-only terminal needs a retirement projection when the
+                // departed runner owns a recorded native transcript.
+                if (!nativeWriterExitV1 && (params.expectedPlainRetirement === null || (terminal && typeof terminal === 'object' && !Array.isArray(terminal)
+                    && !('controlServiceabilityV1' in terminal)))) {
                     projectionAlreadyAbsent = true;
                     return withStoppedLifecycle(metadata);
                 }
@@ -172,6 +185,7 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
                 retiredAttachmentId,
                 retiredAt: Date.now(),
                 terminalMode: params.terminalMode,
+                ...(nativeWriterExitV1 ? { nativeWriterExitV1 } : {}),
             });
             const serviceability = retired.terminal && typeof retired.terminal === 'object' && !Array.isArray(retired.terminal)
                 ? (retired.terminal as Record<string, unknown>).controlServiceabilityV1 : null;

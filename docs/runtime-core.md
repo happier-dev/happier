@@ -2376,6 +2376,12 @@ and birth time; an older exit cannot retire a replacement. A failed readiness
 report may not have given the daemon a Session id, so startup retains its
 failure-path CAS using the same tuple-guarded projection. Explicit Stop keeps its attachment-fenced
 retirement and `stopped` publication described above.
+An ordinary daemon Stop that proves the exact plain runner has exited can
+retain its PID, birth and recorded native transcript address in the same
+owner-metadata retirement record. In 0.3 development, linked Takeover Resume
+uses that observation for the same retained Session and source when a complete
+local marker census finds no current writer. It still checks local process
+liveness. Older retirements without that observation leave quiescence unknown.
 For a confirmed absent plain runner with no terminal-host descriptor, daemon
 exit tracking retains the existing plain `controlServiceabilityV1.retired`
 projection while removing the PID tuple. A later Stop consumes that proof through

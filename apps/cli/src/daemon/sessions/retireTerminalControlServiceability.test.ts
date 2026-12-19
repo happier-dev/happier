@@ -6,7 +6,10 @@ import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.tes
 import { writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol';
+import { resolveExternalSessionsSourceKey, SessionMetadataTuplePatchV1Schema, type ExternalSessionsSource } from '@happier-dev/protocol';
+import { buildLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { inspectExternalSessionDestructiveQuiescence } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
 
 import { readRetainedPlainRunnerExitMarker, retireExactTerminalControlServiceability, retireStoppedPlainRunnerControlServiceability } from './retireTerminalControlServiceability';
 import { recoverStrandedTerminalControlServiceability } from './recoverStrandedTerminalControlServiceability';
@@ -37,31 +40,75 @@ describe('retireExactTerminalControlServiceability', () => {
         });
     });
 
-    it('supplies one exact executable witness to the real stopped-runner publication', async () => {
+    it('uses the exact stopped runner on the retained row after its live marker is gone', async () => {
         await withConfiguredDaemonTestHome({ prefix: 'wrapped-retirement-' }, async () => {
             const pid = 999_123_456;
             const sessionId = 'wrapped-retirement';
+            const machineId = 'machine-1';
+            const remoteSessionId = 'native-session';
+            const source = { kind: 'claudeConfig', configDir: '/native/config', projectId: 'checkout' } as const;
+            const metadata = { path: '/repo', hostPid: pid, hostProcessStartTimeMs: 200, machineId,
+                flavor: 'claude', claudeSessionId: remoteSessionId,
+                runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {},
+                    nativeExternalTranscriptSource: { machineId, remoteSessionId, source } },
+                lifecycleState: 'running', terminal: { mode: 'plain' } };
+            const ownerProjection = createSessionOwnerMetadataV1({ metadata });
+            if (!ownerProjection.ok) throw new Error('Expected representable owner metadata');
             const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(pid + 1), pid: pid + 1, sessionRunnerPid: pid, startedBy: 'daemon',
                 happySessionId: sessionId, processStartTimeMs: 100,
                 runnerProcessIdentity: { pid, processStartTimeMs: 200, processCommandHash: 'a'.repeat(64) } };
             vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
                 data: String(url).includes('/v2/sessions/') ? { session: createSessionRecordFixture({ id: sessionId,
-                    encryptionMode: 'plain', metadataLayoutVersion: 0, metadataVersion: 1,
-                    metadata: JSON.stringify({ path: '/repo', hostPid: pid, hostProcessStartTimeMs: 200,
-                        lifecycleState: 'running', terminal: { mode: 'plain' } }) }) }
+                    encryptionMode: 'plain', metadataLayoutVersion: 1, metadataVersion: 1, share: null,
+                    metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+                    ownerMetadata: { t: 'plain', v: ownerProjection.ownerMetadata },
+                }) }
                     : { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }));
             const patch = vi.spyOn(axios, 'patch').mockResolvedValue({ status: 200, data: {
                 success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 0 },
             } });
             await expect(retireStoppedPlainRunnerControlServiceability({ sessionId, trackedSession: tracked,
-                publishRetirement: (expectedRunner?: { pid: number; startTimeMs: number }) => {
-                    if (!expectedRunner) throw new Error('Retirement owner omitted executable witness');
-                    return retireExactTerminalControlServiceability({ credentials: { token: 'fixture', encryption: null },
-                        sessionId, terminalMode: 'plain', expectedRunner, stoppedAt: 1234 });
-                },
+                publishRetirement: expectedRunner => retireExactTerminalControlServiceability({
+                    credentials: { token: 'fixture', encryption: null },
+                    sessionId, terminalMode: 'plain', expectedRunner, stoppedAt: 1234,
+                }),
             })).resolves.toBe('retired');
-            expect(SessionMetadataTuplePatchV1Schema.parse(patch.mock.calls[0]?.[1])).toMatchObject({
-                target: { ownerMetadata: { t: 'plain', v: { runtime: { lifecycleState: 'stopped', lifecycleStateSince: 1234 } } } },
+            const request = SessionMetadataTuplePatchV1Schema.parse(patch.mock.calls[0]?.[1]);
+            expect(request).toMatchObject({
+                mode: 'owner', ownerMetadata: { t: 'plain', v: { runtime: { lifecycleState: 'stopped', lifecycleStateSince: 1234 } } },
+            });
+            if (request.mode !== 'owner' || request.ownerMetadata.t !== 'plain') {
+                throw new Error('Expected the plain owner metadata transaction');
+            }
+            const owner = projectSessionOwnerCompatibilityViewV1({
+                sharedMetadata: JSON.parse(request.sharedMetadata.ciphertext),
+                ownerMetadata: request.ownerMetadata.v,
+            });
+            const inspect = (linkedSource: ExternalSessionsSource = source, metadata = owner) => {
+                const link = { v: 1, agentId: 'claude', machineId, remoteSessionId, source: linkedSource, linkedAtMs: 2_000,
+                    qualifiedIdentity: { v: 1, agent: { pluginId: 'happier.claude', localId: 'claude' },
+                        source: { kind: 'claudeConfig', contractVersion: 1 } } } as const;
+                return inspectExternalSessionDestructiveQuiescence({
+                    linked: {
+                        ...link, linkGeneration: '2000',
+                        metadata: buildLinkedExternalSessionMetadataV1(metadata, link),
+                        canonicalResolvedSourceKey: resolveExternalSessionsSourceKey(linkedSource) ?? undefined,
+                    },
+                    linkedSessionId: sessionId, machineId,
+                });
+            };
+            await expect(inspect()).resolves.toMatchObject({
+                permitsAdmission: true, ownerMarker: null, status: 'verified_stopped',
+                protocolResult: { processIdentity: { machineId, pid, startedAtMs: 200 } },
+            });
+            await expect(inspect({ ...source, configDir: '/different/config' })).resolves.toMatchObject({
+                permitsAdmission: false, status: 'unknown',
+            });
+            await expect(inspect(source, { ...owner, terminal: { mode: 'plain' } })).resolves.toMatchObject({
+                permitsAdmission: false, status: 'unknown',
+            });
+            await expect(inspect(source, { ...owner, hostProcessStartTimeMs: 201 })).resolves.toMatchObject({
+                permitsAdmission: false, status: 'unknown',
             });
         });
     });

@@ -7,7 +7,9 @@ import { readProcessRunState } from '@/daemon/processRunState';
 
 vi.mock('@/daemon/processRunState', () => ({ readProcessRunState: vi.fn() }));
 
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { resolveExternalSessionsSourceKey } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type { DaemonSessionMarker } from '@/daemon/sessionRegistry';
 import { createExternalSessionSourceKeyOwnerFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
@@ -78,6 +80,26 @@ function marker(overrides: Partial<DaemonSessionMarker> = {}): DaemonSessionMark
 }
 
 describe('inspectExternalSessionDestructiveQuiescence', () => {
+  it('refuses while the same bundled writer has a qualified Agent marker', async () => {
+    const candidate = marker({ metadata: {
+      runtimeDescriptorV1: {
+        v: 1,
+        agentId: buildQualifiedPluginContributionKey(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude),
+        agent: {},
+      },
+      claudeSessionId: 'remote-1',
+    } });
+    const result = await inspectExternalSessionDestructiveQuiescence({
+      linked: linkedSession(), linkedSessionId: 'session-1', machineId: 'machine-1',
+      listSessionMarkersFn: async () => [candidate],
+      verifySessionMarkerProcessLivenessFn: async () => ({
+        status: 'verified_running', pid: candidate.pid, processStartTimeMs: candidate.processStartTimeMs!,
+      }),
+    });
+
+    expect(result).toMatchObject({ status: 'verified_running', permitsAdmission: false, ownerMarker: candidate });
+  });
+
   it('constructs exact protocol evidence for a verified stopped process', async () => {
     const readMarkers = vi.fn(async () => [marker()]);
 

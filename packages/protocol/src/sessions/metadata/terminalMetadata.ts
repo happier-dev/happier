@@ -1,4 +1,7 @@
+import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
+import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { NativeExternalTranscriptSourceSchema } from './runtimeDescriptorV1.js';
 import { WINDOWS_REMOTE_SESSION_LAUNCH_MODES } from './windowsRemoteSessionLaunchMode.js';
 
 /**
@@ -41,6 +44,13 @@ export function createSessionTerminalControlServiceabilityV1Schema(zod: typeof z
     observedAt: zod.number(),
     reason: zod.optional((context === 'owner' ? zod.string().check(zod.maxLength(20_000)) : zod.string())),
     retired: zod.optional(zod.boolean()),
+    nativeWriterExitV1: zod.optional(zod.strictObject({
+      sessionId: NonBlankOpaqueIdentifierSchema,
+      agentId: AgentIdV1Schema,
+      address: NativeExternalTranscriptSourceSchema,
+      pid: zod.number().check(zod.int(), zod.minimum(1)),
+      startedAtMs: zod.number().check(zod.int(), zod.minimum(0)),
+    })),
   });
 }
 
