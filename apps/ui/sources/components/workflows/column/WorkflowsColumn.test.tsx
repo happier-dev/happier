@@ -19,6 +19,7 @@ import { useBoardMembership } from '@/components/boards/model/useBoardContent';
 import { createWorkflowRunSummaryFixture, createWorkflowRunRecentSummaryFixture as recent } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import type { WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { CollectionProps } from '@happier-dev/plugin-ui';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { WorkflowRunCollectionRow } from '../library/useWorkflowRunCollection';
 import { configureSessionDraftRepository, resetSessionDraftRepositoryForTests, writeNewSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { WorkflowsRunsRoute } from '@/app/(app)/workflows/runs/index';
@@ -2017,7 +2018,7 @@ describe('WorkflowsColumn', () => {
         });
     });
 
-    it('lists the built-ins as the column\'s own navigation rows, leaving their controls to the built-in page', async () => {
+    it('lists built-ins with column-sized marks and leaves their controls to the built-in page', async () => {
         answerLists();
         const screen = await renderScreen(<WorkflowsColumn />, { wrapper: TestAuth });
         await act(async () => { await Promise.resolve(); await Promise.resolve(); });
@@ -2028,10 +2029,10 @@ describe('WorkflowsColumn', () => {
             expect(screen.findAllHostsByTestId(`workflow-builtins:${entry.id}:run`)).toHaveLength(0);
             expect(screen.findAllHostsByTestId(`workflow-builtins:${entry.id}:session`)).toHaveLength(0);
             const mark = screen.findAll(node => node.props.testID === `workflows-column:builtin:${entry.id}`)[0]!;
-            const marks = mark.findAll(node => typeof node.props.name === 'string').map(node => node.props.name);
             // Each built-in names its own mark (owner 2026-11-12); the host draws it as that glyph.
             const expectedMark = entry.icon === 'scan-search' ? 'magnifying-glass' : entry.icon;
-            expect(marks).toContain(expectedMark);
+            const glyph = mark.findAll(node => node.props.name === expectedMark)[0];
+            expect(glyph?.props.size, entry.id).toBe(HAPPIER_COLLECTION_LIST_METRICS.rowGlyph);
             await screen.pressByTestIdAsync(`workflows-column:builtin:${entry.id}`);
             expect(routerPush).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(entry.id));
         }

@@ -661,7 +661,9 @@ function ColumnBuiltins(props: Readonly<{ selectedDefinitionId: string | null; i
                 const href = createWorkflowDefinitionRoute(entry.id);
                 return <CollectionNavigationRow key={entry.id} href={href} testID={`workflows-column:builtin:${entry.id}`}
                     rowRole="item"
-                    title={tLoose(entry.titleKey)} icon={<WorkflowBuiltinMark icon={entry.icon} />} selected={props.selectedDefinitionId === entry.id}
+                    title={tLoose(entry.titleKey)}
+                    icon={<WorkflowBuiltinMark icon={entry.icon} size={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph} />}
+                    selected={props.selectedDefinitionId === entry.id}
                     onPress={() => router.push(href as never)} />;
             })}
         </CollectionRows>
