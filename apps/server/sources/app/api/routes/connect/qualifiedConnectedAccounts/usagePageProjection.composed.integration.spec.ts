@@ -14,6 +14,7 @@ import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQ
 import { createUsageSnapshot } from '../providerAccountUsageTestkit';
 import { pruneProviderAccountUsageSummaryDetail } from '../providerAccountUsage/daySummaryStorage';
 import { buildProviderAccountUsageDaySummaryV1, packProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS,
+    PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, ProviderAccountUsageDaySummaryResponseV1Schema,
     sealProviderAccountUsageDaySummaryV1, type ProviderAccountUsageDaySummaryBatchFrameV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { getProviderAccountUsageQuota, type ProviderAccountUsageQuotaReadOptions } from '../../../../../../../ui/sources/sync/api/account/apiProviderAccountUsage';
@@ -553,6 +554,94 @@ describe('B page projection through producer, qualified HTTP/SQLite, Usage Resou
             const after = await read();
             expect(after.history?.entries.map(entry => entry.snapshot)).toEqual([current]);
             expect(after.unusedCapacity?.windows).toEqual(before.unusedCapacity?.windows);
+        });
+    });
+
+    it('reads seven disjoint accepted quota history ranges from Home in parallel', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const headers = { 'x-test-user-id': account.id };
+        const ref = { service: { pluginId: 'example.connected-accounts', localId: 'novel-service' }, accountId: 'parallel-ranges' };
+        const source = { ref, bindingKind: 'account' as const };
+        const day = PROVIDER_ACCOUNT_USAGE_DAY_MS;
+        const windowStart = Math.floor(Date.now() / day) * day;
+        const now = windowStart + 3_600_000;
+        const days = [12, 10, 8, 6, 4, 2, 0].map(offset => windowStart - offset * day);
+        const samplesByDay = days.map((start, index) => [0, 1].map(offset => {
+            const fetchedAt = start === windowStart ? now - (1 - offset) * 100 : start + 1_000 + offset * 100;
+            const base = createUsageSnapshot({ fetchedAt });
+            const used = (index + 1) * 5 + offset;
+            return { ...base, observedAtMs: start === windowStart ? fetchedAt : windowStart + 1_000 + index * 200 + offset * 100,
+                staleAfterMs: day, meters: base.meters.map(meter => ({ ...meter, used, utilizationPct: used,
+                    usedPct: used, remaining: 100 - used, remainingPct: 100 - used,
+                    resetsAt: windowStart + day, windowDurationMs: day })) };
+        }));
+        const samples = samplesByDay.flat();
+        const current = samples.at(-1)!;
+        const range = { startAtMs: days[0]!, endAtMs: windowStart + day };
+        const recordUrl = '/v4/connect/qualified/provider-account-usage';
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const credential = await app.inject({ method: 'POST', url: '/v4/connect/qualified/credential', headers, payload: {
+                ref, authenticationModeId: 'api-key', expectedCredentialRevision: null, content: { t: 'plain', v: { token: 'test' } },
+                metadata: { scopes: [], providerIdentity: { accountId: current.recordKey.accountSubjectId } },
+            } });
+            expect(credential.statusCode, credential.body).toBe(200);
+            for (const snapshot of samples) {
+                const written = await app.inject({ method: 'POST', url: recordUrl, headers, payload: {
+                    source, expectedCredentialRevision: credential.json().credentialRevision, expectedConfigurationRevision: null,
+                    recordId: snapshot.recordId, recordKey: snapshot.recordKey, payloadMode: 'plain_json_v1', status: 'ok',
+                    snapshot, fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
+                } });
+                expect(written.statusCode, written.body).toBe(200);
+            }
+            const summaryUrl = `${recordUrl}/day-summaries`;
+            const readPending = await app.inject({ method: 'GET', url: summaryUrl, headers, query: { query: JSON.stringify({
+                recordId: current.recordId, range, includeMissingDays: true,
+            }) } });
+            expect(readPending.statusCode, readPending.body).toBe(200);
+            const pending = ProviderAccountUsageDaySummaryResponseV1Schema.parse(readPending.json()).missingDays;
+            expect(pending.map(entry => entry.dayStartAtMs)).toEqual(days);
+            for (const [index, entry] of pending.entries()) {
+                const summary = buildProviderAccountUsageDaySummaryV1({ recordId: current.recordId, dayStartAtMs: entry.dayStartAtMs,
+                    snapshots: samplesByDay[index]!, completeDayHistory: true });
+                const published = await app.inject({ method: 'PUT', url: summaryUrl, headers, payload: {
+                    recordId: current.recordId, dayStartAtMs: entry.dayStartAtMs, payload: {
+                        v: 1, coverage: entry.coverage, clockBoundsVersion: 1, encoding: PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
+                        content: { t: 'plain', v: packProviderAccountUsageDaySummaryV1(summary) },
+                    },
+                } });
+                expect(published.statusCode, published.body).toBe(200);
+            }
+            const starts: number[] = [];
+            const releaseHistory = Promise.withResolvers<void>();
+            const request = async (url: string, init?: RequestInit) => {
+                const parsed = new URL(url, 'https://test.invalid');
+                const query = JSON.parse(parsed.searchParams.get('query') ?? '{}');
+                const exact = parsed.pathname.endsWith('/history') && query.history !== undefined;
+                if (exact) {
+                    starts.push(query.history.range.startAtMs);
+                    await releaseHistory.promise;
+                }
+                const response = await app.inject({ method: init?.method === 'PUT' ? 'PUT' : 'GET', url,
+                    headers: { ...headers, ...Object.fromEntries(new Headers(init?.headers)) },
+                    ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
+                return new Response(response.statusCode === 304 ? null : response.body, { status: response.statusCode,
+                    headers: { 'content-type': String(response.headers['content-type']) } });
+            };
+            const read = getProviderAccountUsageQuota({ token: 'test' }, { source, projection: { range, resolution: 'accepted_observations' } },
+                { accountMode: 'plain', request, nowMs: now, historyView: 'daily', includePendingWork: false,
+                    readAllHistory: { onProgress: () => {} } });
+            try {
+                await expect.poll(() => starts.length).toBeGreaterThan(1);
+            } finally { releaseHistory.resolve(); }
+            const result = await read;
+            expect(result.pageFacts?.historyStatus).toBe('complete');
+            expect(starts.sort((a, b) => a - b)).toEqual(days);
+            expect(result.pace).toEqual(expect.arrayContaining([expect.objectContaining({ meterId: 'weekly', value: expect.objectContaining({
+                status: 'available',
+                observedCurve: samples.map(sample => ({
+                    observedAtMs: sample.observedAtMs, usedFraction: sample.meters[0]!.used! / 100,
+                })),
+            }) })]));
         });
     });
 
