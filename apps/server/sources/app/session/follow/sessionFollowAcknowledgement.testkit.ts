@@ -23,12 +23,14 @@ import { logger } from '@/utils/logging/log';
 export async function assertConcurrentFailedTurnRouteAcknowledgements(options: Readonly<{
     duringObservation?: (input: Readonly<{
         accountId: string;
+        destinationSessionId: string;
         presence: ReturnType<typeof createSessionPublisherPresence>;
         socket: object;
         observe: () => Promise<ReturnType<typeof SessionFollowObservePendingResponseV1Schema.parse>>;
     }>) => Promise<ReturnType<typeof SessionFollowObservePendingResponseV1Schema.parse>>;
     duringAcknowledgements?: (input: Readonly<{
         accountId: string;
+        destinationSessionId: string;
         presence: ReturnType<typeof createSessionPublisherPresence>;
         socket: object;
         acknowledge: () => Promise<void>;
@@ -69,7 +71,7 @@ export async function assertConcurrentFailedTurnRouteAcknowledgements(options: R
             return SessionFollowObservePendingResponseV1Schema.parse(rawObservation);
         };
         const observation = options.duringObservation
-            ? await options.duringObservation({ accountId: owner.id, presence, socket, observe })
+            ? await options.duringObservation({ accountId: owner.id, destinationSessionId: destination.id, presence, socket, observe })
             : await observe();
         expect(observation.ok).toBe(true);
         if (!observation.ok) throw new Error('Expected current publisher observation');
@@ -116,7 +118,8 @@ export async function assertConcurrentFailedTurnRouteAcknowledgements(options: R
             expect(warning.mock.calls).toEqual(expect.arrayContaining([[
                 expect.objectContaining({ module: 'websocket', level: 'warn',
                     operation: 'session_follow_acknowledge', phase: 'frontier',
-                    causes: [{ name: 'PrismaClientKnownRequestError', code: 'P2022' }] }),
+                    causes: [{ name: 'PrismaClientKnownRequestError', code: 'P2022',
+                        ...(getDbProviderFromEnv(process.env, 'postgres') === 'postgres' ? { sqlState: '42703' } : {}) }] }),
                 'Session Follow acknowledgment failed',
             ]]));
         } finally {
@@ -128,7 +131,7 @@ export async function assertConcurrentFailedTurnRouteAcknowledgements(options: R
                 destinationSessionId: destination.id, sourceSessionId: source.id, delivered: request.consumed })));
         };
         if (options.duringAcknowledgements) {
-            await options.duringAcknowledgements({ accountId: owner.id, presence, socket, acknowledge: acknowledgeBoth });
+            await options.duringAcknowledgements({ accountId: owner.id, destinationSessionId: destination.id, presence, socket, acknowledge: acknowledgeBoth });
         } else await acknowledgeBoth();
         const edges = await db.sessionFollowEdge.findMany({ where: { destinationSessionId: destination.id } });
         expect(edges).toHaveLength(2);
