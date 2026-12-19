@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { FilesystemReadFileOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
@@ -44,6 +45,31 @@ vi.mock('fs/promises', async importOriginal => {
 });
 
 describe('readFile ranged RPC', () => {
+  it('settles an absent-file Action as a typed failure while preserving its RPC receipt and later successful read', async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), 'happier-read-failure-receipt-'));
+    const handlers = new Map<string, RpcHandler>();
+    registerReadFileHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      workingDirectory: rootPath, accessPolicy: { kind: 'osUser' }, getAdditionalAllowedReadDirs: () => [],
+    });
+    const executor = createActionExecutor({ filesystemActionExecute: async ({ input }) => {
+      const read = handlers.get('daemon.filesystem.readFile');
+      if (!read) throw new Error('Missing file read handler');
+      return read(input);
+    } });
+    const input = { rootPath, path: 'absent.txt' };
+    const context = { surface: 'ui' as const, authority: 'present_user' as const, bypassApprovals: true };
+    try {
+      const result = await executor.execute('daemon.filesystem.readFile', input, context);
+      expect(result).toMatchObject({ ok: false, errorCode: 'ENOENT',
+        details: { success: false, errorCode: 'ENOENT' } });
+      if (result.ok) throw new Error('Missing file was reported as successful execution');
+      expect(FilesystemReadFileOutputSchema.parse(result.details)).toMatchObject({ success: false, errorCode: 'ENOENT' });
+      await writeFile(join(rootPath, input.path), 'recovered file');
+      expect(await executor.execute('daemon.filesystem.readFile', input, context))
+        .toEqual({ ok: true, result: { success: true, content: Buffer.from('recovered file').toString('base64') } });
+    } finally { await rm(rootPath, { recursive: true, force: true }); }
+  });
+
   it('records only a closed admission phase for a refused member without disclosing or changing private bytes', async () => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-filesystem-refusal-'));
     const path = join(rootPath, 'private-fixture-name.txt');

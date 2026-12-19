@@ -148,7 +148,7 @@ async function readFileForRpc(data: ReadFileRequest | undefined, deps: ReadFileH
   } catch (error) {
     logger.debug('Failed to read file:', error);
     const errorCode = readRpcErrorCode(error) ?? (error instanceof Error && 'code' in error
-      && error.code === 'filesystem_identity_custody_unavailable' ? error.code : undefined);
+      && typeof error.code === 'string' ? error.code : undefined);
     return { success: false, error: error instanceof Error ? error.message : 'Failed to read file',
       ...(errorCode ? { errorCode } : {}) };
   }

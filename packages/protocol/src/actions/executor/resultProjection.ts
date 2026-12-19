@@ -8,6 +8,7 @@ import type { ActionSpec } from '../specs/definition.js';
 import { OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
 import type { ActionExecuteResult } from './types.js';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from './actionFailureEnvelope.js';
+import { isFilesystemActionId } from '../filesystemActionFamily.js';
 import { type ActionId } from '../actionIds.js';
 import {
   ExecutionRunActionResponseSchema,
@@ -97,6 +98,16 @@ export function settleActionOutput(actionId: ActionId, result: ActionExecuteResu
     invalidActionOutputFailure(error, `action.output:${actionId}`, thrown);
   try {
     const output = outputSchema.safeParse(result.result);
+    // Filesystem RPCs retain their success-discriminated receipts for existing
+    // readers. At the Action boundary a failed effect is terminal failure, with
+    // that validated receipt retained for callers inspecting typed causes.
+    if (output.success && isFilesystemActionId(actionId)) {
+      const receipt = readRecord(output.data);
+      if (receipt.success === false) {
+        return withCredentialUses(readActionFailureEnvelope({ ...receipt, ok: false,
+          errorCode: typeof receipt.errorCode === 'string' && receipt.errorCode.trim() ? receipt.errorCode : 'action_failed', details: receipt.details ?? output.data })!);
+      }
+    }
     return withCredentialUses(output.success
       ? (spec.outputFailures ? readActionFailureEnvelope(output.data, { declaredFailures: spec.outputFailures }) : null)
         ?? { ok: true, result: output.data }

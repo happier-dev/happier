@@ -5177,6 +5177,12 @@ approval and expected-hash enforcement. Bounded reads return their existing
 base64 or metadata-shaped result and do not move transfer bytes into an Action
 receipt.
 
+A filesystem `success: false` receipt settles as a failed Action after output
+validation, carrying its native `errorCode` (for example `ENOENT`) or the shared
+`action_failed` code when none was supplied. Existing typed filesystem refusal
+details stay at the Action failure-details boundary; otherwise the validated
+receipt is retained there. RPC read responses keep their original shape.
+
 Machine browser roots, browse-directory reads and filename queries also enter
 this family as `daemon.filesystem.listRoots`,
 `daemon.filesystem.browseDirectory` and `daemon.filesystem.listFiles`. They retain

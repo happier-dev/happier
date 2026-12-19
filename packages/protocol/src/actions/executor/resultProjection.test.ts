@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from '../../zodRuntimePolicy.js';
+import { FILESYSTEM_ACTION_IDS } from '../filesystemActionIdsV1.js';
 import { CODE_INTELLIGENCE_ACTION_IDS } from '../codeIntelligenceActionIdsV1.js';
 import { RpcError } from '../../rpc/errors.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
@@ -147,5 +148,32 @@ describe('declared typed Action failures', () => {
     for (const result of [{ status: 'loading' }, { status: 'unavailable', reason: 'server_missing' }]) {
       expect(settleActionOutput('code.restart', completeActionResult(result))).toEqual({ ok: true, result });
     }
+  });
+});
+
+
+describe('filesystem Action failure receipts', () => {
+  it.each(FILESYSTEM_ACTION_IDS.filter(id => id !== 'daemon.filesystem.listRoots'
+    && id !== 'daemon.filesystem.browseDirectory' && id !== 'daemon.filesystem.listFiles'))(
+    'settles a native failure from %s with its original receipt', actionId => {
+      const receipt = { success: false, error: 'File is absent', errorCode: 'ENOENT',
+        ...(actionId === 'daemon.filesystem.upload' || actionId === 'daemon.filesystem.download'
+          ? { status: 'failed' } : {}) };
+      expect(settleActionOutput(actionId, { ok: true, result: receipt }))
+        .toMatchObject({ ok: false, errorCode: 'ENOENT', error: receipt.error, details: receipt });
+    });
+
+  it('keeps the filesystem custody reason at its existing failure-details boundary', () => {
+    const details = { reason: 'requester_identity_unavailable' };
+    const receipt = { success: false, error: 'Custody unavailable',
+      errorCode: 'filesystem_identity_custody_unavailable', details };
+    expect(settleActionOutput('daemon.filesystem.readFile', { ok: true, result: receipt }))
+      .toMatchObject({ ok: false, errorCode: receipt.errorCode, details });
+  });
+
+  it('uses the shared unclassified code without interpreting filesystem prose', () => {
+    const receipt = { success: false, error: 'Path is a directory' };
+    expect(settleActionOutput('daemon.filesystem.readFile', { ok: true, result: receipt }))
+      .toMatchObject({ ok: false, errorCode: 'action_failed', details: receipt });
   });
 });
