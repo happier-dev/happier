@@ -148,15 +148,22 @@ export function isAccountEncryptionDowngradeSettingsInvocationV1(input: unknown)
     && parsed.data.input?.kind === 'account_encryption_mode_convert' && parsed.data.input.toMode === 'plain';
 }
 
-/** The enable review carries the outcome and recovery consequence in place of its raw operands. */
+/** Both conversion directions name themselves and state their consequence here; presenters only resolve the keys. */
 export function readAccountEncryptionConversionApprovalCopyV1(input: unknown) {
   const parsed = SettingsDeclarationActionInputSchemasV1['settings.invoke'].safeParse(input);
   if (!parsed.success || readBuiltInSettingDeclarationV1(parsed.data.anchor)?.anchor !== 'account.encryptionMode'
-    || parsed.data.input?.kind !== 'account_encryption_mode_convert' || parsed.data.input.toMode !== 'e2ee') return null;
+    || parsed.data.input?.kind !== 'account_encryption_mode_convert') return null;
+  if (parsed.data.input.toMode === 'e2ee') {
+    return {
+      titleKey: 'settingsAccount.enableEncryptionConfirmTitle',
+      summaryKey: 'settingsAccount.enableEncryptionConfirmSummary',
+      summary: 'Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device.',
+    } as const;
+  }
   return {
-    titleKey: 'settingsAccount.enableEncryptionConfirmTitle',
-    summaryKey: 'settingsAccount.enableEncryptionConfirmSummary',
-    summary: 'Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device.',
+    titleKey: 'settingsAccount.turnOffEncryption',
+    summaryKey: null,
+    summary: 'Turn off end-to-end encryption for this Account. This Home will be able to read its data and the content of Artifacts you own, including associated Review comments, event details and verdict prose written by collaborators, even after their access was removed.',
   } as const;
 }
 
@@ -239,9 +246,6 @@ export function describeSettingsDeclarationApprovalSummaryV1(actionId: SettingsD
     if (authoredReview) return authoredReview.summary;
     const collectionDeletion = readCollectionSpaceDeletionApprovalV1(parsed.data);
     if (collectionDeletion) return collectionDeletion.summary;
-    if (isAccountEncryptionDowngradeSettingsInvocationV1(parsed.data)) {
-      return 'Turn off end-to-end encryption for this Account. This Home will be able to read its data and the content of Artifacts you own, including associated Review comments, event details and verdict prose written by collaborators, even after their access was removed.';
-    }
   }
   const name = `“${declaration.title}”`;
   const described = actionId === 'settings.set' && 'value' in parsed.data ? describeSettingsDeclarationValueV1(declaration, parsed.data.value) : null;

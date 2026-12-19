@@ -36,7 +36,7 @@ export type PhoneWorkspaceTabs = Readonly<{
     available: boolean;
     /** Rail order: the owner's order (pinned first), the preview last. */
     tabs: readonly PhoneWorkspaceTab[];
-    /** Whether the rail represents these tabs in the session header. */
+    /** The rail is a set the person chose to keep, so it appears once a second tab is open (lab R). */
     railVisible: boolean;
     /** The tab on screen, when the screen is one of them. */
     activeTabId: string | null;

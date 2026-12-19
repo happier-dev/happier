@@ -28,7 +28,7 @@ import { presentLocalServiceControlApproval, readLocalServiceControlSubject } fr
 import type { ApprovalRequest, StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { isDiscussionPostActionIdV1, type DiscussionExternalSourceV1 } from '@happier-dev/protocol/discussions';
-import { isAccountEncryptionDowngradeSettingsInvocationV1, readAccountEncryptionConversionApprovalCopyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { readAccountEncryptionConversionApprovalCopyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -258,15 +258,12 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         const title = t(settingsReview.titleKey);
         return {
             title,
-            summary: t(settingsReview.summaryKey),
+            summary: settingsReview.summaryKey ? t(settingsReview.summaryKey) : settingsReview.summary,
             confirmLabel: input.kind === 'confirmation' ? title : resolveActionConfirmVerb(undefined),
         };
     }
-    // Turning encryption off is named as itself, never as the generic settings operation that carries it.
-    const encryptionOff = spec.id === 'settings.invoke' && isAccountEncryptionDowngradeSettingsInvocationV1(input.actionArgs)
-        ? t('settingsAccount.turnOffEncryption') : null;
     const confirmLabel = readActionApprovalConfirmLabel(spec.id)
-        ?? (input.kind === 'confirmation' ? encryptionOff ?? resolveActionTitle(spec.id, spec) : resolveActionConfirmVerb(undefined));
+        ?? (input.kind === 'confirmation' ? resolveActionTitle(spec.id, spec) : resolveActionConfirmVerb(undefined));
     const incoming = readIncomingDiscussionApprovalSource(input);
     if (incoming) {
         const names = input.incomingDiscussionNames?.providerPluginId === incoming.providerPluginId ? input.incomingDiscussionNames : null;
@@ -413,7 +410,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const logoutHomeId = spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 && input.kind === 'confirmation' ? readRecord(input.actionArgs).serverId : null;
     const title = typeof logoutHomeId === 'string'
         ? t('settingsAccount.logoutHome', { home: resolveHomeSentenceLabel(getServerProfileById(logoutHomeId), logoutHomeId) })
-        : t('actionPresentation.title', { actionId: spec.id, source: homeLayoutTitle ?? encryptionOff ?? titleSource,
+        : t('actionPresentation.title', { actionId: spec.id, source: homeLayoutTitle ?? titleSource,
             subject: subjectInReview ? null : roleIdentity ? `${roleIdentity.name} · ${roleIdentity.kind}`
                 : subject ?? draftSubject ?? null });
     return {
