@@ -57,10 +57,10 @@ prepare_slice() {
 }
 
 prepare() {
-  local state="$1/app-seats" owner=$2 mode=$3 label=$4 revision=$5 seat="$1/app-seats/$4"
+  local state="$1/app-seats" owner=$2 mode=$3 label=$4 seat="$1/app-seats/$4"
   umask 077
   mkdir -p "$state"
-  prepare_slice "$state" "$6" "$7"
+  prepare_slice "$state" "$5" "$6"
   (
     flock 7
     if ! git -C "$state/source.git" rev-parse --is-bare-repository >/dev/null 2>&1; then
@@ -69,9 +69,6 @@ prepare() {
   ) 7>"$state/source-init.lock"
   mkdir "$seat"
   printf '%s\n%s\n' "$owner" "$mode" > "$seat/owner"
-  if ! git -C "$state/source.git" cat-file -e "$revision^{commit}" 2>/dev/null; then
-    if ! git -C "$state/source.git" rev-parse --verify --quiet refs/app-seats/base; then printf 'public\n'; fi
-  fi
 }
 
 fetch_base() {
@@ -267,8 +264,9 @@ launch() {
     printf 'Using checkout and dependencies from %s\n' "$reuse_label" >&2
   elif systemd-run --user --slice="$seat_slice" --unit="app-seat-$label-install" --wait --pipe --collect \
       -p "WorkingDirectory=$checkout" --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv=CI=1 \
+      --setenv="pnpm_config_store_dir=$pnpm_config_store_dir" \
       --setenv=HAPPIER_INSTALL_SCOPE=agents,cli-common,connection-supervisor,model-packs,peer-mediation,plugin-sdk,protocol,release-runtime,session-core,transfers \
-      pnpm "${install_flags[@]}" install --frozen-lockfile \
+      pnpm "${install_flags[@]}" install --frozen-lockfile "--store-dir=$pnpm_config_store_dir" \
       2>&1 | tee "$report" >&2; then
     :
   else
@@ -337,6 +335,7 @@ launch() {
   fi
   systemd-run --user --slice="$seat_slice" --unit="$unit" -p KillMode=control-group -p "WorkingDirectory=$checkout" \
     --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="HAPPIER_STACK_STORAGE_DIR=$HAPPIER_STACK_STORAGE_DIR" \
+    --setenv="pnpm_config_store_dir=$pnpm_config_store_dir" \
     "${checkout_command[@]}" "$(command -v node)" "$hstack" stack dev "$stack" "${service_args[@]}" \
     --no-daemon --no-dev-targets --no-browser --no-watch >&2
   flock -u 8
@@ -354,18 +353,40 @@ launch() {
   if [[ $mode == both ]]; then printf '%s\n%s\n' "$app_url" "$app_backend"; fi
 }
 
+cleanup_failed_start() {
+  local status=$1 target_home=$2 owner=$3 label=$4
+  trap - EXIT
+  rm -f -- "$target_home/app-seats/$label/source.bundle" || printf 'Could not discard the source bundle for %s\n' "$label" >&2
+  stop_seat "$target_home" "$owner" "$label" >&2 || printf 'Could not stop failed seat %s\n' "$label" >&2
+  exit "$status"
+}
+
+start_seat() {
+  local -a launch_args=("${@:1:10}")
+  local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5 base=${11}
+  local repo="$target_home/app-seats/source.git" seat="$target_home/app-seats/$label" cleanup_args
+  prepare "$target_home" "$owner" "$mode" "$label" "${12}" "${13}"
+  shift 13
+  # On failed or interrupted startup, stop any detached writes before the
+  # admission client releases its reservation.
+  printf -v cleanup_args ' %q' "$target_home" "$owner" "$label"
+  trap 'cleanup_failed_start "$?"'"$cleanup_args" EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if ! git -C "$repo" cat-file -e "$revision^{commit}" 2>/dev/null; then
+    fetch_base "$target_home" "$base"
+    if [[ $base != "$revision" ]]; then cat > "$seat/source.bundle"; fi
+  fi
+  # Release the launch subprocess's port and operation locks before cleanup.
+  (launch "${launch_args[@]}" "$@")
+  trap - EXIT HUP INT TERM
+}
+
 case "$1" in
   memory-current) seat_memory_current ;;
-  prepare) shift; prepare "$@" ;;
-  fetch-base) shift; fetch_base "$@" ;;
-  start) shift; launch "$@" ;;
+  start) shift; start_seat "$@" ;;
   list) shift; list_seats "$@" ;;
   stop) shift; stop_seat "$@" ;;
-  store-bundle)
-    shift
-    require_owner "$1/app-seats/$3" "$2"
-    umask 077
-    cat > "$1/app-seats/$3/source.bundle"
-    ;;
   *) fail 'Unknown seat operation' ;;
 esac

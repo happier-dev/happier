@@ -124,5 +124,7 @@ if (operation === 'configured') {
     .sort((a, b) => Number(a.load >= 1) - Number(b.load >= 1)
       || b.headroom - a.headroom || a.load - b.load || b.available - a.available);
   if (!selected) throw new Error('No eligible App seat worker');
-  console.log([...fields(selected.target), selected.dns, selected.memoryHigh, selected.memoryMax].join('\t'));
+  const { target, dns, memoryHigh, memoryMax } = selected;
+  console.log([...fields(target), dns, memoryHigh, memoryMax,
+    target.executorRepoDir ?? target.repoDir, target.hostDiskFloorBytes ?? '-'].join('\t'));
 }

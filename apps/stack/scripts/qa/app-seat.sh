@@ -55,11 +55,15 @@ shell_quote() {
 
 remote() {
   local -a ssh_args=(-T -o BatchMode=yes -o ControlMaster=no -o ControlPath=none)
-  # Only the bundle upload should inherit stdin from the controller.
-  if [[ $1 != store-bundle ]]; then ssh_args+=(-n); fi
   if [[ $ssh_config != - ]]; then ssh_args+=(-F "$ssh_config"); fi
   local command arg
-  command="bash -c $(shell_quote "$worker") app-seat"
+  if [[ $1 == start ]]; then
+    command="node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$worker")"
+    shift
+  else
+    ssh_args+=(-n)
+    command="bash -c $(shell_quote "$worker") app-seat"
+  fi
   for arg; do command+=" $(shell_quote "$arg")"; done
   ssh "${ssh_args[@]}" "$ssh_host" "$command"
 }
@@ -141,32 +145,24 @@ fi
 [[ $home_origin =~ ^https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ || ( $mode != app && $home_origin == self ) ]] || fail 'Pass the HTTP(S) peer origin without a path'
 
 selection=$(node "$placement" select "$target_override" "$reuse_label")
-IFS=$'\t' read -r target ssh_host ssh_config target_home dns memory_high memory_max <<< "$selection"
+IFS=$'\t' read -r target ssh_host ssh_config target_home dns memory_high memory_max executor_dir disk_floor <<< "$selection"
 printf 'Seat %s owned by %s on %s\n' "$label" "$owner" "$target" >&2
+base=$revision
+bundle=
 if [[ $current_source == false ]]; then
   scratch=$(mktemp -d)
   trap 'rm -rf -- "$scratch"' EXIT
-fi
-base=$(remote prepare "$target_home" "$owner" "$mode" "$label" "$revision" "$memory_high" "$memory_max")
-if [[ $current_source == true ]]; then
-  remote fetch-base "$target_home" "$revision"
-elif [[ -n "$base" ]]; then
-  # The worker fetches an independently available public prerequisite before
-  # the controller transfers unpublished commits.
-  if [[ $base == public ]]; then base=refs/remotes/origin/v0.3; fi
-  base=$(git merge-base "$base" "$revision")
-  remote fetch-base "$target_home" "$base"
+  base=$(git merge-base refs/remotes/origin/v0.3 "$revision")
   if [[ $base != "$revision" ]]; then
     git init --quiet --bare "$scratch/source.git"
-    export GIT_ALTERNATE_OBJECT_DIRECTORIES
-    GIT_ALTERNATE_OBJECT_DIRECTORIES=$(git rev-parse --path-format=absolute --git-path objects)
-    git -C "$scratch/source.git" update-ref refs/heads/seat "$revision"
-    git -C "$scratch/source.git" bundle create "$scratch/source.bundle" refs/heads/seat "^$base"
-    printf 'Transferring source bundle (%s bytes) from %s\n' "$(wc -c < "$scratch/source.bundle")" "$base" >&2
-    remote store-bundle "$target_home" "$owner" "$label" < "$scratch/source.bundle"
+    alternates=$(git rev-parse --path-format=absolute --git-path objects)
+    bundle="$scratch/source.bundle"
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=$alternates git -C "$scratch/source.git" update-ref refs/heads/seat "$revision"
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=$alternates git -C "$scratch/source.git" bundle create "$bundle" refs/heads/seat "^$base"
+    printf 'Source bundle ready (%s bytes) from %s\n' "$(wc -c < "$bundle")" "$base" >&2
   fi
 fi
-result=$(remote start "$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" "$dns" "$home_ui" "${home_env[@]}")
+result=$(remote start "$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" "$dns" "$home_ui" "$base" "$memory_high" "$memory_max" "${home_env[@]}" < "${bundle:-/dev/null}")
 mapfile -t seat_result <<< "$result"
 if [[ $current_source == true ]]; then
   if [[ $mode != app ]]; then

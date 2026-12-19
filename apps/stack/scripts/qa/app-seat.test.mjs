@@ -1,7 +1,7 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -87,6 +87,7 @@ test('seat admission spends the residual host budget after both jobs slices and 
       'for arg; do last=$arg; done',
       'case "$last" in',
       '  *" app-seat memory-current"*) printf "linux\\n524288000\\n209715200\\nnl4.test\\n%s\\nMemoryHigh=171798691840\\nMemoryMax=206158430208\\n%s\\n1.2\\n" "$SEAT_CURRENT" "$CONTROLLER_HOST";;',
+      '  "node --input-type=module -e "*) printf "%s\\n" "$last" > "$TEST_FINITE_START"; printf "https://nl4.test:9480\\n19480\\nnone\\n";;',
       '  *" app-seat \'prepare\' "*) printf "%s\\n" "$last" > "$TEST_PREPARE";;',
       '  *" app-seat \'fetch-base\' "*) :;;',
       '  *" app-seat \'start\' "*) printf "https://nl4.test:9480\\n19480\\nnone\\n";;',
@@ -97,7 +98,7 @@ test('seat admission spends the residual host budget after both jobs slices and 
   })) writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
   const config = join(root, 'dev-targets.json');
   writeFileSync(config, JSON.stringify({ version: 3, targets: [{
-    name: 'nl4', platform: 'posix', ssh: 'nl4', repoDir: '/mirror', cliHomeDir: '/worker/nl4',
+    name: 'nl4', platform: 'posix', ssh: 'nl4', repoDir: '/mirror', cliHomeDir: '/worker/nl4', hostDiskFloorBytes: 8_600_000_000,
   }] }));
   const prepare = join(root, 'prepare');
   const env = {
@@ -105,12 +106,15 @@ test('seat admission spends the residual host budget after both jobs slices and 
     TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
     CONTROLLER_HOST: execFileSync('hostname', { encoding: 'utf8' }).trim(),
     CONTROLLER_MAX: '137438953472', SEAT_CURRENT: '27917287424', TEST_PREPARE: prepare,
+    TEST_FINITE_START: join(root, 'finite-start'),
   };
   const flow = (...args) => spawnSync('bash', [launcher, ...args], { cwd: root, env, encoding: 'utf8' });
   const start = flow('start', '--only=app', '--owner=lane-a', '--home=https://home.test', 'demo');
   assert.equal(start.status, 0, start.stderr);
-  assert.match(execFileSync('tail', ['-n', '1', prepare], { encoding: 'utf8' }).trimEnd(),
-    /'37044092928' '49392123904'$/);
+  assert.equal(existsSync(prepare), false, 'seat preparation must happen inside the finite startup grant');
+  const command = readFileSync(env.TEST_FINITE_START, 'utf8').trimEnd();
+  assert.match(command, /-- '\/mirror' '8600000000'/);
+  assert.match(command, /'37044092928' '49392123904'$/);
   env.SEAT_CURRENT = '33285996544';
   assert.match(flow('placement').stderr, /insufficient QA seat headroom/);
   env.SEAT_CURRENT = '27917287424';
@@ -236,6 +240,44 @@ test('owned stop retires a disposable checkout after its last user and can keep 
   assert.equal(spawnSync(stop[0], stop.slice(1), opts).status, 0);
 });
 
+test('a failed seat install passes the worker store and retires its partial checkout', { skip: process.platform !== 'linux' }, t => {
+  const root = mkdtempSync(join(tmpdir(), 'app-seat-failed-install-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  const source = join(root, 'source');
+  const state = join(root, 'app-seats');
+  const cgroup = join(root, 'cgroup');
+  const config = join(root, 'config');
+  const store = join(root, 'pnpm-store with space');
+  for (const dir of [bin, state, cgroup, join(config, 'systemd/user')]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(config, 'systemd/user/happier-qa.slice'), '');
+  writeFileSync(join(cgroup, 'memory.high'), '1048576\n');
+  writeFileSync(join(cgroup, 'memory.max'), '2097152\n');
+  execFileSync('git', ['init', '--quiet', source]);
+  writeFileSync(join(source, 'package.json'), '{"packageManager":"pnpm@12.14.0+sha512.fixture"}\n');
+  execFileSync('git', ['-C', source, 'add', 'package.json']);
+  execFileSync('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '-m', 'fixture']);
+  execFileSync('git', ['clone', '--quiet', '--bare', source, join(state, 'source.git')]);
+  const revision = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  for (const [command, body] of Object.entries({
+    systemctl: 'case "$2" in show) printf "/../../..%s\\n" "$TEST_CGROUP";; is-active) exit 3;; esac',
+    pnpm: 'printf "12.14.0\\n"',
+    'systemd-run': 'for arg; do if [ "$arg" = "--store-dir=$pnpm_config_store_dir" ]; then echo fixture-install-failed; exit 42; fi; done; exit 99',
+  })) writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+  const result = spawnSync('bash', [
+    worker, 'start', root, 'lane-a', 'app', 'demo', revision, 'https://home.test', '-', 'default',
+    'worker.test', 'false', revision, '1048576', '2097152',
+  ], {
+    env: { ...process.env, PATH: bin + ':' + process.env.PATH, XDG_CONFIG_HOME: config, TEST_CGROUP: cgroup,
+      pnpm_config_store_dir: store },
+    encoding: 'utf8',
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Install failed .*exit 42/);
+  assert.equal(existsSync(join(state, 'demo', 'checkout')), false, 'failed startup retires its worktree');
+  assert.match(execFileSync('cat', [join(state, 'demo', 'install.log')], { encoding: 'utf8' }), /fixture-install-failed/);
+});
+
 test('one command starts a paired bed from current origin and finds it again by lane and label', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-bed-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -255,6 +297,7 @@ test('one command starts a paired bed from current origin and finds it again by 
       'case "$last" in *" app-seat \'list\' "*) if [ "${no_stdin:-no}" != yes ]; then cat >/dev/null; fi;; esac',
       'case "$last" in',
       '  *" app-seat memory-current"*) case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n200000000\\n%s\\n%s.test\\n0\\nMemoryHigh=161061273600\\nMemoryMax=infinity\\n%s-worker.test\\n.2\\n" "$m" "$host" "$host";;',
+      '  "node --input-type=module -e "*) if [ "$host" != nl1 ]; then exit 86; fi; printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481;;',
       '  *" app-seat \'prepare\' \'/worker/nl1\' \'lane-a\' \'both\' \'demo\' "*) echo public;;',
       '  *" app-seat \'fetch-base\' \'/worker/nl1\' \'$TEST_REVISION\'") :;;',
       '  *" app-seat \'start\' \'/worker/nl1\' \'lane-a\' \'both\' \'demo\' \'$TEST_REVISION\' "*) printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481;;',

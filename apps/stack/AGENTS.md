@@ -136,6 +136,13 @@ or the corresponding `app-seat-<label>-server.service` for Home. Existing seats
 launched before owner metadata was recorded still need their lane to verify
 the original unit and HTTPS route before stopping it.
 
+The worker's finite host admission reserves disk for the Git store, seat and
+Stack directories, and the canonical pnpm store before startup writes begin.
+The grant uses the selected worker's disk floor and the measured installed
+seat footprint. The install passes the worker's pnpm store explicitly. The
+launcher releases the grant once readiness and ingress are established, or
+after stopping an interrupted startup. The running seat stays in the QA slice.
+
 If Home is starting independently, set the Stack's existing
 `HAPPIER_STACK_SERVER_READY_TIMEOUT_MS` to the remaining QA window. The
 App bundle check resolves as soon as the App is served. Stack still exits at
