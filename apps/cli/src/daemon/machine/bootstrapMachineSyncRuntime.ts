@@ -1326,6 +1326,7 @@ export async function bootstrapMachineSyncRuntime(
     providerOperationsProducer = createRuntimeProviderOperationsProducer({
       machineId: params.machineId,
       featureGate: providerFeatureGate,
+      describeForRequester: providerConnectionRuntimeServices?.describeForRequester,
       executeForAccount: async (request, context) => {
         if (isProviderBatchActionRequestV1(request)) return await providerRuntimeServices.batchForAccount(request.input, context);
         if (request.actionId === 'providers.models.list' || request.actionId === 'providers.models.refresh') {

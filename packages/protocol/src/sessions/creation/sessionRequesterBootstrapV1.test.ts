@@ -1,4 +1,6 @@
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
+import { DEFAULT_ACTIONS_SETTINGS_V1 } from '../../account/settings/accountSettings.js';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '../../providers/connections/connectionRowsV1.js';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '../../machines/managed/actionIdsV1.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from '../../actions/actionSpecs.js';
 import { describe, expect, it } from 'vitest';
@@ -270,6 +272,70 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token: 'requester-fixture' },
       purpose: { kind: 'external_action' }, installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes }))
       .toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
+  });
+
+  it('seals only the saved Describe operand and the selected Machine facts to a foreign installation', () => {
+    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const target = { kind: 'machine' as const, machineId: 'selected' };
+    const actionId = 'providers.connections.describe';
+    const requestId = 'describe-saved';
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admission', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: target.machineId, installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId, requestId, requestEnvelopeDigest: 'a'.repeat(43), target,
+    } });
+    const connectionId = 'pc_requested';
+    const connection = { v: 1, id: connectionId, role: 'named', source: { kind: 'contribution', contributionKey: 'plugin/gateway' },
+      deployment: { kind: 'external' }, displayName: 'Requester', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 };
+    const selected = [{ endpointTemplateId: 'chat', baseUrl: 'https://selected.example/v1' }];
+    const accountGrant = { v: 1, connectionId, connectionSecurityFingerprint: 'connection', confirmedAt: 2 };
+    const machineGrant = { ...accountGrant, machineId: target.machineId, endpointSetFingerprint: 'endpoint' };
+    const providerDescribeCatalog = ProviderConnectionsCatalogV1Schema.parse({
+      ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{ ...connection, endpointOverridesByMachineId: { selected,
+        other: [{ endpointTemplateId: 'chat', baseUrl: 'https://other.example/v1' },
+          { endpointTemplateId: 'former', baseUrl: 'https://removed.example/v1' }],
+        another: [{ endpointTemplateId: 'former', baseUrl: 'https://elsewhere.example/v1' },
+          { endpointTemplateId: 'archive', baseUrl: 'https://archive.example/v1' }],
+      } }, { ...connection, id: 'pc_other' }],
+      accountGrants: [accountGrant], machineGrants: [machineGrant, { ...machineGrant, machineId: 'other' }],
+      secretBindingsByConnectionId: { [connectionId]: { account: { key: 'account-ref' },
+        byMachineId: { selected: { key: 'selected-ref' }, other: { key: 'other-ref' } } } },
+    });
+    const project = (input: unknown, root: string = actionId) => {
+      const requesterPolicy = { input, requestId, settings: DEFAULT_ACTIONS_SETTINGS_V1, settingsVersion: 1 };
+      const invocation = bootstrap.projectExternalActionRequesterInvocationV1({ actionId: root, target, requesterPolicy,
+        account: { accountId: 'requester', serverId: 'home' },
+        context: { actionCaller: { kind: 'host' }, authority: 'present_user', surface: 'cli' } });
+      const operand = bootstrap.savedProviderDescribeTargetV1({ actionId: root, target, input });
+      return operand && invocation && !('ok' in invocation)
+        ? bootstrap.attachSavedProviderDescribeV1(invocation, providerDescribeCatalog, operand) : invocation;
+    };
+    const input = { machineId: target.machineId, connectionId };
+    const invocation = project(input);
+    if (!invocation || 'ok' in invocation) throw new Error('Expected requester invocation');
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(5) };
+    const seal = { authorization, invocation, material, installationPublicKey: receiver.publicKey, randomBytes: tweetnacl.randomBytes };
+    const sealed = bootstrap.sealManagedControllerActionCodecV1(seal);
+    expect(sealed).not.toHaveProperty('invocationTransportKey');
+    expect(() => bootstrap.sealManagedControllerActionCodecV1({ ...seal, authorization: {
+      ...authorization, binding: { ...authorization.binding, restrictedTarget: true },
+    } })).toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
+    const recipient = { authorization: sealed, machineId: target.machineId, installationId: 'installation',
+      serverIdentityId: 'home', installationPrivateKey: receiver.secretKey };
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' } })).toBeNull();
+    const opened = bootstrap.openManagedControllerActionCodecV1({ ...recipient, includeInvocation: true });
+    expect(opened?.material).toEqual(material);
+    expect(opened?.invocation?.requesterPolicy).toHaveProperty('providerDescribe', {
+      connectionId, connection: { ...connection, endpointOverridesByMachineId: { selected } }, accountGrant, machineGrant,
+      additionalEndpointTemplateIds: ['archive', 'former'],
+      bindings: { account: { key: 'account-ref' }, byMachineId: { selected: { key: 'selected-ref' } } },
+    });
+    for (const other of [project({ machineId: 'other', connectionId }), project({ machineId: target.machineId }),
+      project({ ...input, authoringPreview: { connectionId, contributionKey: 'plugin/gateway', displayName: null, selectedCandidateId: null } }),
+      project(input, 'providers.probe')]) {
+      expect(other).not.toHaveProperty('requesterPolicy.providerDescribe');
+    }
   });
 
   it.each(['plain', 'e2ee'] as const)('retains one private Session defaults selection under its exact requester admission (%s)', accountEncryptionMode => {

@@ -162,6 +162,7 @@ readDoctorResourceVitals?: () => Readonly<{ sample: MachineVitalsSampleV1 | null
 projectProviderModels?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModels'];
 projectProviderModelsForAccount?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModelsForAccount'];
 executeProviderForAccount?: import('@/providers/runtimeServices').RuntimeProviderAccountAction;
+describeProviderForRequester?: import('@/providers/runtimeServices').RuntimeRequesterProviderDescribe;
 prepareTeamCredentialNativeSource?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['prepareTeamCredentialNativeSource'];
 serverId: string;
 serverBaseUrl: string;
@@ -1475,6 +1476,7 @@ resolveServerFeaturesSnapshot?: () =>
               callerInputAuthorization: actionContext.externalActionExecutionAuthorization,
             }),
           } : {}),
+        ...(params.describeProviderForRequester ? { describeProviderForRequester: params.describeProviderForRequester } : {}),
         ...(foreignProjectionAccount ? {
             ...(params.executeProviderForAccount ? {
               executeProviderForAccount: async (request, actionContext) => {

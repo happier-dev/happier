@@ -28,6 +28,7 @@ import type { RuntimeProviderAccountModelProjectionContext } from '@/providers/m
 import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, parseProviderActionRequestV1, type ProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { ProviderBatchRequestV1Schema, ProviderBatchResultV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import type { ProviderDescribeProjectionV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { verifySavedProviderConnectionV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 
 export type RuntimeProviderAccountActionRequest = Extract<ProviderActionRequestV1,
@@ -47,6 +48,10 @@ export type RuntimeProviderAccountAction = (request: RuntimeProviderAccountActio
     | Awaited<ReturnType<RuntimeProviderModelManagementServices['batchForAccount']>>
     | Awaited<ReturnType<RuntimeProviderModelManagementServices['models']>>>;
 
+/** Describe only the saved operand carried by the admitted requester's installation codec. */
+export type RuntimeRequesterProviderDescribe = (machineId: string, projection: ProviderDescribeProjectionV1,
+  signal?: AbortSignal) => Promise<import('@happier-dev/protocol/rpc/providers').DaemonProviderConnectionsDescribeResponseV1>;
+
 type RuntimeProviderOperationsMachineServices = MachineProviderRpcServices & Pick<
   RuntimeProviderModelManagementServices,
   'resolveTeamCredentialBrokerSourceSelection' | 'projectModelsForAccount' | 'readSourceModelCatalogs' | 'prepareTeamCredentialNativeSource'
@@ -60,6 +65,7 @@ export type RuntimeProviderOperationsBinding = Readonly<{
 export type RuntimeProviderOperationsProducer = Readonly<{
   machineServices: RuntimeProviderOperationsMachineServices;
   executeForAccount: RuntimeProviderAccountAction;
+  describeForRequester?: RuntimeRequesterProviderDescribe;
   bind(binding: RuntimeProviderOperationsBinding): ProvidersService;
 }>;
 
@@ -287,9 +293,11 @@ export function createRuntimeProviderOperationsProducer(input: Readonly<{
   machineServices: RuntimeProviderOperationsMachineServices;
   featureGate: RuntimeProviderOperationsFeatureGate;
   executeForAccount?: RuntimeProviderAccountAction;
+  describeForRequester?: RuntimeRequesterProviderDescribe;
 }>): RuntimeProviderOperationsProducer {
   return Object.freeze({
     machineServices: input.machineServices,
+    ...(input.describeForRequester ? { describeForRequester: input.describeForRequester } : {}),
     executeForAccount: input.executeForAccount ?? (async () => ({ status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') })),
     bind(binding: RuntimeProviderOperationsBinding): ProvidersService {
       return Object.freeze({

@@ -36,11 +36,13 @@ class ProviderEndpointRealizationError extends Error {
 function validateOverrideIds(
   connection: ProviderConnectionV1,
   endpointTemplateIds: ReadonlySet<string>,
+  additionalEndpointTemplateIds: readonly string[] = [],
 ): boolean {
   const accountOverrides = connection.endpointOverrides ?? [];
   const machineOverrides = Object.values(connection.endpointOverridesByMachineId ?? {}).flat();
   return [...accountOverrides, ...machineOverrides]
-    .every((override) => endpointTemplateIds.has(override.endpointTemplateId));
+    .every((override) => endpointTemplateIds.has(override.endpointTemplateId))
+    && additionalEndpointTemplateIds.every((id) => endpointTemplateIds.has(id));
 }
 
 function resolveEndpoints(input: Readonly<{
@@ -343,7 +345,7 @@ function resolveProviderConnectionFromSettings(
   }
 
   const endpointTemplateIds = new Set(facts.endpointTemplates.map((endpoint) => endpoint.id));
-  if (!validateOverrideIds(connection, endpointTemplateIds)) {
+  if (!validateOverrideIds(connection, endpointTemplateIds, input.additionalEndpointTemplateIds)) {
     return invalidResolution(connectionId, diagnostics, 'unknown_endpoint_override');
   }
 

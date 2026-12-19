@@ -242,6 +242,11 @@ export function providerErrorFromRpcFailure(
   if (typed.success) return ProviderErrorV1Schema.parse({ ...context, ...typed.data, ...(requestId ? { requestId } : {}),
     ...(!typed.data.failureCause && failure?.failureCause ? { failureCause: failure.failureCause } : {}) });
 
+  if (outcomeCode === 'requester_account_material_unavailable' && failure?.effectAttempted === false
+    && failureCause && 'nativeErrorReason' in failureCause && failureCause.nativeErrorReason === 'requester_settings_changed') {
+    return createProviderErrorV1('provider_authorization_changed', errorContext);
+  }
+
   // An authored Provider outcome owns recovery. Nested diagnostics explain it
   // and supply a fallback only for an unclassified Action outcome.
   const transportCode = failure?.failureCause?.errorCode ?? outcomeCode;

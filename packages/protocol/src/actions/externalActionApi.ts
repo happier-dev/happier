@@ -1,6 +1,7 @@
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
 import { AutomationScheduledSocialPostIdSchema } from '../automations/automationApiV3.js';
 import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from './actionIds.js';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../providers/providerActionIdsV1.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
 import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
 import { AdmittedSessionBrowserPolicyV1Schema } from '../sessions/access/sessionBrowserAccessV1.js';
@@ -2180,6 +2181,14 @@ export const ExternalActionTokenSessionInvocationRecipientV1Schema = lazyZodSche
   }),
 ]));
 
+/** Candidate for the installation-only Describe carrier. The Home owns live Full admission. */
+export function isForeignProviderDescribeBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return binding.actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1
+    && binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId
+    && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+    && 'authentication' in binding && !binding.workflowActionOrigin && !binding.restrictedTarget;
+}
+
 /** A collector read crosses Accounts with only its one-request codec, never the Session requester's credentials. */
 export function isExternalActionHomeRelayAccountEligible(
     binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'custodianAccountId' | 'sessionActionOrigin' | 'telemetryCollectorCodec'>,
@@ -2225,6 +2234,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         signature: z.ZodMiniString<string>;
     }, z.core.$strict>>;
     requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
+    providerDescribeCodec: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     invocationTransportKey: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
     requesterOperationReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     sessionSpawnInstallation: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -2254,6 +2264,8 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   })),
   /** Private installed-key custody on this same carrier; never principal authority. */
   requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
+  /** This exact Describe uses the existing installation codec and carries no Account custody. */
+  providerDescribeCodec: z.optional(z.literal(true)),
   /** Credential-free key for reopening this exact envelope on its signed installation. */
   invocationTransportKey: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   /** Public recipient key for the invocation codec. Never a Machine content key. */
@@ -2282,6 +2294,10 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   if (value.sessionSpawnInstallation && (value.binding.actionId !== 'session.spawn_new'
     || value.sessionSpawnInstallation.installationId !== value.binding.installationId)) {
     context.addIssue({ code: 'custom', path: ['sessionSpawnInstallation'], message: 'Expected the admitted Session spawn installation' });
+  }
+  if (value.providerDescribeCodec && (!isForeignProviderDescribeBindingV1(value.binding)
+    || value.requesterAccountContext?.installationId !== value.binding.installationId || value.invocationTransportKey)) {
+    context.addIssue({ code: 'custom', path: ['providerDescribeCodec'], message: 'Expected the exact foreign Provider Describe carrier' });
   }
   if (value.requesterOperationReadInstallationPublicKey && !value.binding.requesterOperationRead) {
     context.addIssue({ code: 'custom', path: ['requesterOperationReadInstallationPublicKey'], message: 'Expected the requester operation carrier' });
@@ -2592,6 +2608,7 @@ export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema: z.ZodMin
     v: z.ZodMiniLiteral<1>;
     binding: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationBindingV1Schema>;
     nativePurpose: z.ZodMiniOptional<z.ZodMiniLiteral<"machine_npm_profile_acquisition">>;
+    providerDescribeSettingsVersion: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     admittedMachineRole: z.ZodMiniOptional<typeof MachineAccessRoleV1Schema>;
     managedFiniteWakeTarget: z.ZodMiniOptional<typeof ManagedWakeTargetV1Schema>;
     retainedDiscussionSource: z.ZodMiniOptional<typeof SessionInputSourceSessionV1Schema>;
@@ -2600,12 +2617,17 @@ export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema: z.ZodMin
   /** Native consumers authenticate the supplied full binding against the token once. */
   binding: z.optional(ExternalActionExecutionAuthorizationBindingV1Schema),
   nativePurpose: z.optional(z.literal('machine_npm_profile_acquisition')),
+  providerDescribeSettingsVersion: z.optional(z.literal(true)),
   admittedMachineRole: z.optional(z.enum(['use', 'manage'])),
   managedFiniteWakeTarget: z.optional(ManagedWakeTargetV1Schema),
   retainedDiscussionSource: z.optional(SessionInputSourceSessionV1Schema),
 }).check(z.superRefine((value, context) => {
   if (value.nativePurpose && (value.managedFiniteWakeTarget || value.retainedDiscussionSource)) {
     context.addIssue({ code: 'custom', path: ['nativePurpose'], message: 'Machine profile acquisition is a separate verification purpose' });
+  }
+  if (value.providerDescribeSettingsVersion && (!value.binding || value.nativePurpose
+    || value.managedFiniteWakeTarget || value.retainedDiscussionSource)) {
+    context.addIssue({ code: 'custom', path: ['providerDescribeSettingsVersion'], message: 'Provider Describe requires its exact binding and verification purpose' });
   }
   if (value.managedFiniteWakeTarget && value.managedFiniteWakeTarget.origin.kind !== 'finite-command') {
     context.addIssue({ code: 'custom', path: ['managedFiniteWakeTarget'], message: 'Controller custody requires an original finite-command target' });
@@ -2615,7 +2637,10 @@ export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema: z.ZodMin
     context.addIssue({ code: 'custom', path: ['retainedDiscussionSource'], message: 'Retained Discussion currentness requires its exact original input and addressed message' });
   }
 })));
-export const ExternalActionExecutionAuthorizationVerifyResponseV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true) }));
+export const ExternalActionExecutionAuthorizationVerifyResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  providerDescribeSettingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
+}));
 
 /** Exact server-held placement facts for the closed daemon dispatch. */
 export const ExternalActionDaemonPlacementV1Schema = lazyZodSchema(() => z.strictObject({

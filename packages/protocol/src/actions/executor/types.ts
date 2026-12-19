@@ -1370,6 +1370,7 @@ export type ActionExecutorContext = Readonly<{
    */
   /** Local projection of the requester's policy from an admitted installation box. */
   externalRequesterPolicy?: Readonly<{ actionId: ActionId; requestId: string; approvalRequired: boolean;
+    providerDescribe?: import('../../providers/connections/describeProjectionV1.js').ProviderDescribeProjectionV1;
     /** Set by the wire ingress after Home authenticated the source Session's completed admission. */
     admittedSessionCollector?: true;
   }>;

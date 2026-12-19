@@ -37,7 +37,7 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
       'deviceLocalSecretStorage' | 'onHappySessionWebhook' | 'createRequesterSessionRuntimeContext'
       | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'onDevicesRoleStopped' | 'machineRoles' | 'onBrowserStoragePurgeOwnerReady' | 'onLocalServicesRoutesReady' | 'onMachineAccessLossReceiverReady' | 'workflowAcceptedAuthorizationCurrentness'
-      | 'agentIsolation' | 'runtimeActionExecute' | 'pluginRuntimeController' | 'projectProviderModelsForAccount' | 'executeProviderForAccount' | 'resolveServerFeaturesSnapshot'
+      | 'agentIsolation' | 'runtimeActionExecute' | 'pluginRuntimeController' | 'projectProviderModelsForAccount' | 'executeProviderForAccount' | 'describeProviderForRequester' | 'resolveServerFeaturesSnapshot'
       | 'readLiveWorkInventory' | 'managedProviderOperationAuthority' | 'resolveExternalSessionHostAction'>>;
 }>) {
   const previousConfiguration = {

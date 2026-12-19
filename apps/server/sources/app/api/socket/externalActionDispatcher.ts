@@ -523,11 +523,13 @@ async function isAccountActionTransportCiphertextAllowed(
         if (fence.status !== 'ready') return false;
         const { currentness: { encryptionMode: mode }, accountScopedWriteV2At } = fence.account;
         if (mode !== 'e2ee') return false;
-        if (usesRecipientSealedExternalActionTransportV2({
+        // The validated saved Describe carries the invocation key in its single
+        // installation codec, including before the Account write transition.
+        if (authorization.providerDescribeCodec || usesRecipientSealedExternalActionTransportV2({
             foreignCustodian: foreignRequester, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At }),
         })) {
             return requesterAccountContext?.installationId === binding.installationId
-                && invocationTransportKey?.installationId === binding.installationId
+                && (authorization.providerDescribeCodec || invocationTransportKey?.installationId === binding.installationId)
                 && isExternalActionInvocationTransportFrameV2(ciphertext);
         }
         return accountId === binding.accountId

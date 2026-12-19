@@ -262,6 +262,9 @@ export type CliActionDepsParams = Readonly<{
   providerPreparedSavedSecret?: Parameters<typeof createCliProviderActionExecuteV1>[0]['preparedSavedSecret'];
   projectModelsForAccount?: Parameters<typeof createCliProviderActionExecuteV1>[0]['projectModelsForAccount'];
   executeProviderForAccount?: Parameters<typeof createCliProviderActionExecuteV1>[0]['executeProviderForAccount'];
+  describeProviderForRequester?: Parameters<typeof createCliProviderActionExecuteV1>[0]['describeProviderForRequester'];
+  /** This invocation uses only the admitted Describe projection, with no mounted Account role custody. */
+  requesterProviderDescribe?: true;
   /** Installed exact-target Project producer; absent hosts retain Trust-only behavior. */
   projectAction?: ActionExecutorDeps['projectAction'];
   /** Receiving daemon's storage carrier and admitted target executor. */

@@ -120,10 +120,25 @@ export async function prepareCliProviderConnectionsStore(input: Readonly<{
   return createCliProviderConnectionsStore(input);
 }
 
-function createCapturedStore(input: Readonly<{
-  credentials: StoredCredentials; scopeKey: string; serverHttpBaseUrl: string; signal?: AbortSignal;
-  operationContext?: SavedSecretOperationContextV1; assertCurrent(): void; verifyCurrent?(): Promise<void>;
-}>) {
+/** An issuer opens only the Provider row in its already-admitted requester Account. */
+export function readCliProviderConnectionsCatalogForInvocation(input: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  authorizationHeaders: Readonly<Record<string, string>>;
+  storage: Pick<Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>, 'mode' | 'material' | 'readPredecessorHistory'>;
+  signal?: AbortSignal;
+}>): Promise<ProviderConnectionsCatalogSnapshotV1> {
+  const { readCatalogRow } = createCapturedCatalogTransport({ ...input, assertCurrent: () => input.signal?.throwIfAborted() });
+  return loadProviderConnectionsCatalogV1({ ...input.storage, signal: input.signal, readRow: readCatalogRow });
+}
+
+type CapturedCatalogTransport = Readonly<{
+  credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
+  authorizationHeaders?: Readonly<Record<string, string>>;
+  assertCurrent(): void; verifyCurrent?(): Promise<void>;
+}>;
+
+function createCapturedCatalogTransport(input: CapturedCatalogTransport) {
   const base = input.serverHttpBaseUrl.replace(/\/+$/, '');
   const catalogReadId = randomUUID();
   const observePhase = <T>(phase: CatalogReadPhase, work: () => Promise<T>) => observeProviderCatalogPhase({ catalogReadId, phase }, work);
@@ -132,7 +147,8 @@ function createCapturedStore(input: Readonly<{
     if (input.verifyCurrent) await observePhase('account_currentness', input.verifyCurrent);
     input.assertCurrent();
   };
-  const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,
+  const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...input.authorizationHeaders,
+    Authorization: `Bearer ${input.credentials.token}`,
     'Content-Type': 'application/json' };
   const request = async (path: string, body?: unknown): Promise<unknown> => {
     await verifyCurrent();
@@ -159,6 +175,13 @@ function createCapturedStore(input: Readonly<{
   };
   const readRow = () => observePhase('row', async () => ProviderConnectionsRowReadResponseV1Schema.parse(await request(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)));
   const readCatalogRow = () => readRow().catch(error => projectProviderCatalogReadFailure(error, input.signal));
+  return { base, headers, observePhase, request, verifyCurrent, readRow, readCatalogRow };
+}
+
+function createCapturedStore(input: CapturedCatalogTransport & Readonly<{
+  scopeKey: string; operationContext?: SavedSecretOperationContextV1;
+}>) {
+  const { base, headers, observePhase, request, verifyCurrent, readRow, readCatalogRow } = createCapturedCatalogTransport(input);
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await verifyCurrent();
     const context = await observePhase('storage_currentness', () => resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,

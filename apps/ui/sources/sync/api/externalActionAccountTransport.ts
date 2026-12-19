@@ -24,7 +24,7 @@ import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
-import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -36,7 +36,7 @@ import { ExternalActionAccountAuthenticationV1Schema, ExternalActionHttpErrorSch
     type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1,
+import { attachSavedProviderDescribeV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
     type ExternalActionRequesterInvocationV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -54,8 +54,8 @@ import { deriveAccountScopedArtifactIdV1 } from '@happier-dev/protocol/artifacts
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
-import { projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -460,6 +460,7 @@ type ActionAccountOwnerCrypto = Readonly<{
 /** A one-request key for another Account's installation. It carries no Account material. */
 type ActionRecipientTransportCrypto = Readonly<{
     kind: 'recipient_transport'; material: ExternalActionInvocationMaterialV2; writePolicy: 'invocation';
+    identity: Awaited<ReturnType<typeof readActionAccountWriteAuthority>>['identity'];
 }>;
 
 async function readActionAccountWriteAuthority(
@@ -486,13 +487,17 @@ async function readActionAccountWriteAuthority(
 async function resolveActionTransportCrypto(
     account: LazyActionAccountContext, signal: AbortSignal | undefined, usage: 'identity' | 'fresh-authority',
     foreignCustodian: boolean | (() => Promise<boolean>),
+    savedProviderDescribe: ReturnType<typeof savedProviderDescribeTargetV1>,
 ): Promise<ActionRecipientTransportCrypto | ActionAccountOwnerCrypto> {
     const authority = await readActionAccountWriteAuthority(account, signal, usage);
     const { writePolicy } = authority;
-    const foreign = writePolicy.writeRule === 'current'
-        && (typeof foreignCustodian === 'function' ? await foreignCustodian() : foreignCustodian);
-    const recipientTransport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: foreign, writePolicy }, getRandomBytes);
-    if (recipientTransport) return { kind: 'recipient_transport', ...recipientTransport };
+    const foreign = typeof foreignCustodian === 'function'
+        ? writePolicy.writeRule === 'current' && await foreignCustodian()
+        : foreignCustodian;
+    const recipientTransport = prepareRecipientSealedExternalActionTransportV2({
+        foreignCustodian: foreign, writePolicy, savedProviderDescribe,
+    }, getRandomBytes);
+    if (recipientTransport) return { kind: 'recipient_transport', ...recipientTransport, identity: authority.identity };
     return await resolveActionAccountOwnerCrypto(account, signal, usage, authority);
 }
 
@@ -632,6 +637,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const sessionSpawnAdmission = spawnInput && (spawnInput.machineSetupPlanInput !== undefined || presetAcquisition)
         ? projectApiTokenSessionSpawnAdmissionV1(spawnInput, { managedPresetAcquisition: presetAcquisition }) : undefined;
     const retainedRoot = params.workflowPlacement?.retainedRoot;
+    const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId: binding.actionId, target: binding.target, input });
     let accountCrypto: ActionRecipientTransportCrypto | ActionAccountOwnerCrypto | undefined;
     if (!codecMaterial && params.accountMode === 'e2ee') {
         try {
@@ -641,26 +647,32 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ? async () => (await readActionMachineAtHome(account, receivingMachineId, params.signal)).row?.access?.custodian.accountId !== account.accountId
                 : foreignGuest || Boolean(deploymentReadCarrier && !custody));
             accountCrypto = await resolveActionTransportCrypto(account, params.signal, retainedRoot ? 'identity' : 'fresh-authority',
-                foreignCustodian);
+                foreignCustodian, savedProviderDescribe);
         } catch (error) {
             if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
             return parseActionExecuteFailure(error) ?? failure(error instanceof AccountScopedContentRootRequiredError
                 ? error.code : 'content_unavailable');
         }
     }
-    const transportMaterial = accountCrypto?.kind === 'recipient_transport' ? accountCrypto.material : undefined;
-    const projection = binding.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 && foreignGuest
+    const recipientTransport = accountCrypto?.kind === 'recipient_transport' ? accountCrypto : undefined;
+    const transportMaterial = recipientTransport?.material;
+    const readLocalProviderDescribe = savedProviderDescribe && !params.invocation?.requesterPolicy;
+    const operand = selectedProviderConnectionInputKeyV1(binding.actionId);
+    const projection = operand && foreignGuest
         ? readRecord(input) : null;
-    const sourceConnectionId = typeof projection?.sourceConnectionId === 'string' ? projection.sourceConnectionId : undefined;
+    const selectedId = operand && projection?.[operand];
+    const sourceConnectionId = typeof selectedId === 'string' ? selectedId : undefined;
     if (projection && !sourceConnectionId && projection.connectedAccountTarget === undefined && projection.connectedServices === undefined) {
         return failure('provider_authorization_changed');
     }
-    const selectedProviderConnection = sourceConnectionId && receivingMachineId
-        ? projectSelectedProviderConnectionV1({ connectionId: sourceConnectionId, machineId: receivingMachineId,
+    const providerSelection = sourceConnectionId && receivingMachineId
+        ? selectProviderConnectionForActionV1({ connectionId: sourceConnectionId, machineId: receivingMachineId,
             snapshot: await readProviderCatalogForAction(account.accountLifetime.scope, params.signal) })
         : undefined;
-    if (sourceConnectionId && !selectedProviderConnection) return failure('provider_catalog_unavailable');
-    if ((transportMaterial || selectedProviderConnection) && 'authentication' in binding && !params.invocation?.requesterPolicy) {
+    if (providerSelection && !providerSelection.ok) return { ...failure(providerSelection.error.code), failureCause: providerSelection.error.failureCause };
+    const selectedProviderConnection = providerSelection?.selectedProviderConnection;
+    if (sourceConnectionId && !receivingMachineId) return failure('provider_catalog_unavailable');
+    if ((recipientTransport || selectedProviderConnection) && 'authentication' in binding && !params.invocation?.requesterPolicy) {
         try {
             // The receiver checks this decision against the Home's Settings version, so read both
             // from the Home: held Settings can be older, or carry a change the Home has not saved.
@@ -900,6 +912,50 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
             if (root.custodianAccountId !== account.accountId) {
                 tellRequesterMachineUseOnce(account, binding.serverIdentityId, receivingMachineId);
+            }
+        } else if (savedProviderDescribe && recipientTransport && custody) {
+            const refusal = readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
+            if (refusal) return refusal;
+            let invocation = params.invocation;
+            if (!invocation?.requesterPolicy) return failure('requester_account_material_unavailable');
+            if (!custody.installationPublicKey) return failure('content_unavailable');
+            try {
+                params.signal?.throwIfAborted();
+                if (readLocalProviderDescribe) {
+                    const { identity } = recipientTransport;
+                    if (!identity) return failure('requester_account_material_unavailable');
+                    const [{ resolveAccountScopedStorageContext }, { loadProviderConnectionsCatalogV1 }, { readProviderCatalogRowInContext }] =
+                        await Promise.all([
+                            import('@/sync/encryption/accountStorageContext'),
+                            import('@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1'),
+                            import('@/sync/api/account/apiProviderCatalog'),
+                        ]);
+                    const storage = await resolveAccountScopedStorageContext(account.credentials, {
+                        serverId: account.serverId, serverUrl: account.endpointUrl, request: account.request, signal: params.signal,
+                        usage: 'identity', readIdentity: async () => identity,
+                    });
+                    account.assertCurrent();
+                    const catalog = await loadProviderConnectionsCatalogV1({ ...storage, signal: params.signal,
+                        readRow: () => readProviderCatalogRowInContext(account, params.signal) });
+                    account.assertCurrent();
+                    params.signal?.throwIfAborted();
+                    if (catalog.status !== 'ready') return { ...failure('provider_catalog_unavailable'),
+                        details: { status: catalog.status, ...(catalog.status === 'unavailable' ? { reason: catalog.reason } : {}) } };
+                    invocation = attachSavedProviderDescribeV1(invocation, catalog.catalog, savedProviderDescribe);
+                }
+            } catch (error) {
+                if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+                return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
+            }
+            try {
+                executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
+                    material: recipientTransport.material, invocation, installationPublicKey: custody.installationPublicKey,
+                    executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
+                    randomBytes: getRandomBytes });
+            } catch (error) {
+                const refused = parseActionExecuteFailure(error);
+                if (refused) return refused;
+                throw error;
             }
         } else if (!foreignSessionSpawn && custody && (foreignGuest || wake || params.invocation)) {
             account.assertCurrent();

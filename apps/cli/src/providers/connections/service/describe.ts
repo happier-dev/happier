@@ -16,6 +16,7 @@ import {
 } from '@/providers/registry/lookup';
 import { parseProviderError, redactProviderSettingsDiagnostic } from './settings';
 import type {
+  LoadProviderConnectionDescribeProjection,
   ProviderConnectionDescription,
   ProviderConnectionRuntimeProjection,
   ProviderConnectionRuntimeSummary,
@@ -59,6 +60,7 @@ export async function describeProviderConnections(
     registryProjection?: ProviderConnectionRegistryProjection;
     lifetime?: ProviderOperationLifetime;
     admitSavedSecrets?: boolean;
+    loadDescribeProjection?: LoadProviderConnectionDescribeProjection;
   }>,
   admittedSnapshot?: ProviderConnectionServiceSnapshot,
 ): Promise<ProviderConnectionServiceResult<ProviderConnectionDescription>> {
@@ -83,14 +85,15 @@ export async function describeProviderConnections(
   // already-started lifetime and registry projection so their final read never
   // restarts DNS or switches contribution generations.
   const lifetime = input.lifetime ?? createProviderOperationLifetime({});
-  const snapshot = admittedSnapshot ?? await deps.loadSnapshot(input.registryProjection,
-    input.admitSavedSecrets ? { ...(input.connectionId ? { connectionId: input.connectionId } : {}) } : undefined,
-    lifetime.signal, 'settled');
-  const read = { settings: snapshot.providerSettings, diagnostics: snapshot.providerSettingsDiagnostics ?? [] };
-  if (read.diagnostics.some((diagnostic) => diagnostic.path === 'providerSettingsV1')) {
+  const admission = input.loadDescribeProjection
+    ? { scoped: true as const, read: await input.loadDescribeProjection() }
+    : { scoped: false as const, read: admittedSnapshot ?? await deps.loadSnapshot(input.registryProjection,
+      input.admitSavedSecrets ? { ...(input.connectionId ? { connectionId: input.connectionId } : {}) } : undefined,
+      lifetime.signal, 'settled') };
+  const { providerSettings: settings, providerSettingsDiagnostics: diagnostics = [], registry } = admission.read;
+  if (diagnostics.some((diagnostic) => diagnostic.path === 'providerSettingsV1')) {
     return { status: 'error', error: createProviderErrorV1('provider_settings_invalid', { machineId: input.machineId }) };
   }
-  const settings = read.settings;
   const connectionId = input.connectionId;
   const selected = connectionId !== undefined
     ? settings.connections.filter((connection) => connection.id === connectionId)
@@ -103,7 +106,7 @@ export async function describeProviderConnections(
       machineId: input.machineId, connectionId,
     }) };
   }
-  const accountDefinitions = [...snapshot.registry.providersByContributionKey].map(([contributionKey, contribution]) => ({
+  const accountDefinitions = [...registry.providersByContributionKey].map(([contributionKey, contribution]) => ({
     contributionKey, definition: contribution.definition, provenance: contribution.provenance,
   }));
   let runtimeState: Promise<ProviderRuntimeStateFileV1> | undefined;
@@ -113,22 +116,22 @@ export async function describeProviderConnections(
   // authorization below remain independently fail-closed.
   let compatibilityProjection: ReturnType<NonNullable<typeof deps.acquireCompatibilityProjection>> = null;
   try {
-    compatibilityProjection = deps.acquireCompatibilityProjection?.() ?? null;
+    if (!admission.scoped) compatibilityProjection = deps.acquireCompatibilityProjection?.() ?? null;
   } catch {
     compatibilityProjection = null;
   }
   let views: ProviderConnectionView[];
   try {
     const dnsEvidenceByConnectionId = await deps.collectDnsEvidenceForConnections({
-      providerSettings: snapshot.providerSettings,
+      providerSettings: settings,
       connectionIds: selected.map(connection => connection.id),
       machineId: input.machineId,
-      registry: snapshot.registry,
+      registry,
       lifetime,
     });
     views = await Promise.all(selected.map(async (connection): Promise<ProviderConnectionView> => {
       const contribution = connection.source.kind === 'contribution'
-        ? getProviderContribution(snapshot.registry, connection.source.contributionKey)
+        ? getProviderContribution(registry, connection.source.contributionKey)
         : null;
       const providerName = connection.source.kind === 'custom'
         ? connection.source.template.name
@@ -179,11 +182,12 @@ export async function describeProviderConnections(
       };
       const dnsEvidence = dnsEvidenceByConnectionId.get(connection.id) ?? new Map();
       const resolution = deps.resolveConnection({
-        providerSettings: snapshot.providerSettings,
+        providerSettings: settings,
         connectionId: connection.id,
         machineId: input.machineId,
-        registry: snapshot.registry,
+        registry,
         dnsEvidence,
+        ...(admission.scoped ? { additionalEndpointTemplateIds: admission.read.additionalEndpointTemplateIds } : {}),
       });
       const resolved = resolution.status === 'resolved' ? resolution : null;
       const accountView = describeAccountProviderConnectionV1(settings, connection, accountDefinitions);
@@ -219,7 +223,8 @@ export async function describeProviderConnections(
           ? accountState : 'absent' as const);
       let runtimeProjection: ProviderConnectionRuntimeProjection = EMPTY_RUNTIME_PROJECTION;
       let runtimeError: ProviderErrorV1 | null = null;
-      if (resolved && resolved.record.authorization.authorized) {
+      if (!admission.scoped && resolved && resolved.record.authorization.authorized) {
+        const snapshot = admission.read;
         try {
           runtimeProjection = await deps.runtimeSummary({
             connectionId: connection.id,
@@ -229,7 +234,7 @@ export async function describeProviderConnections(
             providerSettings: settings,
             savedSecretResources: snapshot.savedSecretResources,
             savedSecretMaterializer: snapshot.savedSecretMaterializer,
-            registry: snapshot.registry,
+            registry,
             dnsEvidence,
             resolution: resolved,
             readRuntimeState,
@@ -247,7 +252,7 @@ export async function describeProviderConnections(
       }
       const gatewayRuntime = connection.deployment.kind === 'managedLocal'
         && managedRuntimeDeclaration && managedRuntimeDeclaration.connectedAccounts.length > 0
-        ? isRemoteProviderGatewayPlacement(connection.gatewayPlacement, input.machineId)
+        ? admission.scoped || isRemoteProviderGatewayPlacement(connection.gatewayPlacement, input.machineId)
           ? { status: 'not_checked' as const, reachability: 'not_checked' as const }
           : await deps.readSharedGatewayRuntime?.({ connectionId: connection.id, machineId: input.machineId })
             ?? { status: 'not_checked' as const, reachability: 'not_checked' as const }
@@ -369,18 +374,16 @@ export async function describeProviderConnections(
     await compatibilityProjection?.release();
   }
 
-  const available = projectAvailableProviderContributionsV1({ connections: settings.connections,
-    definitions: [...snapshot.registry.providersByContributionKey].map(([contributionKey, entry]) => ({
-      contributionKey, definition: entry.definition, provenance: entry.provenance,
-    })),
+  const available = admission.scoped ? [] : projectAvailableProviderContributionsV1({
+    connections: settings.connections, definitions: accountDefinitions,
   });
-  const selectedSource = input.connectionId ? selected[0]?.source : undefined;
+  const selectedSource = !admission.scoped && input.connectionId ? selected[0]?.source : undefined;
   const selectedDiscovery = selectedSource?.kind === 'contribution'
-    ? resolveProviderContributionRegistryEntry(snapshot.registry, selectedSource.contributionKey)
+    ? resolveProviderContributionRegistryEntry(registry, selectedSource.contributionKey)
     : null;
-  const discoveryRegistry = !input.connectionId ? snapshot.registry
+  const discoveryRegistry = admission.scoped ? null : !input.connectionId ? registry
     : selectedDiscovery?.contribution.definition.discovery
-      ? { ...snapshot.registry, providersByContributionKey: new Map([[selectedDiscovery.contributionKey, selectedDiscovery.contribution]]) }
+      ? { ...registry, providersByContributionKey: new Map([[selectedDiscovery.contributionKey, selectedDiscovery.contribution]]) }
       : null;
   const discoveryEnabled = discoveryRegistry !== null && deps.featureGate.isEnabled('providers.localDiscovery');
   const discoveryCandidatesReader = deps.discoveryCandidates;
@@ -393,7 +396,7 @@ export async function describeProviderConnections(
     : [];
   const localInstallationsReader = deps.localInstallations;
   let installationRead: ProviderLocalInstallationReadResult = {
-    status: discoveryEnabled ? 'incomplete' : 'complete', installations: [],
+    status: admission.scoped || discoveryEnabled ? 'incomplete' : 'complete', installations: [],
   };
   if (discoveryEnabled && localInstallationsReader) {
     try {
@@ -415,12 +418,12 @@ export async function describeProviderConnections(
   return {
     status: 'success', connections: views, available,
     discoveryCandidates: [...discoveryCandidates],
-    discoveryCandidatesTruncated: false,
+    discoveryCandidatesTruncated: admission.scoped,
     localInstallations: [...localInstallations],
     localInstallationsStatus: installationRead.status,
-    diagnostics: read.diagnostics.map(redactProviderSettingsDiagnostic),
+    diagnostics: diagnostics.map(redactProviderSettingsDiagnostic),
     diagnosticsTruncated: false,
-    availableTruncated: false,
+    availableTruncated: admission.scoped,
     ...(deletedConnection !== undefined ? { deletedConnection } : {}),
   };
 }

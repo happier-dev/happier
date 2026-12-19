@@ -99,6 +99,15 @@ export function createAccountSettingsStoredContentReader(
     return { open, dispose: () => reader?.dispose() };
 }
 
+/** A fetched Settings document can be the first demand for the Account's rotated key. */
+export async function openFetchedAccountSettingsStoredContent(
+    params: AccountSettingsStoredEnvelopeInput & Readonly<{ encryption: Encryption | null }>,
+): Promise<OpenedAccountSettingsStoredContent> {
+    return await openAccountSettingsStoredEnvelope(params, async ciphertext => projectOpenedAccountSettings(
+        await requireSettingsEncryption(params.encryption).openFetchedAccountSettings(ciphertext),
+    ));
+}
+
 function openAccountSettingsStoredEnvelope<T>(
     params: AccountSettingsStoredEnvelopeInput,
     openEncrypted: (ciphertext: string) => T,

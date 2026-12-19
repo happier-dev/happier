@@ -3,6 +3,11 @@ import { unexpectedCaptureSourceResolution } from "@/plugins/testkit/unexpectedC
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectionIdSchema, ProviderConnectionV1Schema, ProviderContributionV1Schema, SavedSecretSchema, createProviderErrorV1, createProviderDiscoveryCandidateIdV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectProviderDescribeV1 } from '@happier-dev/protocol/providers/connections/describeProjectionV1';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
@@ -380,6 +385,117 @@ describe('runtime Provider connection composition', () => {
     await expect(services.describeConnections({ machineId: 'machine-a', connectionId: connection.id })).resolves.toMatchObject({
       status: 'success', connections: [expected],
     });
+  });
+
+  it('describes the admitted saved Provider without requester Account custody', async () => {
+    const { createCliProviderActionExecuteV1 } = await import('@/session/actions/cliActionDeps/createCliProviderActionDeps');
+    const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
+    const { resolveProviderConnectionForMachine } = await import('@/providers/registry');
+    const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
+    const machineId = 'machine-a';
+    const installedCredentials: StoredCredentials = { token: 'installed-provider-observer', encryption: null,
+      credentialProvenance: 'stored_session' };
+    const endpoint = 'https://requester.example/v1';
+    const connection = ProviderConnectionV1Schema.parse({
+      v: 1, id: 'pc_projected', role: 'named', displayName: 'Requester', displayNameMode: 'custom',
+      revision: 0, createdAt: 1, updatedAt: 1,
+      source: { kind: 'custom', template: { v: 1, name: 'Requester',
+        endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: endpoint,
+          capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+        catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+      } },
+    });
+    const registry = { providersByContributionKey: new Map() };
+    const providerSettings = { ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [connection] };
+    const resolved = resolveProviderConnectionForMachine({ providerSettings, registry, machineId,
+      connectionId: connection.id, dnsEvidenceByEndpointUrl: new Map([[endpoint, ['1.1.1.1']]]) });
+    if (resolved.status !== 'resolved') throw new Error('Requester fixture did not resolve');
+    const { defaultsByAgentTargetKey: _defaults, ...catalog } = providerSettings;
+    const projection = projectProviderDescribeV1({ ...catalog,
+      connections: [connection, { ...connection, id: ProviderConnectionIdSchema.parse('pc_other'), displayName: 'Other' }],
+      accountGrants: [{ v: 1, connectionId: connection.id,
+        connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }],
+    }, { machineId, connectionId: connection.id });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'describe-root', binding: {
+      accountId: 'requester', custodianAccountId: 'worker', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId, installationId: 'installation',
+      actionId: PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, requestId: 'describe-saved', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId },
+    } });
+    const context = {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      externalActionExecutionAuthorization: authorization,
+      externalRequesterPolicy: { actionId: PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1,
+        requestId: authorization.binding.requestId, approvalRequired: false, providerDescribe: projection },
+    } satisfies ActionExecutorContext;
+    const readAccount = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Account read'));
+    const runtimeSummary = vi.fn(async () => ({ status: 'error' as const, error: createProviderErrorV1('provider_secret_missing') }));
+    const resolveAddresses = vi.fn(async () => ['1.1.1.1']);
+    const callMachineAction = vi.fn(async () => { throw new Error('Unexpected fallback Machine call'); });
+    const services = createRuntimeProviderConnectionServices({
+      machineId, credentials: installedCredentials, happyHomeDir: configuration.happyHomeDir,
+      featureGate: { isEnabled: () => true }, runtimeSummary, resolveRegistry: async () => registry, resolveAddresses,
+    });
+    const describeProviderForRequester: NonNullable<Parameters<typeof createCliProviderActionExecuteV1>[0]['describeProviderForRequester']> =
+      services.describeForRequester;
+    const execute = createCliProviderActionExecuteV1({
+      credentials: installedCredentials, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+      describeProviderForRequester, callMachineAction,
+    });
+    const request = { actionId: PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, input: { machineId, connectionId: connection.id } };
+    const success = { ok: true, result: {
+      status: 'success', connections: [{ connectionId: connection.id, authorized: true,
+        runtime: { health: 'not_checked' } }], available: [], discoveryCandidates: [], localInstallations: [],
+    } };
+    const actionResult = await execute(request, context);
+    if (!actionResult.ok) throw new Error(actionResult.errorCode);
+    const response = DaemonProviderConnectionsDescribeResponseV1Schema.safeParse(actionResult.result);
+    const described = response.success ? response.data : undefined;
+    expect(described?.status, described?.status === 'error' ? described.error.code : undefined).toBe('success');
+    expect(actionResult).toMatchObject(success);
+
+    const readCredentials = vi.fn(async () => null);
+    const features = FeaturesResponseSchema.parse({ features: { providers: { enabled: true } },
+      capabilities: { serverIdentity: { serverIdentityId: 'home' } } });
+    const executor = createCliActionExecutorFromCredentials({
+      credentials: installedCredentials, readCredentials, machineId,
+      serverId: 'home', serverApiUrl: 'https://home.test', serverIdentityId: 'home',
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }),
+      describeProviderForRequester,
+    });
+    const { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } =
+      await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    let mountedSettingsReads = 0;
+    const mountedSnapshot = {
+      source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [],
+      get scopeKey() {
+        mountedSettingsReads++;
+        return 'installed-worker-account';
+      },
+    };
+    setActiveAccountSettingsSnapshot(mountedSnapshot);
+    expect(getActiveAccountSettingsSnapshot()).toBe(mountedSnapshot);
+    mountedSettingsReads = 0;
+    try {
+      await expect(executor.execute(request.actionId, request.input, context)).resolves.toMatchObject(success);
+      expect(mountedSettingsReads).toBe(0);
+    } finally {
+      clearActiveAccountSettingsSnapshot();
+    }
+    expect(readCredentials).not.toHaveBeenCalled();
+
+    const unrelated = { ...context, externalRequesterPolicy: { ...context.externalRequesterPolicy, requestId: 'different-request' } };
+    const unavailable = createCliProviderActionExecuteV1({ credentials: installedCredentials,
+      serverId: 'home', serverHttpBaseUrl: 'https://home.test', callMachineAction });
+    const refusal = { ok: true, result: { status: 'error', error: { code: 'provider_authorization_changed' } } };
+    await expect(execute(request, unrelated)).resolves.toMatchObject(refusal);
+    await expect(unavailable(request, context)).resolves.toMatchObject(refusal);
+    expect(resolveAddresses).not.toHaveBeenCalled();
+    expect(readAccount).not.toHaveBeenCalled();
+    expect(persistenceBoundary.readStoredCredentials).not.toHaveBeenCalled();
+    expect(runtimeSummary).not.toHaveBeenCalled();
+    expect(callMachineAction).not.toHaveBeenCalled();
   });
 
   it('resolves each eligible hostname once per Machine Describe and keeps each row', async () => {

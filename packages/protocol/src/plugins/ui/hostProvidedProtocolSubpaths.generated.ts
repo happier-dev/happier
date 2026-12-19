@@ -2377,6 +2377,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/providers/connections/customCopyV1',
     '@happier-dev/protocol/providers/connections/customTemplateV1',
     '@happier-dev/protocol/providers/connections/declarationDemandV1',
+    '@happier-dev/protocol/providers/connections/describeProjectionV1',
     '@happier-dev/protocol/providers/connections/effectiveEndpointV1',
     '@happier-dev/protocol/providers/connections/endpointPolicyReviewV1',
     '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1',

@@ -1,4 +1,8 @@
 import type { ExternalActionEncryptionMaterialV2, ExternalActionInvocationMaterialV2 } from '../../actions/externalActionEncryption.js';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../../providers/providerActionIdsV1.js';
+import type { ProviderConnectionsCatalogV1 } from '../../providers/connections/catalogSchemasV1.js';
+import { ProviderDescribeProjectionV1Schema, projectProviderDescribeV1 } from '../../providers/connections/describeProjectionV1.js';
+import { DaemonProviderConnectionsDescribeRequestV1Schema } from '../../rpc/providers.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { RotatedAccountContentCredentialV1Schema } from '../../account/encryptionMode.js';
 import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
@@ -23,7 +27,7 @@ import { isValidEd25519PublicKey, ED25519_SECRET_KEY_BYTES } from '../../crypto/
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { SessionHandoffPrepareTargetPrivateRequestV1Schema, SessionHandoffExistingStateCheckRequestV3Schema } from '../control/handoff/handoffSchemas.js';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionManagedContinuationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionTargetV1Schema,
-  isExternalActionRequestVersionAllowedForAccountModeV1, externalActionTargetsEqualV1,
+  isExternalActionRequestVersionAllowedForAccountModeV1, externalActionTargetsEqualV1, isForeignProviderDescribeBindingV1,
   type ExternalActionExecutionAuthorizationV1, type ExternalActionManagedAdmissionV1, type ReviewedActionChildHttpProofV1,
   type ExternalActionRequestEnvelope, type ExternalActionRequestEnvelopeV2 } from '../../actions/externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
@@ -180,6 +184,7 @@ type ExternalActionRequesterInvocationV1Shape = {
     requestId: z.ZodMiniString;
     approvalRequired: z.ZodMiniBoolean;
     settingsVersion: z.ZodMiniOptional<z.ZodMiniNumber>;
+    providerDescribe: z.ZodMiniOptional<typeof ProviderDescribeProjectionV1Schema>;
   }, z.core.$strict>>;
   selectedProviderConnection: z.ZodMiniOptional<typeof SelectedProviderConnectionV1Schema>;
   reviewedParent: z.ZodMiniOptional<typeof WorkflowApprovedOperationParentV1Schema>;
@@ -231,6 +236,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     actionId: ActionIdSchema,
     requestId: z.string().check(z.minLength(1)),
     approvalRequired: z.boolean(),
+    providerDescribe: z.optional(ProviderDescribeProjectionV1Schema),
     /** The saved Settings behind this decision; the receiver refuses one older than the Home attests. */
     settingsVersion: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
   })),
@@ -310,6 +316,28 @@ type RequesterPolicyProjection = Readonly<{
   settingsVersion?: number;
   invocation?: ExternalActionRequesterInvocationV1;
 }>;
+
+/** Draft previews, Account reads and probes never request a saved Machine operand. */
+export function savedProviderDescribeTargetV1(args: Pick<RequesterInvocationProjection, 'actionId' | 'target'> & { input: unknown }) {
+  if (args.actionId !== PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 || args.target.kind !== 'machine') return;
+  const parsed = DaemonProviderConnectionsDescribeRequestV1Schema.safeParse(args.input);
+  if (!parsed.success || parsed.data.authoringPreview || !parsed.data.connectionId || parsed.data.machineId !== args.target.machineId) return;
+  return { connectionId: parsed.data.connectionId, machineId: parsed.data.machineId };
+}
+
+// Only the admitted requester reads its catalog, after Home selected a Full installation.
+export function attachSavedProviderDescribeV1(
+  invocation: ExternalActionRequesterInvocationV1,
+  catalog: ProviderConnectionsCatalogV1,
+  target: NonNullable<ReturnType<typeof savedProviderDescribeTargetV1>>,
+): ExternalActionRequesterInvocationV1 {
+  const policy = invocation.requesterPolicy;
+  if (policy?.actionId !== PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_material_unavailable',
+      error: 'requester_account_material_unavailable', effectAttempted: false });
+  }
+  return { ...invocation, requesterPolicy: { ...policy, providerDescribe: projectProviderDescribeV1(catalog, target) } };
+}
 
 /** Preserve the host's admitted caller and exact review across Account transport. */
 export function projectExternalActionRequesterInvocationV1(args: RequesterInvocationProjection):
@@ -842,7 +870,16 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
   randomBytes(length: number): Uint8Array;
 }>): ExternalActionExecutionAuthorizationV1 {
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
-  if (!isManagedControllerCodecRootV1(authorization.binding)
+  const providerDescribeCodec = isForeignProviderDescribeBindingV1(authorization.binding);
+  if (authorization.binding.actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1) {
+    const refusal = readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials');
+    if (refusal) throw createActionExecuteFailureError(refusal);
+    if (!input.invocation?.requesterPolicy?.providerDescribe) {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_material_unavailable',
+        error: 'requester_account_material_unavailable', effectAttempted: false });
+    }
+  }
+  if (!(providerDescribeCodec || isManagedControllerCodecRootV1(authorization.binding))
     || authorization.binding.target.kind !== 'machine' || authorization.binding.target.machineId !== authorization.binding.machineId)
     throw new Error('managed_controller_codec_root_mismatch');
   const installationXWing = isInstallationXWingCodecRootV1(authorization.binding) ? input.installationXWing : undefined;
@@ -863,7 +900,8 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
     ...(input.restrictedSessionBirth ? { restrictedSessionBirth: input.restrictedSessionBirth } : {}),
     ...(input.startValues ? { startValues: input.startValues } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}) });
-  return { ...authorization, requesterAccountContext: sealInstallationContext({ ...input, plaintext,
+  return { ...authorization, ...(providerDescribeCodec ? { providerDescribeCodec: true as const } : {}),
+    requesterAccountContext: sealInstallationContext({ ...input, plaintext,
     installationXWing: installationXWing && { ...installationXWing, context: installationXWingCodecContextV1(authorization) },
     installationId: authorization.binding.installationId, machineId: authorization.binding.machineId,
     accountEncryptionMode: authorization.binding.accountEncryptionMode }) };
@@ -1118,7 +1156,7 @@ export function openManagedControllerActionCodecV1(input: OpenManagedControllerA
 export function openManagedControllerActionCodecV1(input: OpenManagedControllerActionCodecInput): ManagedControllerCodecMaterial | null;
 export function openManagedControllerActionCodecV1(input: OpenManagedControllerActionCodecInput & Readonly<{ includeInvocation?: boolean }>): ManagedControllerOpenedActionCodec | ManagedControllerCodecMaterial | null {
   const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(input.authorization);
-  if (!parsed.success || !isManagedControllerCodecRootV1(parsed.data.binding)
+  if (!parsed.success || !(parsed.data.providerDescribeCodec || isManagedControllerCodecRootV1(parsed.data.binding))
     || parsed.data.binding.target.kind !== 'machine'
     || parsed.data.binding.target.machineId !== input.machineId) return null;
   const plaintext = openInstallationContext({ ...input, purpose: { kind: 'managed_controller_codec' } });

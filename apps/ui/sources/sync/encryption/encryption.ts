@@ -487,6 +487,15 @@ export class Encryption {
         return settingsMaterial ? open(settingsMaterial) : null;
     }
 
+    /** Fetched current Settings may be the first demand for the rotated Account key. */
+    async openFetchedAccountSettings(ciphertext: string) {
+        const fingerprint = this.rotatedContentKeyFingerprint;
+        if (fingerprint && ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+            && !(this.rotatedContentRoot instanceof Uint8Array)
+            && !await this.borrowAdmittedRotatedContentRoot(fingerprint)) return null;
+        return this.openStoredAccountSettings(ciphertext);
+    }
+
     /** A finite Settings operation shares one authenticated predecessor read across its envelopes. */
     createStoredAccountSettingsReader(signal?: AbortSignal, predecessorHistory?: AccountScopedPredecessorHistorySource) {
         const fingerprint = this.rotatedContentKeyFingerprint;
@@ -497,12 +506,8 @@ export class Encryption {
         return {
             open: async (ciphertext: string) => {
                 if (!isCurrent()) return null;
-                if (fingerprint && ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
-                    && !(this.rotatedContentRoot instanceof Uint8Array)) {
-                    await this.readRotatedContentRoot();
-                    if (!isCurrent()) return null;
-                }
-                const current = this.openStoredAccountSettings(ciphertext);
+                const current = await this.openFetchedAccountSettings(ciphertext);
+                if (!isCurrent()) return null;
                 if (current || !fingerprint) return current;
                 const predecessor = await history.openPredecessor({ kind: 'account_settings', source: 'trusted_stored_field', ciphertext });
                 return isCurrent() ? predecessor : null;

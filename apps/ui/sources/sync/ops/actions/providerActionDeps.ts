@@ -40,6 +40,7 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
         const execution = await executeOriginalAccountMachineAction({ account, machineId,
           actionId: request.actionId, input: request.input, requestId: context.actionRequestId,
           authority: context.authority, actionCaller: context.actionCaller, signal, foreignTargetOnly: true,
+          requesterContext: context,
           onTransportIssued: () => { context.signal?.throwIfAborted(); account.assertCurrent(); options?.onRpcDispatched?.(); },
         });
         if (execution) {

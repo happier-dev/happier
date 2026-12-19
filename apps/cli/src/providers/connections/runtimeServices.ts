@@ -1,6 +1,6 @@
 import type { StoredCredentials } from '@/persistence';
 import { isDeepStrictEqual } from 'node:util';
-import { composeProviderSettingsV1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { composeProviderSettingsV1, providerSettingsForDescribeProjectionV1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -41,9 +41,10 @@ import type { ProviderDiscoveryCandidateV1 } from '@happier-dev/protocol';
 import type { ProviderConnectionServiceDeps } from './service/types';
 import type { ProviderConnectionView } from './service';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { RuntimeRequesterProviderDescribe } from '@/providers/runtimeServices';
 
 export type RuntimeProviderConnectionServices = Readonly<
-  { service: ReturnType<typeof createProviderConnectionService> }
+  { service: ReturnType<typeof createProviderConnectionService>; describeForRequester: RuntimeRequesterProviderDescribe }
   & ReturnType<typeof createProviderConnectionRpcAdapter>
 >;
 
@@ -281,9 +282,9 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
       ...request,
       ...(input.resolveAddresses ? { resolveAddresses: input.resolveAddresses } : {}),
     }),
-    resolveConnection: ({ providerSettings, connectionId, machineId, registry, dnsEvidence }) =>
+    resolveConnection: ({ providerSettings, connectionId, machineId, registry, dnsEvidence, additionalEndpointTemplateIds }) =>
       resolveProviderConnectionForMachine({
-        providerSettings, connectionId, machineId, registry,
+        providerSettings, connectionId, machineId, registry, additionalEndpointTemplateIds,
         dnsEvidenceByEndpointUrl: dnsEvidence,
       }),
     runtimeSummary: async (request) => {
@@ -332,5 +333,12 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
     ...(input.refreshOnEnable ? { refreshOnEnable: input.refreshOnEnable } : {}),
     now: input.now ?? Date.now,
   });
-  return Object.freeze({ service, ...createProviderConnectionRpcAdapter(service) });
+  const rpc = createProviderConnectionRpcAdapter(service);
+  const describeForRequester: RuntimeRequesterProviderDescribe = (machineId, projection, signal) =>
+    rpc.describeConnections({ machineId, connectionId: projection.connectionId }, signal, async () => ({
+      providerSettings: providerSettingsForDescribeProjectionV1(projection),
+      additionalEndpointTemplateIds: projection.additionalEndpointTemplateIds,
+      registry: (await loadRegistryProjection()).registry,
+    }));
+  return Object.freeze({ service, ...rpc, describeForRequester });
 }

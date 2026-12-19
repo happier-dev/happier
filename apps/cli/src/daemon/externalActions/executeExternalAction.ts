@@ -11,7 +11,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployment
 import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import type { StoredCredentials } from '@/persistence';
-import { prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { assertCurrentRequesterActionPolicy, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -60,7 +60,7 @@ import type { DeploymentChildDerivationRefusal } from '@/api/externalActionExecu
 import { projectExternalActionRequesterHttpAuthorization, readReviewedExternalActionInput, resolveExternalActionAccountInvocationSurface,
   resolveExternalActionRootInvocationAuthority, withScopedExternalActionAuthorizationVerification } from '@/api/externalActionExecutionAuthorization';
 import { admitExternalActionRequesterInvocationAttributionV1, usesManagedControllerExternalActionCodecV1, openManagedCreationActionCodecV1,
-  type ExternalActionRequesterAccountContextPurposeV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+  savedProviderDescribeTargetV1, type ExternalActionRequesterAccountContextPurposeV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ManagedMachinePolicyRequest } from '../startup/managedMachineActionAdapter';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
@@ -151,6 +151,7 @@ export type ResolveExternalActionEncryption = (signal?: AbortSignal, authorizati
 
 /** Home currentness at the reached executor admission boundary, not a cached grant. */
 export type VerifyExternalActionExecutionAuthorization = (input: Readonly<{
+  onProviderDescribeSettingsVersion?: (version: number) => void;
   authorization: ExternalActionExecutionAuthorizationV1;
   effectActionId: string;
   target: ExternalActionTargetV1;
@@ -436,7 +437,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   let requesterContext: Awaited<ReturnType<PrepareExternalActionRequesterAccountContext>> = null;
   const managedControllerCodec = executionAuthorization?.success
-    && usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding);
+    && (executionAuthorization.data.providerDescribeCodec || usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding));
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
   let controllerInvocation: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1 | undefined;
   let restrictedSessionStart: Parameters<typeof retainRestrictedSessionBirthCarrier>[1] | undefined;
@@ -451,8 +452,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       || input.machineAdmission.installationId !== authorization.binding.installationId)) {
       return refuseExternalActionEnvelope(envelope.data, 'requester_operation_read_mismatch');
     }
+    let providerDescribeSettingsVersion: number | undefined;
     const current = await runExternalActionPhase('managed_controller_codec_currentness', input.currentMachineId, () =>
       input.verifyExecutionAuthorization!({ authorization, effectActionId: actionId.data,
+        onProviderDescribeSettingsVersion: version => { providerDescribeSettingsVersion = version; },
         target: authorization.binding.target, ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
     if (current.ok && input.signal?.aborted) return cancelledBeforeOpen();
     const opened = current.ok && current.value ? await openInstalledControllerCodec({
@@ -472,6 +475,17 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         ...(current.executionFailure.failureCause ? { failureCause: current.executionFailure.failureCause } : {}),
         ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) }
       : refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
+    if (authorization.providerDescribeCodec) {
+      const policy = await runExternalActionPhase('requester_prepare', input.currentMachineId, () => {
+        assertCurrentRequesterActionPolicy(controllerInvocation?.requesterPolicy, authorization.binding, providerDescribeSettingsVersion);
+        return true;
+      }, input.signal);
+      if (!policy.ok) return policy.executionFailure
+        ? { kind: 'invalid_request', errorCode: policy.executionFailure.errorCode,
+          ...(policy.executionFailure.failureCause ? { failureCause: policy.executionFailure.failureCause } : {}),
+          requestId: authorization.binding.requestId }
+        : refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
+    }
     rootAdmittedTarget = authorization.binding.target;
   }
   if (envelope.data.managedCreationCodec) {
@@ -913,6 +927,19 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
       execution: reconciliation.execution,
     });
+  }
+  const savedDescribeCodec = executionAuthorization?.success && executionAuthorization.data.providerDescribeCodec;
+  const providerDescribe = invocation?.requesterPolicy?.providerDescribe;
+  if (savedDescribeCodec || providerDescribe) {
+    const operand = rootAdmittedTarget && savedProviderDescribeTargetV1({
+      actionId: actionId.data, target: rootAdmittedTarget, input: decodedInput,
+    });
+    if (envelope.data.v !== 2 || !savedDescribeCodec || !providerDescribe
+      || operand?.connectionId !== providerDescribe.connectionId) {
+      return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
+        execution: { ok: false, errorCode: 'provider_authorization_changed',
+          error: 'provider_authorization_changed', effectAttempted: false } });
+    }
   }
   // Admission saw sealed input. The opened input now names its placement, so a target-restricted
   // token's Account-wide form of a Machine-placeable Action stops here, before any target or effect.
@@ -1387,8 +1414,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     } : {}),
     ...(admittedSessionCollectorPolicy
       ? { externalRequesterPolicy: admittedSessionCollectorPolicy }
-      : requesterContext?.recipientTransport && requesterContext.invocation?.requesterPolicy
-        ? { externalRequesterPolicy: requesterContext.invocation.requesterPolicy } : {}),
+      : (savedDescribeCodec || requesterContext?.recipientTransport) && invocation?.requesterPolicy
+        ? { externalRequesterPolicy: invocation.requesterPolicy } : {}),
     ...(admittedAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : {}),
     ...(sessionActionOrigin ? {
       defaultSessionId: sessionActionOrigin.caller.sessionId,

@@ -2378,6 +2378,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/providers/connections/customCopyV1': () => require('@happier-dev/protocol/providers/connections/customCopyV1'),
     '@happier-dev/protocol/providers/connections/customTemplateV1': () => require('@happier-dev/protocol/providers/connections/customTemplateV1'),
     '@happier-dev/protocol/providers/connections/declarationDemandV1': () => require('@happier-dev/protocol/providers/connections/declarationDemandV1'),
+    '@happier-dev/protocol/providers/connections/describeProjectionV1': () => require('@happier-dev/protocol/providers/connections/describeProjectionV1'),
     '@happier-dev/protocol/providers/connections/effectiveEndpointV1': () => require('@happier-dev/protocol/providers/connections/effectiveEndpointV1'),
     '@happier-dev/protocol/providers/connections/endpointPolicyReviewV1': () => require('@happier-dev/protocol/providers/connections/endpointPolicyReviewV1'),
     '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1': () => require('@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1'),

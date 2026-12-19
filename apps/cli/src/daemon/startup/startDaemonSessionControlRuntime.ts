@@ -1201,6 +1201,7 @@ export async function startDaemonSessionControlRuntime(
     projectProviderModels?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModels'];
     projectProviderModelsForAccount?: import('@/providers/modelManagement/runtimeServices').RuntimeProviderModelManagementServices['projectModelsForAccount'];
     executeProviderForAccount?: import('@/providers/runtimeServices').RuntimeProviderAccountAction;
+    describeProviderForRequester?: import('@/providers/runtimeServices').RuntimeRequesterProviderDescribe;
     /** Profile identity paired with `serverBaseUrl` for this daemon lifecycle. */
     serverId: string;
     onMemoryCommittedRows?: NonNullable<import('../memory/memoryWorker').MemoryWorkerHandle['noteCommittedRows']>;

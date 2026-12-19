@@ -1,7 +1,7 @@
 import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { requesterTelemetryArtifact, type RequesterAccountActionContext, type TelemetryArtifactAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -905,6 +905,22 @@ function buildVerifiedRequesterAccountSettingsCacheKey(baseKey: string, settings
   return `${baseKey}\0${settingsVersion}`;
 }
 
+export function assertCurrentRequesterActionPolicy(
+  policy: ExternalActionRequesterInvocationV1['requesterPolicy'],
+  invocationRoot: ExternalActionExecutionAuthorizationV1['binding'],
+  attestedSettingsVersion: number | null | undefined,
+): void {
+  // This receiver cannot read the requester's Settings. The sealed decision stands
+  // only while the Home attests no Settings newer than the ones it was made from.
+  if (policy?.actionId !== invocationRoot.actionId || policy.requestId !== invocationRoot.requestId
+    || policy.settingsVersion === undefined || attestedSettingsVersion == null) {
+    throw createRequesterSettingsUnavailableError('requester_actions_policy');
+  }
+  if (policy.settingsVersion < attestedSettingsVersion) {
+    throw createRequesterSettingsUnavailableError('requester_actions_policy', 'requester_settings_changed');
+  }
+}
+
 function isValidAttestedSettingsVersion(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
@@ -1059,7 +1075,7 @@ async function admitRequesterAccountActionContextForAccount(
     const selectedProviderConnection = input.invocation?.selectedProviderConnection;
     const foreignRequester = input.purpose?.kind === 'external_action'
       && invocationRoot.accountId !== invocationRoot.custodianAccountId;
-    if (selectedProviderConnection && (!foreignRequester || invocationRoot.actionId !== PROVIDER_MODEL_PROJECTION_ACTION_ID_V1
+    if (selectedProviderConnection && (!foreignRequester || !selectedProviderConnectionInputKeyV1(invocationRoot.actionId)
       || invocationRoot.target.kind !== 'machine' || invocationRoot.target.machineId !== selectedProviderConnection.machineId)) {
       return refused('selected_provider_connection');
     }
@@ -1158,16 +1174,7 @@ async function admitRequesterAccountActionContextForAccount(
     });
     let accountSettingsContext: AccountSettingsContext | null;
     if (foreignInvocation) {
-      const policy = input.invocation?.requesterPolicy;
-      // This receiver cannot read the requester's Settings. The sealed decision stands
-      // only while the Home attests no Settings newer than the ones it was made from.
-      if (policy?.actionId !== invocationRoot.actionId || policy.requestId !== invocationRoot.requestId
-        || policy.settingsVersion === undefined || attestedSettingsVersion === null) {
-        throw createRequesterSettingsUnavailableError('requester_actions_policy');
-      }
-      if (policy.settingsVersion < attestedSettingsVersion) {
-        throw createRequesterSettingsUnavailableError('requester_actions_policy', 'requester_settings_changed');
-      }
+      assertCurrentRequesterActionPolicy(input.invocation?.requesterPolicy, invocationRoot, attestedSettingsVersion);
       accountSettingsContext = null;
     } else if (foreignCustodySettingsWithheld) {
       accountSettingsContext = null;

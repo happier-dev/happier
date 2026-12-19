@@ -2,6 +2,7 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import {
   verifyExternalActionExecutionAuthorizationCurrent,
   withScopedExternalActionAuthorizationVerification,
@@ -39,6 +40,41 @@ function createVerifyInput(requestId = 'replay-witness-request') {
 }
 
 describe('withScopedExternalActionAuthorizationVerification', () => {
+  it('retains the Home Settings version when the first Describe verifier has no receiver', async () => {
+    const original = createVerifyInput('provider-describe-witness');
+    const actionId = PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1;
+    const input = {
+      ...original,
+      effectActionId: actionId,
+      authorization: {
+        ...ExternalActionExecutionAuthorizationV1Schema.parse({
+          ...original.authorization,
+          binding: { ...original.authorization.binding, actionId, accountEncryptionMode: 'e2ee', custodianAccountId: 'custodian-2' },
+          requesterAccountContext: { kind: 'installation_sealed_v1', installationId: original.installationId, ciphertext: 'sealed' },
+        }),
+        providerDescribeCodec: true as const,
+      },
+    };
+    const { providerDescribeCodec: _, ...legacyAuthorization } = input.authorization;
+    const post = vi.spyOn(axios, 'post')
+      .mockResolvedValueOnce({ status: 200, data: { ok: true } })
+      .mockResolvedValueOnce({ status: 200, data: { ok: true, providerDescribeSettingsVersion: 7 } })
+      .mockResolvedValueOnce({ status: 200, data: { ok: true, providerDescribeSettingsVersion: 8 } });
+    const versions: number[] = [];
+    const reader = { ...input, onProviderDescribeSettingsVersion: (version: number) => versions.push(version) };
+
+    await withScopedExternalActionAuthorizationVerification(async () => {
+      expect(await verifyExternalActionExecutionAuthorizationCurrent({ ...input, authorization: legacyAuthorization })).toBe(true);
+      expect(post.mock.calls[0]?.[1]).not.toHaveProperty('providerDescribeSettingsVersion');
+      expect(await verifyExternalActionExecutionAuthorizationCurrent(input)).toBe(true);
+      expect(post.mock.calls[1]?.[1]).toMatchObject({ providerDescribeSettingsVersion: true });
+      expect(await verifyExternalActionExecutionAuthorizationCurrent(reader)).toBe(true);
+      expect(post).toHaveBeenCalledTimes(2);
+      expect(versions).toEqual([7]);
+      expect(await verifyExternalActionExecutionAuthorizationCurrent(reader)).toBe(true);
+      expect(versions).toEqual([7, 8]);
+    });
+  });
   it('consumes a witness at most once, never re-arms on Call 3/4, and closes against post-settlement detached callbacks', async () => {
     const postSpy = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
     const input = createVerifyInput('req-consume-once');

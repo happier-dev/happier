@@ -107,6 +107,11 @@ export async function admitRuntimeProviderSavedSecret(input: Readonly<{
   if (!snapshot.scopeKey || input.getAccountSettingsSnapshot()?.scopeKey !== snapshot.scopeKey) {
     return { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) };
   }
+  // The selected foreign catalog carries references only. It cannot authorize
+  // a probe or read the requester's withheld Account Settings.
+  if (input.operationContext?.selectedProviderConnection) {
+    return { ok: false, error: createLaunchSecretReferenceOverlayProviderErrorV1('reference_unavailable', context) };
+  }
   if (input.operationContext === null) {
     return { ok: false, error: createProviderErrorV1('provider_authorization_changed', context) };
   }

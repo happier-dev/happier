@@ -20,6 +20,7 @@ import {
   parseProviderError,
 } from './service/settings';
 import type {
+  LoadProviderConnectionDescribeProjection,
   ProviderConnectionServiceDeps,
   ProviderConnectionCreateInput,
   ProviderConnectionView,
@@ -72,12 +73,14 @@ export function createProviderConnectionService(deps: ProviderConnectionServiceD
   }
 
   const machine = Object.freeze({
-    describe: (input: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal) =>
+    describe: (input: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal,
+      loadDescribeProjection?: LoadProviderConnectionDescribeProjection) =>
       normalizeMutationResult(input.connectionId ?? input.authoringPreview?.connectionId ?? '', async () => {
         const described = await context.describe({
           ...input,
           lifetime: createProviderOperationLifetime({ signal }),
           admitSavedSecrets: true,
+          loadDescribeProjection,
         });
         if (described.status === 'error' || !input.authoringPreview) return described;
         const preview = await previewCreateContribution({

@@ -129,6 +129,12 @@ export type ProviderConnectionRuntimeSummaryInput = Readonly<{
   lifetime: ProviderOperationLifetime;
 }>;
 
+/** Admitted saved-connection Describe carries one row and no runtime credential material. */
+export type LoadProviderConnectionDescribeProjection = () => Promise<
+  Pick<ProviderConnectionServiceSnapshot, 'providerSettings' | 'providerSettingsDiagnostics' | 'registry'>
+  & Readonly<{ additionalEndpointTemplateIds?: readonly string[] }>
+>;
+
 export type ProviderConnectionServiceDeps = Readonly<{
   /** Account compatibility dispatch delegates the shared Protocol writer; never a legacy fallback. */
   accountProviderActionExecute?(
@@ -173,6 +179,7 @@ export type ProviderConnectionServiceDeps = Readonly<{
     machineId: string;
     registry: ProviderContributionRegistryView;
     dnsEvidence: ProviderEndpointDnsEvidence;
+    additionalEndpointTemplateIds?: readonly string[];
   }>): ProviderConnectionResolution;
   runtimeSummary(input: ProviderConnectionRuntimeSummaryInput): Promise<ProviderConnectionRuntimeProjection>;
   /** Captured Machine/Account observation of the incumbent shared process owner. */

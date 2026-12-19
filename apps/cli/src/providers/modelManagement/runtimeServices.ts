@@ -1048,6 +1048,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             initialRuntimeStateForConnection(connection.id), operationScope, presentationSettingsBasis,
           ), operationLifetime);
           if (context.status === 'error' && context.error.code !== 'provider_connection_changed') resolutionFailures.set(connection.id, context.error);
+          if (context.status === 'success' && context.observationError) resolutionFailures.set(connection.id, context.observationError);
           return { connection, context };
         } catch (error) {
           if (!(error instanceof ProviderOperationAbandonedError) || error.reason === 'cancelled') throw error;

@@ -354,7 +354,7 @@ import { MCP_RULES_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/capabi
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
-import { requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { externalActionTargetsEqualV1, isForeignProviderDescribeBindingV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
@@ -1458,6 +1458,7 @@ async function readCurrentExternalActionPrincipal(
     purpose?: ExternalActionVerificationPurpose,
     deploymentContinuation?: DeploymentReceiptContinuation,
     retainedCreationAdmission?: Awaited<ReturnType<typeof hasAdmittedManagedCreationRootInTx>>,
+    onSettingsVersion?: (version: number) => void,
 ): Promise<VerifiedExternalActionPrincipal | null> {
     // Fresh reviewer roots obey the replay owner's provenance policy at mint
     // and principal projection; local host approval waivers do not grant replay custody.
@@ -1509,11 +1510,14 @@ async function readCurrentExternalActionPrincipal(
             && !(binding.actionId === 'session.spawn_new' && binding.handoffContinuation)
             && !(binding.handoffContinuation && isOriginalAccountHandoffAction(binding.actionId))) return null;
         if (!await hasCurrentOriginalSessionActionTargetInTx(reader, binding)) return null;
-        if (!await auth.isSignedCredentialCurrent(reader, {
+        const current = await auth.isSignedCredentialCurrent(reader, {
             accountId: binding.accountId,
             tokenEpoch: binding.authentication.tokenEpoch,
             expectedAccountMode: binding.accountEncryptionMode,
-        })) return null;
+            ...(onSettingsVersion ? { includeAccountSettingsVersion: true } : {}),
+        });
+        if (!current) return null;
+        if (current.settingsVersion !== undefined) onSettingsVersion?.(current.settingsVersion);
         const authority = readExternalActionBindingAuthority(binding);
         const base = { accountId: binding.accountId, authentication: binding.authentication,
             ...(binding.authentication.evidence ? { authenticationEvidence: binding.authentication.evidence } : {}) };
@@ -1557,11 +1561,13 @@ async function verifyCurrentExternalActionPrincipalForPurpose(
     purpose?: ExternalActionVerificationPurpose,
     deploymentContinuation?: DeploymentReceiptContinuation,
     retainedCreationAdmission?: Awaited<ReturnType<typeof hasAdmittedManagedCreationRootInTx>>,
+    onSettingsVersion?: (version: number) => void,
 ): Promise<VerifiedExternalActionPrincipal | null> {
     if (binding.handoffAdmission || binding.workflowActionOrigin?.sessionLeaf) {
         return readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation, retainedCreationAdmission);
     }
-    const principal = await readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation, retainedCreationAdmission);
+    const principal = await readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation,
+        retainedCreationAdmission, onSettingsVersion);
     if (!principal) return null;
     const eligibility = await enforceLoginEligibility({ accountId: principal.accountId, readEnv: readHomeLoginEligibilityEnv });
     if (!eligibility.ok && eligibility.statusCode === 503) {
@@ -1609,8 +1615,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
         { sessionId: string; machineId?: string; homeAdmittedAbort?: never }
         | { sessionId: string; machineId?: never; homeAdmittedAbort: true }
     >;
-    /** Response facts projected from the body of this verified currentness request. */
-    currentnessResponse?: Readonly<{ nativePurpose?: 'machine_npm_profile_acquisition' }>;
+    /** Response facts from the same authorized Home verification. */
+    currentnessResponse?: Readonly<{ nativePurpose?: 'machine_npm_profile_acquisition'; providerDescribeSettingsVersion?: number }>;
     /** One private acquisition admission; HTTP authentication consumes its typed result. */
     machineNpmProfileAdmission?: Awaited<ReturnType<typeof resolveMachineAdmissionInTx>>;
     /** The ordinary child Action's admission, consumed by the RPC router once. */
@@ -2742,6 +2748,10 @@ async function verifyCommon(
     // be cleaned up; the retained installation key must still sign it.
     const verifiesRootCustody = currentnessBody.success && effectActionId.data === binding.actionId
         && proof.path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(binding.actionId);
+    const readsProviderDescribeSettingsVersion = currentnessBody.success && currentnessBody.data.providerDescribeSettingsVersion === true;
+    if (readsProviderDescribeSettingsVersion && (!verifiesRootCustody || proof.method.toUpperCase() !== 'POST'
+        || !boundMachineSigned || !externalActionTargetsEqualV1(binding.target, target)
+        || !isForeignProviderDescribeBindingV1(binding))) return refuse('verification_purpose');
     const verifiesRequesterConfirmation = verifiesRootCustody && requiresWorkflowRequesterConfirmationV1(binding);
     function refuseRequesterConfirmation(errorCode: 'approval_stale' | 'workflow_requester_confirmation_required') {
         return refuseExternalActionExecutionRequest('custody_before_principal', proof, {
@@ -3024,7 +3034,9 @@ async function verifyCommon(
 
     // One signed request admits each fact once. A change after this point applies
     // at the next request; the holder stops already-admitted work on its local signal.
-    const currentPrincipal = await verifyCurrentExternalActionPrincipalForPurpose(binding, purpose, deploymentContinuation, retainedCreationAdmission);
+    let providerDescribeSettingsVersion: number | undefined;
+    const currentPrincipal = await verifyCurrentExternalActionPrincipalForPurpose(binding, purpose, deploymentContinuation, retainedCreationAdmission,
+        readsProviderDescribeSettingsVersion ? (version) => { providerDescribeSettingsVersion = version; } : undefined);
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
     if (!principal) return refuse('principal');
     const machineNpmProfileAdmission = machineNpmProfilePurpose
@@ -3037,6 +3049,7 @@ async function verifyCommon(
     // A transition without accepted custody skipped the Session source check above.
     if (!purpose && nativeTransition && !await hasCurrentExternalActionSessionSource(binding, proof.resolveCurrentSessionMachine, retainedCreationAdmission)) return refuse('source_after_principal');
     return { binding, signedChildPurpose, effectActionId: effectActionId.data, target, principal, effectiveAuthority: principal.authority,
+        ...(providerDescribeSettingsVersion === undefined ? {} : { currentnessResponse: { providerDescribeSettingsVersion } }),
         ...(machineNpmProfileAdmission ? { machineNpmProfileAdmission } : {}),
         ...reviewedAdmission,
         ...(setupReceiver ? { setupReceiverMachineId: setupReceiver } : {}),
@@ -8114,8 +8127,10 @@ export async function verifyExternalActionExecutionAuthorizationCurrentness(
     });
     const { signedChildPurpose: _signedChildPurpose, ...publicVerified } = verified;
     const verification = readCurrentnessBody();
-    return verification.success ? { ...publicVerified, currentnessResponse: verification.data.nativePurpose
-        ? { nativePurpose: verification.data.nativePurpose } : {} } : publicVerified;
+    return verification.success ? { ...publicVerified, currentnessResponse: {
+        ...publicVerified.currentnessResponse,
+        ...(verification.data.nativePurpose ? { nativePurpose: verification.data.nativePurpose } : {}),
+    } } : publicVerified;
 }
 import { doesWorkspaceSyncCopyRetirementRootMatchV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1 } from '@happier-dev/protocol/socketRpc';

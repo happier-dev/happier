@@ -1,4 +1,5 @@
 import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
+export { providerSettingsForDescribeProjectionV1, type ProviderDescribeProjectionV1 } from './describeProjectionV1.js';
 import { splitProviderSettingsV1 } from "./catalogSchemasV1.js";
 export { splitProviderSettingsV1, composeProviderSettingsV1 } from "./catalogSchemasV1.js";
 export { reconcileProviderConnectionsCatalogV1 } from "./reconcileCatalogV1.js";

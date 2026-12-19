@@ -3152,6 +3152,9 @@ export async function startDaemon(
         if (!producer) throw new Error('provider_source_projection_unavailable');
         return await producer.machineServices.projectModelsForAccount(request, context);
       },
+      describeProviderForRequester: async (machineId, projection, signal) =>
+        await providerOperationsProducer?.describeForRequester?.(machineId, projection, signal)
+          ?? { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable', { machineId }) },
       executeProviderForAccount: async (request, context) => {
         const producer = providerOperationsProducer;
         if (!producer) throw new Error('provider_source_projection_unavailable');

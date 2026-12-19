@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ProviderBindingCompatibilityV1Schema } from './compatibility/v1.js';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpError, projectExternalActionHttpFailureV1 } from '../actions/externalActionHttpError.js';
 import { ProfileRecordIdV1Schema } from '../profiles/v2/profileId.js';
 import { RPC_ERROR_CODES, RpcError } from '../rpc/errors.js';
 
@@ -28,6 +29,22 @@ describe('provider stable errors and compatibility envelopes', () => {
       code: 'provider_endpoint_unreachable', requestId: failure.requestId, connectionId: 'pc_a', machineId: 'machine-a', retryable: true,
     });
     expect(JSON.stringify(providerErrorFromRpcFailure(failure))).not.toContain(failure.error);
+  });
+
+  it.each([
+    ['requester_settings_changed', 'provider_authorization_changed', true, 'retry'],
+    ['effective_machine_access_class_unavailable', 'agent_error', false, 'review_connection'],
+  ] as const)('preserves %s through the daemon refusal and selects the corresponding Provider recovery', (reason, code, retryable, action) => {
+    const requestId = 'saved-provider-describe';
+    const errorCode = 'requester_account_material_unavailable';
+    const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode, httpStatus: null, nativeErrorReason: reason } as const;
+    const response = projectExternalActionHttpError(errorCode, requestId, undefined, undefined, undefined, undefined, failureCause, 'daemon');
+    const refusal = ExternalActionHttpErrorSchema.parse(JSON.parse(JSON.stringify(response.payload)));
+    const caught = createActionExecuteFailureError(projectExternalActionHttpFailureV1(refusal));
+    const mapped = providerErrorFromRpcFailure(caught);
+    expect(providerErrorFromRpcFailure(mapped, { connectionId: 'pc_actual', machineId: 'machine-a' })).toEqual({
+      v: 1, code, retryable, action, requestId, failureCause, connectionId: 'pc_actual', machineId: 'machine-a',
+    });
   });
 
   it('retains an Action request ID alongside the typed Provider detail and transport cause', () => {

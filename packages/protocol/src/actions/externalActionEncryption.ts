@@ -17,6 +17,7 @@ import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } fr
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { measurePluginJsonUtf8Bytes, measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../plugins/contributions/strictJsonValue.js';
+import type { savedProviderDescribeTargetV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { ActionExecuteResult } from './actionExecutionResult.js';
 import { projectDeploymentReadAdmissionV1 } from '../deployments/deploymentReadAdmissionV1.js';
 import { projectDeploymentPreparationAdmissionV1 } from '../deployments/deploymentPreparationAdmissionV1.js';
@@ -107,12 +108,13 @@ type Material = ExternalActionEncryptionMaterialV2;
 
 export type ExternalActionInvocationMaterialV2 = Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
 
-/** Switched foreign Actions use the existing invocation frame and an installation-sealed key. */
+/** Foreign saved Describe uses an installation-sealed invocation even before the Account write switch. */
 export function usesRecipientSealedExternalActionTransportV2(input: Readonly<{
   foreignCustodian: boolean;
   writePolicy: AdmittedAccountWritePolicy;
+  savedProviderDescribe?: ReturnType<typeof savedProviderDescribeTargetV1>;
 }>): boolean {
-  return input.foreignCustodian && input.writePolicy.writeRule === 'current';
+  return input.foreignCustodian && (input.writePolicy.writeRule === 'current' || input.savedProviderDescribe !== undefined);
 }
 
 export function prepareRecipientSealedExternalActionTransportV2(

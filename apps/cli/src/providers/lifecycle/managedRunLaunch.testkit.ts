@@ -39,6 +39,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   includeBundledDeclarations?: boolean;
   sessionSkills?: true | 'native_mcp';
   externalProvider?: boolean;
+  requiredProbeCredential?: boolean;
   activateAgent?: boolean;
   sessionRunnerFactoryModule?: string;
   holdResponseForInput?: string;
@@ -128,12 +129,12 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
           materialization: input.materializationFiles ? 'configFile' : 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: input.supportsFreeformModelIds ?? false } }],
       ...(gateway ? {} : { providers: [{ v: 1, id: 'gateway', name: 'Gateway', kind: input.modelLoad ? 'local' : 'aggregator',
         ...(input.modelLoad ? { modelLoad: input.modelLoad } : {}),
-        credential: { kind: 'apiKey', required: false, slotId: 'apiKey', transports: [{ id: 'bearer',
+        credential: { kind: 'apiKey', required: input.requiredProbeCredential ?? false, slotId: 'apiKey', transports: [{ id: 'bearer',
           protocols: ['openai-responses'], uses: input.modelLoad ? ['runtime', 'management'] : input.probeCatalog ? ['runtime', 'probe'] : ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
         endpointTemplates: [{ id: 'responses', protocol: 'openai-responses', baseUrl: 'https://example.test/v1',
           capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } }],
         catalog: input.probeCatalog
-          ? { source: 'probe', sourceRegistryVersion: 'fixture-registry:v1', manualModelPolicy: 'catalog-only',
+          ? { source: 'probe', sourceRegistryVersion: 'fixture-registry:v1', manualModelPolicy: input.manualModelPolicy ?? 'catalog-only',
               probes: [{ endpointTemplateId: 'responses', path: '/models', parser: input.modelLoad ? 'fixture-load-state' : 'openai-models',
                 ...(input.modelLoad ? { reportsModelLoadState: true } : {}) }] }
           : { source: 'static', manualModelPolicy: 'catalog-only', staticModels: input.catalogModels

@@ -1,3 +1,4 @@
+import { createProviderErrorV1 } from '../errors.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ProviderMachineIdSchema } from '../ids.js';
@@ -35,16 +36,39 @@ export const SelectedProviderConnectionV1Schema = lazyZodSchema(() => z.strictOb
 
 export type SelectedProviderConnectionV1 = z.infer<typeof SelectedProviderConnectionV1Schema>;
 
-export function projectSelectedProviderConnectionV1(input: Readonly<{
+/** One classification for catalog preparation and retained admission refusals. */
+export function createProviderCatalogAdmissionError(
+  catalog: ProviderConnectionsCatalogSnapshotV1 | undefined,
+  identity: Readonly<{ connectionId?: string; machineId?: string }> = {},
+): ReturnType<typeof createProviderErrorV1> {
+  const reason = catalog?.status === 'unavailable' ? catalog.reason : catalog?.status ?? 'not_loaded';
+  const code = reason === 'scope-retired' ? 'provider_authorization_changed'
+    : reason === 'invalid-stored-content' || reason === 'partial' ? 'provider_settings_invalid'
+    : 'provider_catalog_unavailable';
+  return createProviderErrorV1(code, { ...identity,
+    failureCause: { phase: 'providers.catalog', errorClass: 'Error', errorCode: reason, httpStatus: null } });
+}
+
+type SelectionInput = Readonly<{
   snapshot: ProviderConnectionsCatalogSnapshotV1;
   machineId: string;
   connectionId: string;
-}>): SelectedProviderConnectionV1 | null {
+}>;
+
+export function projectSelectedProviderConnectionV1(input: SelectionInput): SelectedProviderConnectionV1 | null {
+  const result = selectProviderConnectionForActionV1(input);
+  return result.ok ? result.selectedProviderConnection : null;
+}
+
+export function selectProviderConnectionForActionV1(input: SelectionInput) {
   const { snapshot, connectionId, machineId } = input;
-  if (snapshot.status !== 'ready' || snapshot.revision === 'absent') return null;
+  const identity = { connectionId, machineId };
+  if (snapshot.status !== 'ready') return { ok: false as const, error: createProviderCatalogAdmissionError(snapshot, identity) };
   const { catalog } = snapshot;
   const connection = catalog.connections.find(row => row.id === connectionId);
-  if (!connection) return null;
+  if (!connection || snapshot.revision === 'absent') {
+    return { ok: false as const, error: createProviderErrorV1('provider_connection_not_found', identity) };
+  }
   const { endpointOverridesByMachineId, ...connectionFacts } = connection;
   const machineOverrides = endpointOverridesByMachineId?.[machineId];
   const slots = catalog.secretBindingsByConnectionId[connection.id];
@@ -71,7 +95,8 @@ export function projectSelectedProviderConnectionV1(input: Readonly<{
         value.connectionId === connectionId && !value.connectedAccountTarget && !value.catalogSourceKey),
     },
   });
-  return parsed.success ? parsed.data : null;
+  return parsed.success ? { ok: true as const, selectedProviderConnection: parsed.data }
+    : { ok: false as const, error: createProviderErrorV1('provider_settings_invalid', identity) };
 }
 
 export function readSelectedProviderConnectionCatalogV1(selected: SelectedProviderConnectionV1): ReadyCatalog {

@@ -44,7 +44,7 @@ export function createCliRolesActionDeps(
     code: string;
     candidates?: string[];
   }>>;
-    roleAccountLifetimeToken: ReturnType<typeof getActiveAccountSettingsSnapshotLifetimeToken>;
+    roleAccountLifetimeToken: ReturnType<typeof getActiveAccountSettingsSnapshotLifetimeToken> | undefined;
     roleAccountScopeKey: ReturnType<typeof resolveAccountSettingsScopeKeyForToken>;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     sessionList: ActionExecutorDeps['sessionList'];
@@ -123,7 +123,8 @@ export function createCliRolesActionDeps(
         const result = await execute(request);
         if (params.credentials && (request.actionId === 'roles.list' || request.actionId === 'roles.get')
           && !(params.savedSecretOperationContext ? await params.savedSecretOperationContext.isCurrent()
-            : isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken }))) {
+            : roleAccountLifetimeToken !== undefined
+              && isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken }))) {
           throw Object.assign(new Error('account_role_overrides_unavailable'), {
             code: 'account_role_overrides_unavailable', reason: 'scope-retired',
           });

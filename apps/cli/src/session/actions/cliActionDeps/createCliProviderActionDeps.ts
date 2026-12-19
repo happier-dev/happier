@@ -1,9 +1,10 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 import { isProviderBatchActionRequestV1, resolveProviderActionOwnerV1 } from '@happier-dev/protocol/providers/providerActionsV1';
-import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, PROVIDER_MODEL_PROJECTION_ACTION_ID_V1, selectedProviderConnectionInputKeyV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliActionDepsParams } from './types';
 import type { StoredCredentials } from '@/persistence';
@@ -14,7 +15,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { setDefaultProviderModelSelection } from '@/providers/connections/service/settings';
 import { createCliAccountProviderActionExecuteV1 } from '@/providers/connections/accountActions';
 import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
-import type { RuntimeProviderAccountActionRequest, RuntimeProviderAccountAction } from '@/providers/runtimeServices';
+import type { RuntimeProviderAccountActionRequest, RuntimeProviderAccountAction, RuntimeRequesterProviderDescribe } from '@/providers/runtimeServices';
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -92,6 +93,7 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
   /** Bound by the receiving host to admitted foreign requester Account custody. */
   projectModelsForAccount?(request: DaemonProviderModelProjectionRequestV1, context: ActionExecutorContext): Promise<DaemonProviderModelProjectionResponseV1>;
   executeProviderForAccount?(request: RuntimeProviderAccountActionRequest, context: ActionExecutorContext): ReturnType<RuntimeProviderAccountAction>;
+  describeProviderForRequester?: RuntimeRequesterProviderDescribe;
   callMachineAction(input: Readonly<{
     machineId: string; serverId?: string; method: string; request: unknown; signal?: AbortSignal;
     authority?: ActionExecutorContext['authority']; authorization?: ActionExecutorContext['rpcSessionAuthorization'];
@@ -100,10 +102,13 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
   }>): Promise<unknown>;
 }>): NonNullable<ActionExecutorDeps['providerActionExecute']> {
   const scopeKey = runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(params.credentials));
+  const readDescribeProjection = (context: ActionExecutorContext) =>
+    readExternalActionRequesterPolicy(PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, context)?.providerDescribe;
   const execute = createProviderActionExecuteV1({
     assertCurrent: (context, request) => {
       context.signal?.throwIfAborted();
-      if (request.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 && params.operationContext?.selectedProviderConnection) return;
+      if (selectedProviderConnectionInputKeyV1(request.actionId) && params.operationContext?.selectedProviderConnection) return;
+      if (request.actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 && readDescribeProjection(context)) return;
       const active = params.operationContext ? params.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
       if (params.operationContext && !active || active && active.scopeKey !== scopeKey) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
     },
@@ -115,6 +120,14 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
         accountEncryptionMode: target.accountEncryptionCurrentness.mode, rawSession: target.rawSession });
     },
     rpc: async ({ machineId, method, request, context, operationTimeoutMs }) => {
+      if (request.actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1) {
+        const projection = readDescribeProjection(context);
+        if (projection) {
+          return params.describeProviderForRequester
+            ? params.describeProviderForRequester(machineId, projection, context.signal)
+            : { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId }) };
+        }
+      }
       const requesterActionRole = readRequesterProviderMachineActionRoleV1(request.actionId);
       const originalCliSavedVerificationLeaf = requesterActionRole
         && (method === RPC_METHODS.DAEMON_PROVIDERS_PROBE
@@ -164,6 +177,9 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
       const requesterAction = params.executeProviderForAccount
         && !(request.actionId === 'providers.probe' && 'kind' in request.input)
         && (requesterActionRole || request.actionId === 'providers.models.refresh' && 'connectionId' in request.input);
+      if (requesterAction && request.actionId === 'providers.models.list' && params.operationContext?.selectedProviderConnection) {
+        return params.executeProviderForAccount!(request, context);
+      }
       if (requesterProjection && request.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1
         && params.operationContext?.selectedProviderConnection) {
         return params.projectModelsForAccount!({ ...request.input, machineId }, context);

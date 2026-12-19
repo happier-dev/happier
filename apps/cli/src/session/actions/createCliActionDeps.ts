@@ -342,14 +342,16 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const roleAccountScopeKey = params.serverHttpBaseUrl
     ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(params.token))
     : resolveAccountSettingsScopeKeyForToken(params.token);
-  const readRoleAccountIncumbent = captureAccountSettingsBootstrapIncumbent(roleAccountScopeKey);
-  const initialRoleAccountIncumbent = readRoleAccountIncumbent();
-  const roleAccountLifetimeToken = initialRoleAccountIncumbent.lifetimeToken;
+  const readRoleAccountIncumbent = params.requesterProviderDescribe
+    ? undefined : captureAccountSettingsBootstrapIncumbent(roleAccountScopeKey);
+  const initialRoleAccountIncumbent = readRoleAccountIncumbent?.();
+  const roleAccountLifetimeToken = initialRoleAccountIncumbent?.lifetimeToken;
   const roleSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({
     scopeKey: roleAccountScopeKey, credentials: params.credentials });
-  const profileSettingsProvider = roleSettingsProvider.getApprovalProfiles || roleSettingsProvider.readApprovalProfile
+  const profileSettingsProvider = params.requesterProviderDescribe
+    || roleSettingsProvider.getApprovalProfiles || roleSettingsProvider.readApprovalProfile
     ? roleSettingsProvider : createActionSettingsProvider({ scopeKey: roleAccountScopeKey, credentials: params.credentials });
-  const readColdApprovalProfile = !profileSettingsProvider.readApprovalProfile && params.credentials
+  const readColdApprovalProfile = !params.requesterProviderDescribe && !profileSettingsProvider.readApprovalProfile && params.credentials
     ? createActionSettingsProvider({ scopeKey: roleAccountScopeKey, credentials: params.credentials }).readApprovalProfile
     : undefined;
   const readAccountRoleOverrides = () => {
@@ -365,7 +367,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     const sessionRoles = params.getSessionRoleContext?.();
     if (sessionRoles) { await sessionRoles.prepare(signal, true); return; }
     const credentials = params.credentials;
-    if (!credentials) return;
+    if (!credentials || roleAccountLifetimeToken === undefined) return;
     const { prepareActiveAccountRoleOverrides } = await import("@/settings/prompts/hydratePromptLibraryCatalog");
     const prepare = () => prepareActiveAccountRoleOverrides({ credentials,
       scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken, signal,
@@ -516,7 +518,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
     const mutateRawAccountSettings: RawRoleSettingsMutationV1 | undefined = credentials ? async (mutate, signal) => {
       const shouldSubmit = () => operation
         ? operation.readSnapshot() !== null
-        : isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken });
+        : roleAccountLifetimeToken !== undefined
+          && isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken });
       if (!(operation ? await operation.isCurrent(signal) : shouldSubmit())) {
         throw new RoleActionRefusalV1('scope-retired');
       }
@@ -1008,10 +1011,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
       assertCurrent: assertDeploymentReadCurrent,
     });
   };
-  const homeSettingsSecretsReadKeys = homeCredentials
+  const homeSettingsSecretsReadKeys = initialRoleAccountIncumbent && homeCredentials
     ? deriveSettingsSecretsReadKeysForCredentials(homeCredentials)
     : undefined;
-  const nativeAccount = homeAccountId && hasStoredSessionCredentialProvenance(params.credentials)
+  const nativeAccount = readRoleAccountIncumbent && initialRoleAccountIncumbent
+    && homeAccountId && hasStoredSessionCredentialProvenance(params.credentials)
     ? { accountId: homeAccountId, serverId: projectHomeId,
       isCurrent: async () => {
         if (!params.isCredentialCurrent || !await params.isCredentialCurrent()) return false;

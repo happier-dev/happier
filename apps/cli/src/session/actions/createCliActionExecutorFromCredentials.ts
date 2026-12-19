@@ -171,7 +171,8 @@ import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import { FilesystemPreparedCopyInputSchema, FilesystemTargetCopyInputSchema, FilesystemUploadOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { readExternalActionRequesterPolicy, resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -194,7 +195,7 @@ import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/conte
 import { SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsUnavailableError } from "@/settings/secrets/savedSecretOperationContext";
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequestV2, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveCliApprovalDecisionPlacement } from './approvals/decisionPlacement';
@@ -478,6 +479,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   providerPreparedSavedSecret?: Parameters<typeof createCliActionDeps>[0]['providerPreparedSavedSecret'];
   projectModelsForAccount?: Parameters<typeof createCliActionDeps>[0]['projectModelsForAccount'];
   executeProviderForAccount?: Parameters<typeof createCliActionDeps>[0]['executeProviderForAccount'];
+  describeProviderForRequester?: Parameters<typeof createCliActionDeps>[0]['describeProviderForRequester'];
   sessionMessageReplyPublisher?: Parameters<typeof createCliActionDeps>[0]['sessionMessageReplyPublisher'];
   postAgentDiscussionMessage?: Parameters<typeof createCliActionDeps>[0]['postAgentDiscussionMessage'];
   postWorkflowDiscussionMessage?: Parameters<typeof createCliActionDeps>[0]['postWorkflowDiscussionMessage'];
@@ -779,30 +781,37 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       managedMachineAction: NonNullable<ActionExecutorDeps['managedMachineAction']>;
       onApprovalRequested?: typeof params.onApprovalRequested;
     }>,
+    requesterProviderDescribe = false,
   ): CliActionExecutor => {
     const managedMachineAction = requesterManagedExec?.managedMachineAction ?? params.managedMachineAction;
     const onApprovalRequested = requesterManagedExec ? requesterManagedExec.onApprovalRequested : params.onApprovalRequested;
     const resolveServerFeaturesSnapshot = params.resolveServerFeaturesSnapshot
       ?? (async (signal?: AbortSignal) => await resolveServerFeaturesSnapshotForCredentials(credentials, signal));
     const cryptoContext = resolveSessionMetadataCryptoFromCredentials(credentials);
-    const snapshot = getActiveAccountSettingsSnapshot();
-    const snapshotLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-    // Ordinary invocation bootstrap already admitted this exact Account. Its
-    // material readers must use the factory's credentials, not ambient disk.
-    // Explicit daemon custody and the admitted Session bootstrap retain their
-    // own holder; an ambient Account snapshot cannot replace either one.
-    // A call without the Account's keys cannot read its opened Settings either.
-    const savedSecretOperationContext = credentials.encryptionUnavailable
-      ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, serverHttpBaseUrl: approvalServerApiUrl,
-          isCurrent: async () => !invocationSignal?.aborted })
-      : params.savedSecretOperationContext
-      ?? params.requesterSessionBootstrap?.savedSecretOperationContext
-      ?? (snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
-        ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: approvalServerApiUrl,
-            isCurrent: async () => getActiveAccountSettingsSnapshotLifetimeToken() === snapshotLifetime
-              && getActiveAccountSettingsSnapshot()?.scopeKey === snapshot.scopeKey
-              && !invocationSignal?.aborted })
-        : undefined);
+    const actionsSettingsProvider: RuntimeActionSettingsProvider | undefined = requesterProviderDescribe
+      ? { getActionsSettings: () => { throw createRequesterSettingsUnavailableError('requester_actions_policy'); } }
+      : params.actionsSettingsProvider;
+    const savedSecretOperationContext = requesterProviderDescribe ? undefined : resolveSavedSecretOperationContext();
+    function resolveSavedSecretOperationContext() {
+      const snapshot = getActiveAccountSettingsSnapshot();
+      const snapshotLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+      // Ordinary invocation bootstrap already admitted this exact Account. Its
+      // material readers must use the factory's credentials, not ambient disk.
+      // Explicit daemon custody and the admitted Session bootstrap retain their
+      // own holder; an ambient Account snapshot cannot replace either one.
+      // A call without the Account's keys cannot read its opened Settings either.
+      return credentials.encryptionUnavailable
+        ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, serverHttpBaseUrl: approvalServerApiUrl,
+            isCurrent: async () => !invocationSignal?.aborted })
+        : params.savedSecretOperationContext
+        ?? params.requesterSessionBootstrap?.savedSecretOperationContext
+        ?? (snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
+          ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: approvalServerApiUrl,
+              isCurrent: async () => getActiveAccountSettingsSnapshotLifetimeToken() === snapshotLifetime
+                && getActiveAccountSettingsSnapshot()?.scopeKey === snapshot.scopeKey
+                && !invocationSignal?.aborted })
+          : undefined);
+    }
 
     const isApprovalExecutionOriginCurrent = createHostApprovalOriginCurrentness({
       credentials, serverId: approvalServerId, serverApiUrl: approvalServerApiUrl, resolveServerFeaturesSnapshot,
@@ -947,7 +956,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.resolveExactSessionEncryptionMaterial
         ? { resolveExactSessionEncryptionMaterial: params.resolveExactSessionEncryptionMaterial }
         : {}),
-      ...(params.actionsSettingsProvider ? { actionsSettingsProvider: params.actionsSettingsProvider } : {}),
+      ...(actionsSettingsProvider ? { actionsSettingsProvider } : {}),
       ...(params.pluginChangeService ? { pluginChangeService: params.pluginChangeService } : {}),
       ...(managedMachineAction ? { managedMachineAction } : {}),
       ...(params.machinePresetPrepare ? { machinePresetPrepare: params.machinePresetPrepare } : {}),
@@ -1012,7 +1021,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       credentials,
       ...(params.readOwnedMachine && sameStoredCredentials(credentials, params.credentials)
         ? { readOwnedMachine: params.readOwnedMachine } : {}),
-      ...(params.readCredentials ? { isCredentialCurrent: async () => {
+      ...(!requesterProviderDescribe && params.readCredentials ? { isCredentialCurrent: async () => {
         const current = await readCurrentCredentials();
         return credentials.encryptionUnavailable ? current?.token === credentials.token : sameStoredCredentials(credentials, current);
       } } : {}),
@@ -1025,6 +1034,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.providerPreparedSavedSecret ? { providerPreparedSavedSecret: params.providerPreparedSavedSecret } : {}),
       ...(params.projectModelsForAccount ? { projectModelsForAccount: params.projectModelsForAccount } : {}),
       ...(params.executeProviderForAccount ? { executeProviderForAccount: params.executeProviderForAccount } : {}),
+      ...(params.describeProviderForRequester ? { describeProviderForRequester: params.describeProviderForRequester } : {}),
+      ...(requesterProviderDescribe ? { requesterProviderDescribe: true as const } : {}),
       resolveServerFeaturesSnapshot,
       ...(params.resolvePluginNotifications ? { resolvePluginNotifications: params.resolvePluginNotifications } : {}),
       ...(params.readPluginVoiceProviders ? { readPluginVoiceProviders: params.readPluginVoiceProviders } : {}),
@@ -1424,7 +1435,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     let fixedExecutorServerIdentityId = params.serverIdentityId;
     const resolveExecutor = async (credentials: StoredCredentials, sessionMemoryEnabled?: boolean,
       routing?: Pick<ActionExecutorContext, 'serverIdentityId'> & Pick<ActionExecutorDeps, 'prepareApprovalExecutionOriginContext'>,
-      installedCredentials = !params.readCredentials) => {
+      installedCredentials = !params.readCredentials, requesterProviderDescribe = false) => {
       // A call without the Account's keys never shares an executor with one that has them.
       const usesFixedCredentials = installedCredentials && !credentials.encryptionUnavailable;
       // Resolve at the invocation boundary, not during synchronous composition.
@@ -1432,11 +1443,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const serverIdentityId = routing ? routing.serverIdentityId : params.serverIdentityId
         ?? (await enrichApprovalRoutingContext(undefined, credentials)).serverIdentityId;
       const { createCliActionExecutor } = await import('./createCliActionExecutor');
-      if (routing?.prepareApprovalExecutionOriginContext) {
-        // The deferred or unavailable Home fact belongs to this invocation,
-        // not an executor reused by another Action.
+      if (requesterProviderDescribe || routing?.prepareApprovalExecutionOriginContext) {
+        // The scoped custody or deferred Home fact belongs to this invocation.
         return createExecutor(createCliActionExecutor, credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId,
-          readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials), routing.prepareApprovalExecutionOriginContext);
+          readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials),
+          routing?.prepareApprovalExecutionOriginContext, undefined, requesterProviderDescribe);
       }
       if (!usesFixedCredentials || !fixedExecutor || sessionMemoryEnabled !== undefined) {
         const executor = createExecutor(createCliActionExecutor, credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId, readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials));
@@ -2487,8 +2498,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const selection = actionId === 'approval.request.decide'
           ? await trace('cli.credentials', () => readApprovalReplayCredentials(rawContext?.runtimeAccountId)) : null;
         if (selection && !selection.ok) return selection;
-        const usesInstalledAccount = !selection && params.installedAccountActionSignal !== undefined
-          && rawContext?.signal === params.installedAccountActionSignal;
+        const requesterProviderDescribe = actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1
+          && readExternalActionRequesterPolicy(actionId, rawContext)?.providerDescribe !== undefined;
+        const usesInstalledAccount = !selection && (requesterProviderDescribe
+          || (params.installedAccountActionSignal !== undefined && rawContext?.signal === params.installedAccountActionSignal));
         const current = selection?.ok || usesInstalledAccount ? null : await trace('cli.credentials', readCredentialSelection);
         if (current?.accountChanged) {
           return { ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' };
@@ -2590,7 +2603,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const executeWithFullExecutor = async () => {
           const executor = await timeApprovalPhase('approval.cli.credentialed_factory', () =>
             measureActionStartPhaseV1(originalContext, 'credentialed_factory',
-              () => resolveExecutor(credentials, sessionMemoryEnabled, routing, usesInstalledAccount || !params.readCredentials)));
+              () => resolveExecutor(credentials, sessionMemoryEnabled, routing,
+                usesInstalledAccount || !params.readCredentials, requesterProviderDescribe)));
           return await executor.execute(actionId, targetInput, executorContext);
         };
         const scope = params.externalActionClient && !params.pluginActionExecutionOwner && !params.actionsSettingsProvider

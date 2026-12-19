@@ -48,7 +48,8 @@ import type { ProviderModelLoadCatalogPort } from '@/providers/modelManagement/l
 import { projectProviderCatalogPresentation } from '@/providers/catalog';
 import { createProviderRuntimeStateStore, type ProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createProviderCatalogAdmissionError as catalogAdmissionError, readProviderSettingsForCli } from '@/providers/settings/read';
+import { projectAccountProviderConnectionModelsV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
+import { createProviderCatalogAdmissionError as catalogAdmissionError, readProviderProjectionSnapshot, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli, refreshProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import type { SavedSecretCatalogResourceInputV1 } from '@/settings/secrets/savedSecretCatalog';
 import { acquireSavedSecretMaterializerForOperation, type SavedSecretOperationReferenceV1 } from '@/settings/secrets/savedSecretCatalogRead';
@@ -188,6 +189,7 @@ export type RuntimeProviderCatalogContext =
       catalogRuntimeRecord: ProviderCatalogRuntimeStateRecordV1 | null;
       catalogRuntimeKey: ProviderCatalogRuntimeStateRecordV1['key'] | null;
       modelNameCatalog?: ReturnType<typeof readProviderModelNameCatalog>;
+      observationError?: ProviderErrorV1;
       sourceFingerprints?: ProviderSecurityFingerprintValuesV1;
     }>;
 
@@ -1179,7 +1181,8 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         source?.matches ? operationScope.admittedPrimaryCredential : undefined)
       : undefined;
     const projection = await projectPresentationCatalogContext(identity, context,
-      runtimeStateOverride ?? await runtimeStore.read(), settingsBasis?.modelNameCatalog, resolveLocalCatalog);
+      runtimeStateOverride ?? await runtimeStore.read(), settingsBasis?.modelNameCatalog, resolveLocalCatalog,
+      Boolean(operationScope.savedSecretOperationContext?.selectedProviderConnection));
     return projection.status === 'success' && source
       ? { ...projection, sourceFingerprints: source.fingerprints } : projection;
   };
@@ -1190,27 +1193,33 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     runtimeState: ProviderRuntimeStateFileV1,
     modelNameCatalog?: ReturnType<typeof readProviderModelNameCatalog>,
     resolveLocalCatalog?: () => Promise<SavedResolutionResult>,
+    selectedConnection = false,
   ) {
-    // A remote gateway has no local probe observation to authorize. Its
-    // executing Machine owns probes; presentation consumes the saved grant.
+    const configurationOnly = () => ({
+      status: 'success' as const,
+      connection: context.connection,
+      modelNameCatalog: modelNameCatalog ?? readProviderModelNameCatalog(context.registry),
+      providerSettings: context.providerSettings,
+      runtimeState,
+      allowedObservationAuthorizationFingerprints: [] as const,
+      expectedEndpointObservations: [] as const,
+      catalogFingerprint: null,
+      catalogRuntimeRecord: null,
+      catalogRuntimeKey: null,
+    });
     if (!context.connection.authorization.authorized
       || isRemoteProviderGatewayPlacement(context.connection.connection.gatewayPlacement, identity.machineId)) {
-      return {
-        status: 'success' as const,
-        connection: context.connection,
-        modelNameCatalog: modelNameCatalog ?? readProviderModelNameCatalog(context.registry),
-        providerSettings: context.providerSettings,
-        runtimeState,
-        allowedObservationAuthorizationFingerprints: [] as const,
-        expectedEndpointObservations: [] as const,
-        catalogFingerprint: null,
-        catalogRuntimeRecord: null,
-        catalogRuntimeKey: null,
-      };
+      return configurationOnly();
     }
     const resolved = resolveLocalCatalog ? await resolveLocalCatalog()
       : await resolveSavedFromConnectionContext(identity, context, 'catalog');
-    if (!resolved.ok) return { status: 'error' as const, error: resolved.error };
+    if (!resolved.ok) {
+      // Manual rows belong to the requester. No probe observation is admitted.
+      if (selectedConnection && (resolved.error.code === 'provider_secret_unavailable' || resolved.error.code === 'provider_secret_missing')) {
+        return { ...configurationOnly(), observationError: resolved.error };
+      }
+      return { status: 'error' as const, error: resolved.error };
+    }
     return projectResolvedCatalogContext(identity, resolved.value, runtimeState, modelNameCatalog);
   }
 
@@ -1777,6 +1786,30 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     models: async (identity, signal): Promise<ProviderSavedModelsRpcResult> => {
       if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
       const operationScope = { ...withOperationLifetime(undefined, signal), ...scope };
+      const operation = operationScope.savedSecretOperationContext;
+      const selected = operation?.selectedProviderConnection;
+      if (selected && operation) {
+        if (operationScope.forceRefresh || selected.machineId !== identity.machineId
+          || selected.catalog.connections[0]?.id !== identity.connectionId) {
+          return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', identity) };
+        }
+        const snapshot = readProviderProjectionSnapshot(operation);
+        const selectedScope = { ...operationScope, getAccountSettingsSnapshot: () => snapshot };
+        const resolved = await resolveConnectionContext(identity, selectedScope);
+        if (!resolved.ok) return { status: 'error', error: resolved.error };
+        const { connection, snapshot: admitted } = resolved.value;
+        const catalog = admitted?.providerConnectionsCatalog;
+        if (catalog?.status !== 'ready') return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable', identity) };
+        const source = connection.source.kind === 'contribution' ? connection.source.definition : connection.source.template;
+        const models = projectAccountProviderConnectionModelsV1({ catalog: catalog.catalog, connection: connection.connection, source });
+        if (!models.length && 'probes' in source.catalog) {
+          const admission = await resolveSavedFromAdmittedContext(identity, resolved.value, 'catalog', selectedScope);
+          if (!admission.ok) return { status: 'error', error: admission.error };
+          return { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable', identity) };
+        }
+        return { status: 'success', connectionId: connection.connectionId, connectionRevision: connection.connection.revision,
+          manualModelPolicy: source.catalog.manualModelPolicy, modelLoadAction: 'machine_required', catalogObserved: false, models };
+      }
       const unavailable = operationScope.forceRefresh && !operationScope.getAccountSettingsSnapshot
         ? await refreshAmbientCatalog(identity, operationScope.lifetime)
         : null;

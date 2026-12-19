@@ -1,3 +1,5 @@
+import { PairingContentRelinkRequiredError } from '../crypto/pairingProvisioning.js';
+import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
 import { RPC_METHODS } from '../rpc/methods.js';
@@ -174,6 +176,9 @@ export function createProviderActionExecuteV1(host: Readonly<{
         throw createRpcCallError({ ...reply, error: reply.error, errorCode: reply.errorCode });
       }
     } catch (caught) {
+      if (caught instanceof PairingContentRelinkRequiredError) {
+        return { ok: false, ...normalizeActionExecutorThrownError(caught) };
+      }
       // Admission/currentness refusals happen before transport and are not uncertain mutations.
       if (caught && typeof caught === 'object' && 'code' in caught &&
         ['action_account_scope_changed', 'scope-retired', 'server_scope_mismatch', 'not_authenticated'].includes(String(caught.code))) throw caught;
