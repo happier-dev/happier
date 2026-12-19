@@ -1071,6 +1071,30 @@ describe('Collection table', () => {
       view.unmount();
     }
   });
+  it('leaves focus alone when the open row leaves the list and comes back', async () => {
+    // The Reviews column opens its latest result: a search nothing matches closes that row and empties the list.
+    const view = mount({ items: entries.slice(0, 2), openKey: 'a', presentation: 'list', detail: 'none', reducedMotion: true });
+    const searchField = document.createElement('input');
+    document.body.append(searchField);
+    try {
+      view.measure(1200);
+      act(() => { searchField.focus(); });
+      await view.update({ items: [] });
+      await view.setOpen(null);
+      expect(view.query('row:a')).toBeNull();
+      await view.update({ items: entries.slice(0, 2) });
+      await view.setOpen('a');
+      await act(async () => {});
+      expect(view.query('row:a')).not.toBeNull();
+      expect(document.activeElement).toBe(searchField);
+      // Closing a row that is still listed gives it focus back, as before.
+      await view.setOpen(null);
+      expect(document.activeElement).toBe(view.query('row:a'));
+    } finally {
+      searchField.remove();
+      view.unmount();
+    }
+  });
   it('keeps a stacked Board header in its page scroll owner with independently mounted controls', async () => {
     let mounts = 0;
     function BoardHeader() {

@@ -3783,13 +3783,15 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   }, [close, hasOpen]);
 
   // Closing the item in the host pane (its close button, Escape inside it) gives focus back to the row or card that
-  // opened it, as closing the split or a pushed detail does.
+  // opened it, as closing the split or a pushed detail does. An item that stopped being open because it left the list (a
+  // search it doesn't match) was not closed: a request for its absent row would wait, then pull focus out of the search
+  // field when the row returns.
   const paneOpenKeyRef = useRef(openKey);
   useEffect(() => {
     const previous = paneOpenKeyRef.current;
     paneOpenKeyRef.current = openKey;
-    if (previous !== null && openKey === null) model.actions.requestFocus(previous);
-  }, [model.actions, openKey]);
+    if (previous !== null && openKey === null && model.keys.includes(previous)) model.actions.requestFocus(previous);
+  }, [model.actions, model.keys, openKey]);
   const authorFocusRequest = props.selection?.focusRequest;
   useEffect(() => {
     if (authorFocusRequest !== undefined) model.actions.requestFocus(authorFocusRequest.key);
