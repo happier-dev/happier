@@ -66,6 +66,8 @@ it.each([
     { scenario: 'provider already live', title: 'Reports the exact live Vercel deployment when Stop is too late' },
     { scenario: 'ERROR', title: 'settles the retained Vercel receipt from ERROR' },
     { scenario: 'status access revoked', title: 'stops following a Vercel receipt when the provider refuses its status read' },
+    { scenario: 'rollback queued status access revoked', title: 'settles a queued Vercel rollback receipt to outcome_unknown when the provider refuses its status read' },
+    { scenario: 'rollback running status access revoked', title: 'settles a running Vercel rollback receipt to outcome_unknown when the provider refuses its status read' },
     { scenario: 'scope refusal', title: 'returns the Vercel re-consent action from Deploy' },
     { scenario: 'team mismatch', title: 'refuses a Vercel Deploy outside the connection Team' },
     { scenario: 'status unavailable', title: 'retains an in-progress Vercel receipt when the provider status service is unavailable' },
@@ -180,7 +182,9 @@ it.each([
         if (scopeRefusal && init?.method === 'POST') {
             return Response.json({ error: { code: 'forbidden', message: 'Not authorized for this resource under scope' } }, { status: 403 });
         }
-        if (scenario === 'status access revoked') {
+        if (scenario === 'status access revoked'
+            || scenario === 'rollback queued status access revoked'
+            || scenario === 'rollback running status access revoked') {
             return Response.json({ error: { code: 'forbidden', message: 'Permission revoked' } }, { status: 403 });
         }
         if (scenario === 'status unavailable') {
@@ -195,9 +199,12 @@ it.each([
             ...(readyState === 'ERROR' ? { errorCode: 'NOW_SANDBOX_WORKER_ROOTDIR_NOT_EXIST',
                 errorMessage: 'provider-private-output-must-not-escape' } : {}) });
     });
+    const rollbackStatusRefused = scenario === 'rollback queued status access revoked' || scenario === 'rollback running status access revoked';
     let receipt = createDeploymentReceiptHeaderV1({ id: 'preview-receipt', environmentId: environment.environment.id,
         targetLinkId: row.targetLink.id, requestKey: 'reviewed-preview', actionOperationId: 'preview-operation',
-        state: 'running', revision: 2, requestedAtMs: 0, startedAtMs: 1, settledAtMs: undefined,
+        ...(rollbackStatusRefused ? { operation: 'rollback' as const } : {}),
+        state: scenario === 'rollback queued status access revoked' ? 'queued' : 'running', revision: 2, requestedAtMs: 0,
+        ...(scenario === 'rollback queued status access revoked' ? { startedAtMs: undefined } : { startedAtMs: 1 }), settledAtMs: undefined,
         acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: 'installation-a' } } });
     const transitions: unknown[] = [];
     let deployAdmitted = false;
@@ -416,7 +423,7 @@ it.each([
             expect(providerRequests).toHaveLength(1);
             return;
         }
-        const statusRefused = scenario === 'status access revoked';
+        const statusRefused = scenario === 'status access revoked' || rollbackStatusRefused;
         const state = statusRefused ? 'outcome_unknown' : readyState === 'READY' ? 'succeeded' : 'failed';
         expect(observed, JSON.stringify(observed)).toMatchObject({ ok: true, result: {
             state, deploymentId: receipt.id, deploymentRevision: settledRevision } });
@@ -429,7 +436,7 @@ it.each([
         if (scenario === 'concurrent observer') {
             expect(transitions[0]).toMatchObject({ expectedTargetLinkRevision: candidate.content.platform.targetLinkRevision });
         }
-        expect(providerRequests).toEqual([{ method: 'GET', path: '/v13/deployments/dpl_reviewed', body: null }]);
+        expect(providerRequests).toEqual([{ method: 'GET', path: rollbackStatusRefused ? '/v9/projects/prj_reviewed' : '/v13/deployments/dpl_reviewed', body: null }]);
         const stored = authored.artifacts.read(receipt.contentArtifactId);
         if (!stored) throw new Error('Expected retained receipt Artifact');
         const decoded = decodePlainArtifactStoredContent(stored.body);

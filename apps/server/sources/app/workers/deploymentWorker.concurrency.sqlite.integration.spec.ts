@@ -762,6 +762,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 environmentId: string;
                 deploy: () => Promise<string>;
             }>>;
+            revokeCredential: () => Promise<void>;
         }>) => Promise<void>,
     ) {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -873,7 +874,12 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 return { environmentId: env.environmentId, deploy };
             }
 
-            await verify({ createBrokerlessEnv });
+            await verify({
+                createBrokerlessEnv,
+                revokeCredential: async () => {
+                    await db.savedSecretResource.deleteMany({ where: { id: resourceId, ownerAccountId: account.id } });
+                },
+            });
         }, { authentication: 'real' });
     }
 
@@ -1030,6 +1036,154 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                     state: 'outcome_unknown',
                     acceptedHostedOperation: { outcome: { error: 'provider_request_failed' } },
                 });
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('settles accepted Brokerless builds as failed on provider rejection and outcome_unknown when observation access is lost', async () => {
+        await withBrokerlessHostedEnvironments(async ({ createBrokerlessEnv, revokeCredential }) => {
+            const envProviderRejected = await createBrokerlessEnv('env-obs-provider-rejected');
+            const envLostHttpAccess = await createBrokerlessEnv('env-obs-lost-403');
+            const envLostCredential = await createBrokerlessEnv('env-obs-lost-cred');
+
+            const providerFetch = vi.fn<typeof fetch>(async (url, init) => {
+                const { pathname } = new URL(String(url));
+                if (init?.method === 'POST' && pathname === '/v13/deployments') {
+                    const body = JSON.parse(new TextDecoder().decode(init.body as Uint8Array)) as { project: string };
+                    const id = `dpl_${body.project}`;
+                    return Response.json({
+                        id, projectId: body.project, name: body.project, target: 'production', readyState: 'BUILDING',
+                    });
+                }
+                if (pathname === '/v13/deployments/dpl_prj_env-obs-provider-rejected') {
+                    return Response.json({
+                        id: 'dpl_prj_env-obs-provider-rejected', projectId: 'prj_env-obs-provider-rejected',
+                        name: 'env-obs-provider-rejected', target: 'production', readyState: 'ERROR',
+                        errorCode: 'BUILD_FAILED', errorMessage: 'Build failed',
+                    });
+                }
+                if (pathname === '/v13/deployments/dpl_prj_env-obs-lost-403') {
+                    return Response.json(
+                        { error: { code: 'forbidden', message: 'Token revoked' } },
+                        { status: 403 },
+                    );
+                }
+                throw new Error(`Unexpected provider request: ${init?.method ?? 'GET'} ${pathname}`);
+            });
+            vi.stubGlobal('fetch', providerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                // 1) Provider authoritatively rejects the accepted build -> failed.
+                const depRejected = await envProviderRejected.deploy();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: depRejected } })).resolves.toMatchObject({
+                        state: 'failed',
+                        settledAt: expect.any(Date),
+                        acceptedHostedOperation: {
+                            outcome: { result: { state: 'failed', providerDeploymentId: 'dpl_prj_env-obs-provider-rejected' } },
+                        },
+                    });
+                }, { timeout: 5_000 });
+
+                // 2) Provider refuses status read (403) on an accepted build -> outcome_unknown (NOT failed).
+                const depLost403 = await envLostHttpAccess.deploy();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: depLost403 } })).resolves.toMatchObject({
+                        state: 'outcome_unknown',
+                        settledAt: null,
+                        acceptedHostedOperation: {
+                            outcome: { error: 'deployment_access_denied', failureCause: { httpStatus: 403 } },
+                        },
+                    });
+                }, { timeout: 5_000 });
+
+                // 3) Saved credential becomes unavailable before observation runs on an accepted build -> outcome_unknown (NOT failed).
+                const depLostCred = await envLostCredential.deploy();
+                await vi.waitFor(async () => {
+                    const row = await db.deployment.findUniqueOrThrow({ where: { id: depLostCred } });
+                    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+                    expect(receipt?.pendingAtProvider?.providerDeploymentId).toBe('dpl_prj_env-obs-lost-cred');
+                }, { timeout: 5_000 });
+                await revokeCredential();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: depLostCred } })).resolves.toMatchObject({
+                        state: 'outcome_unknown',
+                        settledAt: null,
+                        acceptedHostedOperation: { outcome: { error: expect.any(String) } },
+                    });
+                }, { timeout: 5_000 });
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('settles accepted Broker builds as failed on provider rejection and outcome_unknown when observation access is lost', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const envProviderRejected = await createHostedEnv('env-broker-obs-rejected');
+            const envLostAccess = await createHostedEnv('env-broker-obs-lost-403');
+
+            const brokerFetch = vi.fn<typeof fetch>(async (url, init) => {
+                const body = JSON.parse(String(init?.body ?? '{}'));
+                if (String(url).endsWith(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1)) {
+                    const envId = body.request.environmentId as string;
+                    return Response.json({
+                        ok: true,
+                        environmentId: envId,
+                        result: { v: 1, state: 'running', providerDeploymentId: `dpl_${envId}`, observedAtMs: Date.now() },
+                    });
+                }
+                if (String(url).endsWith(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1)) {
+                    const envId = body.effect.environmentId as string;
+                    if (envId === envProviderRejected.environmentId) {
+                        return Response.json({
+                            ok: true,
+                            environmentId: envId,
+                            result: { v: 1, state: 'failed', providerDeploymentId: `dpl_${envId}`, observedAtMs: Date.now() },
+                        });
+                    }
+                    return Response.json({
+                        ok: false,
+                        errorCode: 'deployment_access_denied',
+                        error: 'deployment_access_denied',
+                        failureCause: {
+                            phase: 'deployment.vercel.broker',
+                            errorClass: 'Error',
+                            errorCode: 'deployment_access_denied',
+                            httpStatus: 403,
+                        },
+                    });
+                }
+                throw new Error(`Unexpected broker request: ${String(url)}`);
+            });
+            vi.stubGlobal('fetch', brokerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                const depRejected = await envProviderRejected.deploy();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: depRejected } })).resolves.toMatchObject({
+                        state: 'failed',
+                        settledAt: expect.any(Date),
+                        acceptedHostedOperation: {
+                            outcome: { result: { state: 'failed', providerDeploymentId: `dpl_${envProviderRejected.environmentId}` } },
+                        },
+                    });
+                }, { timeout: 5_000 });
+
+                const depLost403 = await envLostAccess.deploy();
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: depLost403 } })).resolves.toMatchObject({
+                        state: 'outcome_unknown',
+                        settledAt: null,
+                        acceptedHostedOperation: {
+                            outcome: { error: 'deployment_access_denied', failureCause: { httpStatus: 403 } },
+                        },
+                    });
+                }, { timeout: 5_000 });
             } finally {
                 await worker.stop();
             }

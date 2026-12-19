@@ -634,7 +634,7 @@ describe('hosted deployment admission', () => {
             const { targetLinkId } = linked.json<{ targetLinkId: string }>();
             const worker = startDeploymentWorker();
             try {
-                // 1) Permanent HTTP 400 refusal must settle terminally as 'failed' (once, no retry loop) and free the Environment.
+                // 1) Permanent HTTP 400 observation refusal must settle terminally as 'outcome_unknown' (once, no retry loop) and free the Environment.
                 const first = await post(`${path}/deploy`, {
                     serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID(),
                 });
@@ -644,7 +644,7 @@ describe('hosted deployment admission', () => {
                 await vi.waitFor(async () => {
                     await expect(db.deployment.findUniqueOrThrow({ where: { id: firstAccepted.deploymentId } }))
                         .resolves.toMatchObject({
-                            state: 'failed', settledAt: expect.any(Date),
+                            state: 'outcome_unknown', settledAt: null,
                             acceptedHostedOperation: { outcome: { error: 'provider_request_failed', failureCause: { httpStatus: 400 } } },
                         });
                 }, { timeout: 4_000 });
@@ -1866,7 +1866,7 @@ describe('hosted deployment admission', () => {
                     const resumed = startDeploymentWorker();
                     try {
                         await vi.waitFor(async () => expect(await db.deployment.findFirst({
-                            where: { environmentId: env.environmentId, state: 'failed' },
+                            where: { environmentId: env.environmentId, state: retirement === 'withdrawal' ? 'outcome_unknown' : 'failed' },
                             orderBy: { requestedAt: 'desc' },
                         })).toMatchObject({
                             acceptedHostedOperation: { outcome: {

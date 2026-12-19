@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
-import { canRetryDeploymentReceiptObservationOnWake } from '@happier-dev/plugins-machine-services';
 import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { buildDeploymentTeardownInputV1, DeploymentDeployInputV1Schema, DeploymentReceiptObserveInputV1Schema, DeploymentTeardownDetachInputV1Schema,
     type ActionExecutorContext } from '@happier-dev/protocol';
@@ -9,7 +8,7 @@ import { createActionExecuteFailureError, ActionApprovalRequestCreatedResultSche
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { deploymentInProgressStates, isDeploymentSettledV1, DeploymentProviderTeardownContentV1Schema, type DeploymentProviderTeardownContentV1, DeploymentPlatformContentV1Schema, resolveDeploymentSourceMethodV1, type DeploymentPlatformContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
-import { bindPlatformDeploymentReceipt, readPlatformDeploymentProgress } from '@happier-dev/deployments/platform';
+import { bindPlatformDeploymentReceipt, classifyAcceptedDeploymentObservationFailureV1, readPlatformDeploymentProgress } from '@happier-dev/deployments/platform';
 import { readProviderDeploymentCancellationIdV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
     DEPLOYMENT_ROOT_ACTION_ROLES_V1, isDeploymentRootActionRoleAdmittedV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -560,16 +559,21 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             if (!result.ok) {
                 context.signal?.throwIfAborted();
                 const authored = isPluginErrorData(result.details) ? result.details : undefined;
-                if (receipt.deployment.operation !== 'deploy' || !deploymentInProgressStates().includes(receipt.deployment.state)
+                const disposition = classifyAcceptedDeploymentObservationFailureV1({
+                    code: result.errorCode,
+                    details: authored && 'details' in authored ? authored.details : undefined,
+                    retryable: authored?.retryable,
+                    httpStatus: result.failureCause?.httpStatus,
+                });
+                if (!deploymentInProgressStates().includes(receipt.deployment.state)
                     || result.effectAttempted === false
                     || result.failureCause?.phase?.startsWith('deployment.target.admission')
-                    || canRetryDeploymentReceiptObservationOnWake({ code: result.errorCode,
-                        details: authored && 'details' in authored ? authored.details : undefined,
-                        retryable: authored?.retryable, httpStatus: result.failureCause?.httpStatus })) return result;
-                // The provider has the deploy. A terminal status refusal ends automatic follow
-                // without asserting that the provider build itself failed.
+                    || disposition.kind === 'retry') return result;
+                // The provider already accepted the operation (deploy, rollback, promote, or teardown).
+                // A terminal status refusal ends automatic follow and releases Environment occupancy
+                // without asserting that the provider operation itself failed.
                 const written = await writeObservation(receipt, content, {
-                    ...content.platform.observation, state: 'outcome_unknown', observedAtMs: Date.now(),
+                    ...content.platform.observation, state: disposition.state, observedAtMs: Date.now(),
                 }, context, environmentRevision, controller, { providerRefusal: { ...result, effectAttempted: true } });
                 return written.ok ? { ok: true, result: written } : written;
             }
@@ -758,15 +762,20 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     if (role === 'observe') {
                         request.context.signal?.throwIfAborted();
                         const authored = isPluginErrorData(result.details) ? result.details : undefined;
+                        const disposition = classifyAcceptedDeploymentObservationFailureV1({
+                            code: result.errorCode,
+                            details: authored && 'details' in authored ? authored.details : undefined,
+                            retryable: authored?.retryable,
+                            httpStatus: result.failureCause?.httpStatus,
+                        });
                         if (result.effectAttempted === false
                             || result.failureCause?.phase?.startsWith('deployment.target.admission')
-                            || canRetryDeploymentReceiptObservationOnWake({ code: result.errorCode,
-                                details: authored && 'details' in authored ? authored.details : undefined,
-                                retryable: authored?.retryable, httpStatus: result.failureCause?.httpStatus })) return result;
+                            || disposition.kind === 'retry') return result;
                     }
                     const httpStatus = result.failureCause?.httpStatus;
                     const vendorClientRefusal = typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500;
-                    const unknown = isActionOutcomeUnknownErrorCodeV1(result.errorCode)
+                    const unknown = role === 'observe'
+                        || isActionOutcomeUnknownErrorCodeV1(result.errorCode)
                         || (result.effectAttempted === true && !vendorClientRefusal);
                     const failureContent = receiptFailureContent(content, result, result.effectAttempted === false
                         ? 'admission' : role === 'observe' || role === 'teardown' ? role : 'send');
