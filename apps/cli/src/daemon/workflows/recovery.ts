@@ -677,6 +677,56 @@ async function recoverInvocationCustody(params: Readonly<{
       const fetched = await Promise.all(missingReadIds.map(async (id) => [id, await readInvocation(id)] as const));
       for (const [id, row] of fetched) prefetchedInvocations.set(id, row);
     }
+    // Observe independent leaf executions concurrently while keeping durable
+    // fact commits strictly sequential in page order to avoid parent CAS races.
+    type LeafObservationOutcome =
+      | Readonly<{
+          ok: true;
+          preResolvedActionLeaf: Readonly<{ ok: true; value: Awaited<ReturnType<typeof resolveFrozenLeaf>> } | { ok: false }> | undefined;
+          observed: WorkflowInvocationRecoveryObservation;
+        }>
+      | Readonly<{ ok: false; error: unknown }>;
+    const leafTasks = new Map<number, Promise<LeafObservationOutcome>>();
+    if (!params.signal?.aborted) {
+      for (let idx = 0; idx < parsedIndexes.length; idx += 1) {
+        const index = parsedIndexes[idx]!;
+        const invocation = inlineOpened[idx] ?? prefetchedInvocations.get(index.id);
+        if (!invocation || invocation.index.lifecycle !== index.lifecycle) continue;
+        const exactIndex = invocation.index;
+        const progress = invocation.progress;
+        const currentLifecycle = exactIndex.lifecycle;
+        if ((currentLifecycle === 'pending' || currentLifecycle === 'waiting_for_capacity')
+          && !(params.run.state === 'interrupted' && progress.blockKind === 'step')) continue;
+        if (progress.blockKind !== 'step' && progress.blockKind !== 'action') continue;
+        leafTasks.set(idx, (async (): Promise<LeafObservationOutcome> => {
+          try {
+            let preResolvedActionLeaf: Readonly<{ ok: true; value: Awaited<ReturnType<typeof resolveFrozenLeaf>> } | { ok: false }> | undefined;
+            let frozenActionContract: WorkflowMaterializedLeafV1['actionContract'] | undefined;
+            if (progress.blockKind === 'action') {
+              try {
+                const resolved = await resolveFrozenLeaf(invocation);
+                preResolvedActionLeaf = { ok: true, value: resolved };
+                frozenActionContract = await actionContractFromResolved(invocation, resolved);
+              } catch {
+                preResolvedActionLeaf = { ok: false };
+              }
+            }
+            const observed = await params.reconcileInvocation({
+              run: params.run, index: exactIndex,
+              progress,
+              ...(progress.blockKind === 'action' ? { frozenActionContract } : {}),
+              terminalParent: isTerminalAutomationRunStateV3(params.run.state),
+              cancellationRequested: currentLifecycle === 'cancel_requested',
+              parentAttempt: params.parentAttempt, trigger: params.trigger,
+              ...(params.signal ? { signal: params.signal } : {}),
+            });
+            return { ok: true, preResolvedActionLeaf, observed };
+          } catch (error) {
+            return { ok: false, error };
+          }
+        })());
+      }
+    }
     for (let idx = 0; idx < parsedIndexes.length; idx += 1) {
       const index = parsedIndexes[idx]!;
       const invocation = inlineOpened[idx] ?? prefetchedInvocations.get(index.id);
@@ -757,26 +807,14 @@ async function recoverInvocationCustody(params: Readonly<{
         allResolved = false;
         continue;
       }
-      let preResolvedActionLeaf: Readonly<{ ok: true; value: Awaited<ReturnType<typeof resolveFrozenLeaf>> } | { ok: false }> | undefined;
-      let frozenActionContract: WorkflowMaterializedLeafV1['actionContract'] | undefined;
-      if (progress.blockKind === 'action') {
-        try {
-          const resolved = await resolveFrozenLeaf(invocation);
-          preResolvedActionLeaf = { ok: true, value: resolved };
-          frozenActionContract = await actionContractFromResolved(invocation, resolved);
-        } catch {
-          preResolvedActionLeaf = { ok: false };
-        }
+      const leafTask = leafTasks.get(idx);
+      const leafOutcome = leafTask ? await leafTask : undefined;
+      if (!leafOutcome) {
+        allResolved = false;
+        continue;
       }
-      const observed = await params.reconcileInvocation({
-        run: params.run, index: exactIndex,
-        progress,
-        ...(progress.blockKind === 'action' ? { frozenActionContract } : {}),
-        terminalParent: isTerminalAutomationRunStateV3(params.run.state),
-        cancellationRequested: currentLifecycle === 'cancel_requested',
-        parentAttempt: params.parentAttempt, trigger: params.trigger,
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
+      if (!leafOutcome.ok) throw leafOutcome.error;
+      const { preResolvedActionLeaf, observed } = leafOutcome;
       const transition = await commitObservation(invocation, observed, {
         deferRootRefresh: true,
         ...(preResolvedActionLeaf !== undefined ? { preResolvedLeaf: preResolvedActionLeaf } : {}),
