@@ -8130,6 +8130,7 @@ export const it: TranslationStructure = {
         question: "Claude mostra una finestra di dialogo. Apri il terminale per esaminarla e scegliere come continuare.",
         openTerminal: "Apri terminale",
         description: "Esamina e rispondi alla finestra di dialogo nel terminale di Claude.",
+        closedInTerminal: "Chiuso nel terminale di Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>
         `${count} ${plural({ count, singular: "domanda", plural: "domande" })}`,

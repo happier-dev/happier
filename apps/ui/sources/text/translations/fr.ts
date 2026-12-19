@@ -7395,6 +7395,7 @@ export const fr: TranslationStructure = {
                 question: 'Claude affiche un dialogue. Ouvre le terminal pour le consulter et choisir la suite.',
                 openTerminal: 'Ouvrir le terminal Claude',
                 description: 'Consulte et réponds au dialogue dans le terminal de Claude.',
+                closedInTerminal: 'Fermé dans le terminal de Claude',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} questions`,
             other: 'Autre',

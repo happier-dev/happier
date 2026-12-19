@@ -7870,6 +7870,7 @@ export const pl: TranslationStructure = {
         question: "Claude wyświetla okno dialogowe. Otwórz terminal, aby je sprawdzić i wybrać sposób kontynuacji.",
         openTerminal: "Otwórz terminal",
         description: "Sprawdź okno dialogowe i odpowiedz na nie w terminalu Claude.",
+        closedInTerminal: "Zamknięto w terminalu Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>
         `${count} ${plural({ count, one: "pytanie", few: "pytania", many: "pytań" })}`,

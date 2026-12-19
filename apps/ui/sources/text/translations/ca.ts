@@ -7424,6 +7424,7 @@ deps: {
                 question: 'Claude mostra un diàleg. Obre el terminal per revisar-lo i triar com continuar.',
                 openTerminal: 'Obre el terminal',
                 description: 'Revisa i respon el diàleg al terminal de Claude.',
+                closedInTerminal: 'Tancat al terminal de Claude',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'pregunta', plural: 'preguntes' })}`,
             other: 'Altres',

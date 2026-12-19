@@ -35,7 +35,7 @@ describe('historical Agent consumers', () => {
         );
     }
 
-    describe('resolveToolPermissionTerminalErrorMessage', () => {
+    describe('resolveToolPermissionTerminalOutcome', () => {
         const deniedTool = makeToolCall({
             name: 'Bash',
             state: 'error',
@@ -43,8 +43,8 @@ describe('historical Agent consumers', () => {
         } as Parameters<typeof makeToolCall>[0]);
 
         it('does not blame the current Agent read-only mode for a denial the previous Agent made', async () => {
-            const { resolveToolPermissionTerminalErrorMessage } =
-                await import('@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage');
+            const { resolveToolPermissionTerminalOutcome } =
+                await import('@/components/tools/shell/permissions/resolveToolPermissionTerminalOutcome');
             const index = indexForSwitch('claude', 'codex');
             // The Session is on Codex now, in read-only mode. The denial on
             // screen happened while Claude was running, and Claude has no
@@ -52,40 +52,40 @@ describe('historical Agent consumers', () => {
             const historicalAgentId = resolveHistoricalAgentIdAtSeq(index, CLAUDE_ERA_SEQ);
             expect(historicalAgentId).toBe('claude');
 
-            const message = resolveToolPermissionTerminalErrorMessage({
+            const outcome = resolveToolPermissionTerminalOutcome({
                 tool: deniedTool,
                 metadata: { flavor: 'codex', permissionMode: 'read-only' } as never,
                 historicalAgentId,
             });
 
-            expect(message).toBe('errors.permissionDenied');
+            expect(outcome?.message).toBe('errors.permissionDenied');
         });
 
         it('still blames read-only mode for a denial the Codex-era row really made', async () => {
-            const { resolveToolPermissionTerminalErrorMessage } =
-                await import('@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage');
+            const { resolveToolPermissionTerminalOutcome } =
+                await import('@/components/tools/shell/permissions/resolveToolPermissionTerminalOutcome');
             const index = indexForSwitch('claude', 'codex');
 
-            const message = resolveToolPermissionTerminalErrorMessage({
+            const outcome = resolveToolPermissionTerminalOutcome({
                 tool: deniedTool,
                 metadata: { flavor: 'codex', permissionMode: 'read-only' } as never,
                 historicalAgentId: resolveHistoricalAgentIdAtSeq(index, CODEX_ERA_SEQ),
             });
 
-            expect(message).toBe('errors.permissionDeniedReadOnlyMode');
+            expect(outcome?.message).toBe('errors.permissionDeniedReadOnlyMode');
         });
 
         it('keeps the live-metadata answer when the Session never switched', async () => {
-            const { resolveToolPermissionTerminalErrorMessage } =
-                await import('@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage');
+            const { resolveToolPermissionTerminalOutcome } =
+                await import('@/components/tools/shell/permissions/resolveToolPermissionTerminalOutcome');
 
-            const message = resolveToolPermissionTerminalErrorMessage({
+            const outcome = resolveToolPermissionTerminalOutcome({
                 tool: deniedTool,
                 metadata: { flavor: 'codex', permissionMode: 'read-only' } as never,
                 historicalAgentId: null,
             });
 
-            expect(message).toBe('errors.permissionDeniedReadOnlyMode');
+            expect(outcome?.message).toBe('errors.permissionDeniedReadOnlyMode');
         });
     });
 
