@@ -5,7 +5,7 @@ import { MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1S
 import { RECONCILIATION, reference, ROLE_SCHEMAS, VercelOperationSchema, VercelResourceSchema, type VercelOperation } from './schemas.js';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedControllerReportV1Schema, projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { createManagedNativeBootstrapIO, ManagedMachineControllerError, reconcileManagedMachine, type ManagedMachineReconciliation } from '@happier-dev/cli-common/machines/managed';
+import { ManagedMachineControllerError, reconcileManagedMachine, type ManagedMachineReconciliation } from '@happier-dev/cli-common/machines/managed';
 import { deliverManagedNativeArchive } from '../../../../cli-common/src/machines/managed/nativeFileDelivery.js';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
@@ -137,9 +137,10 @@ describe('Vercel enrollment recovery', () => {
         } }),
         bootstrap: {
           preflight: unused, prepareCredential: unused, readCredential: unused,
-          enroll: async ({ machine, correlation, invoke }) => {
+          enroll: async ({ machine, native }) => {
+            if (!native) throw new Error('Expected native bootstrap transport');
             await deliverManagedNativeArchive({ chunks: (async function* () { yield Uint8Array.of(42); })(),
-              guestPath: '/payload', resource: bound.value, totalBytes: 1 }, createManagedNativeBootstrapIO(correlation, invoke));
+              guestPath: '/payload', resource: bound.value, totalBytes: 1 }, native);
             return { ...machine, enrolledMachineId: 'guest' };
           },
         },
