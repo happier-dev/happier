@@ -15,17 +15,14 @@ let lastSpawnCwd: string | null = null;
 let lastSpawnCommand: string | null = null;
 let lastSpawnArgs: string[] = [];
 
-vi.mock('../process/cliLaunchSpec', () => ({
+vi.mock('../process/cliLaunchSpec', async (importOriginal) => ({
+    ...await importOriginal<typeof import('../process/cliLaunchSpec')>(),
     resolveCliTestLaunchSpec: vi.fn(async (params: { testDir: string }) => ({
         command: process.execPath,
         args: [resolve(params.testDir, 'fake-cli.mjs')],
         cwd: resolve(params.testDir),
         env: {},
     })),
-    resolveCliTestLaunchSpecOrOverride: vi.fn(async (
-        explicit: unknown,
-        resolveDefault: () => Promise<unknown>,
-    ) => explicit ?? await resolveDefault()),
 }));
 
 vi.mock('../process/spawnProcess', () => ({
