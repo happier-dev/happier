@@ -128,6 +128,25 @@ describe('startServerLight retry diagnostics', () => {
     }
   });
 
+  it.each([undefined, 'HAPPY', 'HAPPIER'])('Playwright UI uses source unless a dist launch is requested via %s', async prefix => {
+    for (const key of ['HAPPY', 'HAPPIER']) {
+      vi.stubEnv(`${key}_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT`, prefix === key ? '0' : undefined);
+      vi.stubEnv(`${key}_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD`, undefined);
+    }
+    vi.stubEnv('HAPPIER_E2E_LOGS_DIR', isolatedLeasesDir);
+    sharedDepsBuildFailure = new Error('DIST_BUILD_REQUESTED');
+    const { default: setup } = await import('../uiE2e/globalSetup');
+    if (prefix) {
+      await expect(setup()).rejects.toThrow('DIST_BUILD_REQUESTED');
+      return;
+    }
+    await setup();
+    const { resolveServerStartLaunchSpec } = await import('./serverLight');
+    const launch = resolveServerStartLaunchSpec({ provider: 'sqlite', env: process.env });
+    expect(launch.args).toContain(join(repoRootDir(), 'apps/server/sources/main.light.ts'));
+    expect(sharedDepsBuildCount).toBe(0);
+  });
+
   it('builds shared dependencies once per run, not once per server start', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'happier-server-light-run-prepared-'));
     const previous = process.env.HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD;
