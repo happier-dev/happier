@@ -18,6 +18,7 @@
 // each class substitutes for.
 
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -46,7 +47,7 @@ import {
   type ConnectedServiceId,
 } from '@happier-dev/protocol';
 
-import { upsertEncryptedAccountSettingsV2 } from './accountSettings';
+import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from './accountSettings';
 import { createTestAuth, createTestTerminalAuth, type TestAuth } from './auth';
 import { seedCliAuthForTestAccount } from './cliAuth';
 import { daemonControlPostJson } from './daemon/controlServerClient';
@@ -420,9 +421,14 @@ export async function createConnectedServiceProfile(params: Readonly<{
       },
     });
     const content = sealQualifiedConnectedAccountContentEnvelope({
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
+      writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: params.fixture.serverBaseUrl, token: params.fixture.auth.token }),
+      kind: 'credential', accountMode: 'e2ee',
       material: params.fixture.machineKey
-        ? { type: 'dataKey', machineKey: params.fixture.machineKey }
+        ? {
+          type: 'dataKey',
+          machineKey: params.fixture.machineKey,
+          contentRoot: deriveAccountContentRootV2(params.fixture.accountSecret),
+        }
         : { type: 'legacy', secret: params.fixture.accountSecret },
       payload,
       randomBytes: (length) => randomBytes(length),
