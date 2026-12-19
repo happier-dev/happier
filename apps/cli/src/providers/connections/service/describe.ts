@@ -14,6 +14,7 @@ import {
   getProviderContribution,
   resolveProviderContributionRegistryEntry,
 } from '@/providers/registry/lookup';
+import { readProviderModelNameCatalog } from '@/providers/registry/contributions';
 import { parseProviderError, redactProviderSettingsDiagnostic } from './settings';
 import type {
   LoadProviderConnectionDescribeProjection,
@@ -109,8 +110,32 @@ export async function describeProviderConnections(
   const accountDefinitions = [...registry.providersByContributionKey].map(([contributionKey, contribution]) => ({
     contributionKey, definition: contribution.definition, provenance: contribution.provenance,
   }));
-  let runtimeState: Promise<ProviderRuntimeStateFileV1> | undefined;
-  const readRuntimeState = (read: () => Promise<ProviderRuntimeStateFileV1>) => runtimeState ??= read();
+  let modelNameCatalog: ReturnType<typeof readProviderModelNameCatalog> | undefined;
+  const readModelNameCatalog = () => modelNameCatalog ??= readProviderModelNameCatalog(registry);
+  // One point-in-time description reads and indexes machine-wide runtime state once,
+  // giving each connection only its own rows instead of rescanning the full file N times.
+  let runtimeStateForConnectionPromise: Promise<(targetConnectionId: string) => ProviderRuntimeStateFileV1> | undefined;
+  const readRuntimeStateForConnection = (targetConnectionId: string) => (read: () => Promise<ProviderRuntimeStateFileV1>) => (
+    runtimeStateForConnectionPromise ??= read().then((state) => {
+      const endpointHealthByConnectionId = new Map<string, ProviderRuntimeStateFileV1['endpointHealth'][number][]>();
+      const catalogsByConnectionId = new Map<string, ProviderRuntimeStateFileV1['catalogs'][number][]>();
+      const modelLoadStatesByConnectionId = new Map<string, ProviderRuntimeStateFileV1['modelLoadStates'][number][]>();
+      const append = <T>(index: Map<string, T[]>, id: string, value: T) => {
+        const rows = index.get(id);
+        if (rows) rows.push(value);
+        else index.set(id, [value]);
+      };
+      for (const row of state.endpointHealth) append(endpointHealthByConnectionId, row.key.connectionId, row);
+      for (const row of state.catalogs) append(catalogsByConnectionId, row.key.connectionId, row);
+      for (const row of state.modelLoadStates) append(modelLoadStatesByConnectionId, row.key.connectionId, row);
+      return (id: string): ProviderRuntimeStateFileV1 => ({
+        ...state,
+        endpointHealth: endpointHealthByConnectionId.get(id) ?? [],
+        catalogs: catalogsByConnectionId.get(id) ?? [],
+        modelLoadStates: modelLoadStatesByConnectionId.get(id) ?? [],
+      });
+    })
+  ).then((selectForConnection) => selectForConnection(targetConnectionId));
   // Compatibility is advisory presentation data. A broken plugin runtime must
   // not block Provider connection reads or mutations; resolution and
   // authorization below remain independently fail-closed.
@@ -237,7 +262,8 @@ export async function describeProviderConnections(
             registry,
             dnsEvidence,
             resolution: resolved,
-            readRuntimeState,
+            readRuntimeState: readRuntimeStateForConnection(connection.id),
+            modelNameCatalog: readModelNameCatalog(),
             refreshOnDetailOpen: Boolean(input.connectionId && input.admitSavedSecrets),
             lifetime,
           });

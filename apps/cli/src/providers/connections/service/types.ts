@@ -23,6 +23,7 @@ import type {
   ProviderContributionRegistryView,
   ProviderEndpointDnsEvidence,
 } from '@/providers/registry';
+import type { readProviderModelNameCatalog } from '@/providers/registry/contributions';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { ProviderOperationLifetime } from '@/providers/operationLifetime';
 import type { ProviderLocalInstallationReadResult } from '@/providers/discovery/installations';
@@ -124,6 +125,8 @@ export type ProviderConnectionRuntimeSummaryInput = Readonly<{
   resolution: Extract<ProviderConnectionResolution, { status: 'resolved' }>;
   /** Share one runtime-state observation across the connections in this description. */
   readRuntimeState?(read: () => Promise<ProviderRuntimeStateFileV1>): Promise<ProviderRuntimeStateFileV1>;
+  /** Display facts from the exact registry projection held by this description. */
+  modelNameCatalog?: ReturnType<typeof readProviderModelNameCatalog>;
   refreshOnDetailOpen?: boolean;
   /** The public description/mutation budget that admitted this runtime read. */
   lifetime: ProviderOperationLifetime;
