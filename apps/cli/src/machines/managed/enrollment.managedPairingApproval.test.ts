@@ -378,11 +378,12 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
     };
 }
 
-function autoApprovePromptUpdate(): NonNullable<ActionExecutorContext['operationOwnerUpdate']> {
+function autoApprovePromptUpdate(onPrompt: () => void = () => {}): NonNullable<ActionExecutorContext['operationOwnerUpdate']> {
     return {
         update(patch) {
             const ref = patch.domainRef;
             if (ref?.kind === 'managedMachine' && ref.bootstrapTask?.prompt?.kind === 'auth.approveRemoteProvisioning') {
+                onPrompt();
                 const promptTaskId = ref.bootstrapTask.id;
                 queueMicrotask(() => {
                     void getLiveSystemTasksRunnerAdapter().respond({
@@ -399,14 +400,16 @@ describe('managed pairing approval admission', () => {
     afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
     it('submits v3 pairing through the admitted controller instead of direct auth response', async () => {
         const h = await createReconcileAuthorityHarness();
+        let pairingPrompts = 0;
         try {
             await expect(reconcileManagedMachine({ input: h.createInput(), options: {
                 requestId: 'acquire-request-1', context: { surface: 'agent', authority: 'account_automation',
                     externalActionExecutionAuthorization: h.authorization,
                     operationAcceptance: { operationId: 'op-managed-pairing', actionId: MANAGED_ACQUIRE_ACTION_ID_V1, accept() {} },
-                    operationOwnerUpdate: autoApprovePromptUpdate(),
+                    operationOwnerUpdate: autoApprovePromptUpdate(() => { pairingPrompts++; }),
                 } }, client: h.createClient(), machine: h.baseMachine, action: MANAGED_ACQUIRE_ACTION_ID_V1,
             })).resolves.toBeNull();
+            expect(pairingPrompts).toBe(0);
             expect(h.authPosts).toEqual([]);
             expect(h.pairingApprovals).toHaveLength(1);
             const posted = h.pairingApprovals[0];

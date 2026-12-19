@@ -375,6 +375,8 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
     supportsTokenOnly?: boolean;
     signal?: AbortSignal;
   }>) => Promise<void>;
+  /** Host-private admission port; never part of serialized task configuration. */
+  approveAdmittedEnrollmentRequest?: RemoteSshBootstrapMachineDeps['approveLocalAuthRequest'];
   createHappierJsonExecutor?: (params: Readonly<{
     parsed: RemoteBootstrapMachineParams;
     auth: RemoteSshAuth;
@@ -596,6 +598,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
         signal: ctx.signal,
         ...(deps.createHappierJsonExecutor ? { createHappierJsonExecutor: deps.createHappierJsonExecutor } : {}),
       });
+      const approveAdmittedEnrollmentRequest = deps.approveAdmittedEnrollmentRequest;
       return await runRemoteMachineBootstrapRecipe({
         ctx, parsedRemote, parsedLocalForApproval, relayRuntime, relayRuntimeLocalServerUrl,
         initialAdminAccess,
@@ -607,6 +610,8 @@ export function createRemoteSshBootstrapMachineTaskKind(
           parsed: parsedRemote, auth, knownHostsMode, signal: ctx.signal,
         }),
         approveLocalAuthRequest: (request) => deps.approveLocalAuthRequest({ ...request, parsed: parsedLocalForApproval }),
+        approveAdmittedEnrollmentRequest: approveAdmittedEnrollmentRequest
+          ? request => approveAdmittedEnrollmentRequest({ ...request, parsed: parsedLocalForApproval }) : undefined,
         deliverAuthApproval: deps.deliverAuthApproval,
         reviewedChild: deps.reviewedChild,
         assertCurrent: parsedRemote.managedEnrollment

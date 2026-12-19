@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ApprovalRequestPublicSettlementSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { MachinePresetActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
@@ -17,9 +17,15 @@ import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto
 import { sealManagedMachinePresetContentV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { MachineIsolationGetResultV1Schema } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import { ManagedListOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionWorkspaceReturnPreviewV1Schema } from '@happier-dev/protocol/actions/specs/session/projectFilesReturn';
+import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { MachineInstallationBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { readStoredMachineRegistration, resolveMachineRegistrationPath } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
@@ -27,6 +33,8 @@ import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/
 import { installBundledPluginUiDeclarationsForTests } from '@happier-tests/ui-action-client';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
+import { createTestAccountRecoveryAuth } from '../../src/testkit/auth';
+import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -59,11 +67,17 @@ beforeAll(async () => {
   await mkdir(testDir, { recursive: true });
   const fakeAgent = join(testDir, 'sandbox-claude');
   execFileSync('cc', [resolve(repoRootDir(), 'packages/tests/fixtures/machines/sandbox-claude.c'), '-o', fakeAgent]);
+  // The chosen Docker guest reaches the disposable Home over its normal bridge.
+  const guestHomeHost = execFileSync('docker', ['network', 'inspect', 'bridge',
+    '--format', '{{(index .IPAM.Config 0).Gateway}}'], { encoding: 'utf8' }).trim();
+  if (!guestHomeHost) throw new Error('The Docker bridge must expose its Home gateway');
   database = databaseUrl ? undefined : await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
-  fixture = await startTeamSetupFFixture({ testDir, serverEnv: { DATABASE_URL: databaseUrl ?? database!.homeDatabaseUrl },
+  fixture = await startTeamSetupFFixture({ testDir, guestReachableHome: { host: guestHomeHost },
+    serverEnv: { DATABASE_URL: databaseUrl ?? database!.homeDatabaseUrl, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' },
     requestBodyMaxBytes: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
     captureRequestBody: request => request.method === 'POST' && request.path === declarationClaimPath });
   account = await fixture.createAccount('sandbox-owner');
+  expect((await fixture.claimHomeOwner(account)).result.status).toBe('claimed');
   // The folder journeys exercise Project files with no surrounding Git repository.
   workspace = await createTempDirHandle({ prefix: 'sandbox-journeys-workspace-' });
   machine = await fixture.enrollDaemon(account, { workspaceDir: workspace.path, env: { HAPPIER_CLAUDE_PATH: fakeAgent } });
@@ -196,13 +210,13 @@ function containerId(managedId: string) {
   return ids[0]!;
 }
 
-async function createPreset(name: string, extra: Partial<ManagedMachinePresetContentV1> = {}) {
+async function createPreset(name: string, extra: Partial<ManagedMachinePresetContentV1> = {}, target = controller) {
   if (!fixture) throw new Error('Fixture not started');
   const id = randomUUID();
   const owner = { kind: 'account' as const, accountId: readAccountIdFromToken(account.credentials.token)! };
   const response = await fetch(`${fixture.server.baseUrl}/v1/machines/presets/recipient-census`, {
     method: 'POST', headers: { Authorization: `Bearer ${account.credentials.token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ homeId: fixture.serverId, owner, controller }),
+    body: JSON.stringify({ homeId: fixture.serverId, owner, controller: target }),
   });
   expect(response.status).toBe(200);
   const census = ManagedMachinePresetRecipientCensusResultV1Schema.parse(await response.json());
@@ -216,7 +230,7 @@ async function createPreset(name: string, extra: Partial<ManagedMachinePresetCon
   const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content, recipientCensus: census.recipients,
     homeId: fixture.serverId, actor, randomBytes: length => new Uint8Array(randomBytes(length)) });
   const saved = MachinePresetActionOutputSchemasV1['machines.presets.create'].parse(await action('machines.presets.create', {
-    id, homeId: fixture.serverId, owner, controller, contentEncryptionMode: 'e2ee', ...sealed,
+    id, homeId: fixture.serverId, owner, controller: target, contentEncryptionMode: 'e2ee', ...sealed,
   }));
   expect(saved.kind).toBe('saved');
   if (saved.kind !== 'saved') throw new Error(`Preset save refused: ${JSON.stringify(saved)}`);
@@ -481,4 +495,116 @@ it.each([
   }, { timeoutMs: 60_000, context: `${ingress} native sandbox deletion and Home result settle` });
   expect(await read()).toMatchObject({ allocation: 'confirmed-absent', desired: 'delete' });
   console.info(JSON.stringify({ journey: 'MACH-J8', ingress, runtimeMs: Math.round(performance.now() - startedAt), testDir }));
+}, 0);
+
+it('opens a due Run armed to an own preset controller and reopens it after restart', async () => {
+  if (!fixture || !ui || !workspace) throw new Error('Own controller and App Account are required');
+  const approver = await createTestAccountRecoveryAuth(fixture.server.baseUrl, account.auth, 'ml-dsa-65');
+  const armedMachine = await fixture.enrollDaemon({ ...account,
+    uiCredentials: buildTestAccountCliAuthCredentials({ auth: approver, mode: 'legacy' }),
+  }, { workspaceDir: workspace.path, env: { HAPPIER_CLAUDE_PATH: join(testDir, 'sandbox-claude') } });
+  const registration = await readStoredMachineRegistration(resolveMachineRegistrationPath(join(armedMachine.homeDir, 'servers'), armedMachine.cliServerId));
+  expect(registration?.confirmedByServer).toBe(true);
+  const binding = MachineInstallationBindingV1Schema.parse(registration?.installationBindingByMachineId?.[armedMachine.target.machineId]);
+  expect(binding).toMatchObject({ homeId: fixture.serverId, machineId: armedMachine.target.machineId,
+    accountId: readAccountIdFromToken(account.credentials.token) });
+  await waitFor(() => ui?.isMachineControlReady(armedMachine.target.machineId) === true,
+    { timeoutMs: 60_000, context: 'the App can reach the controller paired by the active recovery device' });
+  const armedController = { machineId: binding.machineId, installationId: binding.installationId };
+  if (!fixture.guestHomeCaCertificatePath) throw new Error('The native guest needs the disposable Home public CA');
+  const homeCa = (await readFile(fixture.guestHomeCaCertificatePath)).toString('base64');
+  const fakeAgent = (await readFile(join(testDir, 'sandbox-claude'))).toString('base64');
+  const presetName = 'Own unattended preset';
+  const { preset } = await createPreset(presetName, { launch: { provider: contribution, schemaVersion: 1, name: presetName,
+    choices: { runtime: 'docker', configuration: { kind: 'image', image: process.env.HAPPIER_TEST_SANDBOX_IMAGE!,
+      setupScript: [
+        'apt-get update && apt-get install -y --no-install-recommends libatomic1',
+        `printf '%s' '${homeCa}' | base64 -d > /usr/local/share/ca-certificates/happier-fixture.crt`,
+        'update-ca-certificates',
+        `printf '%s' '${fakeAgent}' | base64 -d > /usr/local/bin/claude`,
+        'chmod 0755 /usr/local/bin/claude',
+      ].join(' && ') } } } }, armedController);
+  const receipt = `WAKE_B9_${randomUUID()}`;
+  const prompt = `Reply with exactly ${receipt}.`;
+  const scheduledAt = Date.now() + 60_000;
+  const { set, triggerId } = WorkflowTriggerWriteResultV1Schema.parse(await action('workflow.trigger.add', {
+    armingCustody: 'device',
+    project: { machineId: armedMachine.target.machineId, directory: armedMachine.workspaceDir,
+      sessionPlacement: { kind: 'preset', homeId: preset.homeId, presetId: preset.id } },
+    target: { kind: 'inline', definition: { version: 1,
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        conversation: { kind: 'fresh' }, permissionMode: 'read-only', terminal: { mode: 'plain' } },
+      blocks: [{ kind: 'step', id: 'own-unattended-step',
+        document: { text: prompt, references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+    } },
+    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt } },
+  }));
+  expect(set).toMatchObject({ arming: { kind: 'device', scope: 'own' },
+    triggers: [{ id: triggerId, nextRunAt: scheduledAt }] });
+  const historyUrl = `${fixture.server.baseUrl}/v3/automations/${encodeURIComponent(set.automationId)}/runs`;
+  const history = async () => {
+    // Occurrence history is available while the controller is still acquiring a guest for the Run.
+    const response = await fetch(historyUrl, { headers: { Authorization: `Bearer ${approver.token}` } });
+    expect(response.status).toBe(200);
+    return AutomationV3RunListResponseSchema.parse(await response.json()).runs;
+  };
+  expect(await history()).toEqual([]);
+  await waitFor(async () => (await history()).length > 0,
+    { timeoutMs: 130_000, intervalMs: 1_000, failFast: true, context: 'the Home admits the due own-preset occurrence' });
+  const runs = await history();
+  expect(runs).toHaveLength(1);
+  const [due] = runs;
+  if (!due) throw new Error('Scheduled Run is missing from its history');
+  expect(due).toMatchObject({ automationId: set.automationId, triggerId, dueAt: scheduledAt,
+    cause: { kind: 'trigger', triggerId, triggerKind: 'schedule', evidence: { scheduledFor: scheduledAt } } });
+
+  const acquisition = async () => ActionOperationListV1ResponseSchema.parse(await action('action.operations.list', {
+    ...armedMachine.target, requestIdentity: { actionId: MANAGED_ACQUIRE_ACTION_ID_V1, requestId: due.id },
+  })).items[0];
+  await waitFor(async () => {
+    const operation = await acquisition();
+    if (operation?.state === 'failed') {
+      const failure = operation.error;
+      const details = failure?.details;
+      console.info(JSON.stringify({ journey: 'B9-scope-denied', state: operation.state,
+        errorCode: failure?.errorCode, effectAttempted: failure?.effectAttempted ?? 'absent',
+        failureCause: failure?.failureCause ?? 'absent',
+        native: details?.kind === 'managedNative' ? details.nativeCause : null,
+        controller: details?.kind === 'managedControllerRequest' ? {
+          path: details.path, category: details.category, status: details.status ?? null,
+          code: details.code ?? null } : null,
+        requests: fixture.requestProxy?.entries().filter(row => row.path.startsWith('/v1/machines/managed/controller/')
+          || row.path.includes('execution-authorizations')).map(row => ({ method: row.method, path: row.path, status: row.statusCode })),
+      }));
+    }
+    expect(operation?.state, `Managed acquisition failure: ${operation?.error?.errorCode}`).not.toBe('failed');
+    return operation?.state === 'succeeded';
+  }, { timeoutMs: 180_000, intervalMs: 1_000, failFast: true, context: 'the selected controller acquires the Run’s guest' });
+  const placed = await resources(preset.id);
+  expect(placed).toMatchObject([{ controller: armedController, preset: { id: preset.id }, allocation: 'bound' }]);
+  const [guest] = placed;
+  if (!guest?.enrolledMachineId) throw new Error('The acquired preset has no enrolled guest');
+
+  await waitFor(async () => (await history()).some(run => run.id === due.id && run.finishedAt !== null),
+    { timeoutMs: 60_000, intervalMs: 1_000, failFast: true, context: 'the armed Workflow reaches a terminal result' });
+  expect(await history()).toMatchObject([{ id: due.id, workflowRunState: 'succeeded', errorCode: null }]);
+  const invocation = WorkflowInvocationListResultV1Schema.parse(await action('workflow.run.invocations.list',
+    { runId: due.id, includeContent: true })).invocationDetails?.find(row => row.progress.blockKind === 'step');
+  const execution = invocation?.progress.execution;
+  if (execution?.kind !== 'session' && execution?.kind !== 'session_ready') throw new Error('The armed Workflow has no Session');
+  sessionIds.add(execution.sessionId);
+  const transcript = SessionTranscriptGetSemanticSuccessSchema.parse(await action('session.transcript.get', {
+    sessionId: execution.sessionId, roles: ['user', 'assistant'],
+  }));
+  expect(transcript.items.filter(item => item.role === 'user' && item.text?.includes(receipt))).toHaveLength(1);
+  expect(transcript.items.filter(item => item.role === 'assistant' && item.text?.includes(receipt))).toHaveLength(1);
+
+  await armedMachine.restart();
+  const { connectUiPersonActionClient } = await import('@happier-tests/ui-action-client');
+  await ui.close();
+  ui = await connectUiPersonActionClient({ serverUrl: fixture.server.baseUrl, accountSecret: account.auth.accountSigningSeed });
+  await waitFor(() => ui?.isAccountReady() === true, { context: 'the fresh App opens the same Account' });
+  const reopened = WorkflowRunGetResultV1Schema.parse(await action('workflow.run.get', { runId: due.id }));
+  expect(reopened).toMatchObject({ run: { id: due.id, state: 'succeeded', machineId: guest.enrolledMachineId },
+    authoredDefinition: { blocks: [{ id: 'own-unattended-step', document: { text: prompt } }] } });
 }, 0);

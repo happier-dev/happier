@@ -897,7 +897,7 @@ export function createLiveRemoteSshManageHostTaskKind() {
   });
 }
 
-export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.RemoteSshBootstrapMachineDeps, 'reviewedChild' | 'assertManagedEnrollmentCurrent' | 'onEnrollmentDeadline' | 'deliverAuthApproval' | 'resumeMachineId' | 'bootstrapRegistration'> & Readonly<{
+export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.RemoteSshBootstrapMachineDeps, 'approveAdmittedEnrollmentRequest' | 'reviewedChild' | 'assertManagedEnrollmentCurrent' | 'onEnrollmentDeadline' | 'deliverAuthApproval' | 'resumeMachineId' | 'bootstrapRegistration'> & Readonly<{
   approveLocalAuthRequest?: systemTasks.RemoteSshBootstrapMachineDeps['approveLocalAuthRequest'];
   preparedCliPath?: string;
   prepareDedicatedBootstrap?: (input: Readonly<{ binaryPath: string; exec: ManagedNativeBootstrapIO['exec'];

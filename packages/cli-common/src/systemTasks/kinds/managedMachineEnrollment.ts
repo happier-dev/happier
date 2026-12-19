@@ -119,6 +119,7 @@ export type ManagedMachineEnrollmentDependencies = Readonly<{
   createPromptId(): string;
   runTask(kind: InteractiveSystemTaskKind): Promise<Readonly<{ machineId: string }>>;
   approveLocalAuthRequest: NativeTaskOptions['approveLocalAuthRequest'];
+  approveAdmittedEnrollmentRequest?: NativeTaskOptions['approveAdmittedEnrollmentRequest'];
   deliverAuthApproval?: NativeTaskOptions['deliverAuthApproval'];
   createPairingDelivery?(enrollmentAccountId: string): NativeTaskOptions['deliverAuthApproval'];
   runSshTask?(input: Readonly<{
@@ -131,6 +132,7 @@ export type ManagedMachineEnrollmentDependencies = Readonly<{
     preparedCliPath?: string;
     prepareDedicatedBootstrap: PrepareManagedDedicatedBootstrap;
     deliverAuthApproval?: NativeTaskOptions['deliverAuthApproval'];
+    approveAdmittedEnrollmentRequest?: NativeTaskOptions['approveAdmittedEnrollmentRequest'];
     onEnrollmentDeadline(deadlineMs: number): void;
     assertCurrent(): Promise<void>;
   }>): Promise<Readonly<{ machineId: string }>>;
@@ -222,7 +224,7 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
     // Generating a credential does not prove the provider installed its host
     // identity. Native images (including Lume) retain their own SSH host keys.
     const trustedHostKey = readManagedSshTrustedHostKey(carrier, input.guestHostPublicKey);
-    return await deps.runSshTask({ configuration, bootstrapRegistration: input.bootstrapRegistration, reviewedChild: input.reviewedChild, carrier, assertCurrent, deliverAuthApproval, onEnrollmentDeadline,
+    return await deps.runSshTask({ configuration, bootstrapRegistration: input.bootstrapRegistration, reviewedChild: input.reviewedChild, carrier, assertCurrent, deliverAuthApproval, approveAdmittedEnrollmentRequest: deps.approveAdmittedEnrollmentRequest, onEnrollmentDeadline,
       ...(row.enrolledMachineId && !input.replacePayload ? { resumeMachineId: row.enrolledMachineId } : {}),
       ...(trustedHostKey === undefined ? {} : { trustedHostKey }),
       preparedCliPath,
@@ -381,6 +383,7 @@ export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmen
     installRemoteCli,
     ...(nativeGuestHome ? { startDaemonProcess: (options: Readonly<{ signal?: AbortSignal; timeoutMs?: number }>) => configureNativeBoot(binaryPath, options) } : {}),
     approveLocalAuthRequest: deps.approveLocalAuthRequest,
+    approveAdmittedEnrollmentRequest: deps.approveAdmittedEnrollmentRequest,
   });
   try {
     return await runPreparedTask(task);

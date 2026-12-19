@@ -6,6 +6,8 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue
 import { resolveAccountExecutionRuntime, type AccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliActionPolicySettings';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { openManagedMachineRead, readManagedMachine, readManagedMachineRead } from '@/machines/managed/readManagedMachine';
@@ -841,7 +843,14 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                                 ...(issued.details === undefined ? {} : { details: issued.details }),
                                 ...(issued.failureCause === undefined ? {} : { failureCause: issued.failureCause }) };
                         }
+                        const actionsSettings = await runWithServerHttpBaseUrl(params.serverBaseUrl, async () => {
+                            await ensureCliActionPolicySettings(boundCredentials, params.serverBaseUrl);
+                            return createActionSettingsProvider({
+                                scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+                            }).getActionsSettings();
+                        });
                         const context: ActionExecutorContext = { ...operation, signal: lifetime, surface: 'cli',
+                            runtimeAccountId: requesterAccountId, actionsSettings,
                             authority: 'account_automation', actionCaller: { kind: 'host' }, serverId: params.serverId,
                             externalActionExecutionAuthorization: issued.authorization, externalActionTarget: target,
                             originalActionEnvelope: issued.envelope };

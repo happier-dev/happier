@@ -593,7 +593,7 @@ async function signInUiPerson(params: UiPersonSignIn): Promise<AuthCredentials> 
         requireExistingAccount: true,
     });
     return params.accountEncryptionMode === 'plain'
-        ? { token: credentials.token } : { ...credentials, secret: encodeBase64(params.accountSecret) };
+        ? { token: credentials.token } : { ...credentials, secret: encodeBase64(params.accountSecret, 'base64url') };
 }
 
 /** Drive core UI Actions through the signed-in Account and its real lifecycle. */
