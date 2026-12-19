@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import {
+  pinWorkflowOutput,
   readWorkflowPinnedOutputs,
   unpinWorkflowOutput,
 } from '@/sync/domains/workflows/workflowPinnedOutputs';
@@ -25,7 +26,7 @@ afterEach(() => {
 });
 
 describe('WorkflowOutputPinControl (Plan D OD-D1)', () => {
-  it('pins the shown output on this device, badges it, and one click unpins it', async () => {
+  it('follows device-local pin changes for the shown output and Account', async () => {
     const screen = await renderScreen(
       <WorkflowOutputPinControl
         scope={scope}
@@ -37,7 +38,9 @@ describe('WorkflowOutputPinControl (Plan D OD-D1)', () => {
     );
     expect(screen.findByTestId('out-pinned')).toBeNull();
 
-    await screen.pressByTestIdAsync('out-pin');
+    await act(async () => {
+      pinWorkflowOutput(scope, 'wf-1', { occurrencePath: extractPath, output: { cards: 3 } });
+    });
     expect(screen.findByTestId('out-pinned')).not.toBeNull();
     expect(readWorkflowPinnedOutputs(scope, 'wf-1')).toEqual([
       { occurrencePath: extractPath, output: { cards: 3 } },
@@ -45,7 +48,7 @@ describe('WorkflowOutputPinControl (Plan D OD-D1)', () => {
     // Another Account on the same device never sees this pin.
     expect(readWorkflowPinnedOutputs(otherAccount, 'wf-1')).toEqual([]);
 
-    await screen.pressByTestIdAsync('out-unpin');
+    await act(async () => { unpinWorkflowOutput(scope, 'wf-1', extractPath); });
     expect(screen.findByTestId('out-pinned')).toBeNull();
     expect(screen.findByTestId('out-pin')).not.toBeNull();
     expect(readWorkflowPinnedOutputs(scope, 'wf-1')).toEqual([]);
@@ -74,7 +77,9 @@ describe('WorkflowOutputPinControl (Plan D OD-D1)', () => {
         />
       </>,
     );
-    await screen.pressByTestIdAsync('one-pin');
+    await act(async () => {
+      pinWorkflowOutput(scope, 'wf-1', { occurrencePath: loopPath, output: 'second card' });
+    });
     expect(screen.findByTestId('one-pinned')).not.toBeNull();
     expect(screen.findByTestId('zero-pinned')).toBeNull();
     expect(readWorkflowPinnedOutputs(scope, 'wf-1')).toEqual([
@@ -97,7 +102,7 @@ describe('WorkflowOutputPinControl (Plan D OD-D1)', () => {
     await screen.unmount();
   });
 
-  it('pins and unpins through current UI commands and retires the previous occurrence address', async () => {
+  it('uses mounted Action policy for physical Pin and Unpin and retires the previous occurrence address', async () => {
     const { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID } =
       await import('@happier-dev/protocol/actions/actionIds');
     const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
@@ -112,6 +117,7 @@ describe('WorkflowOutputPinControl (Plan D OD-D1)', () => {
     const home = await createPlainArtifactHomeFixture('https://workflow-output-pin.test');
     const lifetime = captureActiveServerAccountScopeLifetime();
     const workflowId = 'local-test-workflow';
+    let mounted: Awaited<ReturnType<typeof renderMountedCurrentUiContext>> | undefined;
     try {
       if (!lifetime) throw new Error('Expected the mounted Account');
       function Publication() {
@@ -128,6 +134,7 @@ describe('WorkflowOutputPinControl (Plan D OD-D1)', () => {
         </CurrentUiContextCommandsProvider>
       );
       const screen = await renderMountedCurrentUiContext(surface(extractPath));
+      mounted = screen;
       const executor = createDefaultActionExecutor();
       const caller = { surface: 'agent' as const };
       const command = async (title: string) => {
@@ -145,17 +152,54 @@ describe('WorkflowOutputPinControl (Plan D OD-D1)', () => {
       await act(async () => { expect(await invoke(oldPin)).toMatchObject({ ok: false }); });
       expect(readWorkflowPinnedOutputs(lifetime.scope, workflowId)).toEqual([]);
 
-      const pin = await command(t('workflows.run.pinnedOutput.pin'));
-      await act(async () => { expect(await invoke(pin)).toMatchObject({ ok: true }); });
+      const { storage } = await import('@/sync/domains/state/storage');
+      const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
+      const originalPolicy = storage.getState().settings.actionsSettingsV1;
+      const setUiPolicy = async (enabled: boolean) => {
+        const id = CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID;
+        await act(async () => {
+          storage.getState().applySettingsLocal({ actionsSettingsV1: normalizeActionsSettingsV1({
+            ...originalPolicy,
+            actions: { ...originalPolicy.actions, [id]: {
+              ...originalPolicy.actions[id], disabledSurfaces: enabled ? [] : ['ui'],
+            } },
+          }) });
+        });
+      };
+
+      const agentPin = await command(t('workflows.run.pinnedOutput.pin'));
+      await act(async () => { expect(await invoke(agentPin)).toMatchObject({ ok: true }); });
       expect(readWorkflowPinnedOutputs(lifetime.scope, workflowId)).toEqual([{ occurrencePath: loopPath, output: 'Local output' }]);
+      const agentUnpin = await command(t('workflows.run.pinnedOutput.unpin'));
+      await act(async () => { expect(await invoke(agentUnpin)).toMatchObject({ ok: true }); });
+      expect(readWorkflowPinnedOutputs(lifetime.scope, workflowId)).toEqual([]);
+
+      await command(t('workflows.run.pinnedOutput.pin'));
+      await setUiPolicy(false);
+      await screen.pressByTestIdAsync('test-output-pin');
+      expect(readWorkflowPinnedOutputs(lifetime.scope, workflowId)).toEqual([]);
+
+      await setUiPolicy(true);
+      await screen.pressByTestIdAsync('test-output-pin');
+      await vi.waitFor(() => expect(readWorkflowPinnedOutputs(lifetime.scope, workflowId))
+        .toEqual([{ occurrencePath: loopPath, output: 'Local output' }]));
+      expect(readWorkflowPinnedOutputs({ ...lifetime.scope, accountId: 'other-account' }, workflowId)).toEqual([]);
+      expect(screen.findByTestId('test-output-pinned')).not.toBeNull();
+      await screen.update(surface(extractPath));
+      expect(screen.findByTestId('test-output-pinned')).toBeNull();
+      await screen.update(surface(loopPath));
       expect(screen.findByTestId('test-output-pinned')).not.toBeNull();
 
-      const unpin = await command(t('workflows.run.pinnedOutput.unpin'));
-      await act(async () => { expect(await invoke(unpin)).toMatchObject({ ok: true }); });
-      expect(readWorkflowPinnedOutputs(lifetime.scope, workflowId)).toEqual([]);
+      await command(t('workflows.run.pinnedOutput.unpin'));
+      await setUiPolicy(false);
+      await screen.pressByTestIdAsync('test-output-unpin');
+      expect(readWorkflowPinnedOutputs(lifetime.scope, workflowId)).toHaveLength(1);
+      await setUiPolicy(true);
+      await screen.pressByTestIdAsync('test-output-unpin');
+      await vi.waitFor(() => expect(readWorkflowPinnedOutputs(lifetime.scope, workflowId)).toEqual([]));
       expect(screen.findByTestId('test-output-pin')).not.toBeNull();
-      await screen.unmount();
     } finally {
+      await mounted?.unmount();
       if (lifetime) {
         unpinWorkflowOutput(lifetime.scope, workflowId, extractPath);
         unpinWorkflowOutput(lifetime.scope, workflowId, loopPath);

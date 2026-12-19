@@ -13,6 +13,7 @@ import {
   setWorkflowBlockName,
   updateWorkflowBlock,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -77,11 +78,15 @@ import {
 export type WorkflowStepIoCentreTab = 'step' | 'settings';
 export type WorkflowStepIoTab = 'input' | WorkflowStepIoCentreTab | 'output';
 
-/** What Test step asks the host's one test-run start for (Plan D `OD-D1`): pins travel unchanged as mock outputs. */
-export type WorkflowTestStepRequest = Readonly<{
+/** The admitted cut and source shown alongside a partial Test step result. */
+export type WorkflowTestStepSource = Readonly<{
   fromOccurrencePath: WorkflowInvocationPathV1;
-  mockOutputs: readonly WorkflowPinnedOutput[];
   seed?: Readonly<{ seededFromRunId: string; sourceAttemptId: string }>;
+}>;
+
+/** Device pins are read again for each Test step request. */
+export type WorkflowTestStepRequest = WorkflowTestStepSource & Readonly<{
+  mockOutputs: readonly WorkflowPinnedOutput[];
 }>;
 
 type WorkflowStepIoNavigation = Readonly<{ onShowResult: () => void }>;
@@ -154,6 +159,7 @@ export function WorkflowStepIoOverlay(
     debugCut: WorkflowDebugOccurrence | null;
     onSelectDebugOccurrence?: (occurrence: WorkflowDebugOccurrence) => void;
     canSeedRun: boolean;
+    testStepSource?: WorkflowTestStepSource | undefined;
     pinScope: Readonly<{
       scope: ServerAccountScope;
       workflowId: string;
@@ -190,12 +196,18 @@ export function WorkflowStepIoOverlay(
   const found = occurrences.find(occurrence => occurrence.fact.id === pickedId) ?? occurrences[0];
   const cut = props.debugCut && workflowEditorBlockIdForRunOccurrence(props.debugCut.fromOccurrencePath) === blockId
     ? props.debugCut : null;
-  const occurrence = cut?.fromOccurrencePath ?? found?.path ?? draftOccurrence;
+  const testedOccurrence = props.testStepSource?.fromOccurrencePath;
+  const occurrence = cut?.fromOccurrencePath ?? found?.path
+    ?? (testedOccurrence && workflowEditorBlockIdForRunOccurrence(testedOccurrence) === blockId
+      ? testedOccurrence : draftOccurrence);
   // A phone's step page is pushed over its workflow: Back names the page it returns to (lab `io › phone`).
   const workflowName = useWorkflowEditorSelector(draftStore, (draft) => draft.name.trim());
   const invocationId = cut ? cut.sourceAttemptId : found?.fact.id;
-  const seed = invocationId && props.runId && props.canSeedRun
-    ? { seededFromRunId: props.runId, sourceAttemptId: invocationId } : undefined;
+  // A partial Test is a result to inspect. The original admitted cut remains the replay source.
+  const seed = props.testStepSource
+    ? sameStrictJsonValue(props.testStepSource.fromOccurrencePath, occurrence) ? props.testStepSource.seed : undefined
+    : invocationId && props.runId && props.canSeedRun
+      ? { seededFromRunId: props.runId, sourceAttemptId: invocationId } : undefined;
   const livePins = useWorkflowPinnedOutputs(
     props.pinScope?.scope ?? null,
     props.pinScope?.workflowId ?? null,

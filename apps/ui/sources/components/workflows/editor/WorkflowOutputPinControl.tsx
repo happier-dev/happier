@@ -55,6 +55,7 @@ export function WorkflowOutputPinControl(
   const pins = useWorkflowPinnedOutputs(props.scope, props.workflowId);
   const pinned = findWorkflowPinnedOutput(pins, props.occurrencePath) !== null;
   const available = pinned || props.output !== undefined;
+  const key = pinned ? 'workflow-output-unpin' : 'workflow-output-pin';
   const label = t(pinned ? 'workflows.run.pinnedOutput.unpin' : 'workflows.run.pinnedOutput.pin');
   const updatePin = () => {
     if (pinned) {
@@ -66,8 +67,8 @@ export function WorkflowOutputPinControl(
       });
     }
   };
-  useCurrentUiContextLocalCommands(
-    available ? [{ key: pinned ? 'workflow-output-unpin' : 'workflow-output-pin', title: label, invoke: updatePin }] : [],
+  const commands = useCurrentUiContextLocalCommands(
+    available ? [{ key, title: label, invoke: updatePin }] : [],
     { contextKey: JSON.stringify([props.scope.serverId, props.scope.accountId, props.workflowId, props.occurrencePath, props.runId, props.invocationId]) },
   );
   if (!available) return null;
@@ -75,7 +76,7 @@ export function WorkflowOutputPinControl(
     <ToolbarButton
       testID={`${props.testIDPrefix}-${pinned ? 'unpin' : 'pin'}`}
       label={label}
-      onPress={updatePin}
+      onPress={() => commands.invoke(key)}
     />
   );
   if (!pinned) return button;

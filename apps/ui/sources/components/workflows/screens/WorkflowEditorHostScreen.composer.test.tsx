@@ -1333,6 +1333,104 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it('repeats Test step from the original Debug attempt after showing its result and removing a pin', async () => {
+        const endpoint = runBoundaries.get(new URL(appliedHome.serverUrl).origin);
+        if (!endpoint) throw new Error('Missing Workflow start fixture');
+        const machine = endpoint.machine;
+        home.answer(appliedHome.serverId, `GET /v1/machines/${machine.id}/access`, { body: {
+            machineId: machine.id, custodian: machine.access.custodian, access: machine.access,
+            canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+        } });
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000007';
+        const sourceRunId = '8fab3a81-5e64-4000-8000-000000000008';
+        const project = { machineId: 'machine-1', directory: '/repo' };
+        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [
+            { kind: 'wait', id: 'prepare', document: { text: 'Prepare input', references: [], attachments: [] } },
+            { kind: 'wait', id: 'review', document: { text: 'Review input', references: [], attachments: [] } },
+        ] });
+        await seedSavedDefinition(definitionId, definition);
+        const { storeWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
+        const { pinWorkflowOutput, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
+        const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' };
+        const occurrencePath = { blockId: 'review', scope: [] };
+        const seed = { seededFromRunId: sourceRunId, sourceAttemptId: 'original-review' };
+        const pin = { occurrencePath: { blockId: 'prepare', scope: [] }, output: 'Pinned input' };
+        const debugRunSeedId = storeWorkflowDebugRunSeed({
+            sourceRunId, sourceAttemptId: seed.sourceAttemptId, definitionId,
+            fromOccurrencePath: occurrencePath, project, inputs: {}, executionTarget: { kind: 'session' }, stepLabel: 'Review input',
+        });
+        const { WorkflowRunGetResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+        const detailFor = (runId: string) => WorkflowRunGetResultV1Schema.parse({
+            run: createWorkflowRunSummaryFixture({ id: runId, sourceArtifactId: definitionId, ownerAccountId: scope.accountId,
+                origin: { kind: 'direct' }, state: runId === sourceRunId ? 'failed' : 'succeeded', workflowCustodyState: 'settled' }),
+            callerAccess: { canEdit: true },
+            definition, authoredDefinition: definition, checkpoint: null,
+            acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: project.machineId,
+                executionTarget: { kind: 'session' }, origin: { kind: 'direct' }, materializedLeaves: [], frozenChildren: {},
+                workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } } },
+        });
+        runStart.mockImplementation(async request => ({ admission: 'created', run: detailFor(request.runId).run }));
+        const unexpectedOperations: string[] = [];
+        home.answer(appliedHome.serverId, storageRoute, { select: async input => {
+            if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Expected a storage request');
+            const { operation, progressEnvelopes, pageByteLimit: _budget, ...fields } = input as Record<string, unknown>;
+            if (operation === 'get' && (fields.runId === sourceRunId || startRequests().some(request => request.runId === fields.runId))) {
+                return { body: await acceptedStorage(detailFor(String(fields.runId))) };
+            }
+            if (operation === 'run-key.census') return { body: runKeyCensus(String(fields.runId)) };
+            if (operation === 'invocations.list') {
+                const request = WorkflowInvocationListRequestV1Schema.parse(fields);
+                const isOriginal = request.runId === sourceRunId;
+                const root = createWorkflowInvocationIndexFixture({ id: 'root', runId: request.runId, lifecycle: 'completed', contentRevision: '1' });
+                const leaf = createWorkflowInvocationIndexFixture({
+                    id: isOriginal ? seed.sourceAttemptId : `test-review-${request.runId}`, runId: request.runId,
+                    parentRecordId: root.id, memberOrdinal: '1', sequence: '1', lifecycle: 'completed', contentRevision: '1',
+                });
+                const index = request.cursor === undefined && request.invocationId === undefined ? root : leaf;
+                const progress = WorkflowProgressEnvelopeV1Schema.parse({
+                    kind: 'happier.workflow-progress.v1', blockKind: index === root ? 'root' : 'wait',
+                    invocationPath: index === root ? { blockId: '$root', scope: [] } : occurrencePath, attempt: '0',
+                    logicalInvocationRecordId: index.id, ...(index === root ? {} : { result: `Result for ${request.runId}` }),
+                });
+                return { body: { invocations: [index], parentRevision: 1, keyCensus: runKeyCensus(request.runId),
+                    ...(progressEnvelopes === true ? { progressEnvelopesByInvocationId: {
+                        [index.id]: storedProgress({ index, parentRevision: 1, progress }, scope.accountId),
+                    } } : {}),
+                    ...(index === root ? { nextCursor: 'review-result' } : {}) } };
+            }
+            unexpectedOperations.push(String(operation));
+            throw new Error(`Unexpected Test step storage request: ${String(operation)}`);
+        } });
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId, debugRunSeedId }} /></AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        try {
+            await act(async () => { pinWorkflowOutput(scope, definitionId, pin); });
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-step-io-test-step')).not.toBeNull());
+            async function testReview(count: number) {
+                await screen.pressByTestIdAsync('workflow-editor-step-io-test-step');
+                await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+                await screen.pressByTestIdAsync('workflow-run-inputs-run');
+                await vi.waitFor(() => expect(startRequests()).toHaveLength(count));
+                return startRequests()[count - 1]!;
+            }
+            const first = await testReview(1);
+            expect(first.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath, seed, mockOutputs: [pin] } });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${first.runId}`));
+            await act(async () => { unpinWorkflowOutput(scope, definitionId, pin.occurrencePath); });
+            const second = await testReview(2);
+            expect(second.runId).not.toBe(first.runId);
+            expect(second.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath } });
+            expect(second.source).not.toHaveProperty('testStep.mockOutputs');
+            expect(definitionWrites()).toHaveLength(0);
+            expect(unexpectedOperations).toEqual([]);
+            expect(second.source).toHaveProperty('testStep.seed', seed);
+        } finally {
+            unpinWorkflowOutput(scope, definitionId, pin.occurrencePath);
+            await screen.unmount();
+        }
+    });
+
     it.each(['saved', 'repository', 'builtin'] as const)('reads the %s editor as its List on a phone, and as its Canvas again once wide', async (host) => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');

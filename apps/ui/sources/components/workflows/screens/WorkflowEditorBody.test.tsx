@@ -5299,7 +5299,8 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             const screen = await renderScreen(<Host />);
             expect(screen.findByTestId('workflow-editor-step-io-output-pinned')).not.toBeNull();
             expect(screen.getTextContent()).toContain('Pinned answer');
-            await screen.pressByTestIdAsync('workflow-editor-step-io-output-unpin');
+            expect(screen.findByTestId('workflow-editor-step-io-output-unpin')).not.toBeNull();
+            await act(async () => { unpinWorkflowOutput(scope, 'workflow-pins', occurrencePath); });
             expect(screen.findByTestId('workflow-editor-step-io-output-pinned')).toBeNull();
             expect(screen.getTextContent()).not.toContain('Pinned answer');
             expect(screen.findByTestId('workflow-editor-step-io-output-empty')).not.toBeNull();

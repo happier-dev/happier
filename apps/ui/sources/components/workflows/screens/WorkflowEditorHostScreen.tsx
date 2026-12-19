@@ -162,7 +162,7 @@ import { useSideChat, useSideChatRecordSession } from '@/components/sessions/sid
 import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
-import type { WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
+import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -591,7 +591,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [savedRouteId, setSavedRouteId] = React.useState<string | null>(null);
     /** Bumped whenever a different logical source takes over this editor. */
     const sourceGenerationRef = React.useRef(0);
-    const [testRun, setTestRun] = React.useState<Readonly<{ runId: string; definition: WorkflowDefinitionV1 }> | null>(null);
+    const [testRun, setTestRun] = React.useState<Readonly<{
+        runId: string;
+        definition: WorkflowDefinitionV1;
+        stepSource: WorkflowTestStepSource | undefined;
+    }> | null>(null);
     /** Test run: the same reviewed start as Run now, with its results read here instead of on the Run page. */
     const [testDraft, setTestDraft] = React.useState(false);
     /** The Step I/O overlay's Test step under review: the draft runs from that occurrence, pins as mock outputs. */
@@ -1273,7 +1277,15 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (testStep !== null) setTestStep(null);
         if (testDraft) setTestDraft(false);
         if (testingDraft && normalizedDefinition !== undefined) {
-            setTestRun({ runId: admitted.run.id, definition: normalizedDefinition });
+            const admittedTestStep = source.kind === 'inline' ? source.testStep : undefined;
+            setTestRun({
+                runId: admitted.run.id,
+                definition: normalizedDefinition,
+                stepSource: admittedTestStep === undefined ? undefined : {
+                    fromOccurrencePath: admittedTestStep.fromOccurrencePath,
+                    ...(admittedTestStep.seed === undefined ? {} : { seed: admittedTestStep.seed }),
+                },
+            });
             return;
         }
         // The retained editor gives focus back to the field the person left from when shown again.
@@ -3238,6 +3250,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 onTestRun={handleTestRun}
                 testRunId={testRun?.runId ?? null}
                 testRunDefinition={testRun?.definition ?? null}
+                testStepSource={testRun?.stepSource}
                 onTestStep={handleTestStep}
                 testStepPending={runNow.isPending(pendingRunId ?? '')}
                 runNowAnchorRef={runNowAnchorRef}

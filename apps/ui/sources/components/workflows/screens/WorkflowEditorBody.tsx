@@ -112,7 +112,7 @@ import type { WorkflowProjectTargetControlHandle } from '../editor/WorkflowProje
 import { WorkflowStepPlaceContext, type WorkflowStepPlace } from '../editor/WorkflowProjectTargetControl';
 import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { WorkflowStepIoBlockTab, workflowBlockHasStepTab } from '../editor/stepIo/WorkflowStepIoBlockTab';
-import { WorkflowStepIoOverlay, type WorkflowStepIoTab, type WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { WorkflowStepIoOverlay, type WorkflowStepIoTab, type WorkflowTestStepRequest, type WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { WorkflowStepIoCodeTab } from '../editor/stepIo/WorkflowStepIoCodeTab';
 import { WorkflowStepIoStepTab } from '../editor/stepIo/WorkflowStepIoStepTab';
 import { useWorkflowLibrarySummaries } from '../library/useWorkflowLibrarySummaries';
@@ -457,6 +457,7 @@ export type WorkflowEditorBodyProps = Readonly<{
     /** This editor's latest test run, whose step outputs the Step I/O overlay shows when no Run is debugged. */
     testRunId?: string | null;
     testRunDefinition?: WorkflowDefinitionV1 | null;
+    testStepSource?: WorkflowTestStepSource | undefined;
     /** The Step I/O overlay's Test step: the host's one test-run start, with this device's pins as mock outputs. */
     onTestStep?: (request: WorkflowTestStepRequest) => void;
     testStepPending?: boolean;
@@ -1662,6 +1663,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {...(props.onSelectDebugOccurrence === undefined ? {} : { onSelectDebugOccurrence: props.onSelectDebugOccurrence })}
             canSeedRun={props.currentWorkflowRef != null && (testRunSelected || props.debugRun?.runId === stepIoRunId
                 || inspectedRun.detail?.run.sourceArtifactId === props.currentWorkflowRef)}
+            testStepSource={testRunSelected ? props.testStepSource : undefined}
             pinScope={stepIoPinScope}
             {...(props.onTestStep === undefined ? {} : { onTestStep: props.onTestStep })}
             testStepPending={props.testStepPending === true}
