@@ -931,7 +931,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
     };
 }
 
-function nativeRefusal(reason: string, step = 'deployment.native', errorCode: string | null = null,
+function nativeRefusal(reason: string, step = 'deployment.native', errorCode: string | null = reason,
     effectAttempted?: true, nativeCompose?: DeploymentNativeComposeFailureV1, registryCause?: ActionFailureCauseV1): never {
     const failureCause: ActionFailureCauseV1 = registryCause ?? { phase: `${step}.${reason}`, errorClass: 'Error', errorCode, httpStatus: null };
     let details: { requiredFact: string; remedy: string; nativeCompose: DeploymentNativeComposeFailureV1 } | undefined;
