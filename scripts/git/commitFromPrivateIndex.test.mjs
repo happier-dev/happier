@@ -607,11 +607,15 @@ test('merges landed hunks with foreign disk and staging hunks on the same path',
   assert.equal(f.git('ls-files', '--stage', '-z', '--', 'changed'), staged);
 });
 
-function checkoutDrift(stderr) {
+function checkoutDrifts(stderr) {
   const prefix = 'WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ';
-  const diagnostic = stderr.split('\n').find(line => line.startsWith(prefix));
-  assert.ok(diagnostic, stderr);
-  return JSON.parse(diagnostic.slice(prefix.length));
+  const records = stderr.split('\n').filter(line => line.startsWith(prefix));
+  assert.ok(records.length, stderr);
+  return records.map(line => JSON.parse(line.slice(prefix.length)));
+}
+
+function checkoutDrift(stderr) {
+  return checkoutDrifts(stderr)[0];
 }
 
 test('published Action help reaches a checkout with a different command draft and holds a competing edit', async t => {
@@ -688,9 +692,10 @@ test('held daemon database changes reach the landing lane without replacing loca
   assert.equal(fs.readFileSync(path.join(f.cwd, root, 'stale.json'), 'utf8'), asset('local', old));
   assert.equal(f.git('show', ':' + root + '/stale.json'), asset('published', next));
   const board = fs.readFileSync(boardPath, 'utf8');
-  assert.deepEqual(readBoardHeadings(board).map(h => [h.kind, ...h.entries.map(e => e.base)]), [['ASK', 'FIXTURE-REPLAY']]);
-  assert.ok(board.includes(root + '/stale.json'));
-  assert.doesNotMatch(board, /(?:current|unrelated)\.json/);
+  assert.equal(board, '# Board\n');
+  const notice = result.stderr.split('\n').find(line => line.includes('FIXTURE-REPLAY'));
+  assert.ok(notice?.includes(root + '/stale.json'), result.stderr);
+  assert.doesNotMatch(notice, /(?:current|unrelated)\.json/);
 });
 
 test('reconciliation holds a whole file when the checkout inserted its new block elsewhere', t => {
@@ -721,13 +726,13 @@ test('reconciliation holds a whole file when the checkout inserted its new block
   assert.equal(fs.readFileSync(path.join(f.cwd, 'later'), 'utf8'), later);
   assert.equal(fs.readFileSync(path.join(f.cwd, 'earlier'), 'utf8'), earlier);
   assert.equal(f.git('show', ':later'), 'foreign staging\n');
-  const records = fs.readFileSync(path.join(f.cwd, '.git/checkout-drift.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const records = checkoutDrifts(child.stderr);
   assert.deepEqual(records.map(row => [row.path, row.reason]), [['earlier', 'unproven-preimage'], ['later', 'unproven-preimage']]);
   const board = fs.readFileSync(boardPath, 'utf8');
-  const headings = readBoardHeadings(board);
-  assert.deepEqual(headings.map(h => [h.kind, ...h.entries.map(entry => entry.base)]), [['ASK', 'FIXTURE-REPLAY']]);
-  assert.match(board, /"earlier"/);
-  assert.match(board, /"later"/);
+  assert.equal(board, '# Board\n');
+  const notice = child.stderr.split('\n').find(line => line.includes('FIXTURE-REPLAY'));
+  assert.match(notice, /"earlier"/);
+  assert.match(notice, /"later"/);
 });
 
 test('reconciliation still merges disjoint edits sharing punctuation, prior text, partial blocks or replacement lines', t => {
@@ -1405,14 +1410,11 @@ test('logs benign unproven-deletion and unproven-preimage overlap locally withou
   assert.equal(checkoutDrift(deletionRun.stderr).reason, 'unproven-deletion');
   assert.equal(fs.readFileSync(boardPath, 'utf8'), initialBoard, 'unproven-deletion must not spam BOARD.md URGENT');
 
-  const ledgerPath = path.join(f.cwd, '.git', 'checkout-drift.jsonl');
-  assert.equal(fs.existsSync(ledgerPath), true, 'benign overlap must be logged to local checkout-drift.jsonl');
-  const records = fs.readFileSync(ledgerPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.deepEqual(records.map(r => r.reason), ['unproven-preimage', 'unproven-deletion']);
+  assert.equal(fs.existsSync(path.join(f.cwd, '.git', 'checkout-drift.jsonl')), false);
 });
 
 for (const lane of ['FIXTURE-REPLAY', undefined]) {
-  test(`mixed patch holds preserve disk and staging and ${lane ? 'batch one ASK to the landing lane' : 'stay local without a lane'}`, async t => {
+  test(`mixed patch holds preserve disk and staging and ${lane ? 'report once to the publisher' : 'stay local without a lane'}`, async t => {
     const f = fixture(t);
     const boardPath = path.join(f.cwd, BOARD_PATH);
     fs.mkdirSync(path.dirname(boardPath), { recursive: true });
@@ -1431,22 +1433,22 @@ for (const lane of ['FIXTURE-REPLAY', undefined]) {
     f.git('add', '--', 'staged');
     const disk = { competing: 'draft\nkeep\nforeign\nend\n', dirty: parent + 'extra\n', converted: parent.replaceAll('\n', '\r\n') };
     for (const name of names) f.write(name, disk[name] ?? parent);
+    const log = t.mock.method(console, 'error');
     await commitFromPrivateIndex({ ...f, patchFile: path.join(f.cwd, 'mixed.patch') });
+    const output = log.mock.calls.map(call => String(call.arguments[0]));
     for (const name of names) assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), disk[name] ?? parent);
     assert.equal(f.git('show', ':staged'), 'foreign staging\n');
-    const records = fs.readFileSync(path.join(f.cwd, '.git/checkout-drift.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const records = checkoutDrifts(output.join('\n'));
     assert.deepEqual(records.filter(row => row.reason === 'unproven-deletion').map(row => row.path).sort(), names.filter(name => name !== 'competing').sort());
     const board = fs.readFileSync(boardPath, 'utf8');
-    const headings = readBoardHeadings(board);
-    assert.equal(headings.length, lane ? 1 : 0);
+    assert.equal(board, '# Board\n');
+    const notices = output.filter(line => line.startsWith('WARNING HSTACK_COMMITTED_CHECKOUT_REVIEW '));
+    assert.equal(notices.length, lane ? 1 : 0);
     if (lane) {
-      assert.equal(headings[0].kind, 'ASK');
-      assert.deepEqual(headings[0].entries.map(entry => entry.base), [lane]);
-      assert.match(board, /"first"/);
-      assert.match(board, /"second"/);
-      assert.match(board, /"dirty"/);
-      assert.match(board, /"competing"/);
-      assert.doesNotMatch(board, /"(?:staged|converted|removal)"/);
+      const notice = notices[0];
+      assert.ok(notice.includes(lane));
+      for (const name of ['first', 'second', 'dirty', 'competing']) assert.ok(notice.includes(JSON.stringify(name)), notice);
+      assert.doesNotMatch(notice, /"(?:staged|converted|removal)"/);
     }
   });
 }

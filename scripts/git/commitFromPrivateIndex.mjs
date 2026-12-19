@@ -62,7 +62,7 @@ async function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths, rend
     const warn = (reason, detail, hunks = missingHunks, { genuineMissingAddition = false } = {}) => {
       const ranges = hunks.map(({ oldLine, oldCount, newLine, newCount }) => ({ oldLine, oldCount, newLine, newCount }));
       for (const affected of genuineMissingAddition ? additions : [name]) {
-        unresolved.push({ name: affected, reason, count: hunks.length, hunks: ranges, detail, genuineMissingAddition, before });
+        unresolved.push({ name: affected, reason, count: hunks.length, genuineMissingAddition, before });
         console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${JSON.stringify({ commit, path: affected, reason, hunks: ranges, detail })}`);
       }
     };
@@ -238,17 +238,6 @@ async function reconcilePublishedCheckout(cwd, env, commit, options) {
   if (!unresolved.length) return;
   const urgent = unresolved.filter(item => item.genuineMissingAddition);
   const localOnly = unresolved.filter(item => !item.genuineMissingAddition);
-  if (localOnly.length) {
-    try {
-      const gitDir = gitAt(cwd, env)('rev-parse', '--path-format=absolute', '--git-common-dir').trim();
-      const timestamp = new Date().toISOString();
-      const lines = localOnly.map(({ name, reason, count, hunks, detail }) =>
-        `${JSON.stringify({ timestamp, commit, path: name, reason, count, hunks, detail })}\n`).join('');
-      fs.appendFileSync(path.join(gitDir, 'checkout-drift.jsonl'), lines, { mode: 0o600 });
-    } catch (error) {
-      console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT_LOG_FAILED ${commit}: ${error.message}`);
-    }
-  }
   try {
     // Indexed declarations pack independent edits into one line. Report a
     // held database contract to the landing lane even on a dirty preimage.
@@ -271,34 +260,26 @@ async function reconcilePublishedCheckout(cwd, env, commit, options) {
     }
     if (!urgent.length && !review.size) return;
     const lane = commitLane(args => runGit(cwd, env, args), commit);
-    if (!urgent.length && !lane) return;
-    const recipients = !urgent.length ? lane : lane && lane !== 'P03 ORCH' ? `${lane}, P03 ORCH` : 'P03 ORCH';
-    const stamp = execFileSync('date', ['-u', '+%Y-%m-%d %H:%M'], { encoding: 'utf8' }).trim();
+    const held = lane && review.size
+      ? `${lane}, reconcile held changes in ${JSON.stringify([...review])}. Preserve local edits and verify held database declarations before restart.`
+      : '';
+    if (!urgent.length) {
+      if (held) console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_REVIEW ${commit} ${held}`);
+      return;
+    }
+    const recipients = lane && lane !== 'P03 ORCH' ? `${lane}, P03 ORCH` : 'P03 ORCH';
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
     const board = path.join(cwd, BOARD_PATH);
     const entry = path.join(path.dirname(env.GIT_INDEX_FILE), 'checkout-drift.md');
     const files = urgent.map(({ name, reason, count }) =>
       `- ${JSON.stringify(name)} — ${count} missing hunk${count === 1 ? '' : 's'} (${reason})`);
-    const subject = urgent.length ? 'URGENT — Shared checkout needs landed hunks' : 'ASK — Review held checkout changes';
     fs.writeFileSync(entry, [
-      `### ${stamp} UTC — TOOLING-GATE-1207-C → ${recipients} — ${subject} from ${commit.slice(0, 11)}`,
+      `### ${stamp} UTC — TOOLING-GATE-1207-C → ${recipients} — URGENT — Shared checkout needs landed hunks from ${commit.slice(0, 11)}`,
       '',
-      `Commit \`${commit}\` landed.`,
-      ...(urgent.length ? [
-        'The files below need reconciliation with the live checkout. Preserve the existing edits and apply only the landed hunks.',
-        '',
-        ...files,
-      ] : []),
-      ...(lane && review.size ? [
-        '',
-        `${lane}, reconcile your missing hunks in the live checkout and verify them against the landed commit.`,
-        "A file that still matches the commit's parent is missing those changes.",
-        'Preserve foreign edits and intentional origin-only reversals. Escalate conflicts without an owner to P03 ORCH.',
-        '`--sync-commit` realigns only the shared index.',
-        '',
-        'For held plugin declarations, reconcile the daemon database contract with the local source using the bundled plugin generator before restarting.',
-        '',
-        ...[...review].map(name => `- ${JSON.stringify(name)}`),
-      ] : []),
+      `Commit \`${commit}\` landed. Preserve existing edits and apply only the missing hunks.`,
+      '',
+      ...files,
+      held,
       '',
     ].join('\n'), { flag: 'wx', mode: 0o600 });
     const poster = fileURLToPath(new URL('../board/postBoardEntry.mjs', import.meta.url));
