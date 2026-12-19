@@ -279,7 +279,7 @@ describe('Session section Actions', () => {
       .toEqual(original.map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...row }) => row));
   });
 
-  it('preserves unreadable stored evidence when reordering would otherwise rewrite a locked definition', async () => {
+  it('refuses to move a locked definition, which would rewrite its unreadable display', async () => {
     const writes: unknown[] = [];
     const locked = { folderId: 'locked', folderKey: 'locked', parentFolderId: null, parentFolderKey: null,
       sortKey: null, display: null, displayState: { status: 'locked' as const, reason: 'invalid_stored_display' as const },
@@ -293,12 +293,29 @@ describe('Session section Actions', () => {
     };
     expect(await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'locked', beforeFolderId: null }, port)).toMatchObject({ ok: false, errorCode: 'invalid_stored_display' });
     expect(writes).toEqual([]);
-    const named: SessionSectionFolderV1 = { ...locked, folderId: 'named', folderKey: 'named',
+  });
+  it('repairs a locked sibling\'s retained key without rewriting its unreadable definition', async () => {
+    const writes: Parameters<SessionSectionActionPortV1['upsertFolder']>[0][] = [];
+    const locked: SessionSectionFolderV1 = { folderId: 'locked', folderKey: 'locked', parentFolderId: null, parentFolderKey: null,
+      sortKey: null, display: null, displayState: { status: 'locked', reason: 'invalid_stored_display' },
+      archivedAt: null, createdAt: 1, updatedAt: 1 };
+    const named: SessionSectionFolderV1 = { ...locked, folderId: 'named', folderKey: 'named', sortKey: 'a0',
       display: { t: 'plain', v: { name: 'Named' } }, displayState: { status: 'available', value: { name: 'Named' } } };
-    expect(await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'named', beforeFolderId: 'locked' }, {
-      ...port, readSnapshot: async () => ({ folders: [named, locked], folderAssignments: [] }),
-    })).toMatchObject({ ok: false, errorCode: 'invalid_stored_display' });
-    expect(writes).toEqual([]);
+    const port: SessionSectionActionPortV1 = {
+      assertCurrent: () => {}, allocateFolderId: () => 'unused',
+      readSnapshot: async () => ({ folders: [named, locked], folderAssignments: [] }),
+      upsertFolder: async request => { writes.push(request); return { ...named, sortKey: request.sortKey }; },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignments: async () => { throw new Error('unexpected_assignment'); },
+    };
+    // The repair carries only the locked sibling's key; its stored display bytes are never re-sent.
+    const result = await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'named', beforeFolderId: 'locked' }, port);
+    expect(result).toMatchObject({ folderId: 'named', sortKey: expect.any(String) });
+    expect(writes).toHaveLength(1);
+    const [write] = writes;
+    expect(write).toMatchObject({ folderId: 'named', display: named.display });
+    expect(write?.sortKeyRepairs).toEqual([{ folderId: 'locked', sortKey: expect.any(String) }]);
+    expect(write!.sortKey! < write!.sortKeyRepairs![0]!.sortKey).toBe(true);
   });
   it('does not report an unknown member outcome when currentness refused before archive admission', async () => {
     let reads = 0;

@@ -357,8 +357,7 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
     }
     sortKey = generateKeyBetween(siblings[beforeIndex - 1]?.sortKey ?? null, siblings[beforeIndex]?.sortKey ?? null);
   } catch {
-    const locked = siblings.find(sibling => sibling.displayState.status === 'locked');
-    if (locked?.displayState.status === 'locked') return fail(locked.displayState.reason);
+    // A repair sends only a sibling's key: its stored display, readable or not, is never re-sent.
     siblings.splice(beforeIndex, 0, folder);
     const keys = generateNKeysBetween(null, null, siblings.length);
     sortKey = keys[beforeIndex]!;
