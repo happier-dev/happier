@@ -11,7 +11,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSessionActionRpcMethodV1, type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { readProjectExecutionOutputMachineAdmissionMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { ActionIdSchema, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isActionSpecReadActionIdV1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isWorkspaceSyncStopAction, prepareWorkspaceSyncStopPlacement } from '@/workspaces/sync/resolveWorkspaceSyncStopController';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -741,7 +741,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     const runsManagedUpdates = isManagedUpdatesParentActionIdV1(operation.actionId);
     const executionContext: RpcActionExecutorContext = {
       ...context,
-      ...(admitted.sessionOwnerMetadata && (operation.actionId === 'action.spec.search' || operation.actionId === 'action.spec.get')
+      ...(admitted.sessionOwnerMetadata && isActionSpecReadActionIdV1(operation.actionId)
         ? { readAdmittedSessionMemoryEnabled: (sessionId: string, requestId?: ActionExecutorContext['actionRequestId']) =>
           sessionId === authority.sessionId && requestId === operation.requestId
             ? readSessionMemoryEnabledV1(admitted.sessionOwnerMetadata) : undefined }

@@ -1521,6 +1521,10 @@ export type RuntimeActionIdV1 = z.infer<typeof RuntimeActionIdV1Schema>;
 
 const RUNTIME_ACTION_ID_V1_SET: ReadonlySet<string> = new Set(RUNTIME_ACTION_IDS_V1);
 
+export function isActionSpecReadActionIdV1(value: string): boolean {
+  return value === ACTION_SPEC_SEARCH_ACTION_ID_V1 || value === ACTION_SPEC_GET_ACTION_ID_V1;
+}
+
 /** Run creation/recovery Actions that perform passive protocol preflight. */
 export function isExecutionRunStartActionIdV1(value: string): boolean {
   return value === EXECUTION_RUN_START_ACTION_ID_V1 || value === 'execution.run.ensure' || value === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1;
