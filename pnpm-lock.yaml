@@ -4203,6 +4203,9 @@ importers:
 
   packages/plugins/machine-services:
     dependencies:
+      '@happier-dev/deployments':
+        specifier: 0.0.0
+        version: link:../../deployments
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk

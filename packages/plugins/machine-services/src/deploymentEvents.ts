@@ -1,3 +1,4 @@
+import { classifyAcceptedDeploymentObservationFailureV1, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/deployments/platform';
 import { isPluginError, isPluginErrorData, PluginError, readUnexpectedActionErrorDiagnosticV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { arePluginMachineMaterializationRefsEqual, computeCanonicalDomainSeparatedDigest, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, readDeploymentAccountChangeV1,
@@ -180,27 +181,10 @@ function readReceiptObservationResultFailure(result: unknown, revision: number):
 }
 
 /** The authorized native reader and the scheduled observer share one failure disposition. */
-export function canRetryDeploymentReceiptObservationOnWake(failure: Readonly<{
-    code: string; details?: unknown; retryable?: boolean | undefined; httpStatus?: number | null | undefined;
-}>): boolean {
-    const { code, details, retryable, httpStatus } = failure;
-    if (httpStatus === 429 || (httpStatus !== null && httpStatus !== undefined && httpStatus >= 500)) return true;
-    switch (code) {
-        case 'machine_offline':
-        case 'machine_unavailable':
-        case 'server_unavailable':
-        case 'project_transport_unavailable':
-        case 'ECONNRESET':
-        case 'ECONNREFUSED':
-        case 'ETIMEDOUT':
-        // A queued receipt can still be waiting for its provider handoff.
-        case 'outcome_unknown':
-            return true;
-        case 'target_unavailable':
-            return !!details && typeof details === 'object' && 'reason' in details && details.reason === 'machine_offline';
-        default:
-            return retryable === true;
-    }
+export function canRetryDeploymentReceiptObservationOnWake(
+    failure: AcceptedDeploymentObservationFailureInputV1,
+): boolean {
+    return classifyAcceptedDeploymentObservationFailureV1(failure).kind === 'retry';
 }
 
 /** Both saved Event sources and native Action completion consume this receipt projection. */

@@ -722,6 +722,11 @@ it.each([
         expectedCode: 'broker_operation_unavailable',
     },
     {
+        label: 'http 408 failureCause without retryable bit',
+        failure: { ok: false, error: 'provider_request_failed', errorCode: 'provider_request_failed', failureCause: { kind: 'http', httpStatus: 408 } },
+        expectedCode: 'provider_request_failed',
+    },
+    {
         label: 'target_unavailable machine_offline details',
         failure: { ok: false, error: 'target_unavailable', details: { reason: 'machine_offline' } },
         expectedCode: 'target_unavailable',
@@ -782,6 +787,49 @@ it.each([
             payload: expect.objectContaining({ deploymentId: receipt.id, state: 'succeeded' }),
         }));
         expect(deployCalls()).toHaveLength(0);
+    } finally {
+        h.controller.abort();
+        await running;
+    }
+});
+
+it('suppresses same-revision wake retries for a terminal provider HTTP 403 observe failure without a retryable bit', async () => {
+    const periodMs = 1000;
+    const h = fixture(periodMs);
+    h.failNextObservationResult({
+        ok: false,
+        error: 'deployment_access_denied',
+        errorCode: 'deployment_access_denied',
+        failureCause: { kind: 'http', httpStatus: 403 },
+    });
+    let time = 1200;
+    const sleep = vi.fn(async (delay: number) => { time += delay; });
+    const observeCalls = () => h.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.observe');
+    const running = runCheckpointedPluginEventObserverV1({
+        context: h.context,
+        source: createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => time, h.context),
+        now: () => time,
+        sleep,
+    });
+    try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(observeCalls()).toHaveLength(1);
+        expect(sleep).not.toHaveBeenCalled();
+        expect(h.execute.mock.calls).toContainEqual([
+            'automation.event.source.status.report',
+            expect.objectContaining({ state: 'attention', code: 'deployment_access_denied', nextRetryAt: null }),
+            expect.anything(),
+        ]);
+
+        // Same-revision wake does not retry a terminal observation failure.
+        h.settleOnNextObserve('succeeded');
+        await h.receiptChanged();
+        expect(observeCalls()).toHaveLength(1);
+        expect(h.admissions).toHaveLength(0);
+
+        // A reconnect still clears parked failures and re-observes.
+        await h.reconnect();
+        expect(observeCalls()).toHaveLength(2);
     } finally {
         h.controller.abort();
         await running;
