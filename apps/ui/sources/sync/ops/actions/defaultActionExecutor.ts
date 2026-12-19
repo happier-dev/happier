@@ -1900,7 +1900,7 @@ function deferActionPort<T>(create: () => T): () => T {
   };
   const readUsageActions = deferActionPort(() => accountContext ? { ...createUiUsageActionPorts(accountContext, opts?.usageRecapRender),
     ...(opts?.reviewUsageRecapPreview ? { reviewRecapPreview: opts.reviewUsageRecapPreview } : {}),
-    ...(opts?.usageQueryRead ? { query: opts.usageQueryRead } : {}),
+    ...(opts?.usageQueryRead ? { query: opts.usageQueryRead, queryPresentation: opts.usageQueryRead } : {}),
     ...(opts?.usageExportDocument ? { receiveExportDocument: opts.usageExportDocument } : {}) } : undefined);
   const readPublicProfileActions = deferActionPort<ActionExecutorDeps['publicProfileActions']>(() => {
     const home = readRawHomeDomainAction();

@@ -96,11 +96,9 @@ describe('Usage Sources consent controller', () => {
         try {
             await settle();
             expect(first.controller.getSnapshot().sources).toEqual([source]);
-            wake();
-            await settle();
+            await act(async () => { wake(); });
             first.controller[release]();
-            wake();
-            await settle();
+            await act(async () => { wake(); });
             expect.soft(second.controller.getSnapshot()).toMatchObject({ retired: false, sources: [source] });
             expect.soft(rpcReads).toEqual(['usage.sources.discover', 'usage.sources.get', 'usage.sources.get']);
             expect(placementReads).toEqual(['first:usage.sources.discover', 'first:usage.sources.get', 'second:usage.sources.get']);
@@ -188,10 +186,11 @@ describe('Usage Sources consent controller', () => {
         try {
             await controller.discover();
             await controller.refresh();
-            for (let index = 0; index < 25; index++) {
-                publishHomeAccountChange('home', [], { usageSourcesMachineIds: ['machine'] });
-            }
-            await vi.waitFor(() => expect(controller.getSnapshot().pending).toEqual([]));
+            await act(async () => {
+                for (let index = 0; index < 25; index++) {
+                    publishHomeAccountChange('home', [], { usageSourcesMachineIds: ['machine'] });
+                }
+            });
             expect(captures).toBe(0);
             const before = reads;
             await controller.refresh(source.sourceId);
@@ -286,7 +285,13 @@ describe('Usage Sources consent controller', () => {
             return { sources: [currentSource] };
         });
         let consumed = controller.getSnapshot();
-        const detach = controller.subscribe(() => { consumed = controller.getSnapshot(); });
+        let publications = 0;
+        const detach = controller.subscribe(() => {
+            publications++;
+            consumed = controller.getSnapshot();
+        });
+        const wake = () => applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
+            installationId: 'installation' }, 'home', 'account');
         try {
             await controller.discover();
             const before = consumed.sources;
@@ -303,26 +308,30 @@ describe('Usage Sources consent controller', () => {
             });
             expect.soft(reads, 'Unrelated Home and Machine facts perform no Source RPC reads').toBe(0);
             expect(consumed.sources).toBe(before);
-            currentSource = { ...currentSource, status: 'ready', pendingCount: 0, asOfMs: 500 };
-            await act(async () => {
-                applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
-                    installationId: 'installation' }, 'home', 'account');
-            });
+            publications = 0;
+            await act(async () => { wake(); });
             expect(reads).toBe(1);
+            expect.soft(publications, 'equal wake publications').toBe(0);
+            expect(consumed.sources).toBe(before);
+            currentSource = { ...currentSource, status: 'ready', pendingCount: 0, asOfMs: 500 };
+            publications = 0;
+            await act(async () => { wake(); });
+            expect(reads).toBe(2);
+            expect.soft(publications, 'changed wake publications').toBe(1);
             expect(consumed.sources).toEqual([currentSource]);
             for (const recovery of ['connected', 'snapshot'] as const) {
                 currentSource = { ...currentSource, asOfMs: currentSource.asOfMs! + 1 };
                 await act(async () => { publishHomeAccountChange('home', undefined, { source: recovery }); });
                 expect(consumed.sources).toEqual([currentSource]);
             }
-            expect(reads).toBe(3);
+            expect(reads).toBe(4);
             retire();
             await act(async () => {
                 applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
                     installationId: 'installation' }, 'home', 'account');
                 publishHomeAccountChange('home', undefined, { source: 'connected' });
             });
-            expect(reads).toBe(3);
+            expect(reads).toBe(4);
             expect(consumed).toMatchObject({ sources: [], retired: true, pending: [] });
         } finally { detach(); controller.dispose(); }
     });

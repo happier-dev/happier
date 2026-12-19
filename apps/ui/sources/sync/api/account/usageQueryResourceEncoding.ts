@@ -90,12 +90,17 @@ function assembleChunks(chunks: readonly Uint8Array[]): Uint8Array {
 
 /** Typed consumers use admitted facts; only a transport consumer needs JSON bytes and their exact digest. */
 export function createUsageQueryResourceContent(value: UsageQueryBatchResult): ResourceContent {
+    return createLazyJsonResourceContent(() => encodeUsageQueryResource(value).bytes);
+}
+
+/** A local reader carries typed facts and materializes the received representation only for delivery. */
+export function createLazyJsonResourceContent(encode: () => Uint8Array): ResourceContent {
     let retained: WeakRef<Uint8Array> | undefined;
     let digest: string | undefined;
     const readBytes = () => {
         const existing = retained?.deref();
         if (existing) return existing;
-        const bytes = encodeUsageQueryResource(value).bytes;
+        const bytes = encode();
         retained = new WeakRef(bytes);
         return bytes;
     };

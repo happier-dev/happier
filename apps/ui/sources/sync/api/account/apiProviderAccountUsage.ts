@@ -636,27 +636,13 @@ async function readProviderAccountUsageProjectedQuota(credentials: AuthCredentia
                             && !affected.some(range => contains(range, entry.observedAtMs))
                             && (!deltaRange || !contains(deltaRange, entry.observedAtMs))) ?? [];
                         for (const entry of deltaEntries) if (ranges.some(range => contains(range, entry.observedAtMs))) entries.push(entry);
-                        if (uncovered.length === 1) {
-                            for (const entry of await readDailyRange(uncovered[0]!)) entries.push(entry);
-                        } else if (uncovered.length > 1) {
-                            const uncoveredEntries = new Array<Awaited<ReturnType<typeof readDailyRange>>>(uncovered.length);
-                            let nextIndex = 0;
-                            const workerCount = Math.min(4, uncovered.length);
-                            await Promise.all(Array.from({ length: workerCount }, async () => {
-                                while (active) {
-                                    const index = nextIndex;
-                                    if (index >= uncovered.length) break;
-                                    nextIndex += 1;
-                                    uncoveredEntries[index] = await readDailyRange(uncovered[index]!);
-                                }
-                            }));
+                        if (uncovered.length > 0) {
+                            const uncoveredEntries = await Promise.all(uncovered.map(readDailyRange));
                             if (!active) return;
                             for (const chunk of uncoveredEntries) {
-                                if (!chunk) continue;
                                 for (const entry of chunk) entries.push(entry);
                             }
                         }
-                        if (!active) return;
                         recentHistory = { entries: entries.sort((left, right) => left.observedAtMs - right.observedAtMs || left.id.localeCompare(right.id)), nextCursor: null };
                     }
                     settledRecent = { throughCursor, ranges, history: recentHistory, coverage: historyCoverage };

@@ -224,6 +224,19 @@ describe('native usage daemon lifetime', () => {
         const credentials = { token, encryption: null };
         let endpoint = 'http://127.0.0.1:41011';
         let revision = 2;
+        const holdSettingsResponse = () => ({ issued: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() });
+        let heldSettings: ReturnType<typeof holdSettingsResponse> | undefined;
+        const requests: string[] = [];
+        const profile = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            expect(new URL(url).pathname).toBe('/v1/account/profile');
+            requests.push('profile');
+            return { status: 200, data: {
+                id: 'account', name: null, firstName: null, lastName: null, username: null, avatar: null,
+                linkedProviders: [], linkedIdentityManagementV1: [], connectedServices: [], connectedServicesV2: [],
+                connectedServiceCredentialRevisionsV1: [], connectedAccountsV4: [], connectedAccountGroupsV4: [],
+                timestamp: Date.now(),
+            } };
+        });
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
             loadedAtMs: 1, settingsSecretsReadKeys: [] });
         const accountSettingsRecordAdapter = createAccountPluginSettingsRecordStorage({
@@ -231,29 +244,52 @@ describe('native usage daemon lifetime', () => {
             isCurrentAccount: () => true,
             resolveBaseUrl: () => 'https://native-opencode.test',
             http: {
-                get: vi.fn(async (url: string) => ({ status: 200, data: url.endsWith('/encryption')
-                    ? { mode: 'plain', updatedAt: 1 }
-                    : { status: 'present', revision, content: { t: 'plain', v: { v: 1, values: {
+                get: vi.fn(async (url: string) => {
+                    if (url.endsWith('/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                    if (heldSettings) {
+                        heldSettings.issued.resolve();
+                        await heldSettings.release.promise;
+                        requests.push('settings settled');
+                    }
+                    return { status: 200, data: { status: 'present', revision, content: { t: 'plain', v: { v: 1, values: {
                         opencodeServerBaseUrl: 'http://127.0.0.1:41010',
                         opencodeServerBaseUrlByServerIdV1: { [serverId]: endpoint },
-                    } } } } })),
+                    } } } } };
+                }),
                 post: vi.fn(),
             },
         });
         const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-            runtimeOptions: { pluginIds: ['happier.agent.opencode'], accountSettingsRecordAdapter } });
+            runtimeOptions: { pluginIds: ['happier.agent.opencode', 'happier.agent.codex'], accountSettingsRecordAdapter } });
         const observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {} });
         let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
         try {
-            const settings = admitted.registry.createPluginSettingsService?.({ pluginId: 'happier.agent.opencode', scope: { kind: 'account' } });
-            expect((await settings?.snapshot())?.values.opencodeServerBaseUrlByServerIdV1).toEqual({ [serverId]: 'http://127.0.0.1:41011' });
             runtime = createNativeUsageDaemonRuntime({ authority: { serverId, accountId: 'account', machineId: 'machine' },
                 installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-opencode.test', token,
                 storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') }), observation,
                 readCredentials: async () => credentials, budgetRegistry: new ExecutionBudgetRegistry() });
-            const sources = (await runtime.owner.service.discover()).filter(row => row.agent.pluginId === 'happier.agent.opencode');
+            requests.length = 0;
+            heldSettings = holdSettingsResponse();
+            const discovery = runtime.owner.service.discover();
+            await Promise.race([heldSettings.issued.promise, discovery]);
+            heldSettings.release.resolve();
+            const sources = (await discovery).filter(row => row.agent.pluginId === 'happier.agent.opencode');
+            expect.soft(requests.slice(0, 2), 'profile starts while configured settings are outstanding')
+                .toEqual(['profile', 'settings settled']);
             expect(sources).toEqual([expect.objectContaining({ consent: 'disabled', root: { kind: 'configured', path: null },
                 externalSessionSource: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:41011' } })]);
+
+            profile.mockResolvedValueOnce({ status: 401, data: { error: 'invalid_token' } });
+            heldSettings = holdSettingsResponse();
+            let settled = false;
+            const refused = runtime.owner.service.discover().catch((error: unknown) => error).finally(() => { settled = true; });
+            await Promise.race([heldSettings.issued.promise, refused]);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect.soft(settled, 'the registry remains in use until its settings read settles').toBe(false);
+            heldSettings.release.resolve();
+            await expect(refused).resolves.toMatchObject({ code: 'not_authenticated', response: { status: 401 } });
+            heldSettings = undefined;
+
             endpoint = 'http://127.0.0.1:41012';
             revision++;
             publishPluginAccountSettingsWatchInvalidation({ kind: 'record', pluginId: 'happier.agent.opencode', revision });
@@ -261,7 +297,9 @@ describe('native usage daemon lifetime', () => {
                 consent: 'disabled', externalSessionSource: { kind: 'opencodeServer', baseUrl: endpoint },
             })));
         } finally {
+            heldSettings?.release.resolve();
             await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
+            profile.mockRestore();
             resetActiveAccountSettingsSnapshotForTests();
             await rm(directory, { recursive: true, force: true });
         }

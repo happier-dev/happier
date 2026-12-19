@@ -182,12 +182,18 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                 const { registry } = lease;
                 const agents = registry.contributes.agents;
                 sourceAgents = agents;
-                const configuredSettings = await readConfiguredExternalSessionSettings({ agents, registry, signal });
+                // Keep the registry lease until its settings read settles, including a failed profile read.
+                const [settings, account] = await Promise.allSettled([
+                    readConfiguredExternalSessionSettings({ agents, registry, signal }),
+                    configuredExternalSessionSourcesUseConnectedProfiles(agents)
+                        ? fetchAccountProfile({ token: input.token, signal })
+                        : { connectedServicesV2: [] },
+                ]);
+                if (settings.status === 'rejected') throw settings.reason;
+                const configuredSettings = settings.value;
                 pluginSettings.observe(configuredSettings);
-                const account = configuredExternalSessionSourcesUseConnectedProfiles(agents)
-                    ? await fetchAccountProfile({ token: input.token, signal })
-                    : { connectedServicesV2: [] };
-                return await discoverNativeUsageSourceMetadata({ agents, account,
+                if (account.status === 'rejected') throw account.reason;
+                return await discoverNativeUsageSourceMetadata({ agents, account: account.value,
                     configuredSettings,
                     activeServerId: input.authority.serverId, activeServerDir: input.activeServerDir,
                     signal, resolveBoundary: agentId => resolveBoundary(registry, agentId),

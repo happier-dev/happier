@@ -85,6 +85,7 @@ import type { UsageWidgetBodyModel } from '@/components/settings/usage/useUsageW
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { act } from 'react-test-renderer';
 import * as platformDigest from '@/platform/digest';
+import * as usageArtifactIntegrity from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { projectUsagePlans } from '@/components/settings/usage/widgets/plans/usagePlansModel';
 import { usageCoverageSummary } from '@/components/settings/usage/widgets/usageBodyKit';
 import { t } from '@/text';
@@ -7206,6 +7207,45 @@ describe('usage query captured Resource adapter', () => {
     } finally { release(); }
   });
 
+  it('reuses typed Usage results after mounted Action admission on consecutive refreshes', async () => {
+    let count = 4;
+    const captured = await context(request => {
+      if (request.path !== '/v2/usage/query') return undefined;
+      const { dateRange } = UsageAnalyticsQueryRequestSchema.parse(request.body);
+      const accounting: UsageAnalyticsQueryResponse = {
+        v: 1,
+        totals: { eventCount: count, tokens: { input: count * 10, output: count * 5, reasoning: 0,
+          cacheRead: 0, cacheWrite: 0, total: count * 15 },
+          cost: { reportedUsd: count, estimatedUsd: 0, currency: 'USD' } },
+        coverage: { status: 'complete', reasons: [], missingDimensions: [], ranked: [],
+          range: { ...dateRange, complete: true },
+          sources: [{ source: 'mounted-refresh', machineId: 'refresh-machine', path: 'runtime',
+            status: 'available', captureKind: 'measured', historyComplete: true, eventCount: count }] },
+      };
+      return Response.json(accounting);
+    });
+    const parse = vi.spyOn(UsageQueryBatchResultSchema, 'parse');
+    const safeParse = vi.spyOn(UsageQueryBatchResultSchema, 'safeParse');
+    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeQuota: false });
+    const callerContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const entry = getUsageQueryResourceStore(captured).getEntry({
+      hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [query] }),
+    });
+    try {
+      const first = await entry.refresh({ callerContext });
+      expect(first.error).toBeUndefined();
+      expect(decodeUsageQueryResource(first.value!).results[0]?.accounting?.totals.eventCount).toBe(4);
+      count = 9;
+      const second = await entry.refresh({ callerContext });
+      expect(second.error).toBeUndefined();
+      expect(decodeUsageQueryResource(second.value!).results[0]?.accounting?.totals.eventCount).toBe(9);
+      // The public Action settlement still checks its empty acknowledgment.
+      const validatedFacts = [...parse.mock.calls, ...safeParse.mock.calls].filter(([batch]) =>
+        !!batch && typeof batch === 'object' && 'results' in batch && Array.isArray(batch.results) && batch.results.length > 0);
+      expect.soft(validatedFacts.length, 'batch validation passes over facts on two local reads').toBe(0);
+    } finally { parse.mockRestore(); safeParse.mockRestore(); }
+  });
+
   it('admits usage content without waiting for an unrelated asynchronous platform digest', async () => {
     const captured = await context(request => request.path === '/v2/usage/query' ? Response.json(value) : undefined);
     storage.setState({ profileScope: captured.accountLifetime.scope,
@@ -9489,13 +9529,25 @@ describe('usage query captured Resource adapter', () => {
       if (request.path === '/v2/pending/reset-starts/read') return Response.json({ entries: [] });
       return undefined;
     });
+    const computeDigest = usageArtifactIntegrity.computePluginUiArtifactSha256DigestV1;
+    const platformHash = vi.spyOn(platformDigest, 'digest');
+    const artifactHash = vi.spyOn(usageArtifactIntegrity, 'computePluginUiArtifactSha256DigestV1');
+    const quotaDigests = () => [
+      ...platformHash.mock.calls.map(([, bytes]) => bytes),
+      ...artifactHash.mock.calls.filter(([, digestBytes]) => !digestBytes).map(([bytes]) => bytes),
+    ].map(bytes => new TextDecoder().decode(bytes)).filter(text =>
+      text.startsWith('{') && text.includes('"waitingWork"') && text.includes('"current":null'));
     const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'connectedServices.quota.get', input: { source } });
     const release = entry.subscribe(() => {}, false);
     try {
       const admitted = await entry.refresh();
       expect(admitted.value).toBeDefined();
-      expect(JSON.parse(new TextDecoder().decode(admitted.value!.bytes))).toMatchObject({ source, current: null,
+      expect.soft(quotaDigests(), 'quota history digest before transport delivery').toHaveLength(0);
+      const bytes = admitted.value!.bytes;
+      expect(JSON.parse(new TextDecoder().decode(bytes))).toMatchObject({ source, current: null,
         pace: [], targets: [], waitingWork: { status: 'available', entries: [] } });
+      expect(admitted.value!.digest).toBe(computeDigest(bytes));
+      expect(quotaDigests(), 'quota history digest after explicit access').toEqual([new TextDecoder().decode(bytes)]);
       expect(home!.requests.filter(request => request.path.includes('/provider-account-usage/'))
         .every(request => request.method === 'GET')).toBe(true);
       expect(getUsageQueryResourceStore(captured).getEntry({ hostRead: 'connectedServices.quota.get', input: {

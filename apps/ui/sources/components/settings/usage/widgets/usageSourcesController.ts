@@ -1,3 +1,4 @@
+import { shallow } from 'zustand/vanilla/shallow';
 import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -90,6 +91,7 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
     let unsubscribeWake: (() => void) | undefined;
     let refreshRequested = false;
     const publish = (next: UsageSourcesSnapshot) => {
+        if (shallow(snapshot, next)) return;
         snapshot = next;
         if (!next.retired && options.lifetime.isCurrent()) {
             const known = lastKnownSources.get(options.lifetime) ?? new Map<string, UsageSourcesInventory>();
@@ -146,7 +148,9 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
             ? { ...source, status: previous.status, ...(previous.errorCode === undefined ? {} : { errorCode: previous.errorCode }) }
             : source;
     });
+    const pendingOperations = () => [...operations.values()].filter(operation => operation.actionId !== USAGE_SOURCE_GET_ACTION_ID);
     const publishFailure = (actionId: UsageSourceActionId, sourceId: string | undefined, error: ActionExecuteFailure) => {
+        if (snapshot.error && sameStrictJsonValue(snapshot.error, error)) error = snapshot.error;
         if (!isRead(actionId)) { publish({ ...snapshot, error }); return; }
         const retain = canRetainUsageReadFailure(error.errorCode);
         // A whole-machine read that fails says nothing new about any one source: each keeps its last-known status
@@ -175,7 +179,10 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
         const controller = new AbortController();
         const operation = { actionId, ...(sourceId === undefined ? {} : { sourceId }) };
         operations.set(controller, operation);
-        publish({ ...snapshot, pending: [...operations.values()], error: null, approval: null, machineReadFailed: false });
+        const isRefresh = actionId === USAGE_SOURCE_GET_ACTION_ID;
+        const started = snapshot;
+        // A metadata refresh keeps the admitted view and has no visible pending state.
+        if (!isRefresh) publish({ ...snapshot, pending: pendingOperations(), error: null, approval: null, machineReadFailed: false });
         try {
             let discovered: UsageSourcesActionListV1 | undefined;
             const result = await invoke(actionId, input, {
@@ -220,7 +227,10 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
                 publish({ ...snapshot, sources: reconcile(sources), loaded: true,
                     dismissedSources: sourceId === undefined
                         ? reconcile(data.dismissedSources ?? [], snapshot.dismissedSources) : snapshot.dismissedSources,
-                    dismissalReadWarning: sourceId === undefined ? data.dismissalReadWarning : snapshot.dismissalReadWarning });
+                    dismissalReadWarning: sourceId === undefined ? data.dismissalReadWarning : snapshot.dismissalReadWarning,
+                    // A concurrent command can settle while a metadata read is outstanding.
+                    ...(isRefresh && snapshot.error === started.error ? { error: null, machineReadFailed: false } : {}),
+                    ...(isRefresh && snapshot.approval === started.approval ? { approval: null } : {}) });
             } else if ('source' in data) {
                 // root.set may legitimately replace its opaque source identity.
                 const sources = snapshot.sources.filter(source => source.sourceId !== sourceId && source.sourceId !== data.source.sourceId);
@@ -251,7 +261,7 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
             if (operations.has(controller)) publishFailure(actionId, sourceId, error);
             return error;
         } finally {
-            if (operations.delete(controller)) publish({ ...snapshot, pending: [...operations.values()] });
+            if (operations.delete(controller) && !isRefresh) publish({ ...snapshot, pending: pendingOperations() });
             drainRefresh();
         }
     }

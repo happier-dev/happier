@@ -35,7 +35,6 @@ import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/mac
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
-import { computePluginUiArtifactSha256Digest } from '@/sync/domains/plugins/ui/artifactIntegrity';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -96,7 +95,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import type { ProviderAccountUsageProjectionDocuments, ProviderAccountUsageQuotaViewDemand } from './apiProviderAccountUsage';
 import type { ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
-import { createUsageQueryResourceContent } from './usageQueryResourceEncoding';
+import { createLazyJsonResourceContent, createUsageQueryResourceContent } from './usageQueryResourceEncoding';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { createCapturedServerReadTransport, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -2657,8 +2656,23 @@ export function isUsageQueryResourceAuthorityLost(snapshot: PluginUiResourceSnap
     return isPluginUiResourceReadAuthorityLost(snapshot) || readUsageAuthorityRefusalCode(snapshot.error?.code) !== null;
 }
 
+type ConnectedServiceResourceValue =
+    | Readonly<{ kind: 'quota'; value: ConnectedServiceQuotaGetResultV1 }>
+    | Readonly<{ kind: 'selection'; value: ConnectedServicePoolSelectionGetResponseV1 }>;
+const connectedServiceValues = new WeakMap<ResourceContent, ConnectedServiceResourceValue>();
+
+function createConnectedServiceResourceContent(result: ConnectedServiceResourceValue, previous: ResourceContent | undefined): ResourceContent {
+    const admitted = previous && connectedServiceValues.get(previous);
+    if (previous && admitted?.kind === result.kind && sameStrictJsonValue(admitted.value, result.value)) return previous;
+    const content = createLazyJsonResourceContent(() => new TextEncoder().encode(JSON.stringify(result.value)));
+    connectedServiceValues.set(content, result);
+    return content;
+}
+
 export const usagePoolSelectionResourceProjection: PluginUiResourceProjection<ConnectedServicePoolSelectionGetResponseV1> = {
     decode(content) {
+        const admitted = connectedServiceValues.get(content);
+        if (admitted?.kind === 'selection') return admitted.value;
         return ConnectedServicePoolSelectionGetResponseV1Schema.parse(JSON.parse(new TextDecoder().decode(content.bytes)));
     },
 };
@@ -3457,7 +3471,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             // This local watch registers before its first selector read. A concurrent eager read would issue the same RPC twice.
             skipInitialReadOnLiveWatch: reference => typeof reference !== 'string' && 'hostRead' in reference
                 && reference.hostRead === 'connectedServices.pools.selection.get',
-            contentIdentity: content => decodedValues.get(content)?.value,
+            contentIdentity: content => decodedValues.get(content)?.value ?? connectedServiceValues.get(content)?.value,
             async readResource(reference, options) {
                 const caller = acquisitionCaller;
                 acquisitionCaller = undefined;
@@ -3469,10 +3483,9 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 syncQualifiedSubscriptions();
                 if (reference.hostRead === 'connectedServices.quota.get') {
                     const result = await readUiQuota(sharedContext, ConnectedServiceQuotaGetInputV1Schema.parse(reference.input), options?.signal);
-                    const bytes = new TextEncoder().encode(JSON.stringify(result));
-                    const digest = await computePluginUiArtifactSha256Digest(bytes);
                     requireCurrent(sharedContext, options?.signal);
-                    return { contentType: 'application/json', bytes, digest };
+                    return createConnectedServiceResourceContent({ kind: 'quota', value: result },
+                        owner.store.getEntry(reference).getSnapshot().value);
                 }
                 if (reference.hostRead === 'connectedServices.pools.selection.get') {
                     const input = ConnectedServicePoolSelectionGetRequestV1Schema.parse(reference.input);
@@ -3480,9 +3493,8 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         ...readContext, callerContext: readContext.callerContext ?? { surface: 'ui' },
                     }, options?.signal, (_readQuota, readSelection) => readSelection(input));
                     requireCurrent(sharedContext, options?.signal);
-                    const bytes = new TextEncoder().encode(JSON.stringify(result));
-                    const digest = computePluginUiArtifactSha256DigestV1(bytes);
-                    return { contentType: 'application/json', bytes, digest };
+                    return createConnectedServiceResourceContent({ kind: 'selection', value: result },
+                        owner.store.getEntry(reference).getSnapshot().value);
                 }
                 if (reference.hostRead !== USAGE_QUERY_ACTION_ID_V1) throw Object.assign(new Error('Unsupported host read'), { code: 'unsupported_method' });
                 const entry = owner.store.getEntry(reference);
