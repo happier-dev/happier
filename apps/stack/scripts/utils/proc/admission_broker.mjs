@@ -244,21 +244,22 @@ const validDuration = value => (value.p99DurationMs === undefined && value.durat
   || (Number.isFinite(value.p99DurationMs) && value.p99DurationMs > 0
     && typeof value.durationClass === 'string' && /^[a-z][a-z0-9-]*$/.test(value.durationClass));
 
-async function lockFile(fd) {
+async function lockFile(fd, path) {
   // flock locks the inherited open-file description. Retaining the original
   // FD keeps the lock after this one-shot utility exits.
   await new Promise((resolveLocked, reject) => {
     const child = spawn('flock', ['--exclusive', '3'], { stdio: ['ignore', 'ignore', 'ignore', fd] });
     child.once('error', reject);
     child.once('exit', status => status === 0 ? resolveLocked()
-      : reject(Object.assign(new Error('Admission lock unavailable'), { code: 'HSTACK_ADMISSION_UNAVAILABLE' })));
+      : reject(Object.assign(new Error('Admission lock unavailable'), { code: 'HSTACK_ADMISSION_UNAVAILABLE', path })));
   });
 }
 
 async function withStartupLock(root, run, inheritedFd) {
-  const fd = inheritedFd ?? openSync(join(root, 'broker-start.lock'), 'a', 0o600);
+  const path = join(root, 'broker-start.lock');
+  const fd = inheritedFd ?? openSync(path, 'a', 0o600);
   try {
-    if (inheritedFd === undefined) await lockFile(fd);
+    if (inheritedFd === undefined) await lockFile(fd, path);
     return await run();
   } finally { closeSync(fd); }
 }
@@ -357,12 +358,22 @@ export async function readAdmissionMemorySample({ slots = [], waiters = [],
 /** One Linux host authority. The control connection carries the finite
  * admission handshake; a client-owned pathname listener carries job lifetime.
  * The existing private root's OS permissions are the sole peer boundary. */
-// The host's admission root (native_host_admission_state.sh) and the legacy
-// launchers' host-wide mutex. Only the host broker takes that mutex; a broker for
-// any other root (tests, scratch) keeps its own under that root, so it can never
-// block the host broker's succession (2026-11-17 20:47Z: a leaked test broker held
-// it and the controller's successor waited 8 min).
-const HOST_LEGACY_LOCK_PATH = '/tmp/happier-heavyweight-admission-v3/lock';
+const HOST_LEGACY_ROOT = '/tmp/happier-heavyweight-admission-v3';
+
+function resolveOldLockPath(root, legacyRoot) {
+  if (legacyRoot) {
+    // Pre-broker launchers could only use the historical root owned by their
+    // own UID. Keep their original flock inode for the account that owns it.
+    let directory = lstatSync(legacyRoot, { throwIfNoEntry: false });
+    if (!directory) {
+      mkdirSync(legacyRoot, { recursive: true, mode: 0o700 });
+      directory = lstatSync(legacyRoot);
+    }
+    if (directory.isDirectory() && directory.uid === process.getuid()) return join(legacyRoot, 'lock');
+  }
+  return join(root, 'old-admission.lock');
+}
+
 const diskClassFor = request => request.resourceClass === 'gate-entry-loads' ? request.resourceClass : request.className;
 const execFileAsync = promisify(execFile);
 
@@ -394,8 +405,8 @@ function diskIdlePath(slot) {
 }
 
 export function createAdmissionBroker({ root,
-  oldLockPath = root === HOST_ADMISSION_ROOT ? HOST_LEGACY_LOCK_PATH : join(root, 'old-admission.lock'),
-  oldLockFd, startupLockFd, sampleResources = readAdmissionMemorySample, readCpuCapacity = availableParallelism,
+  legacyRoot = root === HOST_ADMISSION_ROOT ? HOST_LEGACY_ROOT : undefined,
+  oldLockPath, oldLockFd, startupLockFd, sampleResources = readAdmissionMemorySample, readCpuCapacity = availableParallelism,
   readCpuPressure, readHostMemory = readLinuxHostMemory,
   readSlotWorkingSetKiB = readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec = readProcessJobScopeCpuUsageUsec,
   readSlotMemoryPeakBytes = readProcessJobScopeMemoryPeakBytes,
@@ -2844,7 +2855,7 @@ export function createAdmissionBroker({ root,
       mkdirSync(root, { recursive: true, mode: 0o700 });
       const directory = lstatSync(root);
       if (!directory.isDirectory() || directory.uid !== process.getuid() || (directory.mode & 0o777) !== 0o700) {
-        throw Object.assign(new Error('Admission root must be a private owned directory'), { code: 'EACCES' });
+        throw Object.assign(new Error('Admission root must be a private owned directory'), { code: 'EACCES', path: root });
       }
       await withStartupLock(root, async () => {
         const address = brokerAddress(root);
@@ -2852,15 +2863,16 @@ export function createAdmissionBroker({ root,
           throw Object.assign(new Error('Admission broker already listening'), { code: 'EADDRINUSE' });
         }
         if (heldOldLockFd === undefined) {
-          mkdirSync(dirname(oldLockPath), { recursive: true, mode: 0o700 });
-          heldOldLockFd = openSync(oldLockPath, 'a', 0o600);
-          await lockFile(heldOldLockFd);
+          const path = oldLockPath ?? resolveOldLockPath(root, legacyRoot);
+          if (oldLockPath !== undefined) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+          heldOldLockFd = openSync(path, 'a', 0o600);
+          await lockFile(heldOldLockFd, path);
         }
         // At cutover this is the barrier's already-locked open description;
         // never unlock/reacquire it. Late parsed old launchers remain queued
         // on their existing mutex throughout this broker's runtime.
         try {
-          if (!lstatSync(address).isSocket()) throw Object.assign(new Error('Admission socket path occupied'), { code: 'EEXIST' });
+          if (!lstatSync(address).isSocket()) throw Object.assign(new Error('Admission socket path occupied'), { code: 'EEXIST', path: address });
           unlinkSync(address);
         } catch (error) { if (error.code !== 'ENOENT') throw error; }
         server = createServer(socket => {
@@ -2971,8 +2983,8 @@ export async function serveAdmissionBroker(broker) {
       if (process.platform === 'linux') void reportBrokerLinger();
       return true;
     }
-  } catch {
-    process.stderr.write('HSTACK_ADMISSION_BROKER_UNAVAILABLE\n');
+  } catch (error) {
+    process.stderr.write(`HSTACK_ADMISSION_BROKER_UNAVAILABLE ${JSON.stringify({ code: error.code, path: error.path })}\n`);
     process.exitCode = 76;
   }
   await broker.close();

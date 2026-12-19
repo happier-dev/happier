@@ -225,9 +225,11 @@ UID-owned, mode `0700` admission directory. Shell and JavaScript share the nativ
 root derivation; the client rejects foreign or group/other-accessible roots
 before connecting, without changing their permissions. Filesystem permissions
 isolate other host users. A startup-only kernel lock serializes replacement of
-a crash-stale broker socket. The broker also retains the old scheduler's existing
-lock for its lifetime, so a late old launcher waits for cancellation and rerun
-through the broker; already-admitted old jobs finish normally. Admission decisions
+a crash-stale broker socket. During cutover the broker retains the historical
+lock when its account owns the legacy directory. An account whose legacy
+directory belongs to another UID uses the lock under its own broker root.
+Late old launchers for the legacy directory owner wait for cancellation and
+rerun through the broker. Already-admitted old jobs finish normally. Admission decisions
 acquire neither lock. The broker samples resources on
 admission and release events; placement reads its last sample. There are no waiter-file scans,
 periodic capacity retries or cumulative backfill allowances.

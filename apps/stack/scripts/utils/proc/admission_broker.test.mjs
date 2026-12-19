@@ -4816,6 +4816,58 @@ test('without projected run times the aged head pledge stays exclusive', linux, 
   assert.equal((await short.next()).reason, 'HSTACK_MEMORY_BUSY', 'unknown holder end times give no head projection to backfill against');
 });
 
+test('the legacy cutover flock applies only to its directory owner', linux, async t => {
+  const parent = await mkdtemp('/tmp/ha-cutover-');
+  const legacyRoot = join(parent, 'legacy');
+  const legacyLock = join(legacyRoot, 'lock');
+  const ownerRoot = join(parent, 'owner');
+  const foreignRoot = join(parent, 'foreign');
+  const lstatSync = fs.lstatSync;
+  const owner = createAdmissionBroker({ root: ownerRoot, legacyRoot });
+  const foreign = createAdmissionBroker({ root: foreignRoot, legacyRoot });
+  t.after(async () => {
+    await foreign.close();
+    await owner.close();
+    await rm(parent, { recursive: true, force: true });
+  });
+
+  await owner.start();
+  assert.equal(spawnSync('flock', ['-n', legacyLock, '/usr/bin/true']).status, 1);
+  await owner.close();
+
+  // Model the other account's private directory without needing root or
+  // touching the host's real cutover lock. Opening its fixture lock fails
+  // even when the suite runs as root.
+  await rm(legacyLock);
+  await mkdir(legacyLock);
+  const ownership = t.mock.method(fs, 'lstatSync', (path, options) => {
+    const info = lstatSync(path, options);
+    if (path === legacyRoot) info.uid++;
+    return info;
+  });
+  syncBuiltinESMExports();
+  try {
+    await foreign.start();
+  } finally {
+    ownership.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal((await requestAdmissionSample(foreignRoot)).activeCount, 0);
+});
+
+test('broker CLI reports the startup cause code and path', linux, async t => {
+  const root = await mkdtemp('/tmp/ha-startup-error-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const oldLockPath = join(root, 'old-admission.lock');
+  await mkdir(oldLockPath);
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./admission_broker.mjs', import.meta.url)),
+    '--serve', root, `--old-lock-path=${oldLockPath}`], { encoding: 'utf8' });
+  assert.equal(result.status, 76);
+  const prefix = 'HSTACK_ADMISSION_BROKER_UNAVAILABLE ';
+  assert.ok(result.stderr.startsWith(prefix), result.stderr);
+  assert.deepEqual(JSON.parse(result.stderr.slice(prefix.length)), { code: 'EISDIR', path: oldLockPath });
+});
+
 test('late old launchers cannot acquire their existing flock while the broker runs or after its restart', linux, async t => {
   const { root, broker, memoryReaders } = await fixture(t);
   const oldLockPath = join(root, 'old-admission.lock');

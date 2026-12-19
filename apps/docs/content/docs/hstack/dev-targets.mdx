@@ -1216,8 +1216,9 @@ In current 0.3 development source, each execution account's Linux broker owns
 use this same authority. The account must own the private directory; foreign-owned or
 non-private state refuses instead of creating another queue. Broker restart recovers live
 client-held pathname socket listeners, while waiting clients reconnect. A separate startup-only kernel
-mutex protects listener replacement. During the old-launcher transition, the broker also keeps
-the existing old scheduler flock locked throughout its runtime; the cutover transfers the held
+mutex protects listener replacement. During the old-launcher transition, the broker keeps
+the existing scheduler lock throughout its runtime when the execution account owns the legacy
+directory. Other accounts use a lock under their own broker root. The cutover transfers a held
 lock without an unlock gap. Late old launchers remain queued and already-admitted old work finishes.
 
 Runtime service placements do not exclude a host from commands. Current server, Expo, daemon
