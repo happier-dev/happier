@@ -4058,6 +4058,7 @@ describe("external Action execution authorization", () => {
                 undefined, false, routes => {
                     registerSessionCreateOrLoadRoute(routes);
                     accessKeysRoutes(routes);
+                    artifactsRoutes(routes);
                     registerSessionSecretGrantRoutes(routes);
                 }, true);
             /** The requester's Agent runs on the requester's own Machine. */
@@ -4265,6 +4266,163 @@ describe("external Action execution authorization", () => {
                 const agent = (await shared.mint(spawnAction, shared.spawnInput, { agent: true })).response;
                 expect(agent.json()).toMatchObject({ code: 'pq_account_foreign_machine' });
                 expect((await shared.mint('execution.run.start', {})).response.json()).toMatchObject({ code: 'pq_account_foreign_machine' });
+            } finally { await app.close(); }
+        });
+
+        it('extends the same Home placement ceiling to native detached review.start and confines child effects to its single Review ID', async () => {
+            const { deriveAdmittedDetachedReviewIdV1 } = await import('@happier-dev/protocol/reviews/reviewStart');
+            const { REVIEW_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
+            const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+            const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+            const { readCurrentAccountResourceRecipientsInTx } = await import('@/app/encryption/accountContentKeyAdmission');
+            const { app, ...shared } = await sharedFullMachine('plain', 'team');
+            try {
+                await shared.registerInstallationKey();
+                await shared.startAgentSession();
+                const reviewInput = {
+                    target: { kind: 'detached' as const },
+                    instructions: 'Review the repository',
+                    reviewers: [{ kind: 'engine' as const, engineId: 'codex' }],
+                };
+                const started = (await shared.mint('review.start', reviewInput)).response;
+                expect(started.statusCode, started.body).toBe(200);
+                const minted = started.json();
+                expect(minted).toMatchObject({
+                    binding: { restrictedReviewStartCodec: true, restrictedTarget: true, actionId: 'review.start' },
+                    sessionSpawnInstallation: { accessClass: 'full' },
+                });
+                expect(minted.binding).not.toHaveProperty('restrictedSessionSpawnCodec');
+                expect(minted.binding).not.toHaveProperty('sessionCredentialGrants');
+                // Agent Session requester keeps its refusal.
+                expect((await shared.mint('review.start', reviewInput, { agent: true })).response.json())
+                    .toMatchObject({ code: 'pq_account_foreign_machine' });
+
+                // Confine Artifact reads/writes strictly to deriveAdmittedDetachedReviewIdV1(binding) and deny list/other IDs.
+                authorizationRequests.set(minted.token, { requestId: minted.binding.requestId, target: minted.binding.target, installationId: minted.binding.installationId });
+                const scopedReviewId = deriveAdmittedDetachedReviewIdV1(minted.binding);
+                const otherReviewId = crypto.randomUUID();
+                const scopedPath = `/v1/artifacts/${encodeURIComponent(scopedReviewId)}`;
+                const startedAt = Date.now();
+                const ownerRecipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [shared.requester.accountId]))).get(shared.requester.accountId)!;
+                const reviewBody = {
+                    id: scopedReviewId,
+                    kind: deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 }),
+                    header: Buffer.from('hdr').toString('base64'),
+                    body: Buffer.from('body').toString('base64'),
+                    dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'self', dataKey: randomBytes(32), contentRoot: shared.requester.rotatedRoot, randomBytes })),
+                    expectedOwnerContentPublicKeyFingerprint: ownerRecipient.recipient.bindingFingerprint,
+                    reviewMetadata: {
+                        projectSourceId: null, workflowId: null,
+                        subjectKind: 'repository' as const, sourceKind: 'direct' as const,
+                        state: 'running' as const, currentRoundOrdinal: 1,
+                        startedAt, finishedAt: null,
+                    },
+                };
+                const createOther = await app.inject({
+                    method: 'POST', url: '/v1/artifacts',
+                    payload: { ...reviewBody, id: otherReviewId },
+                    headers: machineHeaders({
+                        authorizationToken: minted.token, effectActionId: 'review.start', target: minted.binding.target,
+                        method: 'POST', path: '/v1/artifacts', body: { ...reviewBody, id: otherReviewId },
+                        privateKey: shared.fixture.keyPair.secretKey,
+                    }),
+                });
+                expect(createOther.statusCode, createOther.body).toBe(401);
+                expect(createOther.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+                const listAll = await app.inject({
+                    method: 'GET', url: '/v1/artifacts',
+                    headers: machineHeaders({
+                        authorizationToken: minted.token, effectActionId: 'review.start', target: minted.binding.target,
+                        method: 'GET', path: '/v1/artifacts', body: undefined,
+                        privateKey: shared.fixture.keyPair.secretKey,
+                    }),
+                });
+                expect(listAll.statusCode, listAll.body).toBe(401);
+                expect(listAll.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+                const readOther = await app.inject({
+                    method: 'GET', url: `/v1/artifacts/${otherReviewId}`,
+                    headers: machineHeaders({
+                        authorizationToken: minted.token, effectActionId: 'review.start', target: minted.binding.target,
+                        method: 'GET', path: `/v1/artifacts/${otherReviewId}`, body: undefined,
+                        privateKey: shared.fixture.keyPair.secretKey,
+                    }),
+                });
+                expect(readOther.statusCode, readOther.body).toBe(401);
+                expect(readOther.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+                const createScoped = await app.inject({
+                    method: 'POST', url: '/v1/artifacts',
+                    payload: reviewBody,
+                    headers: machineHeaders({
+                        authorizationToken: minted.token, effectActionId: 'review.start', target: minted.binding.target,
+                        method: 'POST', path: '/v1/artifacts', body: reviewBody,
+                        privateKey: shared.fixture.keyPair.secretKey,
+                    }),
+                });
+                expect(createScoped.statusCode, createScoped.body).toBe(200);
+
+                // Metadata-less first link CAS update on the exact Review ID succeeds; adjacent ID is denied.
+                const firstLinkBody = {
+                    kind: reviewBody.kind,
+                    header: Buffer.from('hdr-linked').toString('base64'),
+                    expectedHeaderVersion: 1,
+                    body: Buffer.from('body-linked').toString('base64'),
+                    expectedBodyVersion: 1,
+                };
+                const linkOther = await app.inject({
+                    method: 'POST', url: `/v1/artifacts/${otherReviewId}`,
+                    payload: firstLinkBody,
+                    headers: machineHeaders({
+                        authorizationToken: minted.token, effectActionId: 'review.start', target: minted.binding.target,
+                        method: 'POST', path: `/v1/artifacts/${otherReviewId}`, body: firstLinkBody,
+                        privateKey: shared.fixture.keyPair.secretKey,
+                    }),
+                });
+                expect(linkOther.statusCode, linkOther.body).toBe(401);
+                expect(linkOther.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+                const linkScoped = await app.inject({
+                    method: 'POST', url: scopedPath,
+                    payload: firstLinkBody,
+                    headers: machineHeaders({
+                        authorizationToken: minted.token, effectActionId: 'review.start', target: minted.binding.target,
+                        method: 'POST', path: scopedPath, body: firstLinkBody,
+                        privateKey: shared.fixture.keyPair.secretKey,
+                    }),
+                });
+                expect(linkScoped.statusCode, linkScoped.body).toBe(200);
+
+                // Typed terminal settlement CAS update with reviewMetadata succeeds.
+                const terminalBody = {
+                    kind: reviewBody.kind,
+                    header: Buffer.from('hdr-done').toString('base64'),
+                    expectedHeaderVersion: 2,
+                    body: Buffer.from('body-done').toString('base64'),
+                    expectedBodyVersion: 2,
+                    reviewMetadata: { currentRoundOrdinal: 1, state: 'completed' as const, finishedAt: startedAt + 1000 },
+                };
+                const settleScoped = await app.inject({
+                    method: 'POST', url: scopedPath,
+                    payload: terminalBody,
+                    headers: machineHeaders({
+                        authorizationToken: minted.token, effectActionId: 'review.start', target: minted.binding.target,
+                        method: 'POST', path: scopedPath, body: terminalBody,
+                        privateKey: shared.fixture.keyPair.secretKey,
+                    }),
+                });
+                expect(settleScoped.statusCode, settleScoped.body).toBe(200);
+
+                const readScoped = await app.inject({
+                    method: 'GET', url: scopedPath,
+                    headers: machineHeaders({
+                        authorizationToken: minted.token, effectActionId: 'review.start', target: minted.binding.target,
+                        method: 'GET', path: scopedPath, body: undefined,
+                        privateKey: shared.fixture.keyPair.secretKey,
+                    }),
+                });
+                expect(readScoped.statusCode, readScoped.body).toBe(200);
             } finally { await app.close(); }
         });
 

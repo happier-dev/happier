@@ -743,7 +743,7 @@ export function isReviewedMachineSetupCodecV1(binding: Readonly<{
  * with the installation's X-Wing key. The signed binding selects the form; neither form falls back to the other.
  */
 export function isInstallationXWingCodecRootV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
-  return binding.restrictedSessionSpawnCodec === true;
+  return binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true;
 }
 
 /** The exact signed start the X-Wing box is bound to. */
@@ -776,7 +776,7 @@ export function isManagedControllerCodecActionV1(binding: Readonly<{
 
 /** Account roots and reviewed Setup leaves carry this codec; ordinary PAT roots use their own transport. */
 export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
-  return binding.restrictedSessionSpawnCodec === true || binding.telemetryCollectorCodec === true
+  return binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true || binding.telemetryCollectorCodec === true
     || binding.requesterOperationRead === true || isManagedControllerCodecActionV1(binding)
     && ('authentication' in binding || isReviewedMachineSetupCodecV1(binding));
 }

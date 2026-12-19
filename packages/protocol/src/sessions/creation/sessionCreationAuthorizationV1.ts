@@ -113,7 +113,7 @@ type RestrictedSpawnRecipientInput = Readonly<{
  */
 export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation }: RestrictedSpawnRecipientInput) {
   const { custodianRecipient, installationBinding } = installation;
-  if (binding.actionId !== 'session.spawn_new' || binding.accountEncryptionMode !== 'e2ee'
+  if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start') || binding.accountEncryptionMode !== 'e2ee'
     || binding.accountId === binding.custodianAccountId || installation.installationId !== binding.installationId
     || installation.accessClass !== 'full' && (!custodianRecipient || !installationBinding)) return null;
   const expected: MachineInstallationBindingPayloadV1 = {

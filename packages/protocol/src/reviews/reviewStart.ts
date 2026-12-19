@@ -24,6 +24,8 @@ import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
+import { deriveWorkflowReplacementId } from '../workflows/workflowInvocationIdentityV1.js';
 
 /**
  * Canonical, cross-surface input contract for starting reviews.
@@ -344,4 +346,11 @@ export function requiresReviewWorkflowCompositionV1(input: Readonly<{
   const reviewers = Array.isArray(input.reviewers) ? input.reviewers : undefined;
   return !input.reviewRound && (input.steps !== undefined || input.then === 'fix'
     || reviewers !== undefined && (reviewers.length !== 1 || reviewers[0]?.kind !== 'engine'));
+}
+
+/** The already admitted native detached Start spends one Review identity for its original signed invocation. */
+export function deriveAdmittedDetachedReviewIdV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
+  'serverIdentityId' | 'accountId' | 'machineId' | 'installationId' | 'requestId' | 'requestEnvelopeDigest'>): string {
+  return deriveWorkflowReplacementId(['review.start.artifact', binding.serverIdentityId, binding.accountId,
+    binding.machineId, binding.installationId, binding.requestId, binding.requestEnvelopeDigest]);
 }

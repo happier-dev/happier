@@ -963,7 +963,7 @@ class AuthModule {
             ? resolveAccountDisplayLabelV1(await db.account.findUnique({ where: { id: machine.accountId }, select: { name: true, username: true } }) ?? {})
             : null;
         // A Session start sealed to the installation never carries the requester's Account credentials.
-        const restrictedTarget = input.restrictedSessionSpawnCodec
+        const restrictedTarget = input.restrictedSessionSpawnCodec ?? input.restrictedReviewStartCodec
             ?? readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
         // The same decision, kept for a sealed start: only Full on both sides takes the person's picked credentials.
         const sessionCredentialGrants = input.restrictedSessionSpawnCodec

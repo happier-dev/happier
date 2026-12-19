@@ -1867,6 +1867,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     custodianDisplayName: z.optional(z.string().check(z.minLength(1))),
     /** Home admitted a foreign E2EE birth sealed to this exact installation. */
     restrictedSessionSpawnCodec: z.optional(z.literal(true)),
+    /** Home admitted a foreign E2EE native detached Review start sealed to this exact installation. */
+    restrictedReviewStartCodec: z.optional(z.literal(true)),
     /** Home admitted Full on both sides of this sealed start: the person's picked credentials may go to it as Session grants. */
     sessionCredentialGrants: z.optional(z.literal(true)),
     restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
@@ -1938,6 +1940,16 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.sessionPresetAcquisition || value.nativeCredentialSpawnChild || value.handoffAdmission
     || value.handoffContinuation || value.handoffPreflight)) {
     context.addIssue({ code: 'custom', path: ['restrictedSessionSpawnCodec'], message: 'Restricted birth requires an exact foreign E2EE Account spawn' });
+  }
+  if (value.restrictedReviewStartCodec && (!('authentication' in value) || value.authentication.kind !== 'account'
+    || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'
+    || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
+    || value.target.machineId !== value.machineId || value.restrictedSessionSpawnCodec
+    || value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin
+    || value.managedAdmission || value.managedContinuation || value.sessionPresetAcquisition
+    || value.nativeCredentialSpawnChild || value.handoffAdmission || value.handoffContinuation
+    || value.handoffPreflight)) {
+    context.addIssue({ code: 'custom', path: ['restrictedReviewStartCodec'], message: 'Restricted Review start requires an exact foreign E2EE Account review.start' });
   }
   if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value)
     || !('authentication' in value) || value.authentication.kind !== 'account'

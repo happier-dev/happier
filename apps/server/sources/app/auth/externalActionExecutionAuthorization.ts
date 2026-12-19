@@ -46,6 +46,7 @@ import { MachinePresetActionInputSchemasV1, MACHINE_PRESET_PREPARE_ACTION_ID_V1 
 import { isMachinePresetFiniteOperationActionIdV1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isSessionOrganizationTagDisplayActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -880,7 +881,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     }
     // A replay consumes the signed start; only the mint decides it.
     const scopedSessionStart = native
-        ? native.restrictedSessionSpawnCodec === true && native.actionId === input.actionId
+        ? (native.restrictedSessionSpawnCodec === true || native.restrictedReviewStartCodec === true) && native.actionId === input.actionId
             && native.accountId === input.actorAccountId && native.machineId === input.machineId
         : input.directSessionStart === true && !sessionSpawnAdmission?.managedPresetAcquisition;
     const ordinary = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.actorAccountId, machineId: input.machineId,
@@ -2362,8 +2363,8 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         projectPrepareReview: isProjectPrepareReviewEffect(binding.actionId, effectActionId),
         projectExecutionPoolRead: isProjectExecutionPoolReadEffect(binding.actionId, effectActionId, proof),
         reviewScmPreparation: isReviewScmPreparationEffectV1(binding.actionId, effectActionId),
-        reviewTeamVisibility: isReviewedReviewTeamVisibilityPurpose(binding, effectActionId, proof),
-        reviewWorkflowAction: binding.actionId === REVIEW_START_ACTION_ID_V1 && effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1
+        reviewTeamVisibility: !binding.restrictedReviewStartCodec && isReviewedReviewTeamVisibilityPurpose(binding, effectActionId, proof),
+        reviewWorkflowAction: !binding.restrictedReviewStartCodec && binding.actionId === REVIEW_START_ACTION_ID_V1 && effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1
             || binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
                 && (effectActionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1),
         projectSessionDefaults: isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, effectActionId),
@@ -5483,6 +5484,28 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
             return proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data);
         }
+        // Scoped native detached Review starts confine Artifact storage strictly to the single
+        // deterministic Review ID bound to the signed invocation.
+        if (verified.binding.restrictedReviewStartCodec) {
+            const scopedReviewId = deriveAdmittedDetachedReviewIdV1(verified.binding);
+            const scopedArtifactPath = `/v1/artifacts/${encodeURIComponent(scopedReviewId)}`;
+            if (proof.method.toUpperCase() === 'GET' && proof.body === undefined && proof.path === scopedArtifactPath) return true;
+            const body = proof.body !== null && typeof proof.body === 'object' && !Array.isArray(proof.body)
+                ? proof.body as Readonly<Record<string, unknown>> : null;
+            if (proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts'
+                && body?.reviewMetadata !== undefined && decodeArtifactKindV1(body.kind).kindHint === REVIEW_ARTIFACT_KIND_V1) {
+                const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
+                return create.success && create.data.id === scopedReviewId
+                    && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data));
+            }
+            if (proof.path === scopedArtifactPath && isArtifactJsonUpdateHttpPurpose(proof)
+                && (body?.kind === undefined || decodeArtifactKindV1(body.kind).kindHint === REVIEW_ARTIFACT_KIND_V1)
+                && body?.approvalState === undefined && body?.approvalSessionId === undefined
+                && body?.transcriptVisualPublication === undefined) {
+                return true;
+            }
+            return false;
+        }
         // The keyholding host signs Review storage requests under the admitted
         // root; Artifact routes retain requester access, mode and revision CAS.
         if (isReadOnlyArtifactHttpPurpose(proof) || isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;
@@ -5496,7 +5519,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             if (isArtifactJsonUpdateHttpPurpose(proof)) return true;
         }
     }
-    if (root === 'review.start' && verified.effectActionId === root
+    if (root === 'review.start' && verified.effectActionId === root && !verified.binding.restrictedReviewStartCodec
         && proof.sessionRouteTarget?.actionId === 'session.transcript.get') {
         // Source reads spend the original Review admission; Session routes keep
         // requester access. The Review grants no sibling reply/metadata purpose.

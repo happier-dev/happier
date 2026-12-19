@@ -45,6 +45,7 @@ export function readRestrictedRequesterAccountRefusalV1(
   binding: Readonly<{
     restrictedTarget?: true;
     restrictedSessionSpawnCodec?: true;
+    restrictedReviewStartCodec?: true;
     telemetryCollectorCodec?: true;
     managedAcquireDelegation?: true;
     requesterOperationRead?: true;
@@ -59,7 +60,7 @@ export function readRestrictedRequesterAccountRefusalV1(
   const delegatedAcquire = binding.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 && binding.managedAcquireDelegation === true
     && 'authentication' in binding && binding.accountId !== binding.custodianAccountId;
   // A requester's read of its own operations travels with a one-use transport codec, never the person's sign-in.
-  const scopedCodec = binding.restrictedSessionSpawnCodec || binding.telemetryCollectorCodec || binding.requesterOperationRead
+  const scopedCodec = binding.restrictedSessionSpawnCodec || binding.restrictedReviewStartCodec || binding.telemetryCollectorCodec || binding.requesterOperationRead
     || delegatedAcquire;
   if (scopedCodec ? carrier === 'forwarded_context' : !binding.restrictedTarget) return null;
   return refuseActionOnSessionWithoutRequesterSignInV1();

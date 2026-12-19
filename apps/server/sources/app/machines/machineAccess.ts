@@ -1234,7 +1234,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
                 || actionId === SESSION_HANDOFF_ACTION_ID_V1 || actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
                 || actionId === WORKFLOW_RUN_START_ACTION_ID_V1))
         || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
-    const scopedSessionStart = input.scopedSessionStart === true && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && custodyMethod === undefined;
+    const scopedSessionStart = input.scopedSessionStart === true && (input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || input.actionId === 'review.start') && custodyMethod === undefined;
     if (!access.owned && requesterCustody && !scopedSessionStart) {
         const account = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
         const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,

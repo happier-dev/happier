@@ -1111,7 +1111,8 @@ export function registerExternalActionRoutes(
             }
             // Only a person's own start can travel sealed to the installation. Agents, Workflows,
             // handoffs and retained roots keep the admission they have.
-            const directSessionStart = actionId.data === 'session.spawn_new' && body.data.envelope.v === 2
+            const isScopedStartAction = actionId.data === 'session.spawn_new' || actionId.data === 'review.start';
+            const directSessionStart = isScopedStartAction && body.data.envelope.v === 2
                 && target.kind === 'machine' && target.machineId === receivingMachineId
                 && 'authentication' in principal && principal.authentication.kind === 'account'
                 && !body.data.sessionActionOrigin && !body.data.workflowActionOrigin && !continuation && !handoffAdmission
@@ -1161,7 +1162,7 @@ export function registerExternalActionRoutes(
                     installationId: true,
                     installationPublicKey: true,
                     accessClass: true,
-                    ...(actionId.data === 'session.spawn_new' ? { installationXWingPublicKey: true as const, installationBinding: true as const } : {}),
+                    ...(isScopedStartAction ? { installationXWingPublicKey: true as const, installationBinding: true as const } : {}),
                 },
                 });
                 const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx,
@@ -1175,17 +1176,19 @@ export function registerExternalActionRoutes(
             if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             try {
                 const scopedPersonStart = directSessionStart && !admission.sessionPresetAcquisition;
-                const restrictedSessionSpawnCodec = actionId.data === 'session.spawn_new' && requesterMode?.mode === 'e2ee'
+                const scopedStartCodec = isScopedStartAction && requesterMode?.mode === 'e2ee'
                     && readSessionStartOnMachine({ requesterAccountId: principal.accountId, custodianAccountId: admission.custodianAccountId,
                         effectiveAccessClass, installationAccessClass: machine?.accessClass,
                         postQuantumRequester: scopedPersonStart && requesterMode.postQuantum }) === 'scoped';
-                if (restrictedSessionSpawnCodec && machine && !machine.installationXWingPublicKey) {
+                const restrictedSessionSpawnCodec = scopedStartCodec && actionId.data === 'session.spawn_new';
+                const restrictedReviewStartCodec = scopedStartCodec && actionId.data === 'review.start';
+                if (scopedStartCodec && machine && !machine.installationXWingPublicKey) {
                     // Only an updated Happier registers the key this start is sealed to.
                     return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,
                         undefined, undefined, undefined, undefined,
                         projectExternalActionMachineAdmissionRefusalCause({ kind: 'denied', code: 'daemon_upgrade_required' }));
                 }
-                const sessionSpawnInstallation = actionId.data === 'session.spawn_new' && machine?.installationId
+                const sessionSpawnInstallation = isScopedStartAction && machine?.installationId
                     && machine.installationXWingPublicKey ? {
                         installationId: machine.installationId,
                         installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
@@ -1193,12 +1196,12 @@ export function registerExternalActionRoutes(
                         accessClass: machine.accessClass,
                         ...readStoredMachineInstallationBinding(machine.installationBinding),
                     } : undefined;
-                const custodianRecipient = restrictedSessionSpawnCodec
+                const custodianRecipient = scopedStartCodec
                     ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [admission.custodianAccountId])))
                         .get(admission.custodianAccountId)
                     : undefined;
                 // The sender checks the same recipient the same way before it seals anything.
-                if (restrictedSessionSpawnCodec && (!scopedPersonStart || !sessionSpawnInstallation
+                if (scopedStartCodec && (!scopedPersonStart || !sessionSpawnInstallation
                     || !await verifyRestrictedSpawnSessionRecipientV1({
                         binding: { actionId: actionId.data, accountEncryptionMode: 'e2ee', accountId: principal.accountId,
                             custodianAccountId: admission.custodianAccountId, serverIdentityId: homeId,
@@ -1250,6 +1253,7 @@ export function registerExternalActionRoutes(
                         ...(body.data.restrictedSpawnBeforeActionSelection === undefined ? {}
                             : { restrictedSpawnBeforeActionSelection: body.data.restrictedSpawnBeforeActionSelection }),
                     } : {}),
+                    ...(restrictedReviewStartCodec ? { restrictedReviewStartCodec: true as const } : {}),
                     ...(usageCollectorParent ? { usageCollectorParent: {
                         requestId: usageCollectorParent.requestId, requestEnvelopeDigest: usageCollectorParent.requestEnvelopeDigest,
                     } } : {}),
@@ -1378,7 +1382,7 @@ export function registerExternalActionRoutes(
                     return reply.header('cache-control', 'no-store').send({ ...authorization,
                         [keyField]: Buffer.from(installationPublicKey).toString('base64url') });
                 }
-                if (restrictedSessionSpawnCodec && (authorization.binding.installationId !== sessionSpawnInstallation?.installationId
+                if (scopedStartCodec && (authorization.binding.installationId !== sessionSpawnInstallation?.installationId
                     || authorization.binding.custodianAccountId !== admission.custodianAccountId)) {
                     return sendExternalActionHttpError(reply, 'requester_account_material_unavailable', body.data.envelope.requestId);
                 }
