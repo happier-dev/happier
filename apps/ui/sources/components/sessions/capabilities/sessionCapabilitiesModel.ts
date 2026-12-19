@@ -361,12 +361,14 @@ export function buildSessionCapabilitiesModel(input: SessionCapabilitiesModelInp
     const newSessionsOnly = (rows: readonly SessionCapabilityRowModel[]) => rows.length > 0 && rows.every(row => row.readOnlyReason === 'new_sessions_only');
     const trailing = (rows: readonly SessionCapabilityRowModel[], words: string) => newSessionsOnly(rows)
         ? t('capabilities.session.apply.newSessionsOnly', { item: '', machine: '' }) : words;
+    const knownPerTurnCost = costKnown && mcpCount > 0;
+    const perTurnLabel = knownPerTurnCost ? t('capabilities.facts.tokensPerTurn', { count: formatTokenCount(perTurn) }) : '';
     return { chipLabel: t('capabilities.session.counts', { skills: skillCount, mcp: mcpCount }), counts: { skills: skillCount, mcp: mcpCount }, attention,
         groups: [{ kind: 'skills', title: t('capabilities.skills.title'), trailing: trailing(skills, t('capabilities.session.loadedWhenUsed')), rows: skills,
             nativeRow: nativeRows?.length && input.nativeSkills ? { machineName: input.nativeSkills.machineName, agentName: input.nativeSkills.agentName, rows: nativeRows } : null },
-            { kind: 'mcp', title: t('capabilities.session.mcpServers'), trailing: trailing(mcp, t('capabilities.session.toolsEveryTurn')), rows: mcp, nativeRow: null }],
-        addItems, applyNotice: notice, pendingNote: notice?.text ?? null, costKnown: costKnown && perTurn > 0,
+            { kind: 'mcp', title: t('capabilities.session.mcpServers'), trailing: trailing(mcp, perTurnLabel), rows: mcp, nativeRow: null }],
+        addItems, applyNotice: notice, pendingNote: notice?.text ?? null, costKnown: knownPerTurnCost,
         // Before the first preview there is nothing to be unknown about: the footer waits silently.
-        costLine: costKnown && perTurn > 0 ? t('capabilities.facts.tokensPerTurn', { count: formatTokenCount(perTurn) })
+        costLine: knownPerTurnCost ? perTurnLabel
             : input.view === null && input.state === 'resolving' ? '' : t('capabilities.session.costUnknown'), state: input.state };
 }

@@ -71,6 +71,34 @@ function view(serverIds: readonly string[]) {
 }
 
 describe('SessionCapabilitiesContent · On demand servers', () => {
+  it.each([
+    { onDemand: true, tokensPerTurn: 0 },
+    { onDemand: false, tokensPerTurn: 999 },
+  ])('shows the settled per-turn total in the MCP group ($tokensPerTurn)', async ({ onDemand, tokensPerTurn }) => {
+    const model = buildSessionCapabilitiesModel({
+      view: view(['docs']),
+      state: 'ready',
+      readOnly: false,
+      names,
+      rules: () => [],
+      mcpStatus: () => [],
+      skillStatus: () => [],
+      cost: () => ({ onDemand, toolCount: 25, tokensPerTurn }),
+    });
+    const screen = await renderScreen(
+      <SessionCapabilitiesContent
+        model={model}
+        onChange={async () => {}}
+        machineName="nl2"
+        testID="caps"
+      />,
+    );
+
+    const label = t('capabilities.facts.tokensPerTurn', { count: String(tokensPerTurn) });
+    expect(model.groups.find(group => group.kind === 'mcp')?.trailing).toBe(label);
+    expect(screen.getTextContent()).toContain(label);
+  });
+
   it('leads an On demand server’s line with the word and counts 0 toward the per-turn total', async () => {
     // What the cost owner reports (useSessionCapabilitiesDetail): an On demand server adds nothing to a turn.
     const costs = {
@@ -112,7 +140,8 @@ describe('SessionCapabilitiesContent · On demand servers', () => {
       t('capabilities.facts.tokensPerTurn', { count: '400' }),
     );
     expect(text).toContain(model.costLine);
-    // The word says what a turn carries; no "0 tokens" fact repeats it.
-    expect(text).not.toMatch(new RegExp(`(^|[^0-9.])${t('capabilities.facts.tokensPerTurn', { count: '0' })}`));
+    const onDemandRow = screen.findByTestId('caps:row:mcp_server:docs');
+    const zeroCost = t('capabilities.facts.tokensPerTurn', { count: '0' });
+    expect(onDemandRow?.findAll(node => node.props.children === zeroCost).length).toBeGreaterThan(0);
   });
 });

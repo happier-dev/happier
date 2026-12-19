@@ -58,6 +58,15 @@ export function resolveMcpToolLoadingV1(policy: McpServerToolPolicyV1 | undefine
   return policy?.loading ?? 'every_turn';
 }
 
+/** Project the per-turn charge and savings from the same before-deferral estimate. */
+export function projectMcpToolPromptDeliveryV1(loading: McpToolLoadingV1, baselineTokens: number | null) {
+  return {
+    loading,
+    effectivePromptTokens: loading === 'on_demand' ? 0 : baselineTokens,
+    savedPromptTokens: loading === 'on_demand' ? baselineTokens : 0,
+  };
+}
+
 export const McpServerToolSettingsPatchV1Schema = lazyZodSchema(() => z.strictObject({
   default: z.optional(McpServerToolPolicyV1Schema.shape.default),
   loading: McpServerToolPolicyV1Schema.shape.loading,

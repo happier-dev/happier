@@ -403,6 +403,7 @@ export function SessionCapabilitiesContent(
     );
   }
 
+  const costInGroup = !embedded && groups.some(group => group.kind === 'mcp' && group.trailing === model.costLine);
   const footer = (
     <View style={styles.footer}>
       {addControl}
@@ -413,7 +414,7 @@ export function SessionCapabilitiesContent(
           style={styles.cost}
           testID={`${props.testID}:cost`}
         >
-          {props.kind ? null : model.costLine}
+          {props.kind || costInGroup ? null : model.costLine}
         </Text>
         {props.onOpen ? (
           <View style={styles.destinations}>

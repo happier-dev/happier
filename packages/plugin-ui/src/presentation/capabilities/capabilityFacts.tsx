@@ -136,8 +136,7 @@ export function buildHappierCapabilityFacts(
         formatHappierCapabilityCount(cost.toolCount),
       ),
     });
-  // On demand already says what a turn carries (nothing); its 0 still counts toward the per-turn total.
-  if (cost?.tokensPerTurn !== undefined && cost.onDemand !== true)
+  if (cost?.tokensPerTurn !== undefined)
     facts.push({
       key: 'tokensPerTurn',
       text: labels.tokensPerTurn(

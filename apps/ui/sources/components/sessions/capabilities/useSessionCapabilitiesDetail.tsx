@@ -9,7 +9,7 @@ import {
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
-import { parseMcpPluginItemIdV1, resolveMcpToolLoadingV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { parseMcpPluginItemIdV1, projectMcpToolPromptDeliveryV1, resolveMcpToolLoadingV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { CapabilityCost } from '@/components/capabilities/facts/CapabilityFacts';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -369,11 +369,20 @@ export function useSessionCapabilitiesDetail(
     const toolsDeclaration = agentId ? machine?.agentDeclarationsById?.[agentId]?.capabilities?.tools
       ?? (!machine?.agentDeclarationsById && isBundledAgentId(agentId) ? getAgentCore(agentId)?.tools : null) : null;
     const hidesOff = toolsDeclaration?.mcpToolControl?.off === 'hidden';
-    const tools = snapshot.tools.filter(tool => !hidesOff || resolveMcpToolDecisionV1({ policy: entry.tools, toolName: tool.name,
-      annotations: tool.annotations, permissionMode: 'default' }).exposed);
-    if (codeMode && resolveMcpToolLoadingV1(entry.tools) === 'on_demand') return { onDemand: true, toolCount: tools.length, tokensPerTurn: 0 };
-    return { toolCount: tools.length, tokensPerTurn: tools.reduce((sum, tool) => sum + tool.tokens, 0) };
-  }, [skills, servers, agentId, machine?.agentDeclarationsById, codeMode]);
+    let toolCount = 0;
+    let baselineTokens = 0;
+    for (const tool of snapshot.tools) {
+      if (hidesOff && !resolveMcpToolDecisionV1({ policy: entry.tools, toolName: tool.name,
+        annotations: tool.annotations, permissionMode: 'default' }).exposed) continue;
+      toolCount += 1;
+      baselineTokens += tool.tokens;
+    }
+    const delivery = projectMcpToolPromptDeliveryV1(
+      codeMode ? resolveMcpToolLoadingV1(entry.tools) : 'every_turn',
+      baselineTokens,
+    );
+    return { onDemand: delivery.loading === 'on_demand', toolCount, tokensPerTurn: delivery.effectivePromptTokens ?? undefined };
+  }, [skills, servers, mcpCatalog?.pluginServers, agentId, machine?.agentDeclarationsById, codeMode]);
   const detail = React.useMemo<Detail>(
     () => ({
       rules,

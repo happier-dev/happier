@@ -13,7 +13,7 @@ import { MCP_OAUTH_CLIENT_METADATA_URL_V1, McpOAuthClientRegistrationV1Schema } 
 import { McpServerRuleV1Schema, McpServerCatalogEntryV1Schema, McpServerConfigOverrideV1Schema,
   McpServerToolPolicyV1Schema, McpServerToolSettingsPatchV1Schema, McpServerToolsSnapshotV1Schema, McpToolSettingV1Schema, McpToolSettingsV1Schema,
   type McpPluginItemMetadataV1, type McpServerCatalogEntryV1 } from './settingsV1.js';
-import { isMcpPluginItemIdV1, resolveMcpToolLoadingV1 } from './settingsV1.js';
+import { isMcpPluginItemIdV1, projectMcpToolPromptDeliveryV1, resolveMcpToolLoadingV1 } from './settingsV1.js';
 import { McpServerPluginSettingsV1Schema } from './settingsV1.js';
 import { resolveCreateReachV1, type ReachRulesChangeV1, type ReachRulesWriteContextV1 } from '../../reach/reachRulesChangeV1.js';
 import { McpRulesSetInputV1Schema, McpRulesSetOutputV1Schema } from '../../actions/specs/capabilityRules.js';
@@ -56,11 +56,7 @@ function pickAllowedKeys(source: Readonly<Record<string, unknown>>, keys: readon
 function projectMcpServerPromptDelivery(server: z.infer<typeof McpServerPluginSettingsV1Schema> | undefined) {
   const loading = resolveMcpToolLoadingV1(server?.tools);
   const tokens = server?.toolsSnapshot?.tools.reduce((sum, tool) => sum + tool.tokens, 0) ?? null;
-  return { tokens, delivery: {
-    loading,
-    effectivePromptTokens: loading === 'on_demand' ? 0 : tokens,
-    savedPromptTokens: loading === 'on_demand' ? tokens : 0,
-  } };
+  return { tokens, delivery: projectMcpToolPromptDeliveryV1(loading, tokens) };
 }
 export type McpServerActionPortsV1 = Readonly<{
   /** Application hosts supply their canonical web-app URL; plugin metadata has no installable definition. */
@@ -312,7 +308,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
           tokens,
           perAgent: facts ? { status: 'ready', ...(facts.machineId ? { machineId: facts.machineId } : {}),
             agents: facts.agents.map(agent => onDemand
-              ? { agentId: agent.agentId, approval: 'host', off: 'hidden', loading: delivery.loading, tokens: 0 }
+              ? { agentId: agent.agentId, approval: 'host', off: 'hidden', loading: delivery.loading, tokens: delivery.effectivePromptTokens }
               : { agentId: agent.agentId,
               approval: agent.mcpToolControl?.approval ?? null, off: agent.mcpToolControl?.off ?? null,
               loading: agent.mcpToolLoading ?? 'every_turn',

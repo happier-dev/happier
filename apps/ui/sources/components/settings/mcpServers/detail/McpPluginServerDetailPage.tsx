@@ -87,7 +87,7 @@ const McpPluginServerDetail = React.memo(function McpPluginServerDetail(
   const { server } = props;
   const detail = useMcpServerDetail(server, null, NO_SECRETS);
   const name = server.title ?? server.name;
-  const list = detail.tools.list;
+  const { list, effectiveTokensPerTurn } = detail.tools;
   const toolCount = list?.snapshot?.tools.length;
   return (
     <ItemList keyboardShouldPersistTaps="handled">
@@ -107,8 +107,8 @@ const McpPluginServerDetail = React.memo(function McpPluginServerDetail(
             ? {
                 cost: {
                   toolCount,
-                  ...(list?.tokens != null
-                    ? { tokensPerTurn: list.tokens }
+                  ...(effectiveTokensPerTurn != null
+                    ? { tokensPerTurn: effectiveTokensPerTurn }
                     : {}),
                 },
               }

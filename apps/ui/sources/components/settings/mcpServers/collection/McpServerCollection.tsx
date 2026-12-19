@@ -50,7 +50,8 @@ import { mcpColumnAdapter, mcpColumnFacts } from './mcpColumnAdapter';
 import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
 import type { SettingsCollectionRowFacts } from '@/components/settings/shell/settingsCollectionAdapter';
 import { capabilityStatusLabels } from '@/components/capabilities/status/capabilityStatusPresentation';
-import type { McpServerRuleV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { projectMcpToolPromptDeliveryV1, resolveMcpToolLoadingV1, type McpServerRuleV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 
 /** The collection offers a search field only once it no longer fits at a glance. */
 const SEARCH_THRESHOLD = 8;
@@ -68,6 +69,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
     selectedServerId?: string | null;
 }>) {
     const router = useRouter();
+    const codeMode = useFeatureEnabled('sessions.codeMode');
     const pathname = usePathname().replace(/\/+$/, '');
     const rail = props.variant === 'rail';
     const navigate = React.useCallback((href: string) => {
@@ -143,7 +145,8 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
     const renderServerRow = (row: McpServerCollectionRow) => {
         const selected = rail && row.server.id === props.selectedServerId;
         const toolCount = row.server.toolsSnapshot?.tools.length;
-        const tokens = row.server.toolsSnapshot?.tools.reduce((sum, tool) => sum + tool.tokens, 0);
+        const baseline = row.server.toolsSnapshot?.tools.reduce((sum, tool) => sum + tool.tokens, 0) ?? null;
+        const delivery = projectMcpToolPromptDeliveryV1(codeMode ? resolveMcpToolLoadingV1(row.server.tools) : 'every_turn', baseline);
         const status = statusOf(row);
         return (
             <CapabilityRow
@@ -155,7 +158,8 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
                 mark={<HappierBrandMark brand={row.brandMark ?? { displayName: row.title }} pixelSize={20} externallyLabelled />}
                 facts={{
                     presentation: 'row',
-                    ...(toolCount !== undefined ? { cost: { toolCount, ...(tokens ? { tokensPerTurn: tokens } : {}) } } : {}),
+                    ...(toolCount !== undefined ? { cost: { toolCount, onDemand: delivery.loading === 'on_demand',
+                        tokensPerTurn: delivery.effectivePromptTokens ?? undefined } } : {}),
                     extra: [row.server.transport === 'stdio' ? t('capabilities.mcp.local') : t('capabilities.mcp.remote')],
                 }}
                 status={status}
