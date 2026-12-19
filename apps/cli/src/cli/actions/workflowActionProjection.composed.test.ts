@@ -44,6 +44,22 @@ it('keeps project routing outside Action input across Workflow commands', () => 
   }
 });
 
+it('admits the exact saved Event selector from the friendly Workflow trigger list flags', async () => {
+  const { findCompiledActionCliCommandAsync } = await import('./compiledCommands');
+  const command = await findCompiledActionCliCommandAsync(['workflow', 'trigger', 'list']);
+  if (!command) throw new Error('Missing compiled Workflow trigger list command');
+  const bindFlags = (...flags: string[]) => {
+    const parsed = parseActionCliCommandInput(command, [...command.path, ...flags]);
+    if (!parsed.ok) return parsed;
+    return composeActionCliInput({ parsed, canonicalSchema: command.spec.inputSchema,
+      callerSchema: command.callerSchema, context: { actionId: command.actionId, invocationId: 'cli-test' } });
+  };
+  expect(bindFlags('--automation-id', 'automation-1', '--trigger-id', 'trigger-1')).toMatchObject({
+    ok: true, input: { automationId: 'automation-1', triggerId: 'trigger-1' },
+  });
+  expect(bindFlags('--trigger-id', 'trigger-1')).toMatchObject({ ok: false, code: 'invalid_arguments' });
+});
+
 it('admits a hosted Data View pin from Workflow trigger JSON composed with a CLI field', () => {
   const actionId = 'workflow.trigger.add';
   const spec = getActionSpec(actionId);

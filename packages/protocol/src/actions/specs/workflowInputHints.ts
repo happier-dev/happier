@@ -125,11 +125,7 @@ export function getWorkflowInputHints(actionId: WorkflowActionIdV1, title: strin
         // shared catalog derivation supplies uncovered structural operands.
         ? [
           { path: 'workflow', title: 'Workflow', widget: 'select', optionsSourceId: 'workflows.references.available',
-            description: 'Choose a workflow, an Account scope, or a retained workflow with Review.',
-            requiredWhen: { op: 'and', all: [
-              { op: 'not', predicate: { op: 'truthy', path: 'scope' } },
-              { op: 'not', predicate: { op: 'eq', path: 'review', value: true } },
-            ] } },
+            description: 'List triggers for this Workflow.' },
           { path: 'scope', title: 'Account scope', widget: 'select', options: [
             { value: 'account_inline', label: 'Inline workflows' },
             { value: 'account_all', label: 'All workflows' },
