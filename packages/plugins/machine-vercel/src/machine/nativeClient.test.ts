@@ -110,8 +110,7 @@ describe('Vercel enrollment recovery', () => {
       intentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
     });
     const unused = async (): Promise<never> => { throw new Error('Unexpected unbound or credential path'); };
-    const run = (action: ManagedMachineReconciliation['action']) => ManagedMachineControllerError.withActionFailure(action,
-      () => reconcileManagedMachine({
+    const run = (action: ManagedMachineReconciliation['action']) => reconcileManagedMachine({
         action, machine: retained, requestId: 'request',
         home: {
           correlation: row => ({ homeId: row.homeId, managedId: row.id, controller: row.controller,
@@ -145,8 +144,9 @@ describe('Vercel enrollment recovery', () => {
           },
         },
         waitForObservation: unused,
-      }));
-    const failure = (action: ManagedMachineReconciliation['action']) => run(action).catch(error => normalizeActionExecutorThrownError(error, action));
+      });
+    const failure = (action: ManagedMachineReconciliation['action']) => run(action).catch(error =>
+      error instanceof ManagedMachineControllerError ? error.toActionFailure(action) : normalizeActionExecutorThrownError(error, action));
 
     const acquired = await failure('machines.managed.acquire');
     expect(calls.some(call => call.url.pathname.endsWith('/stdin'))).toBe(true);

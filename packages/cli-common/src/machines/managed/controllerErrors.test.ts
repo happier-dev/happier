@@ -102,28 +102,14 @@ describe('ManagedMachineControllerError.fromActionFailure', () => {
     });
 });
 
-describe('ManagedMachineControllerError Action boundary', () => {
-    it('carries a native controller refusal through the shared Action normalizer', async () => {
+describe('ManagedMachineControllerError native Action projection', () => {
+    it('preserves a native controller refusal and its closed diagnostics', () => {
         const phase = 'machines.managed.bootstrap.retry';
         const error = new ManagedMachineControllerError('vercel_resource_stopped', undefined,
             { kind: 'managedNative', nativeCause: { httpStatusClass: '4xx' } });
-        const result = await Promise.resolve()
-            .then(() => ManagedMachineControllerError.withActionFailure(phase, async () => { throw error; }))
-            .catch(error => normalizeActionExecutorThrownError(error, phase));
-        expect(result).toMatchObject({ errorCode: 'vercel_resource_stopped',
+        const result = error.toActionFailure(phase);
+        expect(result).toMatchObject({ ok: false, errorCode: 'vercel_resource_stopped',
             failureCause: { phase, errorCode: 'vercel_resource_stopped' },
             details: { kind: 'managedNative', nativeCause: { httpStatusClass: '4xx' } } });
-    });
-
-    it('preserves a successful result', async () => {
-        const result = { enrolledMachineId: 'guest' };
-        await expect(Promise.resolve().then(() => ManagedMachineControllerError.withActionFailure(
-            'machines.managed.acquire', async () => result))).resolves.toBe(result);
-    });
-
-    it('preserves an unrelated thrown error', async () => {
-        const error = new Error('unrelated boundary failure');
-        await expect(Promise.resolve().then(() => ManagedMachineControllerError.withActionFailure(
-            'machines.managed.acquire', async () => { throw error; }))).rejects.toBe(error);
     });
 });
