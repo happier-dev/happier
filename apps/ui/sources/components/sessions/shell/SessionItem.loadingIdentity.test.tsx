@@ -208,6 +208,46 @@ describe('SessionItem loading identity', () => {
         expect(screen.findByTestId('session-list-avatar-loading-sess_awaiting_title')).toBeNull();
     });
 
+    it('names an untitled Session whose first turn waits on a permission instead of drawing a loading title', async () => {
+        const { buildSessionListRowViewModels } = await import('./sessionListRowViewModels');
+        const { SessionItem } = await import('./SessionItem');
+        const session = createSessionListRenderableSessionFixture({
+            id: 'sess_waiting_permission',
+            metadata: { path: '/work/workspace-is-not-the-title' },
+            active: true,
+            activeAt: Date.now(),
+            hasPendingPermissionRequests: true,
+            hasPendingUserActionRequests: false,
+            pendingRequestObservedAt: Date.now(),
+        });
+        const item = { type: 'session', sessionId: session.id, serverId: 'server_a',
+            storageKind: 'persisted', groupKind: 'date', groupKey: 'date' } satisfies SessionListIndexItem;
+        const [rowViewModel] = buildSessionListRowViewModels({
+            listItems: [item],
+            reachableSessionDisplayById: new Map(),
+            rowRenderableByKey: new Map([[sessionAddressKey({ serverId: 'server_a', sessionId: session.id }), session]]),
+            pinnedSessionKeys: new Set(), sessionTags: {}, selectedSessionId: null,
+            showServerBadge: false, showPinnedServerBadge: false,
+        });
+        if (!rowViewModel) throw new Error('Expected the projected Session row');
+        expect(rowViewModel.sessionStatus.bucket).toBe('needs_you');
+        const screen = await renderScreen(
+            <SessionItem
+                session={session}
+                rowViewModel={rowViewModel}
+                serverId="server_a"
+                pinned={false}
+                selected={false}
+                compact={false}
+            />,
+        );
+
+        // Waiting on its person is a settled state: the row says what it is called, it does not load.
+        expect(screen.findByTestId('session-list-title-loading-sess_waiting_permission')).toBeNull();
+        expect(screen.getTextContent()).toContain('session.untitled');
+        expect(screen.getTextContent()).not.toContain('workspace-is-not-the-title');
+    });
+
     it('renders settled unknown identity instead of placeholders when metadata is unavailable', async () => {
         const { SessionItem } = await import('./SessionItem');
         const session = createMetadataUnavailableSession('sess_unavailable');
