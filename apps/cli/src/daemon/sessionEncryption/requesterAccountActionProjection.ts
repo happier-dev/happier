@@ -1071,7 +1071,11 @@ async function admitRequesterAccountActionContextForAccount(
     const foreignDeploymentChild = input.deploymentChild !== undefined
       && requiresDeploymentChildSourceProof({ binding: invocationRoot, child: input.deploymentChild })
       && childRootEnvelope?.v === 2 && isExternalActionInvocationTransportFrameV2(childRootEnvelope.payload.c);
-    const canPrefetchSettingsInParallel = !foreignInvocation && !foreignDeploymentChild && !hasWarmSettingsCandidate
+    // A foreign requester's Machine RPC on this custodian's Machine was admitted by the requester's
+    // own host, which decided its policy with their Settings. This host holds only their predecessor pair.
+    const foreignMachineRpc = input.purpose?.kind === 'machine_rpc' && !input.purpose.recipient
+      && invocationRoot.accountId !== invocationRoot.custodianAccountId && expectedMode === 'e2ee';
+    const canPrefetchSettingsInParallel = !foreignInvocation && !foreignDeploymentChild && !foreignMachineRpc && !hasWarmSettingsCandidate
       && expectedMode !== undefined
       && (expectedMode === 'plain' ? credentials.encryption === null : credentials.encryption !== null);
     // The guest's Machine RPC can come online ahead of its Account observation.
@@ -1147,6 +1151,11 @@ async function admitRequesterAccountActionContextForAccount(
     const cachedAccountSettings = attestedSettingsVersion !== null
       ? readVerifiedRequesterAccountSettings(verifiedSettingsBaseKey, attestedSettingsVersion)
       : null;
+    // The content root never leaves the requester's own Machines, so account-scoped Settings stay closed here.
+    const foreignCustodySettingsWithheld = (foreignDeploymentChild || foreignMachineRpc) && usesRecipientSealedExternalActionTransportV2({
+      foreignCustodian: true,
+      writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
+    });
     let accountSettingsContext: AccountSettingsContext | null;
     if (foreignInvocation) {
       const policy = input.invocation?.requesterPolicy;
@@ -1160,10 +1169,7 @@ async function admitRequesterAccountActionContextForAccount(
         throw createRequesterSettingsUnavailableError('requester_actions_policy', 'requester_settings_changed');
       }
       accountSettingsContext = null;
-    } else if (foreignDeploymentChild && usesRecipientSealedExternalActionTransportV2({
-      foreignCustodian: true,
-      writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
-    })) {
+    } else if (foreignCustodySettingsWithheld) {
       accountSettingsContext = null;
     } else if (cachedAccountSettings) {
       assertAccountEncryptionModeAllowedByEffectiveClientRequirement(currentness.mode, cachedAccountSettings.settings);
@@ -1221,7 +1227,7 @@ async function admitRequesterAccountActionContextForAccount(
       machineAdmission: { actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
         role: binding.admittedMachineRole },
       snapshot: accountSettingsContext, serverHttpBaseUrl: input.serverHttpBaseUrl,
-      settingsWithheld: foreignInvocation,
+      settingsWithheld: foreignInvocation || foreignCustodySettingsWithheld,
       ...(selectedProviderConnection ? { selectedProviderConnection } : {}),
       isCurrent: authorization.requesterAccountProjection!.isCurrent,
       captureLaunchCatalogRead: observation.captureLaunchCatalogRead });

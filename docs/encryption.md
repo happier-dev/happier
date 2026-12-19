@@ -3628,6 +3628,12 @@ current Settings. Otherwise it uses the admitted decision and verifies its own
 execution requirements. A detached Run can keep that admitted authority for its
 own lifetime. Actions that need the requester's C2 Settings or saved secrets
 return a typed refusal when that material is unavailable.
+An Agent Session's Machine RPC to that custodian's Machine already carries the
+decision its requester's own host made with their Settings. The custodian's
+Machine withholds the switched requester's Settings for that call, reads none
+from the Home. A handler that needs those Settings returns
+`requester_account_material_unavailable` with
+`failureCause.nativeErrorReason: requester_settings_withheld`.
 Starting a Session needs no readable Settings. The requester's client captures
 its own defaults, including the approval profile it chose for that Machine, and
 sends them with the request. The Session's birth and recovery then decide once

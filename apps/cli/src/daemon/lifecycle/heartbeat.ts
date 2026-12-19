@@ -231,7 +231,8 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
         return [tracked.pid, ...(child?.pid ? [child.pid] : []),
           ...(tracked.runnerProcessIdentity ? [tracked.runnerProcessIdentity.pid] : [])];
       });
-      const observations = await readProcessIdentitiesByPid(observedPids);
+      // Stored command hashes can distinguish stopped runners. Other enrichment belongs to inventory.
+      const observations = await readProcessIdentitiesByPid(observedPids, { fields: ['argv'] });
       const readIdentity: typeof readProcessIdentityByPid = pidSafetyDependencies?.readProcessIdentityByPidFn
         ?? (async pid => observations.get(pid) ?? null);
       const readRunState: typeof readProcessRunState = pidSafetyDependencies?.readProcessRunStateFn

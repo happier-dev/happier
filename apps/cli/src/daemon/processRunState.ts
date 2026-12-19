@@ -31,7 +31,6 @@ export async function readProcessRunState(pid: number, deps?: Pick<ProcessCensus
   if (!Number.isFinite(pid) || pid <= 0) return 'dead';
   const isPidAlive = deps?.isPidAlive ?? isPidPresent;
   const platform = deps?.platform ?? process.platform;
-  const alive = isPidAlive(pid);
 
   if (deps && 'observedProcess' in deps) {
     const state = deps.observedProcess?.censusRow?.state;
@@ -41,7 +40,7 @@ export async function readProcessRunState(pid: number, deps?: Pick<ProcessCensus
   }
 
   if (platform === 'win32') {
-    return alive ? 'servable' : 'dead';
+    return isPidAlive(pid) ? 'servable' : 'dead';
   }
 
   try {
@@ -57,6 +56,6 @@ export async function readProcessRunState(pid: number, deps?: Pick<ProcessCensus
   }
   // No census state: trust the signal probe (a pid can be unobservable but still signalable in
   // rare sandboxed setups — stay fail-closed and treat alive as servable).
-  // The process may exit while the census is pending; refresh the pre-probe observation.
+  // The process may exit while the census is pending, so probe liveness now.
   return isPidAlive(pid) ? 'servable' : 'dead';
 }

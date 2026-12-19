@@ -44,13 +44,6 @@ afterEach(() => {
 });
 
 describe.skipIf(process.platform === 'win32')('readProcessRunState (posix)', () => {
-  it('refreshes liveness when the process exits during an async state probe', async () => {
-    let observations = 0;
-    await expect(readProcessRunState(2_147_483_647, {
-      isPidAlive: () => ++observations === 1,
-    })).resolves.toBe('dead');
-  });
-
   it('reports a running process as servable', async () => {
     const pid = spawnSleeper();
     await expect(readProcessRunState(pid)).resolves.toBe('servable');
@@ -101,6 +94,15 @@ describe('readProcessRunState (win32 semantics)', () => {
 });
 
 describe('readProcessRunState census states', () => {
+  it('probes liveness once when the caller already established that its census has no row', async () => {
+    let probes = 0;
+    await expect(readProcessRunState(777, {
+      observedProcess: null,
+      isPidAlive: () => { probes++; return true; },
+    })).resolves.toBe('servable');
+    expect(probes).toBe(1);
+  });
+
   it.each([['T', 'stopped'], ['Z', 'zombie'], ['S', 'servable']] as const)(
     'reads procfs %s through the census as %s even when the signal probe disagrees', async (state, expected) => {
       await expect(readProcessRunState(777, {
@@ -115,14 +117,26 @@ describe('readProcessRunState census states', () => {
     },
   );
 
-  it('refreshes the signal probe after an unavailable census without declaring an alive pid dead', async () => {
-    let observations = 0;
-    await expect(readProcessRunState(777, {
-      platform: 'linux', isPidAlive: () => ++observations !== 1,
-      linuxBoundary: {
-        readFile: async () => { throw new Error('procfs unavailable'); },
-        readdir: async () => [], readlink: async () => { throw new Error('unavailable'); },
-      },
-    })).resolves.toBe('servable');
-  });
+  it.each([['exits', 'dead'], ['stays alive', 'servable']] as const)(
+    'probes liveness once after a failed census when the process %s',
+    async (_scenario, expected) => {
+      let alive = true;
+      const probes: boolean[] = [];
+      await expect(readProcessRunState(777, {
+        platform: 'linux',
+        isPidAlive: () => {
+          probes.push(alive);
+          return alive;
+        },
+        linuxBoundary: {
+          readFile: async () => {
+            alive = expected === 'servable';
+            throw new Error('procfs unavailable');
+          },
+          readdir: async () => [], readlink: async () => { throw new Error('unavailable'); },
+        },
+      })).resolves.toBe(expected);
+      expect(probes).toEqual([expected === 'servable']);
+    },
+  );
 });
