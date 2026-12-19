@@ -174,6 +174,7 @@ COPY apps/cli/src ./apps/cli/src
 COPY apps/cli/assets/bundled-plugin-manifests ./apps/cli/assets/bundled-plugin-manifests
 RUN node apps/ui/scripts/prepareUiBrowserBundles.mjs
 # Use the finite source UI compiler to generate Metro's inventory and locale maps.
+COPY apps/cli/tsconfig.json ./apps/cli/tsconfig.json
 COPY apps/server/scripts/prismaInstallLayout.mjs ./apps/server/scripts/prismaInstallLayout.mjs
 ENV HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY=/repo/apps/ui/.expo/hstack/docker-source-inputs/inputs/inventory.js
 RUN node --conditions=happier-source --import=./packages/cli-common/registerSourceRuntime.mjs \
