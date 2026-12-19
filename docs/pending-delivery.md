@@ -1353,6 +1353,14 @@ New targeted input is admitted only after the daemon's cached server contract re
 
 ### Target classification is the daemon's Run registry
 
+In 0.3 development, a sub-run started by an authenticated Run in the same
+Session retains the caller's exact Run ID with its completion report. When the
+report policy requests a wake, the host enqueues the report through this same
+Pending target, using the terminal event's stable delivery identity. Pending
+admission or a matching prior acceptance releases the retained report. An
+unavailable Run stays on the exact target lifecycle without waking the main
+conversation.
+
 The server stores a structurally valid target without knowing whether that `runId` is current for the Session, so an admitted target row starts unclassified. The daemon Execution Run registry is the only classification authority, and it acts before claim, Provider effect, or transcript settlement.
 
 Classification is driven by the parent Session's existing durable pending-version wake, not by a poller. `ApiSessionClient` observes each canonical pending update, notifies the exact affected run binding, and `ExecutionRunHostBridge.reconcilePendingExecutionRunTarget(runId)` fetches only the queued rows implicated by that wake. The three outcomes are:

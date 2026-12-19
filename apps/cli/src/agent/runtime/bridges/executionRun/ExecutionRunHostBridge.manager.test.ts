@@ -666,6 +666,44 @@ it('stamps generated retained initial input with host admission that has a deter
   } finally { await manager.dispose(); }
 });
 
+it('enqueues a terminal worker report only for the admitted parent Run', async () => {
+  const host = createManagerParentHost();
+  const reportAdmissions: Array<{ recipient: unknown; localId: string; text: string }> = [];
+  const reportAdmitted = Promise.withResolvers<void>();
+  const manager = createExecutionRunManager({
+    parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {},
+    createRuntime: () => ({ ...createTestExecutionRunHostRuntime(),
+      interaction: { kind: 'retained_agent_session.v1', capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true } } }),
+    resolveRunReportPolicy: async () => ({ preset: 'everything' }),
+    sessionInteractionHost: { ...host, session: Object.assign(host.session, {
+      enqueueSessionUserMessageWithDisposition: async (input: Parameters<NonNullable<typeof host.session.enqueueSessionUserMessageWithDisposition>>[0]) => {
+        if (input.text.startsWith('<worker_update>')) {
+          reportAdmissions.push({ recipient: input.recipient, localId: input.localId, text: input.text });
+          reportAdmitted.resolve();
+        }
+        return { status: 'accepted' as const, localId: input.localId };
+      },
+    }) },
+  });
+  try {
+    const base = { sessionId: host.session.sessionId, intent: 'task',
+      backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+      permissionMode: 'read_only', retentionPolicy: 'resumable', ioMode: 'request_response' } as const;
+    const parent = await manager.start({ ...base, runClass: 'long_lived', instructions: 'Parent task.' });
+    const child = await manager.start({ ...base, runClass: 'bounded', instructions: 'Child task.',
+      notifyParentOnCompletion: true, workerUpdateParentRunId: parent.runId });
+    await manager.waitForTerminal(child.runId);
+    expect(manager.get(child.runId)?.status).toBe('succeeded');
+    await reportAdmitted.promise;
+    expect(reportAdmissions).toEqual([{ recipient: { kind: 'execution_run', runId: parent.runId },
+      localId: expect.stringMatching(/^execution-run-worker-update:/u), text: expect.stringContaining(child.runId) }]);
+    expect(await manager.takeWorkerUpdate(host.session.sessionId, new AbortController().signal)).toBeNull();
+    expect(reportAdmissions).toHaveLength(1);
+  } finally {
+    await manager.dispose();
+  }
+});
+
 it.each([
   { intent: 'agent' },
   { intent: 'scm_diff_summary', modelId: 'chosen-model' },

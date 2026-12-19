@@ -53,7 +53,7 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
   const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, policies: [runReportPolicy], ownWorker: run.runClass === 'bounded' });
   if (!delivery?.selected) return null;
   return { sessionId: run.sessionId, localId: deriveExecutionRunWorkerUpdateLocalId(terminalEventId), update,
-    wakeParent: delivery.session.wake };
+    ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}), wakeParent: delivery.session.wake };
 }
 
 export function shouldWakeParentForExecutionRunUpdate(input: RetainedExecutionRunWorkerUpdate): boolean {

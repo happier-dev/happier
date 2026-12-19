@@ -456,9 +456,11 @@ export async function isExecutionRunTerminalDeliveredToParent(input: Readonly<{
   runId: string; sessionId: string; terminalEventId: string;
 }>): Promise<boolean> {
   const record = await readRetainedExecutionRunRecord(input.runId);
-  return record !== null && record.state.sessionId === input.sessionId
-    && record.state.terminalOccurrenceId === input.terminalEventId && record.terminalEventId === undefined
-    && composeExecutionRunWorkerUpdate(record.state, input.terminalEventId) !== null;
+  if (record === null || record.state.sessionId !== input.sessionId
+    || record.state.terminalOccurrenceId !== input.terminalEventId || record.terminalEventId !== undefined) return false;
+  const report = composeExecutionRunWorkerUpdate(record.state, input.terminalEventId);
+  // Exact Run wake reports transfer custody to Pending before provider acceptance.
+  return report !== null && !(report.parentRunId && report.wakeParent);
 }
 
 export async function retainExecutionRunState(state: ExecutionRunState, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate,
@@ -777,6 +779,7 @@ const RetainedWorkerUpdateSchema = z.strictObject({
   sessionId: z.string().check(z.minLength(1)),
   localId: z.string().check(z.minLength(1)),
   update: WorkerUpdateV1Schema,
+  parentRunId: z.optional(z.string().check(z.minLength(1))),
   wakeParent: z.optional(z.boolean()),
   runReportPolicy: z.optional(FollowPolicyV1Schema),
 });

@@ -873,6 +873,7 @@ async function startAdmittedExecutionRunInWorkspace(
       callId,
       sidechainId,
       sessionId: args.params.sessionId,
+      ...(args.params.workerUpdateParentRunId ? { parentRunId: args.params.workerUpdateParentRunId } : {}),
       ...(args.params.workflowRunId ? { originWorkflowRunId: args.params.workflowRunId } : {}),
       ...(args.params.workflowOriginSessionId ? { workflowOriginSessionId: args.params.workflowOriginSessionId } : {}),
       ...(args.params.personStarterAccountId ? { personStarterAccountId: args.params.personStarterAccountId } : {}),

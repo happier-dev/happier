@@ -29,6 +29,7 @@ import { ExecutionRunNativeRequesterIdentitySchema } from '@/agent/runtime/sessi
 const RetainedRunStateSchema = z.strictObject({
   promoted: z.optional(z.boolean()),
   runId: z.string().check(z.minLength(1)), callId: z.string().check(z.minLength(1)), sidechainId: z.string().check(z.minLength(1)),
+  parentRunId: z.optional(z.string().check(z.minLength(1))),
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
   workflowOriginSessionId: z.optional(z.string().check(z.minLength(1))),
   personStarterAccountId: z.optional(z.string().check(z.minLength(1))),

@@ -187,6 +187,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   boundedTimeoutMs?: number;
   resumeHandle?: ExecutionRunResumeHandle | null;
   parentRunId?: string;
+  /** Exact completion recipient from host admission. */
+  workerUpdateParentRunId?: string;
   parentCallId?: string;
   // voice_agent-specific configuration (used when intent='voice_agent').
   chatModelId?: string;
@@ -242,6 +244,8 @@ export type ExecutionRunState = Readonly<{
   runId: string;
   callId: string;
   sidechainId: string;
+  /** Host-admitted parent Run for completion input, retained with this occurrence. */
+  parentRunId?: string;
   /** Immutable host-stamped Workflow parent; independent of a watched Session. */
   originWorkflowRunId?: string;
   /** That parent's admitted origin Session, whose SCM evidence this detached Run reads. */

@@ -131,6 +131,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
       ? { kind: 'originless', runId: workflowRun.runId, runDepth: workflowRun.runDepth,
         ...(workflowRun.runOriginSessionId ? { runOriginSessionId: workflowRun.runOriginSessionId } : {}) }
       : { kind: 'session', sessionId: input.sessionId, starterDepth, turnDepth: input.turnDepth },
+    ...(backgroundRun ? { attachedCallerRunId: backgroundRun.callingRunId } : {}),
     baseline: { machineId: input.machineId, directory: input.directory,
       ...(input.directParentCustody && !workflowRun ? { directParentCustody: true } : {}),
       ...(appliedTeamModelSelection ? { appliedTeamModelSelection } : {}),

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutionRunState } from './executionRunTypes';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { acknowledgeExecutionRunWorkerUpdate, isExecutionRunTerminalDeliveredToParent, readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import type { RpcHandler } from '@/api/rpc/types';
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -92,7 +92,7 @@ async function readNaturalWorkerUpdate(bridge: ExecutionRunHostBridge, signal: A
 /** Real terminal owner state and disk custody; no internal runtime factory is mocked. */
 async function retainTerminalRun(finalText: unknown = 'The requested change is implemented.', ciphertextOverride?: string,
   status: 'succeeded' | 'failed' = 'succeeded', runReportPolicy?: FollowPolicyV1,
-  runClass: ExecutionRunState['runClass'] = 'bounded') {
+  runClass: ExecutionRunState['runClass'] = 'bounded', parentRunId?: string) {
   const run: ExecutionRunState = {
     runId: 'retained-run', callId: 'call-1', sidechainId: 'side-1', sessionId: 'parent_session', depth: 0,
     intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
@@ -100,6 +100,7 @@ async function retainTerminalRun(finalText: unknown = 'The requested change is i
     instructions: 'Implement the change.', permissionMode: 'read_only', retentionPolicy: 'resumable',
     runClass, ioMode: 'request_response', notifyParentOnCompletion: true,
     ...(runReportPolicy ? { runReportPolicy } : {}),
+    ...(parentRunId ? { parentRunId } : {}),
     status: 'running', startedAtMs: 1,
   };
   const runs = new Map([[run.runId, run]]);
@@ -334,6 +335,31 @@ describe('Session-owned Run completion and transcript custody', () => {
 });
 
 describe('execution-run retained WorkerUpdate inbox custody', () => {
+  it('keeps a completion addressed to its parent Run through sealed custody and away from the Session wake', async () => {
+    await expect(retainTerminalRun('Result for the parent Run', undefined, 'succeeded',
+      { preset: 'everything' }, 'bounded', 'parent-run')).resolves.toMatchObject({ status: 'succeeded' });
+    const retained = await readRetainedExecutionRunRecord('retained-run');
+    expect(retained?.state).toMatchObject({ parentRunId: 'parent-run' });
+    const [report] = await readPendingExecutionRunWorkerUpdates();
+    expect([report]).toMatchObject([
+      { sessionId: 'parent_session', parentRunId: 'parent-run', wakeParent: true, update: { workerId: 'retained-run' } },
+    ]);
+    const bridge = await createBridge();
+    try {
+      const signal = new AbortController().signal;
+      expect(await bridge.takeWorkerUpdate('parent_session', signal)).toBeNull();
+      expect(await bridge.prepareWorkerUpdates('parent_session', { signal })).toEqual([]);
+      const terminalEventId = retained?.terminalEventId;
+      if (!report || !terminalEventId) throw new Error('Expected retained completion custody');
+      await expect(acknowledgeExecutionRunWorkerUpdate(report)).resolves.toBe(true);
+      await expect(isExecutionRunTerminalDeliveredToParent({
+        runId: 'retained-run', sessionId: 'parent_session', terminalEventId,
+      })).resolves.toBe(false);
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
   it('retains the complete large result and its public byte-size metadata', async () => {
     const result = 'é'.repeat(1_250_001);
     await retainTerminalRun(result);

@@ -141,6 +141,8 @@ export type AgentStartContextV1 = Readonly<{
   /** Original starter Machine when evaluating carried `own_machine` reach across hops. */
   machineDriveReachCallerMachineId?: string;
   caller: AgentStartCallerV1;
+  /** Host-proven Run caller inside the admitted Session. */
+  attachedCallerRunId?: string;
   baseline: AgentStartBaselineV1;
   ledSubtreeSessionIds: readonly string[];
   workDepthLimit: number;

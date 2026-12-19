@@ -765,6 +765,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           : {}),
         ...(workflowObservationSink ? { workflowObservationSink } : {}),
         // Explicitly replace any passthrough request field with host-only proof.
+        workerUpdateParentRunId: actionOptions?.agentStartContext?.caller.kind === 'session'
+          && actionOptions.agentStartContext.caller.sessionId === sessionId
+          ? actionOptions.agentStartContext.attachedCallerRunId
+          : undefined,
         workflowRunId: actionOptions?.workflowRunId,
         workflowScope: actionOptions?.workflowScope,
         workflowOriginSessionId: readAdmittedWorkflowOriginSessionId(sessionId, actionOptions),

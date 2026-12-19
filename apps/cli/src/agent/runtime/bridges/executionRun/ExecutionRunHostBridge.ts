@@ -50,7 +50,7 @@ import {
   type SessionInputRequest,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
-import { renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { renderSessionInputContextBlockV1, renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAcceptanceV1, type SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -2595,7 +2595,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         onWorkerUpdateRetained: async (input) => {
           this.workerUpdates.set(input.localId, input);
           await this.publishWorkerUpdate(input);
-          for (const wake of this.workerUpdateWaiters) wake(input.sessionId);
+          if (!input.parentRunId) for (const wake of this.workerUpdateWaiters) wake(input.sessionId);
         },
         profileCatalog: this.readRunProfileCatalog(runId),
         ...(this.reviewComments ? { reviewComments: this.reviewComments } : {}),
@@ -2689,6 +2689,27 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   private async publishWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
+    if (input.parentRunId && shouldWakeParentForExecutionRunUpdate(input)) {
+      const session = this.sessionInteractionHost?.session;
+      if (session?.sessionId !== input.sessionId || !session.enqueueSessionUserMessageWithDisposition) return;
+      try {
+        const result = await session.enqueueSessionUserMessageWithDisposition({
+          localId: input.localId,
+          text: renderWorkerUpdatePromptBlockV1(input.update),
+          recipient: { kind: 'execution_run', runId: input.parentRunId },
+          requestedAction: { v: 1, kind: 'enqueue' },
+          inputAdmission: buildTrustedHostSessionInputAdmissionV1(null),
+        });
+        if (result.status === 'accepted' || result.status === 'alreadyAccepted') {
+          this.projectWorkerUpdate(input).acknowledgeAccepted();
+        } else {
+          logger.warn('[EXECUTION RUN] Exact parent completion admission unavailable', { runId: input.parentRunId, code: result.code });
+        }
+      } catch {
+        logger.warn('[EXECUTION RUN] Exact parent completion admission failed', { runId: input.parentRunId });
+      }
+      return;
+    }
     const binding = this.workerUpdatePublisher;
     if (!binding || binding.sessionId !== input.sessionId) return;
     try {
@@ -2740,7 +2761,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   async takeWorkerUpdate(sessionId: string, signal: AbortSignal): Promise<Extract<HostContextOnlySourceInput, { kind: 'worker_update' }> | null> {
     await this.recoverWorkerUpdates();
     if (signal.aborted) return null;
-    const pending = [...this.workerUpdates.values()].find((input) => input.sessionId === sessionId
+    const pending = [...this.workerUpdates.values()].find((input) => input.sessionId === sessionId && !input.parentRunId
       && shouldWakeParentForExecutionRunUpdate(input));
     return pending ? this.projectWorkerUpdate(pending) : null;
   }
@@ -2750,7 +2771,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (input.signal.aborted) return [];
     const prepared: PreparedWorkerContextItem[] = [];
     for (const pending of this.workerUpdates.values()) {
-      if (pending.sessionId !== sessionId) continue;
+      if (pending.sessionId !== sessionId || (pending.parentRunId && shouldWakeParentForExecutionRunUpdate(pending))) continue;
       const source = this.projectWorkerUpdate(pending);
       prepared.push({ localId: pending.localId, update: pending.update, recheckAdmission: source.recheckAdmission, acknowledgeAccepted: source.acknowledgeAccepted });
     }
@@ -2765,7 +2786,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         signal.removeEventListener('abort', onAbort);
         resolve(changed);
       };
-      const hasWake = () => [...this.workerUpdates.values()].some((pending) => pending.sessionId === sessionId
+      const hasWake = () => [...this.workerUpdates.values()].some((pending) => pending.sessionId === sessionId && !pending.parentRunId
         && shouldWakeParentForExecutionRunUpdate(pending));
       const onChange = (changedSessionId: string) => { if (changedSessionId === sessionId && hasWake()) finish(true); };
       const onAbort = () => finish(false);
