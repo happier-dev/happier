@@ -21,8 +21,8 @@ function admittedCursor(raw: string, first: URL): string | null {
 
 export const GITHUB_REPOSITORY_DIRECTORY_ACTIONS_V1 = {
   [GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1]: {
-    title: 'List GitHub repositories',
-    description: 'Lists or searches repositories accessible to the selected GitHub account, including each default branch.',
+    title: 'Browse GitHub repositories by account',
+    description: 'Lists or searches repositories the selected GitHub account can access, with the default branch for each repository.',
     surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const,
     placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const, returnsContent: 'none' as const,
     execution: GITHUB_ACCOUNT_EXECUTION,

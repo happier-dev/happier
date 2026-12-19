@@ -24,6 +24,7 @@ type ReadDefinition = Omit<AccountReadDeclaration, 'execution'> & Readonly<{
   readOnly: true;
   run: (input: JsonValue, context: GithubTriageInvocationContext) => Promise<JsonValue | void>;
   observeRead?: PluginActionReadObserver<JsonValue, GithubTriageObservationContext>;
+  nativePresentation?: Pick<AccountReadDeclaration, 'title' | 'description'>;
   nativeRun?: ActionHandler;
   nativeObserveRead?: PluginActionReadObserver;
 }>;
@@ -55,8 +56,12 @@ const definitions = {
     },
 [GITHUB_TRIAGE_ACTION_IDS_V1.listScopeUnits]: {
       readOnly: true,
-      title: 'List GitHub repositories',
-      description: 'Lists selectable repositories or the retained configured selection.',
+      title: 'List GitHub repository choices for PRs & Issues',
+      description: 'Shows available repositories or the saved repository selection for a PRs & Issues source.',
+      nativePresentation: {
+        title: 'List GitHub repositories with a Machine login',
+        description: 'Shows repository choices or the saved selection for PRs & Issues using the GitHub CLI login on the selected Machine.',
+      },
       surfaces: sources.operations.listScopeUnits.declaration.surfaces,
       dangerLevel: sources.operations.listScopeUnits.declaration.dangerLevel,
       inputSchema: TriageSourceCredentialInputsV1.listScopeUnits.jsonSchema,
@@ -321,7 +326,7 @@ type NativeReadDefinition = PluginActionDeclaration & Readonly<{
 
 export const GITHUB_ACCOUNT_READ_ACTIONS = Object.fromEntries(
   Object.entries<ReadDefinition>(definitions).map(([id, definition]) => {
-    const { run, observeRead, nativeRun: _nativeRun, nativeObserveRead: _nativeObserveRead, ...declaration } = definition;
+    const { run, observeRead, nativePresentation: _nativePresentation, nativeRun: _nativeRun, nativeObserveRead: _nativeObserveRead, ...declaration } = definition;
     const accountRun: PluginAccountActionHandler = async (input, context) => {
       const native = await nativeReadRole(id, definition, input, context);
       if (!native) return run(input, context);
@@ -349,9 +354,9 @@ export const GITHUB_ACCOUNT_READ_ACTIONS = Object.fromEntries(
 
 export const GITHUB_NATIVE_READ_ACTIONS: Readonly<Record<string, NativeReadDefinition>> = Object.fromEntries(
   Object.entries<ReadDefinition>(definitions).map(([id, definition]) => {
-    const { nativeRun, nativeObserveRead, ...declaration } = definition;
+    const { nativePresentation, nativeRun, nativeObserveRead, ...declaration } = definition;
     return [githubNativeReadActionId(id), {
-      returnsContent: 'none', ...declaration, ...(nativeRun === undefined ? {} : { run: nativeRun }),
+      returnsContent: 'none', ...declaration, ...nativePresentation, ...(nativeRun === undefined ? {} : { run: nativeRun }),
       ...(nativeObserveRead === undefined ? {} : { observeRead: nativeObserveRead }),
       execution: { target: 'daemon' }, surfaces: ['plugin'], placementBindings: [],
     } satisfies NativeReadDefinition];
