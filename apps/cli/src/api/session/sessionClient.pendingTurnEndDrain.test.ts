@@ -4796,6 +4796,7 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     });
     blockPendingDeliveryMock
       .mockRejectedValueOnce(new Error('temporary block failure'))
+      .mockRejectedValueOnce(new Error('still failing transiently'))
       .mockResolvedValueOnce({
         pendingQueueState: { known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 3 },
       });
@@ -4866,13 +4867,27 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect(client.shouldAttemptPendingMaterialization()).toBe(false);
     expect(blockPendingDeliveryMock).toHaveBeenCalledTimes(1);
 
+    // A weaker ambiguous_terminal_delivery block arriving before the drain retry must preserve the
+    // retained precise provider_rejected_before_acceptance reason instead of downgrading it.
+    await expect(client.blockPendingMessageDelivery({
+      localIds: ['retry-interrupt-m1'],
+      reason: 'ambiguous_terminal_delivery',
+    })).resolves.toBe(true);
+    expect(blockPendingDeliveryMock).toHaveBeenCalledTimes(2);
+    expect(blockPendingDeliveryMock).toHaveBeenNthCalledWith(2, {
+      token: 'tok',
+      sessionId: 's1',
+      localId: 'retry-interrupt-m1',
+      reason: 'provider_rejected_before_acceptance',
+    });
+
     // Next drain retries the exact failed interrupt-rejection block, succeeds, and materializes m2.
     await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({
       type: 'materialized',
       localId: 'retry-interrupt-m2',
     });
-    expect(blockPendingDeliveryMock).toHaveBeenCalledTimes(2);
-    expect(blockPendingDeliveryMock).toHaveBeenNthCalledWith(2, {
+    expect(blockPendingDeliveryMock).toHaveBeenCalledTimes(3);
+    expect(blockPendingDeliveryMock).toHaveBeenNthCalledWith(3, {
       token: 'tok',
       sessionId: 's1',
       localId: 'retry-interrupt-m1',

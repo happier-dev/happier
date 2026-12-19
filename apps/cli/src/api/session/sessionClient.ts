@@ -2039,8 +2039,19 @@ export class ApiSessionClient extends EventEmitter {
         const wasCanonical = canonicalClaim !== undefined;
         if (opts.canonicalOnly && !wasCanonical) return false;
 
+        const retainedPreciseRetry = this.pendingCanonicalDeliveryBlockRetriesByLocalId.get(localId);
+        const effectiveReason =
+            retainedPreciseRetry
+            && (
+                reason === 'ambiguous_terminal_delivery'
+                || reason === 'delivery_outcome_uncertain'
+                || reason === 'unknown'
+            )
+                ? retainedPreciseRetry.reason
+                : reason;
+
         const settlementReason =
-            reason === 'steering_unavailable'
+            effectiveReason === 'steering_unavailable'
             && opts.providerEffect === 'none'
             && canonicalClaim
             && isConditionalPendingSteerClaim({
@@ -2048,7 +2059,7 @@ export class ApiSessionClient extends EventEmitter {
                 providerAction: canonicalClaim.providerAction,
             })
                 ? 'conditional_steer_unavailable'
-                : reason;
+                : effectiveReason;
 
         const supervisor = this.sessionConnectionSupervisor;
         try {
@@ -2071,7 +2082,13 @@ export class ApiSessionClient extends EventEmitter {
             const didRequeueConditionalSteer =
                 settlementReason === 'conditional_steer_unavailable'
                 && result.usedLegacySteeringUnavailableFallback !== true;
-            this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
+            if (
+                retainedPreciseRetry === undefined
+                || settlementReason === retainedPreciseRetry.reason
+                || didRequeueConditionalSteer
+            ) {
+                this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
+            }
             if (didRequeueConditionalSteer) {
                 this.clearCanonicalPendingDeliveryLocalState(localId);
                 this.clearAgentQueueDeliveryAttempt(localId);
@@ -2163,7 +2180,12 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private async reconcileCanonicalPendingDeliveriesBeforeMaterialization(forClaim = false): Promise<boolean> {
-        if (forClaim && this.isCurrentPendingInputServerContract() && !this.hasMaterializationBlockingCanonicalPendingDelivery()) {
+        if (
+            forClaim
+            && this.isCurrentPendingInputServerContract()
+            && !this.hasMaterializationBlockingCanonicalPendingDelivery()
+            && this.pendingCanonicalDeliveryBlockRetriesByLocalId.size === 0
+        ) {
             // This claim can carry held custody and receive its exact statuses in the same reply.
             return true;
         }

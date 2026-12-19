@@ -2726,7 +2726,7 @@ export function createOpenCodeServerRuntime(params: {
           providerTurnId: interruptedTurnId,
           session: params.session,
         }).catch((error) => {
-          logger.debug('[opencode] Failed to persist provider-interrupted turn cancellation (non-fatal)', error);
+          logger.warnFile('[opencode] Failed to persist provider-interrupted turn cancellation (non-fatal)', error);
         });
         if (!canSettleCurrentTurnAsInterrupted()) return;
         const interruptedError = new Error('OpenCode execution interrupted');
@@ -7052,7 +7052,7 @@ export function createOpenCodeServerRuntime(params: {
             providerTurnId: cancelledProviderTurnId,
             session: params.session,
           }).catch((error) => {
-            logger.debug('[opencode] Failed to persist explicit turn cancellation (non-fatal)', error);
+            logger.warnFile('[opencode] Failed to persist explicit turn cancellation (non-fatal)', error);
           });
         }
         if (checkStillTargetAfterAbort() === 'already_idle') return;
