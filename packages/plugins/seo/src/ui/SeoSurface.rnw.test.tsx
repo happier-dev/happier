@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
-import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef } from '@happier-dev/seo-protocol/v1';
+import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef, dataForSeoKeywordGapRef } from '@happier-dev/seo-protocol/v1';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import {
   renderSurface as renderSeoSurface,
@@ -92,6 +92,16 @@ async function selectSiteAction(page: MountedSeo, name: string) {
   await act(async () => page.kit.press(await page.getByRole('menuitem', { name })));
 }
 
+function changeResearchField(label: string, value: string) {
+  const field = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    `input[aria-label="${label}"], textarea[aria-label="${label}"]`,
+  );
+  expect(field, label).not.toBeNull();
+  const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(field, value);
+  field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
+}
+
 describe('the site surface', () => {
   it('runs competitor research only after approval and adds one term without rewriting the Site mapping', async () => {
     const site = {
@@ -162,16 +172,11 @@ describe('the site surface', () => {
       await mounted!.pressByName('Choose DataForSEO account');
       expect(mounted!.text()).toContain('Account selected');
       await act(async () => {
-        for (const [label, value] of [['Competitor domain', 'other.example'], ['Location code', '2826'], ['Language code', 'en']]) {
-          const field = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-            `input[aria-label="${label}"], textarea[aria-label="${label}"]`,
-          );
-          expect(field, label).not.toBeNull();
-          const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-          Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(field, value);
-          field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
-        }
+        changeResearchField('Competitor domain', 'other.example');
+        changeResearchField('Location code', '2826');
+        changeResearchField('Language code', 'en');
       });
+      expect(mounted!.text()).toContain('Run one billable domain comparison on the selected account.');
       expect(getPaidResults).not.toHaveBeenCalled();
       await mounted!.pressByName('Run keyword gap');
       await vi.waitFor(() => expect(admissions).toHaveBeenCalledTimes(1));
@@ -196,6 +201,73 @@ describe('the site surface', () => {
       expect(writeList).toHaveBeenCalledTimes(1);
       expect(writeSite).not.toHaveBeenCalled();
     } finally { await owner.dispose(); }
+  });
+
+  it.each(['vendor failure', 'declined Ask'] as const)('withdraws old Keyword Gap additions after a changed search (%s)', async (secondOutcome) => {
+    const site = {
+      ...SITES[0]!,
+      keywordAttachments: [{ listId: 'launch', targets: [] }],
+    };
+    const boundary = handlers(false, []);
+    const credentialRef = { service: dataForSeoAccountRef, accountId: 'research' };
+    const paidSearch = vi.fn(async (_input: unknown) => json({
+      keywords: [{ keyword: 'usage-based pricing', searchVolume: 40, cpc: null, competition: null, difficulty: null }],
+    }));
+    const save = vi.fn();
+    const requests: unknown[] = [];
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, {
+      ...boundary,
+      async openConnectedAccounts() { return { kind: 'selected', account: credentialRef }; },
+      async executeAction(call) {
+        const { action, input } = call;
+        if (typeof action === 'object' && action !== null && 'localId' in action) {
+          if (action.localId === SEO_ACTION_IDS.keywordsList) {
+            return json({ items: [{ id: 'launch', name: 'Launch', terms: [] }], nextCursor: null });
+          }
+          if (action.localId === SEO_ACTION_IDS.keywordsSave) {
+            save(input);
+            throw new PluginError({ code: 'unexpected_action' });
+          }
+          if (action.localId === dataForSeoKeywordGapRef.localId) {
+            expect(action).toEqual(dataForSeoKeywordGapRef);
+            requests.push(input);
+            if (requests.length === 1) return paidSearch(input);
+            if (secondOutcome === 'declined Ask') {
+              throw new PluginError({ code: 'plugin_action_current_intent_rejected' });
+            }
+            await paidSearch(input);
+            throw new PluginError({ code: 'dataforseo_unavailable' });
+          }
+        }
+        return boundary.executeAction(call);
+      },
+    });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
+    await mounted.pressByName('Competitor keyword gap');
+    await mounted.pressByName('Choose DataForSEO account');
+    await act(async () => {
+      changeResearchField('Competitor domain', 'first.example');
+      changeResearchField('Location code', '2826');
+      changeResearchField('Language code', 'en');
+    });
+    const add = { name: 'Add usage-based pricing to Launch' };
+    await mounted.pressByName('Run keyword gap');
+    expect(await mounted.getByRole('button', add)).toBeDefined();
+
+    await act(async () => {
+      changeResearchField('Competitor domain', 'second.example');
+      changeResearchField('Location code', '2840');
+    });
+    await mounted.pressByName('Run keyword gap');
+
+    expect(requests).toEqual([
+      { credentialRef, domain: site.baseUrl, comparisonDomain: 'first.example', locationCode: 2826, languageCode: 'en' },
+      { credentialRef, domain: site.baseUrl, comparisonDomain: 'second.example', locationCode: 2840, languageCode: 'en' },
+    ]);
+    expect(paidSearch).toHaveBeenCalledTimes(secondOutcome === 'declined Ask' ? 1 : 2);
+    expect(await mounted.queryByRole('button', add)).toBeUndefined();
+    expect(mounted.text()).not.toContain('usage-based pricing');
+    expect(save).not.toHaveBeenCalled();
   });
 
   it('reads the selected deploy’s Search impact on demand and keeps missing top rows distinct', async () => {
@@ -315,6 +387,8 @@ describe('the site surface', () => {
     expect(admissions).not.toHaveBeenCalled();
     await mounted!.pressByName('Broken backlinks');
     await mounted!.pressByName('Choose DataForSEO account');
+    expect(mounted!.text()).toContain('Read one billable backlink result page on the selected account.');
+    expect(paidSearch).not.toHaveBeenCalled();
     await mounted!.pressByName('Find broken backlinks');
     await vi.waitFor(() => expect(admissions).toHaveBeenCalledOnce());
     expect(paidSearch).not.toHaveBeenCalled();

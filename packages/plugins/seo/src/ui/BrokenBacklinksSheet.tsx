@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { Button, ErrorState, FlowSheet, Item, ItemGroup, Stack, Text,
   isPluginActionConfirmationDeclined, useExecutePluginAction,
 } from '@happier-dev/plugin-ui';
-import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef, dataForSeoBrokenBacklinksResult } from '@happier-dev/seo-protocol/v1';
+import {
+  dataForSeoAccountRef, dataForSeoBrokenBacklinksConfirmation, dataForSeoBrokenBacklinksRef, dataForSeoBrokenBacklinksResult,
+} from '@happier-dev/seo-protocol/v1';
 import type { Site } from '../sites.js';
 import { DataForSeoAccountPicker } from './DataForSeoAccountPicker.js';
 
@@ -42,6 +44,7 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
       <Stack gap="medium">
         <DataForSeoAccountPicker accountId={accountId} disabled={pending}
           onSelect={setAccountId} onFailure={setFailure} />
+        <Text value={dataForSeoBrokenBacklinksConfirmation.body} tone="secondary" />
         <Button title="Find broken backlinks" disabled={!accountId || pending} busy={pending} onPress={run} />
         {failure ? <ErrorState title={failure.message} details={failure.code} /> : null}
         {review?.redirectEvidenceError ? <ErrorState title="Crawl evidence for redirect suggestions could not be read"

@@ -8,6 +8,12 @@ export const dataForSeoAccountRef = { pluginId: 'happier.seo.dataforseo', localI
 export const dataForSeoKeywordIdeasRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'keywords/ideas' } as const;
 export const dataForSeoKeywordGapRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'keywords/gap' } as const;
 export const dataForSeoBrokenBacklinksRef = { pluginId: dataForSeoAccountRef.pluginId, localId: 'backlinks/broken' } as const;
+export const dataForSeoKeywordGapConfirmation = {
+    title: 'Run paid keyword gap research', body: 'Run one billable domain comparison on the selected account.',
+} as const;
+export const dataForSeoBrokenBacklinksConfirmation = {
+    title: 'Run paid backlink research', body: 'Read one billable backlink result page on the selected account.',
+} as const;
 const closed = { policy: 'closed' } as const;
 const positive = defineProtocolNumber({ integer: true, minimum: 1 });
 export const dataForSeoCredentialRef = defineProtocolObject({
