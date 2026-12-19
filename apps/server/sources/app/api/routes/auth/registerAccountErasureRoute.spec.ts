@@ -198,7 +198,7 @@ describe("registerAccountErasureRoute", () => {
             expect(accountId).toBe("erased");
         });
 
-        expect(await erase("erased", disconnect)).toEqual({ statusCode: 200, body: { status: "deleted" } });
+        expect(await erase("erased", disconnect)).toEqual({ statusCode: 200, body: { status: "deleted", unconfirmedExternalSteps: [] } });
         expect(disconnect).toHaveBeenCalledWith("erased");
         expect(await db.account.findUnique({ where: { id: "erased" } })).toBeNull();
         expect(await db.account.findUnique({ where: { id: "survivor" } })).not.toBeNull();
