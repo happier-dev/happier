@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_02f435f375cd5c3d, ActionDtoShape_05e44a3674fcaa6c, ActionDtoShape_0690c8eca985d080, ActionDtoShape_089973c9c2955a4c, ActionDtoShape_090ab7d293fe5dd2, ActionDtoShape_0ab04b1fa0a84fa8, ActionDtoShape_0c9db9e537cdfffb, ActionDtoShape_13af4272033bd2e5, ActionDtoShape_1c32a245424d3764, ActionDtoShape_210d410bac087fbf, ActionDtoShape_2b1e9d619908a761, ActionDtoShape_2c1bc89d405bc8b6, ActionDtoShape_2c2c356f38f379c3, ActionDtoShape_2c422d57c82556ce, ActionDtoShape_2c4a94163e190b15, ActionDtoShape_2e9a0a8ddaa5d989, ActionDtoShape_3227ce52dbc63894, ActionDtoShape_328493940d13849e, ActionDtoShape_372ff99a710ed9d6, ActionDtoShape_38af519ce6005678, ActionDtoShape_38e7993b15532712, ActionDtoShape_395a680fce8fb0b4, ActionDtoShape_396a91e2b3bcf7e4, ActionDtoShape_39b26fe1532ff88d, ActionDtoShape_3e8cfdcd23bb42db, ActionDtoShape_43bc49be5a3d8a56, ActionDtoShape_453b67d8843c7dcd, ActionDtoShape_486d1830eb4a64f4, ActionDtoShape_49e2c76d61726b32, ActionDtoShape_4a5b0238eb87c24c, ActionDtoShape_4b4378e99ea2a49b, ActionDtoShape_4e44b3c9d5db9e8e, ActionDtoShape_4e512131ffdfc12d, ActionDtoShape_4e819917156ae7de, ActionDtoShape_50be02e498361ab8, ActionDtoShape_519cee8777e3f846, ActionDtoShape_51ead7f87da063a8, ActionDtoShape_52c6f89209eafce3, ActionDtoShape_581272f9bd2e00e4, ActionDtoShape_5ac97753b42bb3cc, ActionDtoShape_5b96bd07c5bc8323, ActionDtoShape_5e5ed4872cf99b85, ActionDtoShape_6217584482ccb28d, ActionDtoShape_623e3ba2ad8603e4, ActionDtoShape_66502e1ce6415529, ActionDtoShape_6b9c0f16136e9c0a, ActionDtoShape_6ddd8456cff79850, ActionDtoShape_6f454cd7a06fbaa0, ActionDtoShape_711b8ca5c057abfc, ActionDtoShape_7135aaa01888a647, ActionDtoShape_723efee9c8f6b26d, ActionDtoShape_732c33fcf7421e70, ActionDtoShape_7b48b88fbcd55199, ActionDtoShape_7c0878761b93484a, ActionDtoShape_7ce6768cb5745e82, ActionDtoShape_7fb67887f2c27735, ActionDtoShape_84c6092a7c9a66a3, ActionDtoShape_86917608c5b52130, ActionDtoShape_89c166f610e161e4, ActionDtoShape_8a416df0a77d2f21, ActionDtoShape_8a81cb549befc5e0, ActionDtoShape_8c727d790fba2cf1, ActionDtoShape_8d1c121da3206070, ActionDtoShape_91463fcf5a8c595f, ActionDtoShape_91a75efc33508414, ActionDtoShape_94dcad7d07cfbbb7, ActionDtoShape_9ab022d3135ea9e3, ActionDtoShape_9b79933dacb82cb4, ActionDtoShape_a2086758c8f73b36, ActionDtoShape_a2f872ae88d3ce00, ActionDtoShape_a407542440652f87, ActionDtoShape_a569001102687006, ActionDtoShape_a85545d05b11e8de, ActionDtoShape_a86625ab8ec95f8a, ActionDtoShape_a93c3373d3f3b7bf, ActionDtoShape_a9f461b4d928988a, ActionDtoShape_ab65e2059d765d1a, ActionDtoShape_ae2008003eaa8bae, ActionDtoShape_afe53f1cc6889d43, ActionDtoShape_b1dad5a41114d737, ActionDtoShape_b7433146c7ad2379, ActionDtoShape_b75cd47a2047552b, ActionDtoShape_b91b5731fbf9bf83, ActionDtoShape_bc6f98b7def68a7c, ActionDtoShape_bf73fa4cd5b68aeb, ActionDtoShape_c5cf428217ca529d, ActionDtoShape_cf8301ce90e7f565, ActionDtoShape_d25e7ef14c2c4525, ActionDtoShape_d2ce9b4f640f45e0, ActionDtoShape_d3e0d970619c5413, ActionDtoShape_d4e25c4213228698, ActionDtoShape_d52a3ad02377c2be, ActionDtoShape_d794b575f6f09a94, ActionDtoShape_ddf2b9ad8b2f2e15, ActionDtoShape_e0b2ffacd8421b65, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_e5ea7b922b64dae9, ActionDtoShape_f3469d07a4fedac4, ActionDtoShape_fb81e4a0ce1ab562, ActionDtoShape_fc64b8c48d5eeac8, ActionDtoShape_fd13e0badfb1b60e } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_02f435f375cd5c3d, ActionDtoShape_05e44a3674fcaa6c, ActionDtoShape_0690c8eca985d080, ActionDtoShape_089973c9c2955a4c, ActionDtoShape_090ab7d293fe5dd2, ActionDtoShape_0ab04b1fa0a84fa8, ActionDtoShape_0c9db9e537cdfffb, ActionDtoShape_13af4272033bd2e5, ActionDtoShape_1c32a245424d3764, ActionDtoShape_1e8c9e8b1a6e80a9, ActionDtoShape_210d410bac087fbf, ActionDtoShape_2b1e9d619908a761, ActionDtoShape_2c1bc89d405bc8b6, ActionDtoShape_2c2c356f38f379c3, ActionDtoShape_2c422d57c82556ce, ActionDtoShape_2c4a94163e190b15, ActionDtoShape_2e9a0a8ddaa5d989, ActionDtoShape_328493940d13849e, ActionDtoShape_372ff99a710ed9d6, ActionDtoShape_38af519ce6005678, ActionDtoShape_38e7993b15532712, ActionDtoShape_395a680fce8fb0b4, ActionDtoShape_396a91e2b3bcf7e4, ActionDtoShape_39b26fe1532ff88d, ActionDtoShape_3e8cfdcd23bb42db, ActionDtoShape_421c65860ddfd8de, ActionDtoShape_43bc49be5a3d8a56, ActionDtoShape_453b67d8843c7dcd, ActionDtoShape_486d1830eb4a64f4, ActionDtoShape_49e2c76d61726b32, ActionDtoShape_4a5b0238eb87c24c, ActionDtoShape_4b4378e99ea2a49b, ActionDtoShape_4e44b3c9d5db9e8e, ActionDtoShape_4e512131ffdfc12d, ActionDtoShape_4e819917156ae7de, ActionDtoShape_50be02e498361ab8, ActionDtoShape_519cee8777e3f846, ActionDtoShape_51ead7f87da063a8, ActionDtoShape_581272f9bd2e00e4, ActionDtoShape_5ac97753b42bb3cc, ActionDtoShape_5b96bd07c5bc8323, ActionDtoShape_5d048c9dc1d3dd9a, ActionDtoShape_5e5ed4872cf99b85, ActionDtoShape_6217584482ccb28d, ActionDtoShape_623e3ba2ad8603e4, ActionDtoShape_630c8f5f2e1427b4, ActionDtoShape_66502e1ce6415529, ActionDtoShape_6b9c0f16136e9c0a, ActionDtoShape_6ddd8456cff79850, ActionDtoShape_6f454cd7a06fbaa0, ActionDtoShape_711b8ca5c057abfc, ActionDtoShape_7135aaa01888a647, ActionDtoShape_7224986734e3e3b8, ActionDtoShape_723efee9c8f6b26d, ActionDtoShape_732c33fcf7421e70, ActionDtoShape_7b48b88fbcd55199, ActionDtoShape_7c0878761b93484a, ActionDtoShape_7ce6768cb5745e82, ActionDtoShape_7fb67887f2c27735, ActionDtoShape_84c6092a7c9a66a3, ActionDtoShape_89c166f610e161e4, ActionDtoShape_8a416df0a77d2f21, ActionDtoShape_8a81cb549befc5e0, ActionDtoShape_8c727d790fba2cf1, ActionDtoShape_8d1c121da3206070, ActionDtoShape_91463fcf5a8c595f, ActionDtoShape_91a75efc33508414, ActionDtoShape_9ab022d3135ea9e3, ActionDtoShape_9b79933dacb82cb4, ActionDtoShape_a2086758c8f73b36, ActionDtoShape_a2f872ae88d3ce00, ActionDtoShape_a569001102687006, ActionDtoShape_a85545d05b11e8de, ActionDtoShape_a86625ab8ec95f8a, ActionDtoShape_a93c3373d3f3b7bf, ActionDtoShape_a9f461b4d928988a, ActionDtoShape_ab65e2059d765d1a, ActionDtoShape_ae2008003eaa8bae, ActionDtoShape_afe53f1cc6889d43, ActionDtoShape_b1dad5a41114d737, ActionDtoShape_b7433146c7ad2379, ActionDtoShape_b75cd47a2047552b, ActionDtoShape_b91b5731fbf9bf83, ActionDtoShape_bc6f98b7def68a7c, ActionDtoShape_bf73fa4cd5b68aeb, ActionDtoShape_c5cf428217ca529d, ActionDtoShape_cf8301ce90e7f565, ActionDtoShape_d25e7ef14c2c4525, ActionDtoShape_d2ce9b4f640f45e0, ActionDtoShape_d3e0d970619c5413, ActionDtoShape_d4e25c4213228698, ActionDtoShape_d52a3ad02377c2be, ActionDtoShape_d794b575f6f09a94, ActionDtoShape_e0b2ffacd8421b65, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_e6cd035b4150233e, ActionDtoShape_e7a1eeb5adde9c47, ActionDtoShape_fb81e4a0ce1ab562, ActionDtoShape_fc64b8c48d5eeac8, ActionDtoShape_fd13e0badfb1b60e, ActionDtoShape_ffc0fb06167c6ecf } from './pluginActionDtoShapes.generated.js';
 
 export type UsageActionInputById = {
     readonly "usage.history.read": {
@@ -124,8 +124,8 @@ export type UsageActionResultById = {
         };
         errorCode?: string | undefined;
     };
-    readonly "usage.recap.deliver": ActionDtoShape_52c6f89209eafce3;
-    readonly "usage.recap.private.deliver": ActionDtoShape_52c6f89209eafce3;
+    readonly "usage.recap.deliver": ActionDtoShape_e6cd035b4150233e;
+    readonly "usage.recap.private.deliver": ActionDtoShape_e6cd035b4150233e;
     readonly "usage.prices.get": ActionDtoShape_4a5b0238eb87c24c;
     readonly "usage.prices.refresh": ActionDtoShape_4a5b0238eb87c24c;
     readonly "usage.sources.importCoverage": {
@@ -139,10 +139,10 @@ export type UsageActionResultById = {
         }[];
     };
     readonly "usage.calendar.export": ActionDtoShape_395a680fce8fb0b4;
-    readonly "usage.recap.export": ActionDtoShape_e5ea7b922b64dae9;
-    readonly "usage.recap.private.export": ActionDtoShape_e5ea7b922b64dae9;
-    readonly "usage.recap.compose": ActionDtoShape_a407542440652f87;
-    readonly "usage.recap.private.compose": ActionDtoShape_a407542440652f87;
+    readonly "usage.recap.export": ActionDtoShape_1e8c9e8b1a6e80a9;
+    readonly "usage.recap.private.export": ActionDtoShape_1e8c9e8b1a6e80a9;
+    readonly "usage.recap.compose": ActionDtoShape_630c8f5f2e1427b4;
+    readonly "usage.recap.private.compose": ActionDtoShape_630c8f5f2e1427b4;
     readonly "usage.query": {
         v: 1;
         results: {
@@ -182,7 +182,7 @@ export type UsageActionResultById = {
                         value: ActionDtoShape_8a416df0a77d2f21;
                         population: ActionDtoShape_2c1bc89d405bc8b6;
                         sources?: undefined | {
-                            value: ActionDtoShape_f3469d07a4fedac4;
+                            value: ActionDtoShape_ffc0fb06167c6ecf;
                             population: ActionDtoShape_2c1bc89d405bc8b6;
                         }[];
                     }[]> | undefined;
@@ -192,14 +192,14 @@ export type UsageActionResultById = {
                         total: {
                             contributionCount: number;
                             coverage: ActionDtoShape_a9f461b4d928988a;
-                            facts: ActionDtoShape_ddf2b9ad8b2f2e15;
+                            facts: ActionDtoShape_e7a1eeb5adde9c47;
                             days: ActionDtoShape_732c33fcf7421e70[];
                             agentMethods: ActionDtoShape_50be02e498361ab8[];
                             calendar: ActionDtoShape_723efee9c8f6b26d;
                         };
                         lenses: {
                             execution: 'happier' | 'outside';
-                            population: ActionDtoShape_86917608c5b52130;
+                            population: ActionDtoShape_7224986734e3e3b8;
                             workMembershipComplete: boolean;
                         }[];
                         membership: ActionDtoShape_6217584482ccb28d;
@@ -210,7 +210,7 @@ export type UsageActionResultById = {
             };
             accountingObservationRange?: ActionDtoShape_13af4272033bd2e5;
             costFactTotals?: ActionDtoShape_d25e7ef14c2c4525;
-            quota?: undefined | ActionDtoShape_94dcad7d07cfbbb7[];
+            quota?: undefined | ActionDtoShape_5d048c9dc1d3dd9a[];
             sharedQuota?: undefined | {
                 resourceId: string;
                 service: ActionDtoShape_66502e1ce6415529;
@@ -378,7 +378,7 @@ export type UsageActionResultById = {
                             value: ActionDtoShape_8a416df0a77d2f21;
                             population: ActionDtoShape_2c1bc89d405bc8b6;
                             sources?: undefined | {
-                                value: ActionDtoShape_f3469d07a4fedac4;
+                                value: ActionDtoShape_ffc0fb06167c6ecf;
                                 population: {
                                     groups: {
                                         modelId: null | string;
@@ -417,7 +417,7 @@ export type UsageActionResultById = {
                         accountingCalendar?: ActionDtoShape_91a75efc33508414;
                         publicProfileAccounting?: undefined | {
                             period: ActionDtoShape_a93c3373d3f3b7bf;
-                            total: ActionDtoShape_86917608c5b52130;
+                            total: ActionDtoShape_7224986734e3e3b8;
                             lenses: {
                                 execution: 'happier' | 'outside';
                                 population: {
@@ -431,8 +431,8 @@ export type UsageActionResultById = {
                                         weeklyAgentMix?: undefined | {
                                             mix: {
                                                 agentId: string;
-                                                coverage: any;
                                                 share: number;
+                                                coverage: any;
                                             }[];
                                             startMs: number;
                                             endMs: number;
@@ -562,9 +562,9 @@ export type UsageActionResultById = {
                 lenses: {
                     execution: 'happier' | 'outside';
                     facts: ActionDtoShape_0ab04b1fa0a84fa8;
-                    accountingFacts?: ActionDtoShape_3227ce52dbc63894;
+                    accountingFacts?: ActionDtoShape_421c65860ddfd8de;
                 }[];
-                accountingFacts?: ActionDtoShape_3227ce52dbc63894;
+                accountingFacts?: ActionDtoShape_421c65860ddfd8de;
             };
             howYouWork?: undefined | {
                 detailStatus: 'available' | 'partial' | 'unknown';

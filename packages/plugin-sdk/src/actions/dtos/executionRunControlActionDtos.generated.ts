@@ -380,11 +380,11 @@ export type ExecutionRunControlActionResultById = {
                 status: 'armed' | 'cancelled' | 'checking' | 'exhausted' | 'paused' | 'waiting';
                 v: 1;
                 resetAtMs: null | number;
-                attemptCount: number;
                 maxAttempts: number;
                 issueFingerprint: string;
                 armedAtMs: number;
                 nextCheckAtMs: null | number;
+                attemptCount: number;
                 lastProbeError: null | string;
             };
             usageLimitResetAtMs?: null | number | undefined;

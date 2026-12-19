@@ -336,8 +336,8 @@ export type WorkflowsActionInputById = {
         machineId?: string | undefined;
         runId?: string | undefined;
         attention?: 'required' | undefined;
-        starter?: 'current_account' | undefined;
         states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
+        starter?: 'current_account' | undefined;
         originSessionId?: string | undefined;
         sourceArtifactId?: string | undefined;
         runIds?: string[] | undefined;
@@ -704,13 +704,13 @@ export type WorkflowsActionInputById = {
         deployment?: undefined | ActionDtoShape_75fedb7c38ebbb75;
         deploymentEnvironment?: undefined | {
             serverId: string;
-            environmentId: string;
             projectSourceId: string;
+            environmentId: string;
         };
         actionApproval?: 'ask' | 'automatic' | undefined;
         display?: ActionDtoShape_54a00f4925a8002f;
-        approvalProfileId?: null | string | undefined;
         inputs?: Record<string, unknown> | undefined;
+        approvalProfileId?: null | string | undefined;
         executionTarget?: ActionDtoShape_00862a2afd61ff5b;
         privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
         privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
@@ -803,8 +803,8 @@ export type WorkflowsActionInputById = {
             actionApproval?: 'ask' | 'automatic' | undefined;
             onComplete?: ActionDtoShape_14ebf96cff2efd0c;
             display?: ActionDtoShape_54a00f4925a8002f;
-            approvalProfileId?: null | string | undefined;
             inputs?: Record<string, unknown> | undefined;
+            approvalProfileId?: null | string | undefined;
             executionTarget?: ActionDtoShape_00862a2afd61ff5b;
             privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
             privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;

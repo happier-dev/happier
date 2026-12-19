@@ -64,25 +64,25 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
         displayName: null | string;
         savedSecretId: null | string;
-        enable: boolean;
-        connectionId: string;
         action: 'createContribution';
+        connectionId: string;
         contributionKey: string;
+        enable: boolean;
         authoringReview?: undefined | {
             candidateId: null | string;
             fingerprint: string;
             revision: number;
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
-        roleModels?: Record<string, string> | null | undefined;
         deployment?: ActionDtoShape_8a38464082810d9b;
+        roleModels?: Record<string, string> | null | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
         savedSecretId: null | string;
-        enable: boolean;
-        connectionId: string;
         action: 'createCustom';
+        connectionId: string;
+        enable: boolean;
         template: ActionDtoShape_606eac3cdd2b56d4;
         manualModels?: undefined | ActionDtoShape_971b63ef35e394f2[];
         machineId?: string | undefined;
@@ -104,10 +104,10 @@ export type ProvidersActionInputById = {
     readonly "providers.connections.update": {
         displayName?: string | undefined;
         expectedRevision: number;
-        connectionId: string;
         action: 'update';
-        roleModels?: Record<string, string> | null | undefined;
+        connectionId: string;
         deployment?: ActionDtoShape_8a38464082810d9b;
+        roleModels?: Record<string, string> | null | undefined;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
@@ -118,37 +118,37 @@ export type ProvidersActionInputById = {
         scope: 'account' | 'machine';
         baseUrl?: null | string | undefined;
         expectedRevision: number;
+        action: 'setEndpointOverride';
         endpointTemplateId: string;
         connectionId: string;
-        action: 'setEndpointOverride';
         publicHeaders?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.duplicate": {
         mode: 'asCustom' | 'sameSource';
         displayName: string;
-        connectionId: string;
         action: 'duplicate';
+        connectionId: string;
         newConnectionId: string;
         machineId?: string | undefined;
     };
     readonly "providers.connections.delete": {
-        connectionId: string;
         action: 'delete';
+        connectionId: string;
         machineId?: string | undefined;
     };
     readonly "providers.connections.enabled.set": {
         scope: 'account' | 'connection' | 'machine';
         enabled: boolean;
-        connectionId: string;
         action: 'setEnabled';
+        connectionId: string;
         machineId?: string | undefined;
     };
     readonly "providers.connections.secrets.bind": {
         scope: 'account' | 'machine';
         savedSecretId: null | string;
-        connectionId: string;
         action: 'bindSecret';
+        connectionId: string;
         credentialSlotId: string;
         machineId?: string | undefined;
     };
@@ -204,14 +204,14 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.models.manual.add": {
         models: ActionDtoShape_971b63ef35e394f2[];
-        connectionId: string;
         action: 'manualAdd';
+        connectionId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };
     readonly "providers.models.manual.remove": {
-        connectionId: string;
         action: 'manualRemove';
+        connectionId: string;
         modelId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
@@ -234,11 +234,11 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.models.visibility.bulk": {
+        action: 'bulkVisibility';
         changes: {
             ref: ActionDtoShape_a38ff1c41c256523;
             hidden: boolean;
         }[];
-        action: 'bulkVisibility';
         machineId?: string | undefined;
     };
     readonly "providers.models.source_visibility.set": {
@@ -247,9 +247,9 @@ export type ProvidersActionInputById = {
         shown: boolean | null;
     };
     readonly "providers.models.experimental.confirm": {
+        action: 'confirmExperimental';
         connectionId: string;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
-        action: 'confirmExperimental';
         agentTargetKey: string;
         modelId: null | string;
         compatibilityFingerprint: string;
