@@ -56,7 +56,7 @@ import {
 } from "@/app/api/socket/externalActionDispatcher";
 import { ExternalActionAdmissionUnexpectedError } from '@/app/machines/managed/managedAcquire';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { auth, ApiTokenOperationError } from "@/app/auth/auth";
+import { auth, ApiTokenOperationError, type AdmittedHttpSessionSource } from "@/app/auth/auth";
 import { isPostQuantumAccount, postQuantumAccountSelect, readActiveMachineAdmissionInTx, readRestrictedTargetForAccountCustody, readSessionStartOnMachine, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission, readAccessibleMachineOpeningsInTx } from "@/app/machines/machineAccess";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -141,7 +141,10 @@ async function readInstalledSessionRequestPrincipal(
     actionId: string,
     body: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>,
     principal: ExternalActionServerPrincipalV1,
-): Promise<Extract<ExternalActionServerPrincipalV1, { sessionActionOrigin: unknown }> | 'access_removed' | null> {
+): Promise<Readonly<{
+    principal: Extract<ExternalActionServerPrincipalV1, { sessionActionOrigin: unknown }>;
+    admittedSource?: AdmittedHttpSessionSource;
+}> | 'access_removed' | null> {
     const origin = body.sessionActionOrigin;
     const source = body.sessionActionSource;
     if (!origin || !source || !body.installationProof || !('authentication' in principal)) return null;
@@ -156,10 +159,10 @@ async function readInstalledSessionRequestPrincipal(
                 externalActionOrigin: { homeId: await getOrCreateServerIdentityId(), actionId,
                     requestId: body.envelope.requestId!,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope), origin } } })) return null;
-    const sourceState = await readCurrentSessionActionRpcSourceBinding({ accountId: principal.accountId, ...source,
-            sourceSessionId: origin.caller.sessionId,
-            ...(body.envelope.target?.kind === 'session' ? { targetSessionId: body.envelope.target.sessionId } : {}),
-            resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
+    const sourceBinding = { accountId: principal.accountId, ...source, sourceSessionId: origin.caller.sessionId };
+    const sourceState = await readCurrentSessionActionRpcSourceBinding({ ...sourceBinding,
+        ...(body.envelope.target?.kind === 'session' ? { targetSessionId: body.envelope.target.sessionId } : {}),
+        resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
     let sourceCurrent = sourceState === 'available';
     if (!sourceCurrent && actionId === 'machines.managed.credentials.install') {
         try {
@@ -178,7 +181,11 @@ async function readInstalledSessionRequestPrincipal(
     const authority = narrowCredentialAuthority(principal.authority, 'account_automation');
     if (authority !== 'account_automation') return null;
     if (!sourceCurrent) return sourceState === 'access_removed' ? sourceState : null;
-    return { ...principal, authority, sessionActionOrigin: origin };
+    return {
+        principal: { ...principal, authority, sessionActionOrigin: origin },
+        // Managed release can succeed without a live Session publisher.
+        ...(sourceState === 'available' ? { admittedSource: { ...sourceBinding, requestId: origin.requestId } } : {}),
+    };
 }
 
 /** FIN provenance is signed by its assigned executor, then read from Home's Run. */
@@ -928,6 +935,7 @@ export function registerExternalActionRoutes(
                 }
                 requesterMode = { accountId: principal.accountId, mode: mode.mode, postQuantum: isPostQuantumAccount(account) };
             }
+            let admittedSource: AdmittedHttpSessionSource | undefined;
             if (body.data.sessionActionOrigin) {
                 const installedPrincipal = await readInstalledSessionRequestPrincipal(app, actionId.data, body.data, principal);
                 if (installedPrincipal === 'access_removed') {
@@ -937,9 +945,10 @@ export function registerExternalActionRoutes(
                             errorCode: installedPrincipal, httpStatus: 403,
                         });
                 }
-                principal = installedPrincipal;
-                if (!principal) return sendExternalActionCredentialScopeRefusal(reply, request,
+                if (!installedPrincipal) return sendExternalActionCredentialScopeRefusal(reply, request,
                     'source_before_principal', body.data.envelope.requestId, 'mint');
+                principal = installedPrincipal.principal;
+                admittedSource = installedPrincipal.admittedSource;
             }
             let workflowAdmission: WorkflowExternalActionAdmission | undefined;
             if (body.data.workflowActionOrigin) {
@@ -1288,6 +1297,7 @@ export function registerExternalActionRoutes(
                         installationId: admission.installationId, custodianAccountId: admission.custodianAccountId,
                         accessClass: selectedInstallation ? admission.selectedInstallationAccessClass : machine?.accessClass,
                         effectiveAccessClass,
+                        admittedSource,
                         ...(requesterMode?.accountId === principal.accountId ? { accountMode: requesterMode.mode } : {}) },
                     ...(usageCollectorParent ? { usageCollectorParent } : {}),
                     verifiedPresentAccountCredential: readVerifiedPresentAccountCredential(
@@ -1546,7 +1556,7 @@ export function registerExternalActionRoutes(
                 refusal = 'verification_purpose';
             } else if (principal && wrapped.success && wrapped.data.sessionActionOrigin) {
                 const installedPrincipal = await readInstalledSessionRequestPrincipal(app, actionId.data, wrapped.data, principal);
-                principal = installedPrincipal === 'access_removed' ? null : installedPrincipal;
+                principal = installedPrincipal === 'access_removed' ? null : installedPrincipal?.principal ?? null;
             }
             if (!principal) return sendExternalActionCredentialScopeRefusal(reply, request, refusal);
             // The Account supplies the receiver separately from the exact Session

@@ -616,6 +616,9 @@ type CreateApiTokenParams = Readonly<{
 
 export type ApiTokenRevocation = Readonly<{ revoked: boolean; revokedTokenIds: readonly string[] }>;
 export type ApiTokenRevokeAllResult = Readonly<{ revokedCount: number; revokedTokenIds: readonly string[] }>;
+export type AdmittedHttpSessionSource = NonNullable<ExternalActionExecutionAuthorizationBindingV1['sessionActionSource']>
+    & Readonly<{ accountId: string; sourceSessionId: string; requestId: string }>;
+
 export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
     requestEnvelope?: ExternalActionRequestEnvelope;
     workflowRequesterConfirmation?: ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation'];
@@ -628,6 +631,7 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
     /** The exact installed carrier and requester mode selected by the Home route. */
     httpMintSelection?: Readonly<{ actorAccountId: string; machineId: string; custodianAccountId: string;
         installationId: string; accountMode?: 'plain' | 'e2ee';
+        admittedSource?: AdmittedHttpSessionSource;
         accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
         effectiveAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | null }>;
     browserSessionId?: string;
@@ -1392,12 +1396,18 @@ class AuthModule {
                 const nativeRelease = supplied.actionId === 'machines.managed.credentials.install'
                     && supplied.managedAdmission?.actionId === supplied.actionId
                     && supplied.managedAdmission.input.operation === 'release';
+                const admittedSource = selection?.admittedSource;
+                const sameSource = admittedSource?.accountId === supplied.accountId
+                    && admittedSource.requestId === supplied.requestId
+                    && admittedSource.sourceSessionId === supplied.sessionActionOrigin.caller.sessionId
+                    && admittedSource.machineId === source.machineId
+                    && admittedSource.installationId === source.installationId;
                 const current = nativeRelease
                     ? await hasCurrentExternalActionSessionSource(supplied, context.resolveCurrentSessionMachine)
                     : supplied.handoffContinuation
                     ? await hasCurrentSessionScopedMachineAccessInTx({ tx: db, accountId: supplied.accountId,
                         machineId: source.machineId, sessionId: supplied.sessionActionOrigin.caller.sessionId })
-                    : await hasCurrentSessionActionRpcSourceBinding({ accountId: supplied.accountId, ...source,
+                    : sameSource || await hasCurrentSessionActionRpcSourceBinding({ accountId: supplied.accountId, ...source,
                         sourceSessionId: supplied.sessionActionOrigin.caller.sessionId,
                         resolveCurrentSessionMachine: context.resolveCurrentSessionMachine });
                 if (!current) throw refuse('session_action_source_current', 'target_unavailable');

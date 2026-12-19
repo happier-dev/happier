@@ -220,6 +220,7 @@ import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
 import { encryptString } from '@/modules/encrypt';
 import { currentAccountStoredContentCompatibilityHeaders, currentAccountStoredContentCompatibilitySocketAuth,
@@ -656,7 +657,7 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('mints shared Session Vitals through the Machine Action carrier without broadening Machine access', async () => {
+    it('mints shared Session Vitals through the Machine Action carrier without broadening Machine access', async ({ annotate }) => {
         const source = await createFixture({ qualifiedPat: false });
         const target = await createFixture({ qualifiedPat: false });
         const unshared = await createFixture({ qualifiedPat: false });
@@ -677,7 +678,12 @@ describe("external Action execution authorization", () => {
             accountId: source.account.id, machineId: source.machine.id, sessionId: session.id,
         }, completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
         const sourceRoom = getAccountSessionSocketRoom(source.account.id, session.id);
-        const io = createSocketRoomDiscoveryHarness(async room => room === sourceRoom ? [publisher] : []);
+        let sourceDiscoveries = 0;
+        const io = createSocketRoomDiscoveryHarness(async room => {
+            if (room !== sourceRoom) return [];
+            sourceDiscoveries++;
+            return [publisher];
+        });
         const { app } = await createApp(source.team.id, false, input => resolveCurrentSessionMachineFromServer({ io, presence, ...input }));
         const sourceBinding = { machineId: source.machine.id, installationId: source.machine.installationId! };
         const mint = async (actionId: 'machines.services.list' | 'machines.vitals.get', machineId = target.machine.id) => {
@@ -721,7 +727,13 @@ describe("external Action execution authorization", () => {
             expect(await mint('machines.services.list')).toMatchObject({ status: 200, binding: {
                 machineId: target.machine.id, custodianAccountId: target.account.id, admittedMachineRole: 'use',
             } });
-            expect(await mint('machines.vitals.get', source.machine.id)).toMatchObject({ status: 200, binding: {
+            sourceDiscoveries = 0;
+            const { result: own, summary } = await captureSqlTelemetry(() => mint('machines.vitals.get', source.machine.id));
+            const sourceReads = summary?.sqlFingerprints?.filter(entry => entry.verb === 'SELECT' && entry.table === 'AccessKey')
+                .reduce((total, entry) => total + entry.count, 0);
+            const cost = { sourceDiscoveries, sourceReads, orm: summary?.ormCount, sql: summary?.sqlCount, tx: summary?.txCount };
+            await annotate(JSON.stringify(cost), 'SESSION_SOURCE_MINT_SQL');
+            expect(own).toMatchObject({ status: 200, binding: {
                 machineId: source.machine.id, custodianAccountId: source.account.id,
             } });
             const online = await mint('machines.vitals.get');
@@ -735,6 +747,40 @@ describe("external Action execution authorization", () => {
             expect(online, 'the ordinary remote Session read should obtain a root for its subsequent approval')
                 .toMatchObject({ status: 200, binding: { machineId: target.machine.id,
                     custodianAccountId: target.account.id, admittedMachineRole: 'use' } });
+
+            // Direct dispatch and an unrelated HTTP source selection must still resolve the live publisher.
+            const binding = 'binding' in own ? own.binding : undefined;
+            if (!binding?.sessionActionOrigin || !('authentication' in binding)) throw new Error('Expected installed Session binding');
+            const direct: Parameters<typeof auth.mintExternalActionExecutionAuthorization>[0] = {
+                serverIdentityId: homeId, accountId: source.account.id, authentication: binding.authentication,
+                actionId: binding.actionId, requestId: binding.requestId, requestEnvelopeDigest: binding.requestEnvelopeDigest,
+                machineId: source.machine.id, target: binding.target, sessionActionOrigin: binding.sessionActionOrigin,
+                sessionActionSource: sourceBinding };
+            const admission = await resolveMachineAdmission({ actorAccountId: source.account.id, machineId: source.machine.id });
+            if (admission.kind !== 'admitted') throw new Error('Expected own Machine admission');
+            const resolvePublisher = (input: Readonly<{ accountId: string; sessionId: string }>) =>
+                resolveCurrentSessionMachineFromServer({ io, presence, ...input });
+            await expect(auth.mintExternalActionExecutionAuthorization(direct, { resolveCurrentSessionMachine: resolvePublisher }))
+                .resolves.toMatchObject({ binding: { sessionActionSource: sourceBinding } });
+            const disconnected = createSocketRoomDiscoveryHarness(async () => []);
+            const missingPublisher = (input: Readonly<{ accountId: string; sessionId: string }>) =>
+                resolveCurrentSessionMachineFromServer({ io: disconnected, presence, ...input });
+            await expect(auth.mintExternalActionExecutionAuthorization(direct, { resolveCurrentSessionMachine: missingPublisher }))
+                .rejects.toMatchObject({ code: 'target_unavailable' });
+            const admittedSource = { accountId: source.account.id, ...sourceBinding, sourceSessionId: session.id,
+                requestId: binding.requestId };
+            for (const mismatch of [{ accountId: target.account.id }, { machineId: target.machine.id },
+                { installationId: target.machine.installationId! }, { sourceSessionId: crypto.randomUUID() },
+                { requestId: crypto.randomUUID() }]) {
+                const httpMintSelection = { actorAccountId: admission.actorAccountId, machineId: admission.machineId,
+                    custodianAccountId: admission.custodianAccountId, installationId: admission.installationId,
+                    admittedSource: { ...admittedSource, ...mismatch } };
+                await expect(auth.mintExternalActionExecutionAuthorization(direct, {
+                    managedMachineAdmission: admission, httpMintSelection, resolveCurrentSessionMachine: missingPublisher,
+                })).rejects.toMatchObject({ code: 'target_unavailable' });
+            }
+            // One source admission plus the publisher's independent access check in its generation snapshot.
+            expect(cost).toMatchObject({ sourceDiscoveries: 1, sourceReads: 2 });
         } finally { await app.close(); }
     });
 
@@ -3151,6 +3197,9 @@ describe("external Action execution authorization", () => {
             initEncrypt: true,
             initFiles: true,
             env: {
+                // SQLite installs statement observation at client creation. The harness restores its env on close.
+                HAPPIER_SQL_TELEMETRY: "1",
+                HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1",
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
                 AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
                 HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "true",
