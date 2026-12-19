@@ -109,9 +109,9 @@ function readSetupDeclarationInput(request: ConnectedAccountPurposeSetupRequest 
     }
     if (runtime.serverId !== request.scope.serverId
         || runtime.machineId !== request.machineId || runtime.phase !== 'current' || !runtime.interactionEnabled) return null;
-    return runtime.pluginUiProjection ? {
-        purpose: request.purpose, projection: runtime.pluginUiProjection,
-        machineProvisionersById: runtime.pluginUiProjection.machineProvisionersById,
+    const projection = runtime.connectedAccountPurposeProjection;
+    return projection ? { purpose: request.purpose, projection,
+        machineProvisionersById: projection.familiesById.machineProvisioners?.entriesById ?? {},
     } : null;
 }
 

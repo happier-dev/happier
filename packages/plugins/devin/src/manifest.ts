@@ -188,7 +188,7 @@ export const DEVIN_PLUGIN = definePlugin({
         primary: 'sessions',
         connectedAccounts: [{ purpose: DEVIN_NATIVE_PURPOSE, service: 'devin-account',
           materializationKinds: ['files'], credentialKinds: ['oauth', 'token'], required: false }, {
-          purpose: DEVIN_REST_PURPOSE, service: DEVIN_CLOUD_ACCOUNT,
+          purpose: DEVIN_REST_PURPOSE, service: DEVIN_CLOUD_ACCOUNT, sessionSource: 'cloud',
           materializationKinds: ['httpHeaders'], credentialKinds: ['token'], required: false,
         }],
         catalog: {

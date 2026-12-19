@@ -271,7 +271,6 @@ it.each([gitlab, github])('opens and saves $id repository access on the selected
         projectionDigest: 'b'.repeat(64), projection: fullProjection });
     const deferred = buildDeferredDaemonProjectionSections(full);
     const requests: ReturnType<typeof DaemonContributionRegistryProjectionDescribeRequestSchema.parse>[] = [];
-    const describedBodies: Array<ReadonlySet<string>> = [];
     rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, ({ payload, machineId }) => {
         expect(machineId).toBe(machine.id);
         const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
@@ -280,9 +279,7 @@ it.each([gitlab, github])('opens and saves $id repository access on the selected
         expect(request.selection).toBeUndefined();
         const read = request.sectionRead;
         if (read) return deferred.read(read.digest, read.offset, read.includeDigests);
-        const described = deferred.describe(request.sectionDemand);
-        describedBodies.push(new Set(described.bodies?.map(body => body.digest)));
-        return described;
+        return deferred.describe(request.sectionDemand);
     });
 
     const container = document.createElement('div');
@@ -326,11 +323,5 @@ it.each([gitlab, github])('opens and saves $id repository access on the selected
         machineAccess: null, purpose }), 'The saved repository account should be usable').toMatchObject({
         kind: 'personal', purpose, usable: true,
     });
-    const hostingDigest = deferred.manifest.sections['familiesById.scmHostingProviders']!;
-    const accountDigest = deferred.manifest.sections['familiesById.connectedAccounts']!;
-    const hostingAnswers = describedBodies.filter(digests => digests.has(hostingDigest));
-    expect(hostingAnswers).toHaveLength(1);
-    expect(hostingAnswers[0]?.has(accountDigest)).toBe(true);
-    expect(requests.some(({ sectionRead }) => sectionRead?.digest === hostingDigest
-        || sectionRead?.includeDigests?.includes(hostingDigest))).toBe(false);
+    expect(requests.filter(request => request.selection !== 'connectedAccountAdmission')).toEqual([]);
 });

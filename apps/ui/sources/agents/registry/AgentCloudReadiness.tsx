@@ -25,7 +25,8 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
 }>) {
     const { scope, machineId, targetKey, controller, awaitingWake, awaitingPreparation } = controllerProps;
     const readiness = declaration?.readiness;
-    const purpose = readiness?.kind === 'credential' ? readiness.purpose : undefined;
+    const credential = readiness?.kind === 'credential' ? readiness : readiness?.credential;
+    const purpose = credential?.purpose;
     const router = useRouter();
     const [settled, setSettled] = React.useState<{ key: string; readiness: AgentCloudCredentialReadiness }>();
     const serverId = scope?.serverId;
@@ -61,33 +62,39 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
     if (!readiness) return unavailableLabel ? <View style={styles.section}>
         <Text variant="meta" style={styles.copy}>{unavailableLabel}</Text>
     </View> : null;
-    if (readiness.kind === 'native') {
-        const scopes = declaration?.payer.scopes;
+    const outcome = target !== null && settled?.key === target ? settled.readiness : null;
+    const unselected = outcome?.status === 'observed' && outcome.fact.kind === 'unselected';
+    const personal = outcome?.status === 'observed' && outcome.fact.kind === 'personal' ? outcome.fact : null;
+    const usesConnectedAccount = personal?.usable === true;
+    if (readiness.kind === 'native' && (!credential || unselected || usesConnectedAccount)) {
+        const scopes = usesConnectedAccount ? undefined : declaration?.payer.scopes;
+        const readyLabelKey = usesConnectedAccount ? credential?.readyKey ?? readiness.readyKey : readiness.readyKey;
         return <NativeCloudControllerReadiness {...controllerProps}
             testID={readiness.testId}
-            readyLabel={translate(readiness.readyKey)}
+            readyLabel={translate(readyLabelKey)}
+            usesConnectedAccount={usesConnectedAccount}
             installLabel={translate(readiness.installKey)}
             updateLabel={translate(readiness.updateKey)}
             signInLabel={translate(readiness.signInKey)}
-            payerLabel={payerLabel}
+            payerLabel={usesConnectedAccount ? undefined : payerLabel}
             payerScopeLabel={scopes ? scope => translate(scope === 'personal' ? scopes.personal
                 : scope === 'organization' ? scopes.organization : scopes.unavailable) : undefined}
         />;
     }
 
-    if (awaitingPreparation || awaitingWake) return null;
+    if (!credential || awaitingPreparation || awaitingWake) return null;
     if (controller === 'missing') return <View style={styles.section}>
         <Text variant="meta" style={styles.copy}>{t('newSession.cloudWhere.controllerRequired')}</Text>
     </View>;
-    const outcome = target !== null && settled?.key === target ? settled.readiness : null;
-    const personal = outcome?.status === 'observed' && outcome.fact.kind === 'personal' ? outcome.fact : null;
-    const key = personal ? personal.usable ? readiness.readyKey : readiness.missingKey
-        : target !== null && (outcome === null || outcome.status === 'checking') ? readiness.checkingKey
-            : readiness.unavailableKey;
-    return key || payerLabel ? <View style={styles.section} testID={readiness.testId}>
+    const credentialPayerLabel = readiness.kind === 'credential' ? payerLabel : undefined;
+    const key = personal?.usable === true ? credential.readyKey
+        : personal?.usable === false || unselected ? credential.missingKey
+            : target !== null && (outcome === null || outcome.status === 'checking') ? credential.checkingKey
+                : credential.unavailableKey;
+    return key || credentialPayerLabel ? <View style={styles.section} testID={readiness.testId}>
         {key ? <Text variant="meta" style={styles.copy} accessibilityLiveRegion="polite">{translate(key)}</Text> : null}
-        {payerLabel ? <Text variant="meta" style={styles.copy}>{payerLabel}</Text> : null}
-        {personal?.usable === false && readiness.recovery === 'connectedAccounts' ? (
+        {credentialPayerLabel ? <Text variant="meta" style={styles.copy}>{credentialPayerLabel}</Text> : null}
+        {(personal?.usable === false || unselected) && credential.recovery === 'connectedAccounts' ? (
             <RoundButton size="small" display="inverted" title={t('settings.connectedServices')}
                 onPress={() => router.push(SETTINGS_ROUTES.connectedServices as never)} />
         ) : null}

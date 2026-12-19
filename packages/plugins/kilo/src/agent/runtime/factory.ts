@@ -15,6 +15,7 @@ import { KILO_ACP_RUNTIME_DEFINITION } from '../acp/definition.js';
 import { createKiloAcpHistory } from '../acp/fork.js';
 import { KILO_ACP_COMMAND } from '../acp/command.js';
 import { AGENT_DEFINITION } from '../definition.js';
+import { KILO_CLOUD_QUALIFIED_PURPOSE } from '../../connectedAccounts/cloudIdentity.js';
 import { kiloProviderModelControls } from '../providerBinding/models.js';
 import { openKiloCloudSession } from './cloud.js';
 import { readKiloCloudRepository } from './cloudRepository.js';
@@ -76,6 +77,7 @@ function verifiesKiloLaunchPermission(
 
 export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
   sessions: {
+    cloudCliCredentialPurpose: KILO_CLOUD_QUALIFIED_PURPOSE,
     resolveCloudSourceDescriptor(selection) {
       if (selection.kind === 'environment') {
         const environment = selection.selection;

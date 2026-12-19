@@ -214,6 +214,7 @@ export type BackendExecutionSurfaces = Readonly<{
     ) => Readonly<{
         descriptor: NonNullable<ReturnType<NonNullable<AgentSessionRuntimeFactory['resolveCloudSourceDescriptor']>>>;
         cloudCredentialPurpose?: AgentSessionRuntimeFactory['cloudCredentialPurpose'];
+        cloudCliCredentialPurpose?: AgentSessionRuntimeFactory['cloudCliCredentialPurpose'];
     }> | null;
     resolveTerminalPresentation?: (
         selection: Parameters<NonNullable<AgentSessionRuntimeFactory['resolveTerminalPresentation']>>[0],

@@ -108,6 +108,7 @@ function readGovernanceResult(raw: unknown): unknown {
 /** Fill unset launch facets once, using the acting Account's admitted plaintext settings. */
 export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSelections, params: Readonly<{
   agentId: string;
+  sessionSource?: 'local' | 'cloud';
   openedMachineMetadata?: unknown;
   startContext?: ActionExecutorContext;
   admittedInput?: Pick<SessionSpawnNewInputV2, 'approvalProfileId'>;
@@ -138,7 +139,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   const hasLockedModel = policy?.locked === true && policy.values.modelByAgentTargetKey?.[targetKey] !== undefined;
   const teamCredentialModel = hasLockedModel ? null
     : readTeamCredentialProviderModelSelection({ modelSelection: explicitModel });
-  const declarations = readAgentPurposeDefaults({ agentId: params.agentId });
+  const declarations = readAgentPurposeDefaults({ agentId: params.agentId, sessionSource: params.sessionSource });
   const indexedDeclarations = declarations.map((entry) => ({
     entry,
     purposeKey: qualifiedPurposeKey(entry.purpose),
@@ -178,18 +179,18 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   }
   if (explicitPurposes.length > 0 || teamCredentialModel) {
     // An exact Team model settles the optional Agent authentication purposes.
-    // Other explicit authentication retains the existing no-default disposition.
+    // An explicit authentication choice retains required defaults and distinct Cloud credentials.
     // Submit both through managed precedence so purpose locks still apply.
     const optionalAgentPurposes = teamCredentialModel
-      ? readOptionalAgentSpawnPurposeKeys({ agentId: params.agentId })
+      ? readOptionalAgentSpawnPurposeKeys({ agentId: params.agentId, sessionSource: params.sessionSource })
       : undefined;
-    const requiredAgentPurposes = teamCredentialModel ? undefined : new Set(resolveAgentSpawnPurposeDeclarations({
-      agentId: params.agentId, contributions: readCurrentContributionRegistry(),
-    })?.declarations.filter(entry => entry.required).map(entry => entry.purpose));
+    const defaultedAgentPurposes = teamCredentialModel ? undefined : new Set(resolveAgentSpawnPurposeDeclarations({
+      agentId: params.agentId, contributions: readCurrentContributionRegistry(), sessionSource: params.sessionSource ?? 'local',
+    })?.declarations.filter(entry => entry.required || entry.sessionSource === 'cloud').map(entry => entry.purpose));
     for (let i = 0; i < indexedDeclarations.length; i += 1) {
       const { entry, purposeKey } = indexedDeclarations[i]!;
       const allowDefaults = optionalAgentPurposes ? !optionalAgentPurposes.has(purposeKey)
-        : requiredAgentPurposes?.has(entry.purpose.purpose);
+        : defaultedAgentPurposes?.has(entry.purpose.purpose);
       if (explicitPurposeKeys.has(purposeKey) || allowDefaults) continue;
       explicitPurposes.push({ ...entry, target: null, teamResource: null });
       explicitPurposeKeys.add(purposeKey);
@@ -244,7 +245,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     ? accountSettings as Readonly<Record<string, unknown>> : {};
   // Without readable Settings the member defaults captured by the requester's own client stand.
   const memberDefaults = accountSettings === null ? undefined : readSessionSpawnMemberDefaults(input.agentTarget, {
-    agentId: params.agentId, accountSettings: settings, purposeCatalog,
+    agentId: params.agentId, accountSettings: settings, purposeCatalog, sessionSource: params.sessionSource,
   });
   const creationMachineApprovalProfileId = tryNormalizeActionsSettingsV1(settings.actionsSettingsV1)
     ?.machineApprovalProfiles?.[input.executionTarget.machineId];
@@ -342,6 +343,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     resolvedModelSelection: selectedModel,
     modelSelection: selectedModel ?? input.modelSelection,
     connectedServices: { v: 2 as const, bindingsByServiceId },
+    selectedPurposes,
     ...(teamCredentialBindings ? { teamCredentialBindings } : {}),
     ...(payload ? { connectedServicesUpdatedAt: payload.connectedServicesUpdatedAt } : {}),
   };

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { getPreferredLanguage } from '@/text';
+import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import {
     createInstalledPluginUiReactNativeRuntimeProjectionSource,
@@ -111,6 +112,7 @@ type LoadedProjectionState = Readonly<{
     pluginUiProjection: PluginUiProjectionModel;
     pluginBrowserProjection: PluginBrowserProjectionModel;
     connectedAccountProjection: ConnectedAccountDescriptorMachineProjection | null;
+    connectedAccountPurposeProjection?: PluginProjectionV2;
     /**
      * The answer for this authority covered only the always-loaded installed-package sections.
      * Presentation sections are unread, not empty: `phase` stays establishing for them.
@@ -142,6 +144,8 @@ export type PluginUiProjectionCurrentness = Readonly<{
     accountLifetime: ServerAccountScopeLifetime | null;
     /** Present on machine-owned reports; aggregate surface projections have no descriptor authority. */
     connectedAccountProjection?: ConnectedAccountDescriptorMachineProjection | null;
+    /** Live Machine declarations for the named Connected Account admission read. */
+    connectedAccountPurposeProjection?: PluginProjectionV2;
     /**
      * Current installed-package facts while this Machine's presentation sections are not loaded.
      * Only package identity, custody and execution facts are meaningful here: its UI families are
@@ -749,14 +753,17 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                         && previous.installedPackages === installedPackages
                         ? previous : { ...previous, connectedAccountProjection, installedPackages };
                 }
+                const connectedAccountPurposeProjection = selection ? projection : undefined;
                 // A completed request and the shared subscription can deliver
                 // the same answer. Admit that model and authority only once.
                 if (previous.authorityKey === authorityKey && previous.phase === 'current'
                     && previous.pluginUiProjection === entry.inputs.pluginUiProjection
-                    && previous.connectedAccountProjection === connectedAccountProjection) return previous;
+                    && previous.connectedAccountProjection === connectedAccountProjection
+                    && previous.connectedAccountPurposeProjection === connectedAccountPurposeProjection) return previous;
                 return {
                     targetKey, accountLifetime, authorityKey, authorityRevision: projectionAuthorityRevision, phase: 'current',
                     connectedAccountProjection,
+                    connectedAccountPurposeProjection,
                     pluginUiProjection: entry.inputs.pluginUiProjection,
                     pluginBrowserProjection: resolvePluginBrowserProjectionState(previous.pluginBrowserProjection, projection),
                 };
@@ -781,9 +788,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
             // The one per-machine projection owner: every reader of this
             // machine shares its request and its projection revision.
             void loadDaemonMergedProjectionCacheEntry({
-                // A purpose selection names its own answer; it has no section narrowing.
-                sections: sections ?? 'complete',
-                selection,
+                ...(selection ? { selection } : { sections: sections ?? PLUGIN_UI_SECTIONS }),
                 machineId: target.machineId,
                 serverId: target.serverId,
                 accountLifetime,
@@ -840,6 +845,8 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
     const connectedAccountProjection = hasLoadedCurrentScope
         ? loadedProjection.connectedAccountProjection
         : null;
+    const connectedAccountPurposeProjection = selection && interactionEnabled && hasLoadedCurrentScope
+        ? loadedProjection.connectedAccountPurposeProjection : undefined;
     const installedPackagesProjection = hasLoadedCurrentScope && authorityKey !== null && phase !== 'current'
         && loadedProjection.installedPackages?.authorityKey === authorityKey
         ? loadedProjection.installedPackages.projection : null;
@@ -893,6 +900,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         platform,
         accountLifetime,
         connectedAccountProjection,
+        connectedAccountPurposeProjection,
         installedPackagesProjection,
         presentedPluginIds,
         mountedPresentationPluginIds,
@@ -912,6 +920,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         listExtensionsCurrent,
         interactionEnabled,
         connectedAccountProjection,
+        connectedAccountPurposeProjection,
         machineId,
         phase,
         unavailableReasonCode,

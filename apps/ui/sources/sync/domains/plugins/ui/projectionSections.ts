@@ -30,10 +30,6 @@ export const VOICE_PROVIDER_PROJECTION_SECTIONS = ['familiesById.voiceProviders'
 export const LIST_EXTENSION_PROJECTION_SECTIONS = ['familiesById.pluginUi'] as const;
 export const THEME_PROJECTION_SECTIONS = ['familiesById.themes'] as const;
 export const SKILL_PROJECTION_SECTIONS = ['familiesById.skills'] as const;
-// A connected-account purpose declaration resolves through its consumer's Actions/Resources,
-// hosting providers, managed provisioners and authentication descriptors (`readDeclaredConnectedAccountPurposeV1`).
-export const CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS = ['actionsById', 'resourcesById',
-    ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS, 'familiesById.scmHostingProviders', 'familiesById.machineProvisioners'] as const;
 export const PLUGIN_UI_SECTIONS = ['actionsById', ...LIST_EXTENSION_PROJECTION_SECTIONS, 'familiesById.pluginBrowser',
     ...CONNECTED_ACCOUNT_PROJECTION_SECTIONS, 'familiesById.inputTypes', ...VOICE_PROVIDER_PROJECTION_SECTIONS,
     'familiesById.subjectKinds', 'familiesById.storeKinds', 'familiesById.registrySources', ...THEME_PROJECTION_SECTIONS, 'familiesById.backupDestinations', 'resourcesById'] as const;

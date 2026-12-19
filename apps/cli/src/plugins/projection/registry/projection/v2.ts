@@ -1117,8 +1117,20 @@ export function buildPluginConnectedAccountAdmissionProjectionV2(params: Readonl
             : {}),
         ...(params.requestedLocale === undefined ? {} : { requestedLocale: params.requestedLocale }),
     };
+    const agentsById: PluginProjectionV2['agentsById'] = {};
+    for (const agent of params.registry.agents) {
+        const connectedAccounts = projectAgentConnectedAccounts(agent);
+        if (!connectedAccounts.length) continue;
+        agentsById[agent.id] = {
+            id: agent.id,
+            identity: agent.identity,
+            providerOwnedEnvironmentKeys: [],
+            connectedAccounts,
+        };
+    }
     return {
         ...createEmptyPluginProjectionV2(params.generation),
+        agentsById,
         installedPackagesById: buildInstalledPackagesById({
             registry: params.registry,
             installedPackages,

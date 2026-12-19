@@ -681,6 +681,8 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
             return { descriptor,
                 ...(descriptor.agent.source === 'cloud' && sessions.cloudCredentialPurpose
                     ? { cloudCredentialPurpose: sessions.cloudCredentialPurpose } : {}),
+                ...(descriptor.agent.source === 'cloud' && sessions.cloudCliCredentialPurpose
+                    ? { cloudCliCredentialPurpose: sessions.cloudCliCredentialPurpose } : {}),
             };
         } }
         : {};

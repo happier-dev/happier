@@ -929,7 +929,7 @@ describe('usePluginUiProjectionCurrentness', () => {
             expect(readConnectedAccountPurposeSetupDeclaration({ scope, machineId: 'machine-1', purpose }, scope, runtime))
                 .toMatchObject({ consumerKind: 'machineProvisioner', serviceRefs: [service] });
             expect(readConnectedAccountPurposeSetupDeclaration({ scope, machineId: 'machine-1', purpose }, scope,
-                { ...runtime, pluginUiProjection: { ...runtime.pluginUiProjection!, machineProvisionersById: {} } })).toBeNull();
+                { ...runtime, connectedAccountPurposeProjection: undefined })).toBeNull();
             expect(runtime.connectedAccountProjection?.kind).toBe('ready');
             if (runtime.connectedAccountProjection?.kind !== 'ready') throw new Error('Expected account descriptor admission');
             const entries = projectConnectedServiceRegistryEntries({ scopeKey: 'hetzner-purpose', status: 'ready',

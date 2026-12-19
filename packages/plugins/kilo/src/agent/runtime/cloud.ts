@@ -7,6 +7,9 @@ import {
   type AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import {
+  KILO_CLOUD_KEY_ENV, KILO_CLOUD_ORIGIN, KILO_CLOUD_PURPOSE, KILO_CLOUD_SELECTED_KEY_ENV,
+} from '../../connectedAccounts/cloudIdentity.js';
 import { KILO_ACP_COMMAND } from '../acp/command.js';
 import { createKiloCloudCli, isKiloCloudPreSubmitRefusal, readKiloCloudTaskId, type KiloCloudReceipt } from './cloudCli.js';
 import { createKiloCloudTextObserver } from './cloudStream.js';
@@ -22,7 +25,7 @@ function issue(code: string, message: string): PluginDiagnosticData {
 
 const observationUnavailable = issue('kilo_cloud_observation_unavailable', 'Kilo Cloud turn output is currently unavailable.');
 
-export function openKiloCloudSession(request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext): AgentSessionRuntime {
+export async function openKiloCloudSession(request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext): Promise<AgentSessionRuntime> {
   const turn = createCloudTurnRuntime(request, context.signal);
   const descriptor = request.runtimeDescriptorV1?.agent;
   const repository = descriptor?.repository;
@@ -34,7 +37,11 @@ export function openKiloCloudSession(request: AgentSessionOpenRequest, context: 
     throw new PluginError({ code: 'kilo_cloud_target_invalid', message: 'Select a Kilo Cloud GitHub repository and ref or an existing task.', effectAttempted: false });
   }
 
-  const { exec, logger } = context.services;
+  const { connectedAccounts, exec, logger } = context.services;
+  if (!connectedAccounts.resolveSelection) {
+    throw new PluginError({ code: 'plugin_connected_account_binding_unavailable', effectAttempted: false });
+  }
+  const selection = await connectedAccounts.resolveSelection(KILO_CLOUD_PURPOSE, { signal: context.signal });
   let observing = false;
   let current: Observation | undefined;
   const { emit, stamp } = turn;
@@ -42,11 +49,25 @@ export function openKiloCloudSession(request: AgentSessionOpenRequest, context: 
   async function cli(signal: AbortSignal) {
     const tool = await exec.systemTools.resolve({ toolId: KILO_ACP_COMMAND.toolId, purpose: 'Open Kilo Cloud', signal });
     signal.throwIfAborted();
+    let keyEnvironment: Readonly<Record<string, string>> = {};
+    if (selection.credentialSource === 'connectedAccount') {
+      const credential = await connectedAccounts.materialize(KILO_CLOUD_PURPOSE, {
+        kind: 'httpHeaders', origin: KILO_CLOUD_ORIGIN, headerNames: ['authorization'],
+      }, { signal, expectedAccount: selection.binding.account });
+      const token = credential.kind === 'httpHeaders' ? /^Bearer ([^\s]+)$/iu.exec(credential.headers.authorization ?? '')?.[1] : undefined;
+      if (!token) throw new PluginError({ code: 'credential_unavailable', effectAttempted: false });
+      // The pinned CLI derives a Gateway override from a URL-prefixed token.
+      if (/^https?:\/\//iu.test(token)) {
+        throw new PluginError({ code: 'kilo_cloud_key_origin_unsupported', effectAttempted: false,
+          message: 'Use a Kilo Cloud key issued for the standard Kilo services.' });
+      }
+      keyEnvironment = { ...KILO_CLOUD_SELECTED_KEY_ENV, [KILO_CLOUD_KEY_ENV]: token };
+    }
+    signal.throwIfAborted();
     return createKiloCloudCli(exec, {
       executable: tool.executable,
       cwd: request.cwd,
-      // Cloud uses the same native payer as `kilo profile`, selected by `/teams`.
-      env: { ...request.launchEnvironment?.values, [KILO_CLOUD_ORGANIZATION_ENV]: '' },
+      env: { ...request.launchEnvironment?.values, [KILO_CLOUD_ORGANIZATION_ENV]: '', ...keyEnvironment },
     }, { signal, nativeLaunch: context.session.services.nativeLaunch });
   }
 

@@ -290,6 +290,8 @@ export interface AgentSessionRuntimeFactory {
   readonly transcriptIdentity?: AgentTranscriptIdentityCodec;
   /** An API-native Cloud launch uses this requester-bound purpose instead of native CLI qualification. */
   readonly cloudCredentialPurpose?: QualifiedConnectedAccountPurposeV1;
+  /** A fresh Cloud launch can use this selected Account in place of Machine login, while still requiring the CLI. */
+  readonly cloudCliCredentialPurpose?: QualifiedConnectedAccountPurposeV1;
   /** Validate Cloud authoring and capture its Agent-owned runtime descriptor before Session birth. */
   readonly resolveCloudSourceDescriptor?: (
     selection: AgentSessionCloudLaunchV1,

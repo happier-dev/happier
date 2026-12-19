@@ -9375,6 +9375,9 @@ const enNewSession = {
   composerRunWorkflow: 'Run a workflow',
   composerExecutionRunControls: 'Starting a review or a run',
   kiloCloud: {
+    executionConsequence: "Kilo runs the task in its cloud.",
+    selectedKeyReady: "Uses the Kilo Cloud key selected in Connected Services.",
+    selectedKeyUnavailable: "Reconnect your Kilo Cloud key in Connected Services.",
     inCloud: "In Kilo Cloud",
     repository: "GitHub repository",
     branch: "Branch",

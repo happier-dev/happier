@@ -9,6 +9,7 @@ import { readAgentPurposeDefaults } from '@/session/services/spawnConnectedServi
 /** Project the requester's saved facets into the shared defaults precedence owner. */
 export function readSessionSpawnMemberDefaults(target: PersistedBackendTargetRefV2, params: Readonly<{
   agentId: string;
+  sessionSource?: 'local' | 'cloud';
   accountSettings: unknown;
   purposeCatalog?: ConnectedAccountCatalogSnapshotV1;
 }>): ManagedSessionDefaultsV1 {

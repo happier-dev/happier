@@ -1,3 +1,4 @@
+import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import type { DaemonMergedProjectionInputsState } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -52,7 +53,7 @@ export function projectMachineAgentAuthentication(input: Readonly<{
         groupOptionsByServiceId: input.accountGroupsEnabled ? groupOptionsByServiceId : {},
     });
     const credentialSelectionsByAgentId = Object.fromEntries(agents.map(([agentId, agent]) => {
-        const declarations = agent.connectedAccounts ?? [];
+        const declarations = selectAgentConnectedAccountPurposesForSessionSource(agent.connectedAccounts ?? [], 'local');
         const credentialBindings = agent.identity && input.purposeBindings
             ? projectAgentConnectedAccountPurposeDefaultsToSessionBindings(resolveAgentConnectedAccountPurposeDefaults({
                 purposeBindings: input.purposeBindings, consumer: agent.identity, declarations,

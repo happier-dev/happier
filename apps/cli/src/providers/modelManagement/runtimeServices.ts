@@ -768,7 +768,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           if (request.connectedServices) {
             const purpose = request.connectedAccountSourcePurpose;
             const declared = !purpose && agentId ? resolveAgentSpawnPurposeDeclarations({
-              contributions: lease.registry.contributes, agentId,
+              contributions: lease.registry.contributes, agentId, sessionSource: 'local',
             }) : null;
             if (declared) {
               const selected = projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({

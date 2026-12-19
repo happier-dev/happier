@@ -4,7 +4,7 @@ import { sameQualifiedConnectedAccountRef } from './qualifiedConnectedAccountPer
 import { isQualifiedConnectedAccountProfileActiveV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from './qualifiedConnectedAccountProjectionsV4.js';
 import type { QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountGroupV4 } from './qualifiedConnectedAccountsV4.js';
 import type { PluginConnectedAccountAuthenticationV2 } from './pluginConnectedAccountAuthenticationV2.js';
-import type { PluginProjectedActionV2, PluginProjectedMachineProvisionerEntryV1, PluginProjectedResourceV2, PluginProjectionInstalledPackageV2, PluginProjectionV2 } from '../daemon/contributionRegistryProjection.js';
+import type { PluginProjectedActionV2, PluginProjectedAgentV2, PluginProjectedMachineProvisionerEntryV1, PluginProjectedResourceV2, PluginProjectionInstalledPackageV2, PluginProjectionV2 } from '../daemon/contributionRegistryProjection.js';
 import type { PluginAccountExecutionSelectionV1 } from '../plugins/availability/accountExecution.js';
 import { resolvePluginActionConnectedAccountUseRequestsV2, resolvePluginResourceConnectedAccountUseRequestsV2 } from '../plugins/manifest/v2.js';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '../plugins/contributionKey.js';
@@ -33,6 +33,7 @@ export type ConnectedAccountNativePurposeDeclarationInputV1 = Readonly<{
   machineProvisionersById: Readonly<Record<string, PluginProjectedMachineProvisionerEntryV1>>;
   projection: Parameters<typeof readDeclaredConnectedAccountResourcePurposeV1>[0]['projection'] & Readonly<{
     actionsById?: Readonly<Record<string, PluginProjectedActionV2>>;
+    agentsById?: Readonly<Record<string, PluginProjectedAgentV2>>;
     familiesById?: Pick<PluginProjectionV2['familiesById'], 'scmHostingProviders'>;
   }>;
 }>;
@@ -64,7 +65,13 @@ export function readDeclaredConnectedAccountPurposeV1(input: ConnectedAccountNat
       return [{ purpose, consumerKind: 'scmHostingProvider' as const,
         serviceRefs: resolveScmHostingConnectedAccountPurposeV1(consumer, provider.authService).serviceRefs }];
     });
+    const agents = manifest.contributes.agents.filter(agent => agent.id === consumer.localId);
+    const agentPurposes = agents.length === 1 ? (agents[0]!.connectedAccounts ?? [])
+      .filter(declaration => declaration.purpose === purpose)
+      .map(declaration => ({ purpose, consumerKind: 'agent' as const,
+        serviceRefs: [qualifyPluginContributionReferenceV1(declaration.service, manifest.id)] })) : [];
     const candidates = [
+      ...agentPurposes,
       ...projectUseRequests(resolvePluginResourceConnectedAccountUseRequestsV2(manifest, consumer.localId), 'resource'),
       ...(provisioners.length === 1 ? projectUseRequests(
         resolvePluginActionConnectedAccountUseRequestsV2(manifest, provisioners[0]!.actions.acquire), 'machineProvisioner') : []),
@@ -90,7 +97,13 @@ export function readDeclaredConnectedAccountPurposeV1(input: ConnectedAccountNat
   const scmAuthService = purpose === SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID
     && provider?.pluginId === consumer.pluginId && provider.localId === consumer.localId
     ? PluginContributionIdentityV1Schema.safeParse(provider.authService) : null;
+  const agents = Object.values(input.projection.agentsById ?? {}).filter(agent =>
+    agent.identity?.pluginId === consumer.pluginId && agent.identity?.localId === consumer.localId);
+  const agentDeclarations = agents.length === 1 ? (agents[0]!.connectedAccounts ?? [])
+    .filter(declaration => declaration.purpose === purpose)
+    .map(declaration => ({ purpose, consumerKind: 'agent' as const, serviceRefs: [declaration.service] })) : [];
   const candidates = [
+    ...agentDeclarations,
     ...(resource ? [{ ...resource, consumerKind: 'resource' as const }] : []),
     ...declarations.map(declaration => ({ ...declaration, consumerKind: 'machineProvisioner' as const })),
     ...actionDeclarations.map(declaration => ({ ...declaration, consumerKind: 'action' as const })),

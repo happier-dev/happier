@@ -6,7 +6,7 @@ import { readDeclaredConnectedAccountPurposeV1, resolveConnectedAccountPurposeDe
 import { QualifiedConnectedAccountProfileV4Schema, QualifiedConnectedAccountGroupV4Schema } from './qualifiedConnectedAccountsV4.js';
 
 describe('connected Account purpose declaration selection', () => {
-  it('reads only the selected Account consumer Action host-access purposes without a Machine projection', () => {
+  it('resolves exact purposes for Account-selected Agents, Actions and Resources without a Machine projection', () => {
     const manifest = PluginPortableReleaseManifestV1Schema.parse({
       schemaVersion: 2, id: 'com.acme.account-purpose', version: '1.0.0', displayName: 'Account purpose',
       engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
@@ -14,7 +14,10 @@ describe('connected Account purpose declaration selection', () => {
         scope: { serviceRefs: ['cloud-account', { pluginId: 'com.acme.other', localId: 'cloud-account' }], operations: ['use'] } },
       { id: 'unrelated-api', capability: 'connectedAccounts', reason: 'Another Action',
         scope: { serviceRefs: ['unrelated-account'], operations: ['use'] } }], optional: [] },
-      contributes: { actions: [{ id: 'read-cloud', title: 'Read cloud', scopes: ['global'], surfaces: ['plugin'],
+      contributes: { agents: [{ id: 'cloud-agent', title: 'Cloud Agent', runtime: { kind: 'custom' }, primary: 'sessions',
+        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        connectedAccounts: [{ purpose: 'cloud-api', service: 'cloud-account' }] }],
+        actions: [{ id: 'read-cloud', title: 'Read cloud', scopes: ['global'], surfaces: ['plugin'],
         dangerLevel: 'safe', execution: { target: 'account', account: { artifactId: 'account-main', exportName: 'activate' } },
         hostAccess: ['cloud-api'] }], resources: [{ id: 'cloud-resource', source: 'dynamic', kind: 'config',
           contentType: 'application/json', hostAccess: ['cloud-api'],
@@ -34,6 +37,18 @@ describe('connected Account purpose declaration selection', () => {
     expect(readDeclaredConnectedAccountPurposeV1({ purpose: { ...purpose, purpose: 'unrelated-api' }, accountSelection })).toBeNull();
     expect(readDeclaredConnectedAccountPurposeV1({ purpose: { ...purpose,
       consumer: { pluginId: 'com.acme.foreign', localId: 'read-cloud' } }, accountSelection })).toBeNull();
+    const agentPurpose = { ...purpose, consumer: { pluginId: manifest.id, localId: 'cloud-agent' } };
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: { service: { pluginId: manifest.id, localId: 'cloud-account' }, accountId: 'selected' },
+      status: 'connected', authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationReady: true, configurationRevision: null, scopes: [],
+    });
+    const defaultInput = { declaration: { purpose: agentPurpose, accountSelection },
+      target: { kind: 'account' as const, account: profile.ref }, accounts: [profile], groups: [], now: 1 };
+    expect(resolveConnectedAccountPurposeDefaultTargetV1(defaultInput)).toEqual(profile);
+    const foreign = { ...profile, ref: { ...profile.ref, service: { pluginId: 'com.acme.other', localId: 'cloud-account' } } };
+    expect(resolveConnectedAccountPurposeDefaultTargetV1({ ...defaultInput, accounts: [foreign],
+      target: { kind: 'account', account: foreign.ref } })).toBeNull();
   });
 
   it('admits an Account default for a declared system tool purpose only for its qualified service', () => {

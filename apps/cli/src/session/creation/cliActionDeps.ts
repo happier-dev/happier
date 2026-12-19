@@ -1,3 +1,4 @@
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -997,6 +998,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             failureCause: readActionFailureCauseV1({ phase: 'session.agent_target', errorClass: 'Error', errorCode: 'agent_contribution_unavailable', httpStatus: null }) } };
         }
         let selectedRuntimeSource;
+        let hasNativeCloudCustody = false;
         if (cloudSelection) {
           const { resolveBackendEngineAdapterResolution } = await import('@/agent/runtime/registry/engineRegistry');
           const resolution = await resolveBackendEngineAdapterResolution(undefined, { agentTarget });
@@ -1004,10 +1006,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           if (!selectedRuntimeSource) {
             return { ok: false as const, result: { type: 'error' as const, code: 'invalid_input' as const, retryable: false } };
           }
-          // Retained Sessions require custodian continuity. A fresh Cloud launch
-          // without a requester credential purpose uses the installed subscription.
-          if ((retainedProviderId !== undefined || !selectedRuntimeSource.cloudCredentialPurpose)
-            && !hasInstalledRuntimeAccountCustody(context?.machineAdmission, context?.externalActionExecutionAuthorization)) {
+          hasNativeCloudCustody = hasInstalledRuntimeAccountCustody(context?.machineAdmission, context?.externalActionExecutionAuthorization);
+          // Retained Sessions require continuity with the custodian.
+          const needsNativeCustody = retainedProviderId !== undefined
+            || (!selectedRuntimeSource.cloudCredentialPurpose && !selectedRuntimeSource.cloudCliCredentialPurpose);
+          if (needsNativeCustody && !hasNativeCloudCustody) {
             return { ok: false as const, result: { type: 'error' as const, code: 'permission_denied' as const, retryable: false } };
           }
         }
@@ -1044,6 +1047,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           identity, attestedContext, isolationOverride, sourceContext,
           ...(input.sessionPlacement ? { sessionPlacement: input.sessionPlacement } : {}) }, {
           agentId: resolvedAgentTarget.agentId,
+          sessionSource: selectedRuntimeSource?.descriptor.agent.source === 'cloud'
+            || birthContext?.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local',
           get accountSettings() { return defaultsCustody?.settingsWithheld ? null : defaultsSettings; },
           openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
           ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
@@ -1078,6 +1083,13 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           return { ok: false as const, result: { type: 'error' as const, code: 'permission_denied' as const, retryable: false } };
         }
         const { modelSelection, connectedServices } = defaults;
+        const cloudCliCredentialPurpose = selectedRuntimeSource?.cloudCliCredentialPurpose;
+        if (cloudCliCredentialPurpose
+          && !hasNativeCloudCustody
+          && !defaults.selectedPurposes.some(selection => selection.target?.kind === 'account'
+            && qualifiedPurposeKey(selection.purpose) === qualifiedPurposeKey(cloudCliCredentialPurpose))) {
+          return { ok: false as const, result: { type: 'error' as const, code: 'permission_denied' as const, retryable: false } };
+        }
         if (pool && poolModelSelection) {
           const binding = connectedServices?.bindingsByServiceId[pool.serviceId];
           if (!sameStrictJsonValue(modelSelection?.ref ?? null, poolModelSelection.ref)

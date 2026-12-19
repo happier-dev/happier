@@ -7415,6 +7415,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       manualUpdate: ({ agent, machine }: { agent: string; machine: string | null }) => `${agent} 的版本太舊，無法使用雲端環境。請在${machine ?? '此控制端'}上用原先的安裝方式更新，然後重新檢查。`,
     },
     kiloCloud: {
+      executionConsequence: "Kilo 在自己的雲端執行任務。",
+      selectedKeyReady: "使用在「已連接的服務」中選取的 Kilo Cloud 金鑰。",
+      selectedKeyUnavailable: "請在「已連接的服務」中重新連接 Kilo Cloud 金鑰。",
     inCloud: "在 Kilo 雲端執行",
     repository: "GitHub 儲存庫",
     branch: "分支",

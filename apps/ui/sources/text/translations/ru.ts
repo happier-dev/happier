@@ -8593,6 +8593,9 @@ export const ru: TranslationStructure = {
     textOnly: "Codex Cloud принимает только текст. Удалите вложения или переключитесь на «На машине».",
   },
   kiloCloud: {
+    executionConsequence: "Kilo выполняет задачу в своём облаке.",
+    selectedKeyReady: "Используется ключ Kilo Cloud, выбранный в подключённых сервисах.",
+    selectedKeyUnavailable: "Подключите ключ Kilo Cloud заново в разделе «Подключённые сервисы».",
     title: "Kilo Cloud",
     controllerConsequence: ({ machine }: { machine: string }) => `Использует аккаунт Kilo на ${machine}.`,
     inCloud: "В Kilo Cloud",

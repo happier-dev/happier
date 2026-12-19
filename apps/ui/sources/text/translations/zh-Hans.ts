@@ -8558,6 +8558,9 @@ export const zhHans: TranslationStructure = {
     textOnly: "Codex Cloud 仅接受文本。请移除附件，或切换到“在设备上”。",
   },
   kiloCloud: {
+    executionConsequence: "Kilo 在自己的云端运行任务。",
+    selectedKeyReady: "使用在“已连接的服务”中选择的 Kilo Cloud 密钥。",
+    selectedKeyUnavailable: "请在“已连接的服务”中重新连接 Kilo Cloud 密钥。",
     title: "Kilo Cloud",
     controllerConsequence: ({ machine }: { machine: string }) => `使用 ${machine} 上的 Kilo 账户。`,
     inCloud: "在 Kilo 云端运行",

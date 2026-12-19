@@ -1,4 +1,6 @@
 import type { AgentUiBehaviorDeclarationV1 } from '@happier-dev/plugin-sdk/manifest';
+import { KILO_CLOUD_QUALIFIED_PURPOSE } from '../connectedAccounts/cloudIdentity.js';
+
 const key = (part: string) => 'newSession.kiloCloud.' + part;
 
 export const KILO_CLOUD_UI = {
@@ -15,9 +17,16 @@ export const KILO_CLOUD_UI = {
   readiness: {
     kind: 'native', testId: 'new-session-kilo-cloud-readiness', readyKey: key('ready'),
     installKey: key('installRequired'), updateKey: key('updateRequired'), signInKey: key('signInRequired'),
+    credential: {
+      purpose: KILO_CLOUD_QUALIFIED_PURPOSE,
+      checkingKey: 'newSession.cloudWhere.checking',
+      unavailableKey: 'newSession.cloudWhere.readinessUnknown',
+      missingKey: key('selectedKeyUnavailable'), readyKey: key('selectedKeyReady'),
+      recovery: 'connectedAccounts',
+    },
   },
   payer: {
-    labelKey: key('consequence'), controllerLabelKey: key('controllerConsequence'),
+    labelKey: key('executionConsequence'),
     scopes: { personal: key('personal'), organization: key('organization'), unavailable: key('payerUnavailable') },
   },
 } satisfies NonNullable<AgentUiBehaviorDeclarationV1['cloud']>;

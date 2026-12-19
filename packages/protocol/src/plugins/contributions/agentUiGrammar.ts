@@ -285,6 +285,15 @@ const AgentUiCloudFieldV1Schema = lazyZodSchema(() => z.strictObject({
 
 const AgentUiCloudHttpsV1Schema = lazyZodSchema(() => z.url({ protocol: /^https$/ }));
 
+const AgentUiCloudCredentialReadinessV1Schema = lazyZodSchema(() => z.strictObject({
+  purpose: QualifiedConnectedAccountPurposeV1Schema,
+  checkingKey: AgentUiTranslationKeySchema,
+  unavailableKey: AgentUiTranslationKeySchema,
+  missingKey: AgentUiTranslationKeySchema,
+  readyKey: z.optional(AgentUiTranslationKeySchema),
+  recovery: z.optional(z.literal('connectedAccounts')),
+}));
+
 export const AgentUiCloudDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
   // The Cloud resolver can construct a destination from a vendor Session ID alone.
   cloudResumeById: z.optional(z.boolean()),
@@ -332,16 +341,12 @@ export const AgentUiCloudDeclarationV1Schema = lazyZodSchema(() => z.strictObjec
       installKey: AgentUiTranslationKeySchema,
       updateKey: AgentUiTranslationKeySchema,
       signInKey: AgentUiTranslationKeySchema,
+      credential: z.optional(AgentUiCloudCredentialReadinessV1Schema),
     }),
     z.strictObject({
       kind: z.literal('credential'),
       testId: z.optional(AgentUiIdSchema),
-      purpose: QualifiedConnectedAccountPurposeV1Schema,
-      checkingKey: AgentUiTranslationKeySchema,
-      unavailableKey: AgentUiTranslationKeySchema,
-      missingKey: AgentUiTranslationKeySchema,
-      readyKey: z.optional(AgentUiTranslationKeySchema),
-      recovery: z.optional(z.literal('connectedAccounts')),
+      ...AgentUiCloudCredentialReadinessV1Schema.shape,
     }),
   ]),
   payer: z.strictObject({

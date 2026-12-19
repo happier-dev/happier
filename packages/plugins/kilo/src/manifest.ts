@@ -8,6 +8,7 @@ import { AGENT_DEFINITION } from './agent/definition.js';
 import { KILO_ACP_COMMAND, KILO_NATIVE_STORE_ENV_KEYS, KILO_SERVER_PASSWORD_ENV, KILO_SERVER_USERNAME_ENV } from './agent/acp/command.js';
 import { KILO_PERMISSION_ENV } from './agent/permissions/kiloPermissionPolicy.js';
 import { KILO_CLOUD_ORGANIZATION_ENV } from './agent/runtime/cloud.js';
+import { KILO_CLOUD_MODELS } from './agent/runtime/cloudModels.js';
 import { detectKiloCloudReadiness } from './agent/runtime/cloudReadiness.js';
 import { createKiloAgentRuntime } from './agent/runtime/factory.js';
 import { KILO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
@@ -17,6 +18,11 @@ import { KILO_PROVIDER_BINDING_ADAPTER_V1, KILO_PROVIDER_OWNED_ENV_KEYS } from '
 import { KILO_CODEX_PURPOSE, prepareKiloConnectedAccount } from './agent/runtime/connectedAccounts.js';
 import { KILO_KEY_ACCOUNTS, KILO_KEY_DECLARATIONS, KILO_KEY_ENVIRONMENT_USES } from './agent/runtime/connectedAccountKeys.js';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
+import { kiloCloudAccountDescriptor } from './connectedAccounts/cloudAccount.js';
+import {
+  KILO_CLOUD_ACCOUNT, KILO_CLOUD_GATEWAY_ORIGIN, KILO_CLOUD_KEY_ENV, KILO_CLOUD_ORIGIN,
+  KILO_CLOUD_PURPOSE, KILO_CLOUD_SELECTED_KEY_ENV,
+} from './connectedAccounts/cloudIdentity.js';
 import { KILO_GATEWAY_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
 import { KILO_BALANCE_PARSER_ID, parseKiloProfileBalance } from './provider/usage.js';
 
@@ -39,6 +45,7 @@ export const KILO_PLUGIN = definePlugin({
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   providers: { 'kilo-gateway': { declaration: KILO_GATEWAY_PROVIDER_CONTRIBUTION,
     usageParsers: { [KILO_BALANCE_PARSER_ID]: parseKiloProfileBalance } } },
+  connectedAccountDescriptors: { [KILO_CLOUD_ACCOUNT.localId]: kiloCloudAccountDescriptor },
   hostAccess: {
     required: [{
       id: 'kilo-workspace',
@@ -53,10 +60,22 @@ export const KILO_PLUGIN = definePlugin({
         executables: [{ kind: 'systemTool', id: 'kilo-cli' }],
         envKeys: [...new Set([
           ...KILO_NATIVE_STORE_ENV_KEYS, KILO_SERVER_USERNAME_ENV, KILO_SERVER_PASSWORD_ENV,
-          KILO_PERMISSION_ENV, KILO_CLOUD_ORGANIZATION_ENV, ...KILO_PROVIDER_OWNED_ENV_KEYS,
+          KILO_PERMISSION_ENV, KILO_CLOUD_ORGANIZATION_ENV,
+          KILO_CLOUD_KEY_ENV, ...Object.keys(KILO_CLOUD_SELECTED_KEY_ENV),
+          ...KILO_PROVIDER_OWNED_ENV_KEYS,
           ...KILO_KEY_ENVIRONMENT_USES.map(use => use.environmentKey), CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
         ])],
       },
+    }, {
+      id: 'kilo-cloud-issuer',
+      capability: 'network',
+      reason: 'Verify the selected Kilo Cloud key with the Kilo token issuer.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: KILO_CLOUD_ORIGIN }], methods: ['POST'] },
+    }, {
+      id: 'kilo-cloud-models',
+      capability: 'network',
+      reason: 'Read the hosted model catalog with the selected Kilo Cloud key.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: KILO_CLOUD_GATEWAY_ORIGIN }], methods: ['GET'] },
     }],
     optional: [],
   },
@@ -90,7 +109,10 @@ export const KILO_PLUGIN = definePlugin({
         },
         sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
-        connectedAccounts: MODEL_SOURCE_ACCOUNTS,
+        connectedAccounts: [...MODEL_SOURCE_ACCOUNTS, {
+          purpose: KILO_CLOUD_PURPOSE, service: KILO_CLOUD_ACCOUNT, title: 'Kilo Cloud', sessionSource: 'cloud',
+          materializationKinds: ['httpHeaders'], credentialKinds: ['token'],
+        }],
         providerRequirements: {
           acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'],
           required: { streaming: true, toolRoundTrips: true },
@@ -167,6 +189,7 @@ export const KILO_PLUGIN = definePlugin({
       },
       providerBinding: KILO_PROVIDER_BINDING_ADAPTER_V1,
       preflightSessionControls: {
+        cloudModels: KILO_CLOUD_MODELS,
         prepareLaunchEnvironment: async ({ environment, modelId, connectedAccounts, signal }) => {
           const bindings = await Promise.all([...KILO_KEY_ACCOUNTS.map(row => row.purpose), KILO_CODEX_PURPOSE]
               .map(purpose => connectedAccounts.getBinding(purpose, { signal })));

@@ -123,6 +123,8 @@ export const ConnectedAccountPurposeDeclarationV1Schema = lazyZodSchema(() => z.
   /** Optional human-facing presentation; purpose remains the machine identifier. */
   title: z.optional(PluginLocalizedStringV2Schema),
   required: z.optional(z.boolean()),
+  /** An omitted scope also allows local Sessions and their native sign-in. */
+  sessionSource: z.optional(z.literal('cloud')),
   materializationKinds: z.optional(PluginConnectedAccountMaterializationKindsSchema),
   /** Credential/profile kinds this consumer can use for this service. */
   credentialKinds: z.optional(z.array(ConnectedServiceCredentialKindSchema).check(z.minLength(1), z.maxLength(ConnectedServiceCredentialKindSchema.options.length), z.meta({ uniqueItems: true }), z.superRefine((kinds, context) => {
@@ -137,6 +139,13 @@ export const ConnectedAccountPurposeDeclarationV1Schema = lazyZodSchema(() => z.
 export type ConnectedAccountPurposeDeclarationV1 = z.infer<
   typeof ConnectedAccountPurposeDeclarationV1Schema
 >;
+
+export function selectAgentConnectedAccountPurposesForSessionSource<T extends Pick<ConnectedAccountPurposeDeclarationV1, 'sessionSource'>>(
+  declarations: readonly T[], source: 'local' | 'cloud',
+): readonly T[] {
+  return source === 'cloud' || !declarations.some(declaration => declaration.sessionSource === 'cloud')
+    ? declarations : declarations.filter(declaration => declaration.sessionSource !== 'cloud');
+}
 
 export const ConnectedAccountPurposeDeclarationsV1Schema = lazyZodSchema(() => z.array(
   ConnectedAccountPurposeDeclarationV1Schema,

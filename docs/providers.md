@@ -554,6 +554,15 @@ organization. The catalog uses the connection key and needs organization
 membership. The public catalog applies when the organization header is absent.
 [Gateway API](https://kilo.ai/docs/gateway/api-reference), [routing tiers](https://kilo.ai/docs/gateway/models-and-providers), [Kilo catalog client](https://github.com/Kilo-Org/kilocode/blob/v7.8.40/packages/kilo-gateway/src/api/models.ts#L191)
 
+### Kilo Cloud (0.3 development)
+
+The Kilo Agent declares a Cloud-only Kilo API key purpose. The selected Account
+supplies both the authenticated hosted model inventory and the credential for
+the Kilo Cloud CLI. The Cloud inventory uses the authenticated personal gateway
+catalog and preserves only models eligible for Cloud Start. An unselected
+purpose uses the paired controller's eligible native Kilo profile for Cloud
+execution. Local Agent launch and sign-in use their own declared purposes.
+
 ### Cloudflare AI Gateway (0.3 development)
 
 The development integration uses the ordinary descriptor-backed connection,

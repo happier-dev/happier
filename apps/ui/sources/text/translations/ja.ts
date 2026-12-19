@@ -9155,6 +9155,9 @@ localTailscale: {
     textOnly: "Codex Cloud はテキストのみ対応しています。添付ファイルを削除するか、マシン上に切り替えてください。",
   },
   kiloCloud: {
+    executionConsequence: "Kilo はタスクをクラウドで実行します。",
+    selectedKeyReady: "接続済みサービスで選択した Kilo Cloud キーを使用します。",
+    selectedKeyUnavailable: "接続済みサービスで Kilo Cloud キーを再接続してください。",
     title: "Kilo Cloud",
     controllerConsequence: ({ machine }: { machine: string }) => `${machine} 上の Kilo アカウントを使用します。`,
     inCloud: "Kilo Cloud で実行",

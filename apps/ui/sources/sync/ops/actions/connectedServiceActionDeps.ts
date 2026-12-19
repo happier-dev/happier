@@ -172,18 +172,16 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                             assertCurrent();
                         }
                     } else {
-                        const [{ loadDaemonMergedProjectionCacheEntry }, { CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS }] = await Promise.all([
-                            import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
-                            import('@/sync/domains/plugins/ui/projectionSections'),
-                        ]);
+                        const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
                         // Explicit Machine inputs never borrow Account declarations or retained/offline projections.
                         const entry = await loadDaemonMergedProjectionCacheEntry({ machineId: origin.machineId, serverId: account.serverId,
                             accountLifetime: account.accountLifetime, reuseFreshReady: false, signal,
-                            sections: CONNECTED_ACCOUNT_PURPOSE_DECLARATION_SECTIONS });
+                            selection: 'connectedAccountAdmission' });
                         assertCurrent();
-                        if (entry?.kind !== 'ready' || !entry.inputs.pluginUiProjection) return null;
-                        declaration = { purpose: input.purpose, projection: entry.inputs.pluginUiProjection,
-                            machineProvisionersById: entry.inputs.pluginUiProjection.machineProvisionersById };
+                        if (entry?.kind !== 'ready' || !entry.inputs.pluginProjectionV2) return null;
+                        const projection = entry.inputs.pluginProjectionV2;
+                        declaration = { purpose: input.purpose, projection,
+                            machineProvisionersById: projection.familiesById.machineProvisioners?.entriesById ?? {} };
                         const descriptors = entry.inputs.connectedAccountProjection;
                         readAuthentication = service => descriptors?.kind === 'ready'
                             ? descriptors.descriptors.find(entry => entry.pluginId === service.pluginId && entry.id === service.localId

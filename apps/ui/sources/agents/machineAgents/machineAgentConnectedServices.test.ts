@@ -96,6 +96,15 @@ const defaults = {
     entries: [entry], now: 1_000,
 };
 
+it('does not count the connected Cloud account as local Agent sign-in', () => {
+    const connectedServices = projectMachineAgentConnectedServices({
+        ...defaults, agents: [{ agentId: 'acme', connectedAccounts: [{ ...declaration, sessionSource: 'cloud' as const }] }],
+    }).acme;
+    const native = { status: 'signedOut', loginSupport: 'login_terminal' } as const;
+    expect(connectedServices).toEqual([]);
+    expect(resolveMachineAgentSignIn({ native, connectedServices })).toMatchObject({ status: 'signedOut', via: null });
+});
+
 it.each([true, false])('retains evaluated Account-default authentication when only a native model is authored (healthy=%s)', (healthy) => {
     const profiles = [account({ status: healthy ? 'connected' : 'needs_reauth' }),
         account({ ref: { service, accountId: 'backup' } })];
