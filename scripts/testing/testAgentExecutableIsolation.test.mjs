@@ -53,3 +53,31 @@ test('agent test setup excludes ambient PATH and Home executables but permits ex
     assert.equal(existsSync(marker), true);
   } finally { fixture.cleanup(); }
 });
+
+test('agent test setup keeps the package manager available without a pnpm lifecycle', () => {
+  const fixture = createTestTempDirectory('happier-agent-pnpm-');
+  try {
+    const bin = join(fixture.root, 'worker bin');
+    mkdirSync(bin);
+    const windows = process.platform === 'win32';
+    writeFileSync(join(bin, windows ? 'pnpm.cmd' : 'pnpm'), windows
+      ? '@echo off\r\necho %~1 %~2\r\n'
+      : '#!/bin/sh\nprintf "%s\\n" "$*"\n', { mode: 0o755 });
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { spawnSync } from 'node:child_process';
+      import { resolvePnpmCommandInvocation } from './scripts/workspaces/execPnpmCommand.mjs';
+      import { installTestHomeEnvironment } from './scripts/testing/testHomeEnvironment.mjs';
+      const home = installTestHomeEnvironment({ isolateExecutables: true });
+      try {
+        const { command, args, windowsVerbatimArguments } = resolvePnpmCommandInvocation(['run', 'migrate:sqlite:deploy']);
+        const migration = spawnSync(command, args, { encoding: 'utf8', windowsVerbatimArguments });
+        assert.ifError(migration.error);
+        assert.equal(migration.status, 0, migration.stderr);
+        assert.equal(migration.stdout.trim(), 'run migrate:sqlite:deploy');
+      } finally { home.cleanup(); }
+    `], { encoding: 'utf8', env: { ...process.env, PATH: [bin, process.env.PATH].join(delimiter), npm_execpath: '' } });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+  } finally { fixture.cleanup(); }
+});
