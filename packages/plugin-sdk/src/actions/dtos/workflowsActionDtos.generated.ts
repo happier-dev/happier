@@ -1608,6 +1608,7 @@ export type WorkflowsActionResultById = {
             sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_5c42a882e6e6cf0b;
             hostedWorkflow?: true | undefined;
+            executionPlacement?: 'cloud' | 'machine' | undefined;
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;
             cloudGscSchedule?: ActionDtoShape_c2f3d6da9a1d88e0;
@@ -1775,6 +1776,7 @@ export type WorkflowsActionResultById = {
             sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_5c42a882e6e6cf0b;
             hostedWorkflow?: true | undefined;
+            executionPlacement?: 'cloud' | 'machine' | undefined;
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;
             cloudGscSchedule?: ActionDtoShape_c2f3d6da9a1d88e0;
@@ -1882,6 +1884,7 @@ export type WorkflowsActionResultById = {
             sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_5c42a882e6e6cf0b;
             hostedWorkflow?: true | undefined;
+            executionPlacement?: 'cloud' | 'machine' | undefined;
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;
             cloudGscSchedule?: ActionDtoShape_c2f3d6da9a1d88e0;
@@ -1994,6 +1997,7 @@ export type WorkflowsActionResultById = {
             sourceUnavailableCode?: 'machine_offline' | 'machine_unavailable' | 'target_unavailable' | undefined;
             observationOnly?: ActionDtoShape_5c42a882e6e6cf0b;
             hostedWorkflow?: true | undefined;
+            executionPlacement?: 'cloud' | 'machine' | undefined;
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;
             cloudGscSchedule?: ActionDtoShape_c2f3d6da9a1d88e0;
