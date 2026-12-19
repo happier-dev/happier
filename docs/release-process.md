@@ -1012,6 +1012,21 @@ Android reports `publication_submitted` or `publication_already_submitted` with
 workflow badge or reconciliation dispatch alone never proves public store
 availability.
 
+### Build-only iOS rehearsal
+
+On the Mac, use a disposable source checkout and the existing native producer:
+
+```bash
+node scripts/pipeline/run.mjs ui-mobile-release --environment dev --profile publicdev \
+  --action native --platform ios --native-build-mode local --rehearsal --secrets-source env
+```
+
+Supply the Expo build token and use existing signing credentials. Rehearsal uses
+local versioning with auto-increment disabled, freezes credential configuration,
+and disables Apple capability sync and Sentry uploads. It restores the
+checkout's EAS configuration when the build ends. If a target is missing usable
+signing credentials, the Expo project owner configures them before a retry.
+
 ### Best-effort TestFlight distribution
 
 The native iOS build/submission and App Store processing/group attachment are

@@ -3016,6 +3016,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         'fingerprint-mode': { type: 'string', default: 'always' },
         'testflight-distribution-mode': { type: 'string', default: 'inline' },
         'preflight-only': { type: 'boolean', default: false },
+        rehearsal: { type: 'boolean', default: false },
         'release-notes-json': { type: 'string', default: '' },
         'source-sha': { type: 'string', default: '' },
         'release-id': { type: 'string', default: '' },
@@ -3138,6 +3139,10 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
     /** @type {'host' | 'dagger'} */
     const nativeLocalRuntime = nativeLocalRuntimeRaw;
     const dryRun = values['dry-run'] === true;
+    const rehearsal = values.rehearsal === true;
+    if (rehearsal && (action !== 'native' || platform !== 'ios' || nativeBuildMode !== 'local' || nativeLocalRuntime !== 'host')) {
+      fail('--rehearsal requires --action native --platform ios --native-build-mode local on the host.');
+    }
     const preflightOnly = values['preflight-only'] === true;
     if (preflightOnly && action !== 'native_submit') {
       fail('--preflight-only is supported only for --action native_submit.');
@@ -3357,6 +3362,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               ...(interactive ? ['--interactive', interactive] : []),
               ...(easCliVersion ? ['--eas-cli-version', easCliVersion] : []),
               ...(dumpView ? ['--dump-view', dumpView] : []),
+              ...(rehearsal ? ['--rehearsal'] : []),
               ...(fingerprintMode !== 'always' ? ['--fingerprint-mode', fingerprintMode] : []),
               ...(dryRun ? ['--dry-run'] : []),
             ],

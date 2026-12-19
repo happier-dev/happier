@@ -30,6 +30,7 @@ export const COMMAND_HELP_EXPO = {
       '--publish-apk-release <auto|true|false> (default: auto).',
       '--native-build-mode <cloud|local>  (default: cloud).',
       '--native-local-runtime <host|dagger> (default: host).',
+      '--rehearsal                        Build iOS locally in a disposable checkout with local versioning and frozen signing credentials.',
       '--build-json <path>                (default: /tmp/eas_build.json).',
       '--out-dir <dir>                    (default: dist/ui-mobile).',
       '--interactive <auto|true|false>    (default: auto).',
