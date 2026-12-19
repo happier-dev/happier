@@ -2,7 +2,7 @@ import { isPluginAutomationActionSubjectV1, readPluginAutomationSubjectV1 } from
 import { encodeBase64 } from '../../crypto/base64.js';
 import { collectWorkflowTriggerEventReferencesV1, createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import type {
-  AutomationArmingGrantV1, AutomationCloudDataViewTarget, AutomationDefinitionCreateRequest, AutomationDefinitionDetail, AutomationExecutionDefinitionCreateRequestSchema, AutomationTriggerDetail, AutomationTriggerListItem, AutomationDefinitionListResponse,
+  AutomationArmingGrantV1, AutomationCloudDataViewTarget, AutomationCloudGrowthTarget, AutomationDefinitionCreateRequest, AutomationDefinitionDetail, AutomationExecutionDefinitionCreateRequestSchema, AutomationTriggerDetail, AutomationTriggerListItem, AutomationDefinitionListResponse,
   AutomationDefinitionDetailsResponse, AutomationTriggerEventDeclarationsRequest, AutomationTriggerEventDeclarationsResponse,
   AutomationDefinitionReconcileRequest, AutomationTriggerReconcileExistingItem, AutomationDefinitionListRequest, AutomationDeleteResponse,
 } from '../../automations/automationApiV3.js';
@@ -183,7 +183,7 @@ class PlacedWorkflowSourceUnavailable extends Error {
 type PrivateGscSchedule = NonNullable<WorkflowTriggerContextV1['privateGscSchedule']>;
 
 export type PreparePrivateGscSchedule = (input: Readonly<{
-  cloudGrowth: Extract<NonNullable<WorkflowTriggerAddRequestV1['cloudGrowth']>, { jobKind: 'gsc_sync' }>;
+  cloudGrowth: Extract<AutomationCloudGrowthTarget, { jobKind: 'gsc_sync' }>;
   automationId: string;
   triggerId: string;
   triggerRevision: number;
@@ -1702,8 +1702,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const parsed = WorkflowTriggerAddRequestV1Schema.parse(raw);
       admitArming(WORKFLOW_TRIGGER_ADD_ACTION_ID, parsed, caller, scope);
       const input = { ...parsed, trigger: AutomationTriggerDefinitionInputSchema.parse(parsed.trigger) };
-      const privateGsc = input.cloudGrowth?.jobKind === 'gsc_sync' && input.cloudGrowth.secret.issuer === 'private_broker'
-        ? input.cloudGrowth : undefined;
+      const cloudGrowth = 'cloudGrowth' in input ? input.cloudGrowth : undefined;
+      const privateGsc = cloudGrowth?.jobKind === 'gsc_sync' && cloudGrowth.secret.issuer === 'private_broker'
+        ? cloudGrowth : undefined;
       if (privateGsc) {
         if (scope || !caller || !hasPresentUserActionConsentV1(WORKFLOW_TRIGGER_ADD_ACTION_ID, input, caller)) refuse('present_user_required');
         if (!deps.preparePrivateGscSchedule) refuse('broker_signer_unavailable');
@@ -1924,7 +1925,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           refuse('gsc_rearm_required');
         }
         const { id: triggerId, schedule } = incumbent;
-        const replacement = { kind: 'schedule' as const, schedule, advanceRevision: true };
+        const replacement = { kind: 'schedule', schedule, advanceRevision: true } as const;
         const triggerRevision = incumbent.revision + 1;
         const { target, context } = current;
         const admittedSource = await assertWrite(target, context, undefined, caller, undefined, false, false, undefined,
