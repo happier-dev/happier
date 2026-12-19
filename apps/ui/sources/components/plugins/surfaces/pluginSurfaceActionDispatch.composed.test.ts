@@ -124,6 +124,7 @@ import { manifest as authoredAccountManifest, activateAccount as activateAuthore
 import { createExternalWorkItemsPluginFixture } from '@/dev/testkit/fixtures/workItemsPlugin';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { buildV2PluginProjectionById } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 // Configure responses only at the physical daemon boundary, after real scoped
 // Home/Account and per-caller read admission have run.
 const daemonRpc = vi.hoisted(() => vi.fn());
@@ -13419,10 +13420,14 @@ describe('external author Doc collaboration through physical SDK carriers', () =
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
         await homes.reset();
+        const homeIdentity = `srv_external_doc_${transport.replace('-', '_')}`;
         const serverId = await homes.addHome({ name: 'External Doc review', serverUrl: `https://external-doc-${transport}.test`,
             accountId: 'alice', currentAccount: true, accountEncryptionMode: mode,
-            ...(mode === 'e2ee' ? { credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }),
+            ...(mode === 'e2ee' ? { serverIdentityId: homeIdentity, credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }),
                 secret: Buffer.from(new Uint8Array(32).fill(24)).toString('base64url') } } : {}) });
+        // A current Home signs the Account's X-Wing recipient; own-Account Artifact keys seal to it.
+        if (mode === 'e2ee') homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
+            body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(24), homeId: homeIdentity, accountId: 'alice' }) });
         const network = answerDiscussionThreadForTests(homes, serverId, { mode, loseCreate: false, loseFirstRejoin: false });
         homes.answer(serverId, 'GET /v1/discussions/committed-thread/data-key/recipients', { select: () => {
             const discussion = network.stored()?.discussion;
@@ -13468,7 +13473,9 @@ describe('external author Doc collaboration through physical SDK carriers', () =
         const account = await captureLazyActionAccountContext(serverId);
         const source = 'Keep this. Review this passage. Keep that.';
         const created = await account.createArtifactDocument({ header: { kind: 'artifact.legacy', title: 'Author review' }, body: source });
-        const ref = { kind: 'doc' as const, serverId, artifactId: created.artifactId };
+        // Hosts hand Actions the Home scope id (identity when known), not the profile routing id.
+        const scopeServerId = resolveServerProfileScopeIdForIdentifier(serverId);
+        const ref = { kind: 'doc' as const, serverId: scopeServerId, artifactId: created.artifactId };
         let enabled = true;
         const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
             'doc.comment.reply': ['plugin'], 'doc.edit.propose': ['plugin'], 'doc.edit.accept': ['plugin'], 'doc.edit.decline': ['plugin'],
@@ -13485,7 +13492,7 @@ describe('external author Doc collaboration through physical SDK carriers', () =
         const host = createPluginSurfaceActionHostApi({ surfaceContext: { ...COMPOSED_SURFACE, pluginId, contributionId: 'external-authoring-semantic' },
             callerBinding: mountedCallerBinding({ pluginId, contributionLocalId: 'external-authoring-semantic', occurrenceId: 'external-doc-occurrence' }),
             callerSourceCustody: TARGET_SOURCE_CUSTODY, resourceLifetimeSignal: lifetime.signal, isCurrent: () => current,
-            hostAction: { execute: executor, context: { serverId, runtimeAccountId: 'alice', actionsSettings,
+            hostAction: { execute: executor, context: { serverId: scopeServerId, runtimeAccountId: 'alice', actionsSettings,
                 // A mounted plugin must not inherit this host's present person or bypass.
                 authority: 'present_user', bypassApprovals: true } } });
         const carrier = await physicalHostApiCarrier(transport, host, () => current, mode);
