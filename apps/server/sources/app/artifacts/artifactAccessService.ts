@@ -11,7 +11,7 @@ import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts
 import { type ArtifactAccessErrorCodeV1, type ArtifactAccessGrantsListInputV1, type ArtifactAccessGrantSetStorageInputV1, type ArtifactAccessGrantRemoveInputV1, type ArtifactAccessGrantsListResponseV1, type ArtifactAccessGrantMutationResponseV1, type ArtifactAccessRecipientCensusResponseV1, type ArtifactOwedRecipientCensusPageV1, type ArtifactCallerAccessV1, type ArtifactRecipientKeyEnvelopeCommitInputV1, type ArtifactRecipientKeyEnvelopeCommitResponseV1, type ArtifactRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
-import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
+import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -637,7 +637,8 @@ async function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{
         return header;
     }
     if (row.projectSourceContentReference && row.projectSourceContentReference.contentBodyVersion !== row.bodyVersion) {
-        return { ok: false, error: 'artifact_content_unavailable', reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, ownerAccountId: row.accountId };
+        return { ok: false, error: 'artifact_content_unavailable', ownerAccountId: row.accountId,
+            ...(row.kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 ? { reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } : {}) };
     }
     // A retained content pin selects the version after ordinary Artifact access grants the read.
     const pin = input.pinnedContent;
@@ -786,7 +787,8 @@ function projectArtifactAdmittedHeader(row: Prisma.ArtifactGetPayload<{ select: 
     const access = admittedAccess ?? resolveArtifactAccessFromFacts(row, actorAccountId);
     if (!access) return { ok: false, error: 'artifact_not_found' };
     if (row.projectSourceContentReference && row.projectSourceContentReference.contentHeaderVersion !== row.headerVersion) {
-        return { ok: false, error: 'artifact_content_unavailable', reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, ownerAccountId: row.accountId };
+        return { ok: false, error: 'artifact_content_unavailable', ownerAccountId: row.accountId,
+            ...(row.kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 ? { reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } : {}) };
     }
     const read = projectArtifactHeaderForRecipient(row, actorAccountId, access, recipientReadiness, row.currentRecipient);
     return read.ok ? { ok: true, artifact: { ...read.artifact,

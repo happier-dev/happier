@@ -2,7 +2,7 @@ import type {
   ActionExecutorContext,
   ActionExecutorDeps,
 } from '@happier-dev/protocol/actions/executor/types';
-import { prepareProjectSourceDeploymentRecipientsV1, type DeploymentContentRecipientPortsV1 } from '@happier-dev/deployments';
+import { prepareProjectSourceDeploymentRecipientsV1, prepareSourceTelemetryCollectorGrantV1, type DeploymentContentRecipientPortsV1 } from '@happier-dev/deployments';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readUiProjectDeploymentDefaults } from '@/sync/api/projects/projectDeploymentDefaultsRead';
 
@@ -45,8 +45,21 @@ export function createUiDeploymentContentRecipientPorts(
 export function createUiProjectSourceRecipientDelivery(account: LazyActionAccountContext,
     deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']>) {
     const portsFor = createUiDeploymentContentRecipientPorts(account, deploymentAction);
-    return async (input: Readonly<{ serverId: string; projectSourceId: string }>, context?: ActionExecutorContext) => {
-        const ports = context ? portsFor(context) : null;
-        return ports && context ? prepareProjectSourceDeploymentRecipientsV1(ports, input, context) : null;
+    return {
+        async prepareDeploymentRecipients(input: Readonly<{ serverId: string; projectSourceId: string }>, context?: ActionExecutorContext) {
+            const ports = context ? portsFor(context) : null;
+            return ports && context ? prepareProjectSourceDeploymentRecipientsV1(ports, input, context) : null;
+        },
+        async prepareTelemetryCollectorGrant(input: Parameters<typeof prepareSourceTelemetryCollectorGrantV1>[0], context?: ActionExecutorContext) {
+            if (!context || !portsFor(context) || await account.resolveAccountMode(context.signal) !== 'e2ee') return undefined;
+            return prepareSourceTelemetryCollectorGrantV1(input, context, {
+                deploymentAction,
+                readArtifacts: async ids => (await account.readArtifactContents(ids, { signal: context.signal }))
+                    .map(result => result.status === 'fulfilled' ? result.value : null),
+                createArtifact: request => account.workflowArtifacts.create(request),
+                prepareRecipients: async (artifactId, patch) => !!await account.workflowArtifacts.read(artifactId,
+                    { projectSourceId: input.sourceId, projectSourcePatch: patch, signal: context.signal }),
+            });
+        },
     };
 }

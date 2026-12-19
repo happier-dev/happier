@@ -814,11 +814,14 @@ export const DeploymentEnvironmentGetInputV1Schema = lazyZodSchema(() => z.stric
 }));
 /** Host-private authority projection; no content availability or native-effect authority is implied. */
 export const DeploymentEnvironmentAccessInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...home, environmentIds: z.array(DeploymentIdentifierV1Schema),
+  ...home, environmentIds: z.array(DeploymentIdentifierV1Schema), includeTelemetryRoute: z.optional(z.literal(true)),
 }));
 export const DeploymentEnvironmentAccessResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), items: z.array(z.strictObject({
     environmentId: DeploymentIdentifierV1Schema, read: z.literal(true), deploy: z.boolean(),
+    telemetryRoute: z.optional(z.strictObject({
+      projectSourceId: DeploymentIdentifierV1Schema, collectorMachineId: DeploymentIdentifierV1Schema,
+    })),
   })) }),
   DeploymentActionFailureV1Schema,
 ]));

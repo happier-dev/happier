@@ -22,6 +22,7 @@ type SourceActionId = 'projects.sources.list' | 'projects.sources.read' | 'proje
 type SourceActionDeps = Pick<ActionExecutorDeps, 'projectSourcesList' | 'projectSourcesRead' | 'projectSourcesCreate' | 'projectSourcesUpdate' | 'projectSourcesDelete'>;
 type Schema<T> = Readonly<{ parse(value: unknown): T }>;
 type SourceArtifactReader = Parameters<typeof admitProjectSourceAttachmentV1>[0]['readArtifact'];
+type SourcePreparation = Awaited<ReturnType<typeof prepareProjectSourceUpdateV1>>;
 const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 
 /** CLI carrier of the Source contract; Account admission and request authority remain host-owned. */
@@ -37,9 +38,11 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
     context: ActionExecutorContext): ReturnType<SourceArtifactReader>;
   /** Keyholder delivery of the Source's deployment content to its committed audience (best effort). */
   prepareDeploymentRecipients?(input: Readonly<{ serverId: string; projectSourceId: string }>, context: ActionExecutorContext): Promise<unknown>;
+  prepareTelemetryCollectorGrant?(input: ReturnType<typeof ProjectSourcesUpdateInputV1Schema.parse>, context: ActionExecutorContext):
+    ReturnType<NonNullable<Parameters<typeof prepareProjectSourceUpdateV1>[0]['prepareTelemetryCollectorGrant']>>;
 }>): SourceActionDeps {
   async function request<T>(actionId: SourceActionId, serverId: string, path: string, method: string, body: unknown,
-    schema: Schema<T>, context: ActionExecutorContext, prepare?: () => Promise<Readonly<{ ok: true }> | ProjectSourcesFailureV1 | ActionExecuteFailure>): Promise<T | ActionExecuteFailure | ProjectSourcesFailureV1> {
+    schema: Schema<T>, context: ActionExecutorContext, prepare?: () => Promise<SourcePreparation>): Promise<T | ActionExecuteFailure | ProjectSourcesFailureV1> {
     const preserveReadTransportErrors = params.preserveReadTransportErrors && actionId === 'projects.sources.read';
     let issued = false;
     try {
@@ -72,6 +75,12 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
         if (!admission.ok) return admission;
         const changed = await params.admitAccount(serverId, context);
         if (changed) return changed;
+        if (admission.telemetryCollectorGrant !== undefined) {
+          const update = ProjectSourcesUpdateInputV1Schema.parse(body);
+          body = { ...update, patch: { ...update.patch, telemetryCollectorGrant: admission.telemetryCollectorGrant } };
+          headers = await params.resolveRequestHeaders(context, actionId, { method, path, body });
+          if (!headers) return failure('project_requester_authority_unavailable');
+        }
       }
       context.signal?.throwIfAborted();
       issued = true;
@@ -135,6 +144,8 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
         ProjectSourcesUpdateOutputV1Schema, context,
         attachment?.kind === 'attach' || changesProjectSourceAudienceV1(input) ? () => prepareProjectSourceUpdateV1({
           input, signal: context.signal,
+          prepareTelemetryCollectorGrant: params.prepareTelemetryCollectorGrant
+            ? request => params.prepareTelemetryCollectorGrant!(request, context) : undefined,
           readSource: () => request('projects.sources.read', input.serverId,
             `/v1/projects/sources/${encodeURIComponent(input.sourceId)}?serverId=${encodeURIComponent(input.serverId)}`,
             'GET', undefined, ProjectSourcesReadOutputV1Schema, context),

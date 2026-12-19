@@ -1,4 +1,5 @@
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { createCliActionAutomationPortV1 } from '@/api/actionAutomations';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -2057,6 +2058,23 @@ export function createCliActionDeps(params: CliActionDepsParams,
         if (!ports) return null;
         const { prepareProjectSourceDeploymentRecipientsV1 } = await import('@happier-dev/deployments');
         return prepareProjectSourceDeploymentRecipientsV1(ports, input, context);
+      },
+      prepareTelemetryCollectorGrant: async (input, context) => {
+        if (!homeCredentials || !roleArtifactStore || context.externalActionCredential || context.externalActionExecutionAuthorization) return undefined;
+        return withProjectHome(async () => {
+          const mode = params.admittedAccountEncryptionMode ?? await createConnectedServiceCredentialApi(homeCredentials)
+            .getAccountEncryptionMode({ usage: 'identity', signal: context.signal, throwOnTransportError: true });
+          if (mode !== 'e2ee') return undefined;
+          const { prepareSourceTelemetryCollectorGrantV1 } = await import('@happier-dev/deployments/telemetry');
+          return prepareSourceTelemetryCollectorGrantV1(input, context, {
+            deploymentAction: deploymentStorage,
+            readArtifacts: async ids => (await roleArtifactStore.readArtifactContents(ids, { signal: context.signal }))
+              .map(result => result.status === 'fulfilled' ? result.value : null),
+            createArtifact: request => roleArtifactStore.create({ ...request, prepareRecipients: false }),
+            prepareRecipients: async (artifactId, patch) => !!await roleArtifactStore.read(artifactId,
+              { projectSourceId: input.sourceId, projectSourcePatch: patch, signal: context.signal }),
+          });
+        });
       },
       readArtifact: async (ref, options, context) => {
         if (context.externalActionExecutionAuthorization) return readProjectRequesterArtifact(ref, options, context);

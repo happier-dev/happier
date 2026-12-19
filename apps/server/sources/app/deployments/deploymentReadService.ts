@@ -98,11 +98,11 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
     if (!environmentIds.length) return { ok: true, items: [] };
     if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.access.server', causeKind: 'server_mismatch' });
     const environments = new Map<string, Readonly<{ id: string; projectSourceId: string; deletedAt: Date | null; deployerMode: string;
-        principals: readonly DeploymentEnvironmentPrincipalRow[] }>>();
+        telemetryMachineId?: string | null; principals: readonly DeploymentEnvironmentPrincipalRow[] }>>();
     for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.deploymentEnvironment.findMany({ where: { id: { in: [...ids] } },
             select: { id: true, projectSourceId: true, deletedAt: true, deployerMode: true,
-                principals: deploymentEnvironmentPrincipalSelect } });
+                telemetryMachineId: input.includeTelemetryRoute === true, principals: deploymentEnvironmentPrincipalSelect } });
         for (const row of rows) environments.set(row.id, row);
     }
     const sources = await resolveProjectSourcesAccessInTx(tx, actorAccountId,
@@ -113,8 +113,10 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
         const source = environment ? sources.get(environment.projectSourceId) : undefined;
         // Missing, malformed and unreadable records disclose the same absence.
         if (!environment || !source?.ok) continue;
+        const collectorMachineId = environment.deletedAt === null ? environment.telemetryMachineId : null;
         items.push({ environmentId, read: true,
-            deploy: canDeployDeploymentEnvironment(projectDeploymentSourceAdmission(source), environment) });
+            deploy: canDeployDeploymentEnvironment(projectDeploymentSourceAdmission(source), environment),
+            ...(collectorMachineId ? { telemetryRoute: { projectSourceId: environment.projectSourceId, collectorMachineId } } : {}) });
     }
     return { ok: true, items };
 }
@@ -1013,7 +1015,8 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         const environment = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(visibleRow, input.serverId, source,
             undefined, undefined, grantedLinkIds ? { contentRedacted: true } : undefined));
         if (!environment) { coverage = 'partial'; continue; }
-        items.push(environment);
+        const telemetryCollectorGrant = !grantedLinkIds && row.telemetryMachineId ? source.source.telemetryCollectorGrant : undefined;
+        items.push(telemetryCollectorGrant ? { ...environment, telemetryCollectorGrant } : environment);
         // Source admission already loaded this exact name. Preserve its existing
         // disclosed-metadata contract, not a copy in Environment metadata/storage.
         if (!grantedLinkIds) {

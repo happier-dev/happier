@@ -13,7 +13,8 @@ import {
     type AutomationDatabaseSubjectReadV1,
 } from '@happier-dev/plugin-sdk/automations';
 import {
-    DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentDataSizeResultV1Schema,
+    DeploymentActionFailureV1Schema, DeploymentEnvironmentAccessResultV1Schema, DeploymentEnvironmentGetResultV1Schema,
+    DeploymentEnvironmentListResultV1Schema, DeploymentDataSizeResultV1Schema,
     DeploymentReceiptGetResultV1Schema, decodeDeploymentReceiptHistoryPageV1,
     DeploymentDomainListResultV1Schema, DeploymentDomainPageResultV1Schema, DeploymentDataPageResultV1Schema,
     type DeploymentDataPageSuccessV1, hasDeploymentReceiptContentV1,
@@ -31,7 +32,7 @@ import type {
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentCollectionV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readDeploymentReceiptsBatch, type ReadDeploymentReceiptsBatchParams } from '@/sync/api/deployments/deploymentReceiptsBatchApi';
@@ -70,6 +71,39 @@ function failureFromError(error: unknown): Extract<DeploymentReadResultV1<never>
     } };
     if (error instanceof Error && 'code' in error && typeof error.code === 'string') return failure(error.code);
     return failure('deployment_read_failed', true);
+}
+
+export async function readDeploymentEnvironmentTelemetryRoute({ lifetime, environmentId, projectSourceId, signal }: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    environmentId: string;
+    projectSourceId?: string;
+    signal: AbortSignal;
+}>): Promise<DeploymentReadResultV1<Readonly<{
+    serverId: string;
+    projectSourceId: string;
+    collectorMachineId: string;
+}> | null>> {
+    if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
+    const serverId = getServerProfileById(lifetime.scope.serverId)?.serverIdentityId ?? lifetime.scope.serverId;
+    const result = await requestHomeDomain({ scope: lifetime.scope, path: '/v1/deployments/environments/access',
+        input: { serverId, environmentIds: [environmentId], includeTelemetryRoute: true },
+        schema: DeploymentEnvironmentAccessResultV1Schema, effect: 'read', signal,
+        errorSchema: { safeParse: error => {
+            const parsed = DeploymentActionFailureV1Schema.safeParse({ ok: false, error });
+            return parsed.success ? { success: true, data: parsed.data.error } : { success: false };
+        } },
+    });
+    if (!result.ok) {
+        const { retryable, failureCause, requestId, effectAttempted } = result.failure;
+        return { ok: false, failure: { code: homeDomainFailureCode(result.failure), retryable,
+            failureCause, requestId, effectAttempted } };
+    }
+    if (!result.value.ok) return failure(result.value.error);
+    const item = result.value.items.find(item => item.environmentId === environmentId);
+    const route = item?.telemetryRoute;
+    if (!route) return { ok: true, value: null };
+    if (projectSourceId !== undefined && route.projectSourceId !== projectSourceId) return failure('invalid_response');
+    return { ok: true, value: { serverId, ...route } };
 }
 
 function readEnvironmentPresentation(environment: DeploymentEnvironmentCollectionV1['items'][number]['environment'],

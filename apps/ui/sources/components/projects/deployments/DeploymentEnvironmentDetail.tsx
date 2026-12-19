@@ -217,6 +217,7 @@ const DeploymentSecretRequests = React.lazy(() => import('./DeploymentSecretRequ
 const DeploymentVariablesPanel = React.lazy(() => import('./DeploymentVariablesPanel').then(module => ({ default: module.DeploymentVariablesPanel })));
 const DeploymentDomainsPanel = React.lazy(() => import('./DeploymentDomainsPanel').then(module => ({ default: module.DeploymentDomainsPanel })));
 const DeploymentEnvironmentTelemetry = React.lazy(() => import('./DeploymentEnvironmentTelemetry').then(module => ({ default: module.DeploymentEnvironmentTelemetry })));
+const DeploymentEnvironmentSourceCapture = React.lazy(() => import('./DeploymentEnvironmentTelemetry').then(module => ({ default: module.DeploymentEnvironmentSourceCapture })));
 const DeploymentPermissionsPanel = React.lazy(() => import('./DeploymentPermissionsPanel').then(module => ({ default: module.DeploymentPermissionsPanel })));
 const DeploymentEnvironmentSettingsPanel = React.lazy(() => import('./DeploymentEnvironmentSettingsPanel').then(module => ({ default: module.DeploymentEnvironmentSettingsPanel })));
 const EnvironmentLogsCompanion = React.lazy(() => import('./EnvironmentLogsCompanion').then(module => ({ default: module.EnvironmentLogsCompanion })));
@@ -604,6 +605,20 @@ export const DeploymentEnvironmentDetail = React.memo(
     const onEnvironmentChanged = React.useCallback(() => {
       void refreshEnvironment();
     }, [refreshEnvironment]);
+
+    if (tab === 'telemetry' && props.lifetime && !detail?.content && detail?.environment.deletedAtMs === undefined) {
+      const loading = <SurfaceStateCard kind="loading" title={t('common.loading')} />;
+      return <ItemList testID="project-deployments.environment.state">
+        <EnvironmentPageNavigation navigation={navigation} phone={props.phone} onSelect={selectPage} />
+        <React.Suspense fallback={loading}>
+          <DeploymentEnvironmentSourceCapture lifetime={props.lifetime} environmentId={props.environmentId}
+            projectSourceId={props.controller?.scope.projectSourceId}
+            active={props.demand.mounted && props.demand.visible}
+            fallback={environment.snapshot.status === 'loading' ? loading : <SurfaceStateCard kind="unavailable"
+              title={t('deploymentTelemetry.unavailable.title')} diagnosticCode={environment.snapshot.failure?.code} />} />
+        </React.Suspense>
+      </ItemList>;
+    }
 
     if (!detail) {
       // Shaped like the page while the Environment read settles (R5); a failed read is one card with Retry.

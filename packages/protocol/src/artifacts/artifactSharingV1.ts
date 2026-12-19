@@ -9,7 +9,8 @@ import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSetupContentV1Schema, ProjectSha
 import { isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approvalArtifactKindV1.js';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
-  DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
+  DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1,
+  SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1, readWidgetSurfaceArtifactV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { HOME_HUB_ARTIFACT_KIND_V1 } from '../home/homeHubArtifactV1.js';
 import { WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1 } from '../widgets/widgetLayoutFragmentArtifactV1.js';
@@ -330,6 +331,7 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
     .map(kind => ({ ...privatePolicy, kind, peopleSharingAllowed: true, useKind: 'open' as const, requiresTextBody: true })),
   { ...privatePolicy, kind: PROJECT_SETUP_ARTIFACT_KIND_V1, peopleSharingAllowed: true,
     registryKind: 'projectSetup', storePublishAllowed: true, useKind: 'open', requiresTextBody: true },
+  { ...privatePolicy, kind: SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },
   // The Project Source owns its audience and requires the referenced defaults to stay unpublished.
   { ...documentPolicy, kind: PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1, publicLinkAllowed: false,
     useKind: 'open', requiresTextBody: true },

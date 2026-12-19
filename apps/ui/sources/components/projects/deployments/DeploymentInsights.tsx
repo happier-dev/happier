@@ -30,6 +30,10 @@ const LazyDeploymentEnvironmentTelemetry = React.lazy(async () => ({
     default: (await import('./DeploymentEnvironmentTelemetry')).DeploymentEnvironmentTelemetry,
 }));
 
+const LazyDeploymentEnvironmentSourceCapture = React.lazy(async () => ({
+    default: (await import('./DeploymentEnvironmentTelemetry')).DeploymentEnvironmentSourceCapture,
+}));
+
 const MAX_LIST_FORMAT_CACHE = 32;
 let cachedListFormatCtor: typeof Intl.ListFormat | null = null;
 const listFormatCache = new Map<string, Intl.ListFormat>();
@@ -174,10 +178,18 @@ function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Rea
 
     const unavailable = environment.snapshot.status === 'unavailable';
     if (!detail || !detail.content || detail.environment.contentRedacted || detail.environment.deletedAtMs !== undefined) {
-        return <SurfaceStateCard kind={unavailable || detail ? 'unavailable' : 'loading'}
+        const fallback = <SurfaceStateCard kind={unavailable || detail ? 'unavailable' : 'loading'}
             title={unavailable || detail ? t('projects.deployments.allLoadErrorTitle') : t('common.loading')}
             diagnosticCode={environment.snapshot.failure?.code}
             action={environment.snapshot.failure?.retryable ? { label: t('common.retry'), onPress: environment.refresh } : undefined} />;
+        if (location.lens === 'enable' || detail?.environment.deletedAtMs !== undefined) return fallback;
+        return <ItemList testID="telemetry-insights.environment">
+            <React.Suspense fallback={fallback}>
+                <LazyDeploymentEnvironmentSourceCapture lifetime={lifetime} environmentId={location.environmentId}
+                    projectSourceId={location.projectSourceId} active={demand.mounted && demand.visible}
+                    initialTelemetryTab={telemetryTabForInsights(location.lens)} fallback={fallback} />
+            </React.Suspense>
+        </ItemList>;
     }
 
     return <ItemList testID="telemetry-insights.environment">

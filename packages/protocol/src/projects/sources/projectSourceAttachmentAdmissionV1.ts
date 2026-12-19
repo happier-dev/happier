@@ -6,6 +6,7 @@ import { SourceAttachmentV1Schema, type SourceAttachmentV1, type ProjectSourcePu
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projectSetupV1.js';
+import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
 
 export type ProjectSourceArtifactReadOptionsV1 = Readonly<{
   signal?: AbortSignal;
@@ -69,7 +70,8 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
   openedSource?: ProjectSourceV1;
   readSource(): Promise<ProjectSourcesReadOutputV1 | ActionExecuteFailure>;
   readArtifact: Parameters<typeof admitProjectSourceAttachmentV1>[0]['readArtifact'];
-}>): Promise<Readonly<{ ok: true }> | ProjectSourcesFailureV1 | ActionExecuteFailure> {
+  prepareTelemetryCollectorGrant?(input: ProjectSourcesUpdateInputV1): Promise<DeploymentArtifactContentReferenceV1 | null | undefined>;
+}>): Promise<Readonly<{ ok: true; telemetryCollectorGrant?: DeploymentArtifactContentReferenceV1 | null }> | ProjectSourcesFailureV1 | ActionExecuteFailure> {
   const { patch, serverId, sourceId } = input.input;
   const intent = patch.attachment;
   const publicationPatch: ProjectSourcePublicationPatchV1 = {
@@ -100,8 +102,18 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
     if (!admission.ok) return admission;
   }
   if (intent?.kind === 'attach' && intent.attachment.purpose !== 'setup') {
-    return admitProjectSourceAttachmentV1({ attachment: intent.attachment, sourceServerId: serverId,
+    const admission = await admitProjectSourceAttachmentV1({ attachment: intent.attachment, sourceServerId: serverId,
       signal: input.signal, readArtifact: input.readArtifact });
+    if (!admission.ok) return admission;
+  }
+  if (changesProjectSourceAudienceV1(input.input) && input.prepareTelemetryCollectorGrant) {
+    try {
+      const grant = await input.prepareTelemetryCollectorGrant(input.input);
+      if (grant !== undefined) return { ok: true, telemetryCollectorGrant: grant };
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      return parseActionExecuteFailure(error) ?? { ok: false, error: 'artifact_unavailable' };
+    }
   }
   return { ok: true };
 }

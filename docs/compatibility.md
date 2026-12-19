@@ -414,6 +414,16 @@ together under the unpublished direct cut. Source admission, stored capture
 formats and wire epoch V1 keep their shapes. The inspected `../0.2` basis
 `29ec467f748` has no Capture trace result on this path.
 
+## Source grants for Telemetry collector pins (unreleased 0.3)
+
+Load matching 0.3 Home, App, and CLI code for the optional sealed collector-pin
+reference on a Source and its Telemetry Environment headers. The current reader
+accepts Sources without the reference and retains the Environment grant path.
+Earlier strict development readers cannot open the new reference. The inspected
+`../0.2` basis `c6732f52637` does not have these Source or deployment contracts.
+The existing Source attachment column stores the reference with its audience,
+and existing Account Artifact envelopes carry the sealed content.
+
 ## Growth crawl history (unreleased 0.3)
 
 The daemon selects Cloud or Machine from the site's recorded placement. For
@@ -1374,6 +1384,17 @@ An older 0.2 client that rewrites whole Machine metadata may omit the optional
 private `deploymentApp` binding, leaving collector routing unavailable
 (`collector_route_unavailable`). A normal 0.3 App redeploy repairs that binding
 from the App definition while reusing the same Machine and retained Home volume.
+
+## Source-only Environment Capture (unreleased 0.3)
+
+For an exact Environment, matching 0.3 App and Home builds can request
+`includeTelemetryRoute: true` on `/v1/deployments/environments/access`. Home
+projects the selected collector and Project Source IDs only for a readable,
+active Environment. The App uses those coordinates with the same signed Capture
+reads used when private Environment content opens. The request keeps both
+Artifact admission and encrypted Capture recipient verification in their
+existing owners. Callers that omit the option receive the previous response
+shape. No 0.2 endpoint or persisted field needs migration.
 
 ## Bot pet faces (unreleased 0.3)
 

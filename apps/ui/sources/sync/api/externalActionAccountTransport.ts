@@ -232,6 +232,8 @@ function createTelemetryCollectorKeyPinPorts(account: LazyActionAccountContext, 
         },
         readArtifacts: async artifactIds => (await account.readArtifactContents(artifactIds, { ...(signal ? { signal } : {}) }))
             .map(read => read.status === 'fulfilled' ? read.value : null),
+        readSourceGrantArtifact: (artifactId, projectSourceId) =>
+            account.workflowArtifacts.read(artifactId, { projectSourceId, signal, prepareRecipientKeys: false }),
         readArtifactWithKey: async artifactId => {
             const artifact = await account.readArtifactPublicLinkResource(artifactId, signal, { prepareRecipientKeys: false });
             return artifact?.revision

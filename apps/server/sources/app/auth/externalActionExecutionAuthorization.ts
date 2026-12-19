@@ -4317,7 +4317,7 @@ function readDeploymentEnvironmentAccessPurpose(verified: VerifiedExternalAction
     if (verified.effectActionId !== verified.binding.actionId || proof.method.toUpperCase() !== 'POST'
         || proof.path !== '/v1/deployments/environments/access') return null;
     const parsed = DeploymentEnvironmentAccessInputV1Schema.safeParse(proof.body);
-    return parsed.success && parsed.data.serverId === verified.binding.serverIdentityId
+    return parsed.success && !parsed.data.includeTelemetryRoute && parsed.data.serverId === verified.binding.serverIdentityId
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, parsed.data)) ? parsed.data : null;
 }
 

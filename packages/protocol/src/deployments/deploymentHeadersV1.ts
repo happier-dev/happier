@@ -52,6 +52,8 @@ export const DeploymentEnvironmentHeaderV1Schema = lazyZodSchema(() => z.strictO
   previewTargetLinkId: z.optional(DeploymentIdentifierV1Schema),
   previewCompanionOfEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
   ...DeploymentArtifactContentReferenceV1Schema.shape,
+  /** Sealed collector pins admitted through the owning Source. */
+  telemetryCollectorGrant: z.optional(DeploymentArtifactContentReferenceV1Schema),
   /** True when admitted solely via a Link grant (M1): private Environment content is withheld. */
   contentRedacted: z.optional(z.literal(true)),
   capabilities: DeploymentEnvironmentCapabilitiesV1Schema,

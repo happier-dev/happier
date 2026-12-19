@@ -4667,6 +4667,7 @@ The same boundary applies to another Account's rotated PQ recipient. Its `v: 2`
 proof is signed only by the key it names, so a Home can substitute it. Sealing to
 the caller's own Account is the exception, because it is pinned to the locally
 derived X-Wing key.
+The granter's client seals the Telemetry collector's `installationKeyFingerprint` into the Source grant, and Source-only readers trust the opened pin under this Account boundary.
 
 That distinction is why a Runner Machine envelope is never authenticated by an
 unpinned Home lookup alone. Protected SDK delivery to a restricted Runner is

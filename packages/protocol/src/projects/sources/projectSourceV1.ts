@@ -94,6 +94,7 @@ export const ProjectSourceV1Schema = lazyZodSchema(() => z.strictObject({
   createdAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   attachments: z.optional(z.array(SourceAttachmentV1Schema)),
   designBreakpoints: z.optional(ProjectDesignBreakpointsV1Schema),
+  telemetryCollectorGrant: z.optional(DeploymentArtifactContentReferenceV1Schema),
   /** Demand-read labels; not authorable or persisted on the Source. */
   audienceTeams: z.optional(z.array(ProjectSourceAudienceTeamV1Schema)),
 }));
@@ -161,6 +162,7 @@ export const ProjectSourcePatchV1Schema = lazyZodSchema(() => z.strictObject({
   subdir: z.optional(z.pipe(z.nullable(ProjectSourceV1Schema.shape.subdir._zod.def.innerType), z.transform(value => value ?? null))),
   audience: z.optional(z.array(ProjectSourceGrantV1Schema)), attachment: z.optional(ProjectSourceAttachmentIntentV1Schema),
   designBreakpoints: z.optional(z.nullable(ProjectDesignBreakpointsV1Schema)),
+  telemetryCollectorGrant: z.optional(z.nullable(DeploymentArtifactContentReferenceV1Schema)),
 }));
 export const ProjectSourcesUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({ serverId: id, sourceId: id, expectedRevision: revision, patch: ProjectSourcePatchV1Schema }));
 /** Prospective sharing audience; the Source owner admits it before recipient preparation. */

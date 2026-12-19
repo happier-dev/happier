@@ -15,6 +15,8 @@ import {
     type ProjectSourcePublicationPatchV1, type ProjectSourceRowChangeHintV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { isProjectSourceAttachmentKindV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
+import { SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DeploymentArtifactContentReferenceV1Schema } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { applyPromptStackIntentV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -27,7 +29,7 @@ import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { markAccountChangesBatch, markAccountsChanged } from '@/app/changes/markAccountChanged';
-import { acquireArtifactPublicationLocksInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { retireDeploymentPreviewsForSourceReplacementInTx, type DeploymentPreviewRetirementPoolSelections } from '@/app/deployments/deploymentPreviewRetirement';
 import {
     resolveTeamActorContextsInTx, qualifyTeamOperationAuthenticationsInTx,
@@ -44,12 +46,13 @@ import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, t
 import { lockProjectSourceForDefaultsInTx } from './projectSourceWriteLock';
 import { readProjectSourceSessionDefaultsInTx, readProjectSourcesSessionDefaultsInTx, prepareProjectSourceSessionDefaultsInTx } from './projectSourceSessionDefaults';
 import { projectSourceListFiltersSql, readProjectSourceAccountReferencesInTx, readScopedTeamProjectSourceCountsInTx, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
-import { mayPublishProjectSourceSetupArtifact } from './projectSourceContentReferences';
+import { mayPublishProjectSourceDirectArtifact } from './projectSourceContentReferences';
 
 const storedAudience = createStoredReadSchema(z.array(ProjectSourceGrantV1Schema));
-// Sources with no breakpoint override use the original attachment array representation.
+// Sources with no additional content settings use the original attachment array representation.
 const storedAttachmentSettings = z.strictObject({
-    v: z.literal(1), items: z.array(z.unknown()), designBreakpoints: ProjectDesignBreakpointsV1Schema,
+    v: z.literal(1), items: z.array(z.unknown()), designBreakpoints: z.optional(ProjectDesignBreakpointsV1Schema),
+    telemetryCollectorGrant: z.optional(DeploymentArtifactContentReferenceV1Schema),
 });
 type Authentication = Partial<TeamOperationAuthenticationContext>;
 export type ProjectSourceRow = NonNullable<Awaited<ReturnType<Tx['projectSource']['findUnique']>>>;
@@ -60,6 +63,11 @@ const unavailable = (): ProjectSourcesFailureV1 & { error: 'source_unavailable' 
 const invalid = (): ProjectSourcesFailureV1 & { error: 'source_invalid' } => ({ ok: false, error: 'source_invalid' });
 const denied = (): ProjectSourcesFailureV1 & { error: 'source_access_denied' } => ({ ok: false, error: 'source_access_denied' });
 
+function storedSourceAttachments(source: ProjectSourceV1, items = source.attachments ?? []): Prisma.InputJsonValue {
+    const { designBreakpoints, telemetryCollectorGrant } = source;
+    return json(designBreakpoints || telemetryCollectorGrant ? { v: 1, items, designBreakpoints, telemetryCollectorGrant } : items);
+}
+
 export function sourceFromRow(row: SourceRow) {
     const stored = Array.isArray(row.attachments) ? null : storedAttachmentSettings.safeParse(row.attachments);
     return ProjectSourceV1StoredSchema.safeParse({
@@ -69,7 +77,8 @@ export function sourceFromRow(row: SourceRow) {
         ...(row.subdir === null ? {} : { subdir: row.subdir }),
         audience: row.audience, owner: row.owner,
         createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(),
-        ...(stored?.success ? { attachments: stored.data.items, designBreakpoints: stored.data.designBreakpoints } : { attachments: row.attachments }),
+        ...(stored?.success ? { attachments: stored.data.items, designBreakpoints: stored.data.designBreakpoints,
+            telemetryCollectorGrant: stored.data.telemetryCollectorGrant } : { attachments: row.attachments }),
     });
 }
 
@@ -387,7 +396,7 @@ export async function eraseProjectSourceAccountReferencesInTx(tx: Tx, accountId:
             if (isDeepStrictEqual(audience, source.audience) && isDeepStrictEqual(attachments, source.attachments ?? [])) continue;
             const result = await tx.projectSource.updateMany({ where: { id: source.id, revision: source.revision }, data: {
                 audience: json(audience),
-                attachments: json(source.designBreakpoints ? { v: 1, items: attachments, designBreakpoints: source.designBreakpoints } : attachments),
+                attachments: storedSourceAttachments(source, attachments),
                 revision: { increment: 1 },
             } });
             if (result.count !== 1) throw new Error('Project Source changed during Account erasure');
@@ -539,7 +548,7 @@ async function attachAdmissionInTx(tx: Tx, actorAccountId: string, sourceServerI
         ...(attachment.purpose === 'design_system' ? { bodyVersion: attachment.revision.bodyVersion } : {}) });
     if (!opened.ok) return { ok: false, error: 'artifact_unavailable' };
     // Read custody cannot widen another person's executable content through a Source.
-    if (attachment.purpose === 'setup' && !mayPublishProjectSourceSetupArtifact(actorAccountId, opened.artifact.ownerAccountId))
+    if (attachment.purpose === 'setup' && !mayPublishProjectSourceDirectArtifact(actorAccountId, opened.artifact.ownerAccountId))
         return { ok: false, error: 'artifact_unavailable' };
     if (opened.artifact.encryptionMode === 'plain') {
         const header: unknown = decodePlainArtifactStoredContent(privacyKit.encodeBase64(opened.artifact.header));
@@ -739,6 +748,21 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         delete next.designBreakpoints;
         if (patch.designBreakpoints !== null) next.designBreakpoints = patch.designBreakpoints;
     }
+    if (patch.telemetryCollectorGrant !== undefined) {
+        const grant = patch.telemetryCollectorGrant;
+        if (grant === null) delete next.telemetryCollectorGrant;
+        else {
+            const opened = await readArtifactForCallerInTx(tx, { actorAccountId, artifactId: grant.contentArtifactId, projection: 'headers' });
+            if (!opened.ok || !mayPublishProjectSourceDirectArtifact(actorAccountId, opened.artifact.ownerAccountId)
+                || opened.artifact.encryptionMode !== 'e2ee'
+                || opened.artifact.publicAudience !== 'none' || opened.artifact.headerVersion !== grant.contentHeaderVersion
+                || opened.artifact.bodyVersion !== grant.contentBodyVersion) return { ok: false, error: 'artifact_unavailable' };
+            if (opened.artifact.kind !== 'other' || opened.artifact.kindHint !== SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1) {
+                return { ok: false, error: 'artifact_wrong_kind' };
+            }
+            next.telemetryCollectorGrant = grant;
+        }
+    }
     if (patch.attachment) {
         const applied = await applyAttachmentInTx(tx, actorAccountId, parsed.data.serverId, source, patch.attachment);
         if (!applied.ok) return applied.failure;
@@ -766,7 +790,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         name: next.name, repository: next.repository === undefined ? prismaRuntime.DbNull : json(next.repository),
         owner: json(nextOwner), defaultRef: next.defaultRef ?? null,
         subdir: next.subdir ?? null, audience: json(next.audience),
-        attachments: json(next.designBreakpoints ? { v: 1, items: next.attachments ?? [], designBreakpoints: next.designBreakpoints } : next.attachments ?? []),
+        attachments: storedSourceAttachments(next),
         ...(changed ? { revision: { increment: 1 } } : {}),
     } });
     if (result.count !== 1) {

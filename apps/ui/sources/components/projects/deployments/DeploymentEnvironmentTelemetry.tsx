@@ -3,8 +3,12 @@ import type { DeploymentEnvironmentReadDetailV1, DeploymentReceiptReadDetailV1, 
     DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import { hasPublicTelemetryCollectorIngressV1, readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { DeploymentTelemetryPanel } from './DeploymentTelemetryPanel';
+import { t } from '@/text';
+import { readDeploymentEnvironmentTelemetryRoute } from './deploymentReadTransport';
+import { DeploymentTelemetryPanel, DeploymentTelemetryTabs, type TelemetryTab } from './DeploymentTelemetryPanel';
 import { deploymentReceiptAtMs } from './deploymentPresentation';
 import { readProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
 import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
@@ -19,6 +23,50 @@ type Props = Omit<PanelProps, 'detail' | 'appAuthoredSampling' | 'appCollectorSe
 }>;
 
 const EMPTY_SERVICES: readonly string[] = Object.freeze([]);
+
+/** An exact Source reader can use Capture without opening the Environment's private Artifact. */
+export function DeploymentEnvironmentSourceCapture({ lifetime, environmentId, projectSourceId, active, initialTelemetryTab,
+    fallback }: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    environmentId: string;
+    projectSourceId?: string;
+    active: boolean;
+    initialTelemetryTab?: TelemetryTab;
+    fallback: React.ReactNode;
+}>) {
+    const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);
+    const [result, setResult] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime;
+        environmentId: string;
+        projectSourceId?: string;
+        attempt: number;
+        read: Awaited<ReturnType<typeof readDeploymentEnvironmentTelemetryRoute>>;
+    }> | null>(null);
+
+    React.useEffect(() => {
+        if (!active || !lifetime.isCurrent()) return;
+        const controller = new AbortController();
+        const retire = lifetime.onRetire(() => controller.abort());
+        const settle = (read: NonNullable<typeof result>['read']) => {
+            if (!controller.signal.aborted) setResult({ lifetime, environmentId, projectSourceId, attempt, read });
+        };
+        void readDeploymentEnvironmentTelemetryRoute({ lifetime, environmentId, projectSourceId, signal: controller.signal }).then(settle,
+            () => settle({ ok: false, failure: { code: 'deployment_read_failed', retryable: true } }));
+        return () => { controller.abort(); retire.dispose(); };
+    }, [active, lifetime, environmentId, projectSourceId, attempt]);
+
+    if (!active || !lifetime.isCurrent()) return null;
+    const read = result?.lifetime === lifetime && result.environmentId === environmentId
+        && result.projectSourceId === projectSourceId && result.attempt === attempt ? result.read : null;
+    if (!read) return <SurfaceStateCard kind="loading" title={t('common.loading')} />;
+    if (!read.ok) return <SurfaceStateCard kind="unavailable" title={t('deploymentTelemetry.unavailable.title')}
+        diagnosticCode={read.failure.code}
+        action={read.failure.retryable ? { label: t('common.retry'), onPress: retry } : undefined} />;
+    if (!read.value) return fallback;
+    const { collectorMachineId, ...address } = read.value;
+    return <DeploymentTelemetryTabs environment={{ id: environmentId, ...address }} lifetime={lifetime}
+        collectorId={collectorMachineId} active={active} initialTelemetryTab={initialTelemetryTab} />;
+}
 
 /** Projects the serving deployment's facts for both native Telemetry entry points. */
 export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvironmentTelemetry({ servingReceipt, controller, demand, ...props }: Props) {

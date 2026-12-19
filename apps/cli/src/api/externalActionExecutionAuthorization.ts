@@ -1259,6 +1259,9 @@ function createTelemetryCollectorKeyPinPorts(input: TelemetryEnvironmentReader &
       return Promise.all(artifactIds.map(id => artifacts.read(id, { ...(input.signal ? { signal: input.signal } : {}),
         prepareRecipients: false, includeSharedAudience: false }).catch(() => null)));
     }),
+    readSourceGrantArtifact: (artifactId, projectSourceId) => runWithServerHttpBaseUrl(input.homeUrl, () =>
+      createCredentialedAccountArtifactStore(input.credentials).read(artifactId,
+        { projectSourceId, signal: input.signal, prepareRecipients: false, includeSharedAudience: false })),
     readArtifactWithKey: artifactId => runWithServerHttpBaseUrl(input.homeUrl, () =>
       createCredentialedAccountArtifactStore(input.credentials).readKeyholdingContent(artifactId, { signal: input.signal })),
   };

@@ -35,7 +35,8 @@ import { type UsageNoticeArtifactHeaderV1,
   type ServiceHealthNoticeNotificationV1, type AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, isHostedDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
+  isHostedDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { createResourceDataKey, openResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
   ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
@@ -1640,8 +1641,9 @@ export function createAccountArtifactStore(params: Readonly<{
     const nextHeader = withArtifactExcerptV1(prepareArtifactHeaderForBodyV1(input.header, content.body), content.body);
     const header = codec.encode(nextHeader);
     // Home uses these kinds to authorize signed publication independently of query hints.
-    const requiresPublicationKind = input.authorizationHeaders && (nextHeader.kind === REPORT_SNAPSHOT_ARTIFACT_KIND_V1
-      || nextHeader.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 && input.artifactId !== undefined);
+    const requiresPublicationKind = nextHeader.kind === SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1
+      || input.authorizationHeaders && (nextHeader.kind === REPORT_SNAPSHOT_ARTIFACT_KIND_V1
+        || nextHeader.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 && input.artifactId !== undefined);
     const kind = requiresPublicationKind ? deriveArtifactStoredKindV1(nextHeader) : await writeKind(nextHeader);
     const body = codec.encode({ body: content.body });
     const provenance = (await writeProvenance({ artifactId, header: nextHeader, bodyVersion: 1, savedBy: input.savedBy, source: input.source, signal: input.signal, authorizationHeaders: input.authorizationHeaders,

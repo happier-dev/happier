@@ -2,6 +2,7 @@ import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deploy
 import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { readSourceTelemetryCollectorGrantV1 } from './sourceCollectorGrant.js';
 import {
   readDeploymentEnvironmentArtifactV1,
   type DeploymentArtifactDocumentV1,
@@ -16,6 +17,7 @@ export type TelemetryCollectorKeyPinPortsV1 = Readonly<{
   readArtifacts(
     artifactIds: readonly string[],
   ): Promise<readonly (DeploymentArtifactDocumentV1 | null)[]>;
+  readSourceGrantArtifact?(artifactId: string, projectSourceId: string): Promise<DeploymentArtifactDocumentV1 | null>;
   readArtifactWithKey?(artifactId: string): Promise<(DeploymentArtifactDocumentV1 & {
     encryptionMode: 'plain' | 'e2ee'; dataKey: Uint8Array | null;
   }) | null>;
@@ -70,13 +72,28 @@ export async function readTelemetryCollectorKeyPinsV1(
   const artifacts = await ports.readArtifacts(
     selected.map((header) => header!.contentArtifactId),
   );
-  return selected.map((header, index) => {
+  const openedGrants = new Map<string, ReturnType<NonNullable<TelemetryCollectorKeyPinPortsV1['readSourceGrantArtifact']>>>();
+  return Promise.all(selected.map(async (header, index) => {
     const content = readDeploymentEnvironmentArtifactV1(
       header!,
       artifacts[index] ?? null,
     );
-    if (!content.ok) throw unavailable(content.failureCause);
+    if (!content.ok) {
+      const grant = header!.telemetryCollectorGrant;
+      if (!grant || !ports.readSourceGrantArtifact) throw unavailable(content.failureCause);
+      const { projectSourceId } = header!;
+      let pending = openedGrants.get(projectSourceId);
+      if (!pending) {
+        pending = ports.readSourceGrantArtifact(grant.contentArtifactId, projectSourceId);
+        openedGrants.set(projectSourceId, pending);
+      }
+      const opened = readSourceTelemetryCollectorGrantV1(grant, await pending);
+      if (!opened.ok) throw unavailable(opened.failureCause);
+      if (opened.content.projectSourceId !== projectSourceId) throw unavailable(pinPhase('deployment.telemetry.pin.source'));
+      const collector = opened.content.pins.find(pin => pin.environmentId === header!.id)?.collector;
+      return { environmentId: header!.id, ...(collector ? { collector } : {}) };
+    }
     const collector = content.content.telemetryCollector;
     return { environmentId: header!.id, ...(collector ? { collector } : {}) };
-  });
+  }));
 }

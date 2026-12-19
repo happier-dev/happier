@@ -11,7 +11,9 @@ import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1,
     sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { runArtifactRecipientKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx, updateProjectSourceInTx, resolveProjectSourceAudiencesInTx,
@@ -610,6 +612,73 @@ describe('deployment detail admission cost', () => {
             }
         });
     });
+    it('routes a Plain Source viewer to the exact collector when the private Environment body cannot open', async () => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.id]))).get(owner.id)?.recipient;
+        if (!recipient) throw new Error('Expected the enrolled Environment owner recipient');
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Capture readers' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner' },
+            { teamId: team.id, accountId: viewer.id, role: 'member' },
+        ] });
+        async function createEnvironment(name: string, shared: boolean) {
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, requestKey: randomUUID(), name, audience: shared
+                    ? [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }] : [],
+            }));
+            if (!source.ok) throw new Error(source.error);
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
+                metadata: '{}', installationId: randomUUID() } });
+            const dataKey = new Uint8Array(nacl.randomBytes(32));
+            const ownerEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient },
+                purpose: 'artifact', dataKey, randomBytes: nacl.randomBytes });
+            const artifact = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
+                kind: 'v1:other:deployment-environment.v1',
+                header: new Uint8Array(await sealSessionDataKeyBundleV0({ kind: 'deployment-environment.v1', title: name }, dataKey)),
+                body: new Uint8Array(await sealSessionDataKeyBundleV0({
+                    body: JSON.stringify(createDeploymentEnvironmentDetailV1().content),
+                }, dataKey)),
+                dataEncryptionKey: privacyKit.decodeBase64(ownerEnvelope.encryptedDataKey),
+                expectedOwnerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint });
+            if (!artifact.ok) throw new Error(artifact.error);
+            const environment = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
+                serverId, projectSourceId: source.source.id, requestKey: randomUUID(), protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id,
+                contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+            }));
+            if (!environment.ok) throw new Error(environment.error);
+            await db.deploymentEnvironment.update({ where: { id: environment.environmentId },
+                data: { telemetryMachineId: machine.id } });
+            return { environmentId: environment.environmentId, projectSourceId: source.source.id, collectorMachineId: machine.id };
+        }
+        const shared = await createEnvironment('Shared Source A', true);
+        const privateEnvironment = await createEnvironment('Private Source B', false);
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const read = (accountId: string, environmentId: string) => app.inject({ method: 'GET',
+                url: `/v1/deployments/environments/${environmentId}?serverId=${serverId}`,
+                headers: { 'x-test-user-id': accountId } });
+            expect((await read(owner.id, shared.environmentId)).statusCode).toBe(200);
+            const unavailable = await read(viewer.id, shared.environmentId);
+            expect(unavailable.statusCode, unavailable.body).toBe(409);
+            expect(unavailable.json()).toMatchObject({ ok: false, error: 'deployment_content_unavailable' });
+            expect((await read(viewer.id, privateEnvironment.environmentId)).statusCode).toBe(404);
+
+            const access = (includeTelemetryRoute?: true) => app.inject({
+                method: 'POST', url: '/v1/deployments/environments/access', headers: { 'x-test-user-id': viewer.id },
+                payload: { serverId, environmentIds: [shared.environmentId, privateEnvironment.environmentId],
+                    ...(includeTelemetryRoute ? { includeTelemetryRoute } : {}) },
+            });
+            const ordinary = await access();
+            expect(ordinary.statusCode, ordinary.body).toBe(200);
+            expect(ordinary.json()).toEqual({ ok: true, items: [{ environmentId: shared.environmentId, read: true, deploy: false }] });
+            const routed = await access(true);
+            expect(routed.statusCode, routed.body).toBe(200);
+            expect(routed.json()).toEqual({ ok: true, items: [{ environmentId: shared.environmentId, read: true, deploy: false,
+                telemetryRoute: { projectSourceId: shared.projectSourceId, collectorMachineId: shared.collectorMachineId } }] });
+        });
+    });
+
     it.each(['plain', 'e2ee'] as const)('opens Account-owned Environment and Link content for a Team Source audience in %s mode', async mode => {
         const ownerKey = nacl.box.keyPair();
         const memberKey = nacl.box.keyPair();
