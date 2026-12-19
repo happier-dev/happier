@@ -451,7 +451,7 @@ export function resolveMachineControlTargetStateForSessionFromState(
     if (serverId) {
         const inventory = resolveServerScopedMachineInventory({
             serverId, activeServerId: getActiveServerSnapshot().serverId,
-            activeMachines: Object.values(state.machines ?? {}),
+            get activeMachines() { return Object.values(state.machines ?? {}); },
             machineListByServerId: state.machineListByServerId ?? {},
             machineListStatusByServerId: state.machineListStatusByServerId,
         });

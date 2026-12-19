@@ -1,6 +1,8 @@
 import * as React from 'react';
+import { supportsMachineSessionFollowContextV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
-import { useStorage, useActiveServerAccountScope, useSession, useSetting } from '@/sync/domains/state/storage';
+import { storage, useStorage, useActiveServerAccountScope, useSessionSelector, useSetting } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { sync } from '@/sync/sync';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
@@ -16,6 +18,23 @@ import { resolveAccountVoiceFollowReadiness, type AccountVoiceFollowReadiness } 
 
 const EMPTY_VOICE_FOLLOW_KEYS: readonly string[] = Object.freeze([]);
 
+type SessionEncryptionPresence = 'missing' | 'plain' | 'encrypted';
+type MachineFollowContextSupport = 'missing' | 'unsupported' | 'supported';
+
+const SUPPORTED_FOLLOW_MACHINE = Object.freeze({
+    operationProtocolCapabilities: Object.freeze({
+        sessionFollow: Object.freeze({ contextV1: true as const }),
+    }),
+});
+const UNSUPPORTED_FOLLOW_MACHINE = Object.freeze({
+    operationProtocolCapabilities: null,
+});
+
+function selectSessionEncryptionPresence(session: Session | null): SessionEncryptionPresence {
+    if (!session) return 'missing';
+    return session.encryptionMode === 'plain' ? 'plain' : 'encrypted';
+}
+
 export function useAccountVoiceFollowReadiness(input: Readonly<{
     sessionId: string;
     serverId: string;
@@ -24,7 +43,7 @@ export function useAccountVoiceFollowReadiness(input: Readonly<{
     // Voice readiness is Home-scoped. A bare Session id can resolve whichever
     // Home hydrated that id last and must never decide encryption readiness for
     // the Home whose Follow editor is open.
-    const session = useSession(input.sessionId, input.serverId);
+    const sessionPresence = useSessionSelector(input.sessionId, input.serverId, selectSessionEncryptionPresence);
     const activeScope = useActiveServerAccountScope();
     const voice = useSetting('voice');
     const voiceSettings = React.useMemo(() => voiceSettingsParse(voice), [voice]);
@@ -58,25 +77,39 @@ export function useAccountVoiceFollowReadiness(input: Readonly<{
             machineListStatusByServerId: homeKeys,
         };
     }, [activeServerId, executionMachineId]);
-    const machine = useStorage((state) => executionMachineId
-        ? resolveMachineForActiveServerFromState(state, executionMachineId)
-        : null, machineScope);
+    const selectMachineFollowSupport = React.useCallback(
+        (state: ReturnType<typeof storage.getState>): MachineFollowContextSupport => {
+            if (!executionMachineId) return 'missing';
+            const resolved = resolveMachineForActiveServerFromState(state, executionMachineId);
+            if (!resolved) return 'missing';
+            return supportsMachineSessionFollowContextV1(resolved.operationProtocolCapabilities)
+                ? 'supported'
+                : 'unsupported';
+        },
+        [executionMachineId],
+    );
+    const machineFollowSupport = useStorage(selectMachineFollowSupport, machineScope);
     const scopeCurrent = activeScope !== null
         && areServerProfileIdentifiersEquivalent(activeScope.serverId, input.serverId);
-    if (!session) return 'waiting_for_runtime';
+    if (sessionPresence === 'missing') return 'waiting_for_runtime';
 
-    const sourceEncrypted = session.encryptionMode !== 'plain';
+    const sourceEncrypted = sessionPresence === 'encrypted';
     const sourceKeyReady = scopeCurrent
         && (!sourceEncrypted || (
             sync.encryption !== null
             && sync.encryption.getSessionEncryption(input.sessionId) !== null
         ));
+    const machine = !scopeCurrent || machineFollowSupport === 'missing'
+        ? null
+        : machineFollowSupport === 'supported'
+            ? SUPPORTED_FOLLOW_MACHINE
+            : UNSUPPORTED_FOLLOW_MACHINE;
 
     return resolveAccountVoiceFollowReadiness({
         scopeCurrent,
         adapterPresent: adapterId !== null,
         contextScope,
-        machine: scopeCurrent ? machine : null,
+        machine,
         sourceEncrypted,
         sourceKeyReady,
         initialSnapshotPending: input.initialSnapshotPending,

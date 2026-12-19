@@ -1,6 +1,9 @@
+import * as React from 'react';
+
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { resolveSessionListPreferredSessionMetadataFromState } from '@/sync/domains/session/listing/sessionListLookupState';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
-import { useSessionListPreferredMetadata } from '@/sync/store/hooks';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import {
     useVoiceTargetStore,
@@ -9,12 +12,17 @@ import {
 } from '@/voice/runtime/voiceTargetStore';
 import { resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
 import { getVoiceSessionRestartTarget } from '@/voice/session/voiceSessionStore';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { storage, useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
 
 import type { VoiceSurfaceVariant } from './voiceSurfaceTypes';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { t } from '@/text';
+
+const EMPTY_TARGET_LABEL_SCOPE = Object.freeze({
+    sessions: Object.freeze([] as readonly string[]),
+    sessionListRowsByServerId: Object.freeze([] as readonly string[]),
+});
 
 function resolveSessionIdFromPathname(pathname: string | null | undefined): string | null {
     const normalized = String(pathname ?? '').trim();
@@ -24,7 +32,7 @@ function resolveSessionIdFromPathname(pathname: string | null | undefined): stri
 }
 
 export function useVoiceSurfaceTargetState(params: Readonly<{
-    pathname: string | null | undefined;
+    pathname?: string | null | undefined;
     providerId: string;
     sessionAddress?: SessionAddress | null;
     sessionId: string | null | undefined;
@@ -56,10 +64,38 @@ export function useVoiceSurfaceTargetState(params: Readonly<{
     });
     const bindingScope: VoiceAssistantScope = target.kind;
     const startSessionAddress = target.kind === 'session' ? target.sessionAddress : null;
+    const startServerId = startSessionAddress?.serverId ?? null;
     const startSessionId = startSessionAddress?.sessionId ?? null;
-    const displayedBindingSessionMetadata = useSessionListPreferredMetadata(startSessionAddress);
+    const targetMetadataScope = React.useMemo(
+        () => (startServerId && startSessionId
+            ? {
+                sessions: [startSessionId] as const,
+                sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(startServerId),
+            }
+            : EMPTY_TARGET_LABEL_SCOPE),
+        [startServerId, startSessionId],
+    );
+    const selectTargetDisplayName = React.useCallback(
+        (state: ReturnType<typeof storage.getState>): string | null => {
+            if (!startServerId || !startSessionId) return null;
+            const metadata = resolveSessionListPreferredSessionMetadataFromState(state, {
+                serverId: startServerId,
+                sessionId: startSessionId,
+            });
+            if (!metadata) return null;
+            return getSessionName({
+                id: startSessionId,
+                serverId: startServerId,
+                metadata,
+            }, startServerId);
+        },
+        [startServerId, startSessionId],
+    );
+    const targetDisplayName = useStorage(selectTargetDisplayName, targetMetadataScope);
     const isSessionVisible = useSessionRecordingVisibility();
-    const voiceAgentEnabled = useFeatureEnabled('voice.agent');
+    const voiceAgentEnabled = useFeatureEnabled(
+        surfaceCapabilities?.requiresVoiceAgentFeature === true ? 'voice.agent' : null,
+    );
     const bargeInEnabled = surfaceCapabilities?.bargeInEnabled === true;
     const cancelResponseSupported = surfaceCapabilities?.cancelResponse === 'immediate';
     const daemonLocalVoiceUnavailable =
@@ -72,12 +108,8 @@ export function useVoiceSurfaceTargetState(params: Readonly<{
      * provider (`resolveVoiceSessionLabel`, for the model). Recording discretion masks this incidental
      * identity while keeping the configured target. A target absent on this device has no name to show.
      */
-    const targetLabel = startSessionAddress && displayedBindingSessionMetadata
-        ? !isSessionVisible(startSessionAddress) ? t('message.provenanceSession') : getSessionName({
-            id: startSessionAddress.sessionId,
-            serverId: startSessionAddress.serverId,
-            metadata: displayedBindingSessionMetadata,
-        }, startSessionAddress.serverId)
+    const targetLabel = startSessionAddress && targetDisplayName !== null
+        ? !isSessionVisible(startSessionAddress) ? t('message.provenanceSession') : targetDisplayName
         : null;
 
     return {

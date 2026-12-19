@@ -1,4 +1,5 @@
 import type { StoreGet, StoreSet } from './_shared';
+import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 import type { SessionMessagesTailBoundary } from '@/sync/runtime/sessionMessagesTailDiscontinuity';
 import type { ExternalSessionsRpcErrorCode } from '@happier-dev/protocol/sessions/external/rpcErrorCodes';
 import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -109,7 +110,14 @@ export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>
                 const next = { ...state.sessionCloudTranscriptObservations };
                 if (observation) next[sessionId] = observation;
                 else delete next[sessionId];
-                return { ...state, sessionCloudTranscriptObservations: next };
+                return {
+                    ...state,
+                    sessionCloudTranscriptObservations: markChangedStorageKeys(
+                        next,
+                        state.sessionCloudTranscriptObservations,
+                        [sessionId],
+                    ),
+                };
             });
         },
         isSessionCatchingUpNewer: (sessionId) => {
@@ -135,7 +143,10 @@ export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>
                     if (!(sessionId in state.sessionTranscriptLoadIssues)) return state;
                     const next = { ...state.sessionTranscriptLoadIssues };
                     delete next[sessionId];
-                    return { ...state, sessionTranscriptLoadIssues: next };
+                    return {
+                        ...state,
+                        sessionTranscriptLoadIssues: markChangedStorageKeys(next, state.sessionTranscriptLoadIssues, [sessionId]),
+                    };
                 }
                 const current = state.sessionTranscriptLoadIssues[sessionId];
                 if (
@@ -152,10 +163,14 @@ export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>
                 }
                 return {
                     ...state,
-                    sessionTranscriptLoadIssues: {
-                        ...state.sessionTranscriptLoadIssues,
-                        [sessionId]: issue,
-                    },
+                    sessionTranscriptLoadIssues: markChangedStorageKeys(
+                        {
+                            ...state.sessionTranscriptLoadIssues,
+                            [sessionId]: issue,
+                        },
+                        state.sessionTranscriptLoadIssues,
+                        [sessionId],
+                    ),
                 };
             });
         },
@@ -170,7 +185,10 @@ export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>
                     if (!(sessionId in state.sessionTailContiguousBoundary)) return state;
                     const next = { ...state.sessionTailContiguousBoundary };
                     delete next[sessionId];
-                    return { ...state, sessionTailContiguousBoundary: next };
+                    return {
+                        ...state,
+                        sessionTailContiguousBoundary: markChangedStorageKeys(next, state.sessionTailContiguousBoundary, [sessionId]),
+                    };
                 }
                 if (current === normalized || (current?.kind === 'seq' && normalized.kind === 'seq' && current.seq === normalized.seq)
                     || (current?.kind === 'messageIds' && normalized.kind === 'messageIds'
@@ -178,10 +196,14 @@ export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>
                         && current.messageIds.every((id, index) => id === normalized.messageIds[index]))) return state;
                 return {
                     ...state,
-                    sessionTailContiguousBoundary: {
-                        ...state.sessionTailContiguousBoundary,
-                        [sessionId]: normalized,
-                    },
+                    sessionTailContiguousBoundary: markChangedStorageKeys(
+                        {
+                            ...state.sessionTailContiguousBoundary,
+                            [sessionId]: normalized,
+                        },
+                        state.sessionTailContiguousBoundary,
+                        [sessionId],
+                    ),
                 };
             });
         },
@@ -189,10 +211,14 @@ export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>
             if (!sessionId) return;
             set((state) => ({
                 ...state,
-                sessionCatchUpNewerInFlight: {
-                    ...state.sessionCatchUpNewerInFlight,
-                    [sessionId]: (state.sessionCatchUpNewerInFlight[sessionId] ?? 0) + 1,
-                },
+                sessionCatchUpNewerInFlight: markChangedStorageKeys(
+                    {
+                        ...state.sessionCatchUpNewerInFlight,
+                        [sessionId]: (state.sessionCatchUpNewerInFlight[sessionId] ?? 0) + 1,
+                    },
+                    state.sessionCatchUpNewerInFlight,
+                    [sessionId],
+                ),
             }));
         },
         endSessionCatchUpNewer: (sessionId) => {
@@ -204,7 +230,10 @@ export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>
                     if (!(sessionId in state.sessionCatchUpNewerInFlight)) return state;
                     const next = { ...state.sessionCatchUpNewerInFlight };
                     delete next[sessionId];
-                    return { ...state, sessionCatchUpNewerInFlight: next };
+                    return {
+                        ...state,
+                        sessionCatchUpNewerInFlight: markChangedStorageKeys(next, state.sessionCatchUpNewerInFlight, [sessionId]),
+                    };
                 }
                 const nextCount = current - 1;
                 const next = { ...state.sessionCatchUpNewerInFlight };
@@ -213,7 +242,10 @@ export function createTranscriptLoadingDomain<S extends TranscriptLoadingDomain>
                 } else {
                     next[sessionId] = nextCount;
                 }
-                return { ...state, sessionCatchUpNewerInFlight: next };
+                return {
+                    ...state,
+                    sessionCatchUpNewerInFlight: markChangedStorageKeys(next, state.sessionCatchUpNewerInFlight, [sessionId]),
+                };
             });
         },
     };

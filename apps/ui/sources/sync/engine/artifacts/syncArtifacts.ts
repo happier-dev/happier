@@ -232,9 +232,11 @@ async function resolveArtifactDataKeys(params: {
         }) : [];
         batch.forEach((entry, index) => entry.publish(keys[index] ?? null));
     }
-    for (const notice of pendingNotices) {
-        notice.publish(encryption ? await encryption.decryptEncryptionKey(notice.envelope, {
-            dataKeyPurpose: 'account-notice', workClass: 'interactive' }) : null);
+    if (pendingNotices.length > 0) {
+        const keys = encryption ? await encryption.decryptEncryptionKeys(pendingNotices.map(entry => entry.envelope), {
+            dataKeyPurpose: 'account-notice', workClass: 'interactive',
+        }) : [];
+        pendingNotices.forEach((notice, index) => notice.publish(keys[index] ?? null));
     }
     publishProvenance.forEach(publish => publish());
     return resolved;

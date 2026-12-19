@@ -1524,9 +1524,15 @@ export function useSessionListIndexByServerId(
 }
 
 export function useSessionFolderAssignment(serverId: string | null | undefined, sessionId: string): string | null {
-  return useStorage(useShallow((state) => (
-    state.sessionOrganizationFolderAssignmentsBySessionKey[buildSessionFolderAssignmentKey(serverId, sessionId)]?.folderId ?? null
-  )));
+  const assignmentKey = buildSessionFolderAssignmentKey(serverId, sessionId);
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ sessionOrganizationFolderAssignmentsBySessionKey: [assignmentKey] }),
+    [assignmentKey],
+  );
+  return useStorage(
+    (state) => state.sessionOrganizationFolderAssignmentsBySessionKey[assignmentKey]?.folderId ?? null,
+    scope,
+  );
 }
 
 const sessionFolderAssignmentsProjectionCache = new WeakMap<
@@ -2165,13 +2171,34 @@ export function useUserMessageHistorySessionServerIds(enabled: boolean): Readonl
 /** User-only producer facts; null selects the applied Account's loaded corpus. */
 export function useSessionUserMessageHistory(sessionId: string | null, enabled = true): SessionUserMessageHistory {
   const normalizedSessionId = sessionId === null ? null : normalizeSessionId(sessionId);
-  const local = useStorage((state) => enabled && normalizedSessionId !== null
-    ? state.sessionUserMessageHistory?.[normalizedSessionId] ?? EMPTY_USER_MESSAGE_HISTORY : EMPTY_USER_MESSAGE_HISTORY);
-  const global = useStorage(useShallow((state) => enabled && normalizedSessionId === null
-    ? Object.fromEntries(Object.entries(state.sessionUserMessageHistory ?? EMPTY_SESSION_USER_MESSAGE_HISTORY)
-      .filter(([, rows]) => rows !== EMPTY_USER_MESSAGE_HISTORY)) : EMPTY_SESSION_USER_MESSAGE_HISTORY));
-  return React.useMemo(() => normalizedSessionId === null ? global
-    : { [normalizedSessionId]: local }, [global, local, normalizedSessionId]);
+  const localScope = React.useMemo<StorageSubscriptionScope>(
+    () => ({
+      sessionUserMessageHistory: enabled && normalizedSessionId !== null ? [normalizedSessionId] : [],
+    }),
+    [enabled, normalizedSessionId],
+  );
+  const local = useStorage(
+    (state) => (enabled && normalizedSessionId !== null
+      ? state.sessionUserMessageHistory?.[normalizedSessionId] ?? EMPTY_USER_MESSAGE_HISTORY
+      : EMPTY_USER_MESSAGE_HISTORY),
+    localScope,
+  );
+  const globalScope = React.useMemo<StorageSubscriptionScope>(
+    () => ({
+      sessionUserMessageHistory: enabled && normalizedSessionId === null ? true : [],
+    }),
+    [enabled, normalizedSessionId],
+  );
+  const global = useStorage(
+    (state) => (enabled && normalizedSessionId === null
+      ? Object.fromEntries(Object.entries(state.sessionUserMessageHistory ?? EMPTY_SESSION_USER_MESSAGE_HISTORY)
+        .filter(([, rows]) => rows !== EMPTY_USER_MESSAGE_HISTORY))
+      : EMPTY_SESSION_USER_MESSAGE_HISTORY),
+    globalScope,
+    shallow,
+  );
+  return React.useMemo(() => (normalizedSessionId === null ? global
+    : { [normalizedSessionId]: local }), [global, local, normalizedSessionId]);
 }
 
 export function useSessionMessagesById(sessionId: string, enabled: boolean = true, options?: Readonly<{ textUpdates?: boolean }>): Record<string, Message> {
@@ -4539,16 +4566,31 @@ export function useAutomation(
  * The shallow comparison keeps the identity of an unchanged window stable, so
  * a refresh that restates the same revisions does not rerender the history.
  */
+const EMPTY_AUTOMATION_RUN_IDS: readonly string[] = Object.freeze([]);
+
 export function useAutomationRuns(automationId: string): AutomationDefinitionRun[] {
   const lifetime = useActiveServerAccountScopeLifetime();
   React.useEffect(() => retainAutomationRunHistoryDemand(lifetime, [automationId]), [automationId, lifetime]);
-  return useStorage(
-    useShallow((state) => {
-      const runIds = state.automationRunIdsByAutomationId[automationId];
-      if (!runIds || runIds.length === 0) return emptyArray as AutomationDefinitionRun[];
-      return resolveAutomationRunProjections(state.workflowRunsById, runIds, getActiveServerAccountScope());
-    })
-  ) as AutomationDefinitionRun[];
+  const runIdsScope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ automationRunIdsByAutomationId: [automationId] }),
+    [automationId],
+  );
+  const runIds = useStorage(
+    (state) => state.automationRunIdsByAutomationId[automationId] ?? EMPTY_AUTOMATION_RUN_IDS,
+    runIdsScope,
+  );
+  const rowScope = lifetime?.scope ?? null;
+  const runsScope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ workflowRunsById: runIds.map((id) => workflowRunStoreKey(id, rowScope)) }),
+    [runIds, rowScope],
+  );
+  const selectRuns = React.useCallback(
+    (state: StorageState) => (runIds.length === 0
+      ? emptyArray as AutomationDefinitionRun[]
+      : resolveAutomationRunProjections(state.workflowRunsById, runIds, rowScope)),
+    [runIds, rowScope],
+  );
+  return useStorage(selectRuns, runsScope, shallow) as AutomationDefinitionRun[];
 }
 
 const inFlightDeferredWorkflowRuns = new WeakMap<ActiveServerAccountScopeLifetime, Set<string>>();
@@ -4644,7 +4686,13 @@ export function useWorkflowRunRows(
  * resolves, so the two cannot render divergent copies.
  */
 export function useAutomationRunById(runId: string | null | undefined): AutomationDefinitionRun | null {
-  return useStorage((state) => (runId ? state.workflowRunsById[workflowRunStoreKey(runId)]?.automation ?? null : null));
+  const activeLifetime = useActiveServerAccountScopeLifetime(Boolean(runId));
+  const key = runId ? workflowRunStoreKey(runId, activeLifetime?.scope ?? null) : null;
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => ({ workflowRunsById: key === null ? [] : [key] }),
+    [key],
+  );
+  return useStorage((state) => (key === null ? null : state.workflowRunsById[key]?.automation ?? null), scope);
 }
 
 export function useAutomationRunNextCursor(automationId: string): string | null {

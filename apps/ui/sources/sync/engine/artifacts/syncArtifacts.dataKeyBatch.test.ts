@@ -21,7 +21,7 @@ vi.mock('@/log', () => ({
  * work this lane is counting — is stood in for, so the counts are the contract.
  */
 function createEncryptionHarness(dataKeyByEnvelope: ReadonlyMap<string, Uint8Array>) {
-    const decryptEncryptionKeys = vi.fn(async (values: readonly string[]) =>
+    const decryptEncryptionKeys = vi.fn(async (values: readonly string[], _scope?: Readonly<{ dataKeyPurpose?: string; workClass?: string }>) =>
         values.map((value) => dataKeyByEnvelope.get(value) ?? null));
     const decryptEncryptionKey = vi.fn(async (value: string, _scope?: Readonly<{ dataKeyPurpose?: string; workClass?: string }>) =>
         dataKeyByEnvelope.get(value) ?? null);
@@ -88,11 +88,13 @@ describe('fetchAndApplyArtifactsList artifact data-key unwrapping', () => {
         const otherEnvelope = encodeBase64(otherBytes);
         const key = new Uint8Array(32).fill(5);
         const notice = { ...await buildArtifact('n', otherEnvelope, key), kindHint: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 };
-        const { encryption, decryptEncryptionKey } = createEncryptionHarness(new Map());
-        decryptEncryptionKey.mockImplementation(async (value, scope) =>
-            value === otherEnvelope && scope?.dataKeyPurpose === 'account-notice' && scope.workClass === 'interactive' ? key : null);
+        const { encryption, decryptEncryptionKeys, decryptEncryptionKey } = createEncryptionHarness(new Map());
+        decryptEncryptionKeys.mockImplementation(async (values, scope) =>
+            values.map((value) =>
+                value === otherEnvelope && scope?.dataKeyPurpose === 'account-notice' && scope.workClass === 'interactive' ? key : null));
         const opened = await decryptArtifactListItems({ artifacts: [notice], encryption, artifactDataKeys: new Map() });
         expect(opened[0]).toMatchObject({ isDecrypted: true, title: 'title-n' });
+        expect(decryptEncryptionKey).not.toHaveBeenCalled();
     });
 
     it('opens an unchanged list header once across refreshes and reopens a revised one', async () => {

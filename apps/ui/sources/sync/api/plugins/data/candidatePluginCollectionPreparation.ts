@@ -18,6 +18,7 @@ import {
     encodePluginCollectionLogicalValue,
     getPreparedCollectionOperationCurrentness,
     mergeLogicalRow,
+    openCollectionResourceKeys,
     prepareCollectionOperation,
     requestCollectionOperation,
     type ActivePluginCollectionUnavailableReasonV1,
@@ -331,15 +332,26 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
                 const page = await requestSourcePage({ operation, ...(cursor ? { cursor } : {}) });
                 if (page.kind !== 'ready') return page;
                 const stageItems: CandidateStageItem[] = [];
-                for (const row of page.page.rows) {
+                const beforePage = currentness(operation);
+                if (beforePage) return unavailable(beforePage);
+                const resourceKeys = await openCollectionResourceKeys(
+                    page.page.rows.map(row => (row.alreadyStaged ? null : row.encryptedDataKey)),
+                    operation,
+                );
+                const afterPageKeys = currentness(operation);
+                if (afterPageKeys) return unavailable(afterPageKeys);
+                for (let index = 0; index < page.page.rows.length; index += 1) {
+                    const row = page.page.rows[index]!;
                     const beforeRow = currentness(operation);
                     if (beforeRow) return unavailable(beforeRow);
                     if (row.alreadyStaged) continue;
+                    const preopenedResourceDataKey = { key: resourceKeys[index] ?? null };
                     const source = await mergeLogicalRow<Readonly<Record<string, JsonValue>>>({
                         contract: input.candidate.sourceContract,
                         storedReadSchema: sourceStoredReadSchema,
                         row,
                         operation,
+                        preopenedResourceDataKey,
                     });
                     const afterRow = currentness(operation);
                     if (afterRow) return unavailable(afterRow);
@@ -363,6 +375,7 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
                         sourceRow: row,
                         value,
                         operation,
+                        preopenedResourceDataKey,
                     });
                     if (!encoded) return rejected('collection_candidate_preparation_callback_invalid');
                     const beforeStage = currentness(operation);

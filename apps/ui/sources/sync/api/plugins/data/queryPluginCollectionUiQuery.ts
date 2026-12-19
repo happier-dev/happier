@@ -22,6 +22,7 @@ import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runti
 import {
     getPreparedCollectionOperationCurrentness,
     mergeLogicalRow,
+    openCollectionResourceKeys,
     prepareCollectionOperation,
     requestCollectionOperation,
     readPluginCollectionHttpResponse,
@@ -240,8 +241,15 @@ async function executePrivatePluginCollectionUiQuery(
         const transport = PluginCollectionUiQueryTransportResultV1Schema.parse(response.body);
         // Compiled when the first row needs reading; an empty page needs no schema.
         const storedReadSchema = transport.rows.length === 0 ? null : prepareCollectionContractSchema(contract).storedReadSchema;
+        const resourceKeys = await openCollectionResourceKeys(
+            transport.rows.map(row => row.logicalRow?.encryptedDataKey),
+            prepared.operation,
+        );
+        const currentnessAfterKeys = getPreparedCollectionOperationCurrentness(prepared.operation);
+        if (currentnessAfterKeys) return { status: 'unavailable', reason: currentnessAfterKeys };
         const rows: PluginCollectionUiQueryResultV1['rows'] = [];
-        for (const row of transport.rows) {
+        for (let index = 0; index < transport.rows.length; index += 1) {
+            const row = transport.rows[index]!;
             if (!row.logicalRow || !storedReadSchema) {
                 throw new Error('Plugin Collection UI query omitted its private logical row.');
             }
@@ -256,6 +264,7 @@ async function executePrivatePluginCollectionUiQuery(
                     encryptedDataKey: row.logicalRow.encryptedDataKey,
                 },
                 operation: prepared.operation,
+                preopenedResourceDataKey: { key: resourceKeys[index] ?? null },
             });
             const currentness = getPreparedCollectionOperationCurrentness(prepared.operation);
             if (currentness) return { status: 'unavailable', reason: currentness };

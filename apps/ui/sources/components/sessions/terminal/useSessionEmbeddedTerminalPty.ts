@@ -20,11 +20,13 @@ export function useSessionEmbeddedTerminalPty(params: Readonly<{
     available?: boolean;
     terminalRef: React.MutableRefObject<EmbeddedTerminalRendererHandle | null>;
 }>) {
-    const machineTarget = useSessionMachineTarget(params.sessionId, params.serverId);
-    const machineDisplayTarget = useSessionMachineDisplayTarget(params.sessionId, params.serverId);
-    const { machineReachable, machineReachability, machineRpcTargetAvailable } = useSessionMachineReachability(params.sessionId, params.serverId);
     const target = params.terminalTarget;
     const explicitMachineId = target?.kind === 'machine_shell' || target?.kind === 'terminal_view' ? target.machineId : null;
+    const needsSessionTarget = explicitMachineId === null;
+    const sessionTargetSessionId = needsSessionTarget ? params.sessionId : '';
+    const machineTarget = useSessionMachineTarget(needsSessionTarget ? params.sessionId : null, params.serverId);
+    const machineDisplayTarget = useSessionMachineDisplayTarget(sessionTargetSessionId, params.serverId);
+    const { machineReachable, machineReachability, machineRpcTargetAvailable } = useSessionMachineReachability(sessionTargetSessionId, params.serverId);
     const explicitMachinePresence = useMachinePresenceSummary(params.serverId, explicitMachineId);
     const kind = target?.kind ?? params.terminalMode;
     const sessionTarget = machineTarget ?? machineDisplayTarget;

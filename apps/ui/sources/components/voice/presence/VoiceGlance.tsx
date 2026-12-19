@@ -11,11 +11,19 @@ import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
 import type { VoiceSurfaceTranscriptEntry } from '@/components/voice/surface/mergeVoiceSurfaceTranscriptEntries';
-import { useSession, useSetting } from '@/sync/domains/state/storage';
+import { useSessionSelector, useSetting } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import {
+  deriveLatestPendingRequestObservedAtFromSession,
+  derivePendingRequestFlagsFromSession,
+} from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
 import {
   getSessionName,
+  getSessionStatus,
   useSessionStatus,
+  type SessionStatus,
 } from '@/utils/sessions/sessionUtils';
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -554,6 +562,104 @@ const VoiceGlanceTurns = React.memo(function VoiceGlanceTurns(
   );
 });
 
+type VoiceGlanceHandoffSessionKey = Readonly<{
+  id: string;
+  serverId: string | undefined;
+  agentId: string | null;
+  name: string;
+  state: SessionStatus['state'];
+  statusText: string;
+  thinkingAt: number;
+  optimisticThinkingAt: number | null | undefined;
+  resumingAt: number | null | undefined;
+  activeAtWhenOffline: number | null;
+  active: boolean;
+  archivedAt: number | null | undefined;
+  agentState: Session['agentState'];
+  pendingPermissionRequestCount: number | undefined;
+  pendingUserActionRequestCount: number | undefined;
+  pendingRequestObservedAt: number | null | undefined;
+  pendingCountPositive: boolean;
+}>;
+
+function readVoiceGlanceHandoffSessionKey(session: Session): VoiceGlanceHandoffSessionKey {
+  const resolved = readSessionRuntimeObservation(session);
+  const pendingFlags = derivePendingRequestFlagsFromSession(resolved, []);
+  const pendingRequests = {
+    hasPendingPermissionRequests: pendingFlags.hasPendingPermissionRequests,
+    hasPendingUserActionRequests: pendingFlags.hasPendingUserActionRequests,
+    pendingRequestObservedAt: pendingFlags.hasPendingPermissionRequests || pendingFlags.hasPendingUserActionRequests
+      ? deriveLatestPendingRequestObservedAtFromSession(resolved, [])
+      : null,
+  };
+  const status = getSessionStatus(resolved, Date.now(), { pendingRequests });
+  return {
+    id: resolved.id,
+    serverId: resolved.serverId,
+    agentId: readSessionPresentationAgentId(resolved),
+    name: getSessionName(resolved, undefined, { snapshotOnly: true }),
+    state: status.state,
+    statusText: status.statusText,
+    thinkingAt: resolved.thinkingAt,
+    optimisticThinkingAt: resolved.optimisticThinkingAt,
+    resumingAt: resolved.resumingAt,
+    activeAtWhenOffline: resolved.presence === 'online' ? null : resolved.activeAt,
+    active: resolved.active,
+    archivedAt: resolved.archivedAt,
+    agentState: resolved.agentState,
+    pendingPermissionRequestCount: resolved.pendingPermissionRequestCount,
+    pendingUserActionRequestCount: resolved.pendingUserActionRequestCount,
+    pendingRequestObservedAt: resolved.pendingRequestObservedAt,
+    pendingCountPositive: (resolved.pendingCount ?? 0) > 0,
+  };
+}
+
+function areVoiceGlanceHandoffSessionKeysEqual(
+  left: VoiceGlanceHandoffSessionKey,
+  right: VoiceGlanceHandoffSessionKey,
+): boolean {
+  return left.id === right.id
+    && left.serverId === right.serverId
+    && left.agentId === right.agentId
+    && left.name === right.name
+    && left.state === right.state
+    && left.statusText === right.statusText
+    && left.thinkingAt === right.thinkingAt
+    && left.optimisticThinkingAt === right.optimisticThinkingAt
+    && left.resumingAt === right.resumingAt
+    && left.activeAtWhenOffline === right.activeAtWhenOffline
+    && left.active === right.active
+    && left.archivedAt === right.archivedAt
+    && left.agentState === right.agentState
+    && left.pendingPermissionRequestCount === right.pendingPermissionRequestCount
+    && left.pendingUserActionRequestCount === right.pendingUserActionRequestCount
+    && left.pendingRequestObservedAt === right.pendingRequestObservedAt
+    && left.pendingCountPositive === right.pendingCountPositive;
+}
+
+function useVoiceGlanceHandoffSession(
+  sessionId: string,
+  serverId: string | null | undefined,
+): Session | null {
+  const retainedRef = React.useRef<Readonly<{
+    key: VoiceGlanceHandoffSessionKey;
+    session: Session;
+  }> | null>(null);
+  const selectSession = React.useCallback((session: Session | null): Session | null => {
+    if (!session) {
+      retainedRef.current = null;
+      return null;
+    }
+    const key = readVoiceGlanceHandoffSessionKey(session);
+    if (retainedRef.current && areVoiceGlanceHandoffSessionKeysEqual(retainedRef.current.key, key)) {
+      return retainedRef.current.session;
+    }
+    retainedRef.current = { key, session };
+    return session;
+  }, []);
+  return useSessionSelector(sessionId, serverId?.trim() || undefined, selectSession);
+}
+
 /** The work Voice handed to a session: where it runs and what it is doing now, with its live cell. */
 const VoiceGlanceHandoff = React.memo(function VoiceGlanceHandoff(
   props: Readonly<{ model: VoiceSurfaceViewModel; testID: string }>,
@@ -564,7 +670,7 @@ const VoiceGlanceHandoff = React.memo(function VoiceGlanceHandoff(
   // Where the work runs, named and marked the way the session list does it, and what it is doing
   // now in the shared session word (lab A: mark · title · cell · "Working"). Without a known session
   // the agent's own status line names the work instead.
-  const session = useSession(work.sessionId);
+  const session = useVoiceGlanceHandoffSession(work.sessionId, work.serverId);
   const isSessionVisible = useSessionRecordingVisibility();
   const identityVisible = isSessionVisible({ sessionId: work.sessionId, serverId: session?.serverId });
   const sessionStatus = useSessionStatus(session ?? null, {

@@ -4,12 +4,12 @@ import { isAttachedSessionTerminalAvailableForSession } from '@/agents/registry/
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useReadSessionCockpitChromeRegistration } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
-import { useStorage, useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useStorage, useServerScopedMachine } from '@/sync/domains/state/storage';
 
 import { openEmbeddedTerminalInDockLocation } from './embeddedTerminalDocking';
 import { setSessionTerminalMode } from './sessionTerminalMode';
 import { useSessionTerminalAvailability, type TerminalDisabledReason } from './useSessionTerminalAvailability';
-import type { Session } from '@/sync/domains/state/storageTypes';
+import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { t } from '@/text';
@@ -51,6 +51,9 @@ export function resolveAttachedTerminalUnavailableMessage(
 
 const EMPTY_SESSION_IDS: readonly string[] = [];
 const SELECT_NO_PANE_STATE = () => null;
+const selectDaemonTerminalSessionAttachSupported = (machine: Machine | null): boolean => (
+    machine?.metadata?.daemonTerminalSessionAttachSupported === true
+);
 
 export function useOpenAttachedSessionTerminal(sessionId: string | null, serverId?: string | null, suppliedSession?: Session | null): Readonly<{
     available: boolean;
@@ -79,16 +82,18 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
         return isAttachedSessionTerminalAvailableForSession(session) ? null : 'session_not_attachable';
     }, sessionScope);
     const machineTarget = useSessionMachineTarget(normalizedSessionId, normalizedServerId);
-    const legacyMachine = useMachine(normalizedServerId ? '' : machineTarget?.machineId ?? '');
-    const scopedMachine = useServerScopedMachine(normalizedServerId, normalizedServerId ? machineTarget?.machineId ?? '' : '');
-    const machine = normalizedServerId ? scopedMachine : legacyMachine;
+    const daemonTerminalSessionAttachSupported = useServerScopedMachine(
+        normalizedServerId,
+        machineTarget?.machineId ?? '',
+        selectDaemonTerminalSessionAttachSupported,
+    );
     const terminalAvailability = useSessionTerminalAvailability(normalizedServerId);
     const unavailableReason: AttachedSessionTerminalUnavailableReason | null = sessionAttachability !== null
         ? sessionAttachability
         : !machineTarget
             ? 'missing_machine'
             : terminalAvailability.terminalDisabledReason
-                ?? (machine?.metadata?.daemonTerminalSessionAttachSupported !== true
+                ?? (!daemonTerminalSessionAttachSupported
                     ? 'cli_update_required'
                     : null);
     const available = unavailableReason === null;

@@ -650,9 +650,12 @@ export async function encodePluginCollectionLogicalValue<TValue extends PluginAc
     value: TValue;
     operation: PreparedCollectionOperation;
     sourceRow?: PluginCollectionRowV1;
+    preopenedResourceDataKey?: Readonly<{ key: Uint8Array | null }>;
 }>): Promise<EncodedPluginCollectionLogicalValueV1 | null> {
-    const resourceDataKey = input.sourceRow?.encryptedDataKey
-        ? await openCollectionResourceKey(input.sourceRow.encryptedDataKey, input.operation) : null;
+    const resourceDataKey = input.preopenedResourceDataKey !== undefined
+        ? input.preopenedResourceDataKey.key
+        : input.sourceRow?.encryptedDataKey
+            ? await openCollectionResourceKey(input.sourceRow.encryptedDataKey, input.operation) : null;
     if (input.sourceRow?.content.t === 'encrypted' && input.sourceRow.content.k === 'collection' && !resourceDataKey) return null;
     const encoded = encodePluginCollectionLogicalValueV1({
         contract: input.contract,
@@ -679,7 +682,12 @@ export async function mergeLogicalRow<TValue extends PluginAccountCollectionValu
     storedReadSchema: ReturnType<typeof createPluginJsonSchemaZodValueAdapter>;
     row: PluginCollectionRowV1;
     operation: PreparedCollectionOperation;
+    preopenedResourceDataKey?: Readonly<{ key: Uint8Array | null }>;
 }>): Promise<ActivePluginCollectionLogicalRowV1<TValue> | ActivePluginCollectionUnavailableV1 | null> {
+    const resourceDataKey = input.preopenedResourceDataKey !== undefined
+        ? (input.preopenedResourceDataKey.key ?? undefined)
+        : input.row.encryptedDataKey
+            ? (await openCollectionResourceKey(input.row.encryptedDataKey, input.operation)) ?? undefined : undefined;
     const opening = {
         contract: input.contract,
         parseStoredLogicalValue: (value: Readonly<Record<string, JsonValue>>) => {
@@ -691,8 +699,7 @@ export async function mergeLogicalRow<TValue extends PluginAccountCollectionValu
         row: input.row,
         encryptionMode: input.operation.encryptionMode,
         material: input.operation.material,
-        resourceDataKey: input.row.encryptedDataKey
-            ? (await openCollectionResourceKey(input.row.encryptedDataKey, input.operation)) ?? undefined : undefined,
+        resourceDataKey,
     };
     const decoded = input.operation.storedRowReader
         ? await input.operation.storedRowReader.decode<TValue>(opening).catch((error: unknown) => {
@@ -712,28 +719,82 @@ export async function mergeLogicalRow<TValue extends PluginAccountCollectionValu
 }
 
 /** Resource wraps use the Account's existing recipient identity and envelope codec. */
-async function openCollectionResourceKey(envelope: string, operation: PreparedCollectionOperation): Promise<Uint8Array | null> {
-    const boxed = decodeEncryptedDataKeyEnvelopeV1Base64(envelope);
-    if (!boxed) return null;
+export async function openCollectionResourceKeys(
+    envelopes: readonly (string | null | undefined)[],
+    operation: PreparedCollectionOperation,
+): Promise<Array<Uint8Array | null>> {
+    const results: Array<Uint8Array | null> = new Array(envelopes.length).fill(null);
+    if (envelopes.length === 0) return results;
     const { material } = operation;
-    if (boxed[0] === ENCRYPTED_DATA_KEY_OTHER_TAG || material?.type === 'contentRoot') {
-        const { credentials, targetServerUrl } = operation.authority.context;
-        if (!credentials) return null;
-        const { serverId, accountId } = operation.lifetime.scope;
-        try {
-            const encryption = await resolveScopedAccountEncryption({ serverId, serverUrl: targetServerUrl, credentials,
-                observedIdentity: operation.encryptionIdentity });
-            return await encryption?.decryptEncryptionKey(envelope, {
-                serverId, accountId, signal: operation.signal, workClass: 'interactive', dataKeyPurpose: 'collection',
-                shouldContinue: () => !getPreparedCollectionOperationCurrentness(operation),
-            }) ?? null;
-        } catch { return null; }
+    const useScopedRotationOwner = material?.type === 'contentRoot' || Boolean(operation.encryptionIdentity.rotatedContentKeyFingerprint);
+    const scoped: Array<Readonly<{ index: number; envelope: string }>> = [];
+    const localLegacy: Array<Readonly<{ index: number; boxed: Uint8Array }>> = [];
+
+    for (let index = 0; index < envelopes.length; index += 1) {
+        const envelope = envelopes[index];
+        if (!envelope) continue;
+        const boxed = decodeEncryptedDataKeyEnvelopeV1Base64(envelope);
+        if (!boxed) continue;
+        if (boxed[0] === ENCRYPTED_DATA_KEY_OTHER_TAG || useScopedRotationOwner) {
+            scoped.push({ index, envelope });
+        } else if (material) {
+            localLegacy.push({ index, boxed });
+        }
     }
-    if (!material) return null;
-    const secret = resolveAccountContentSecretKey(material);
-    try {
-        return openEncryptedDataKeyEnvelopeV1({ envelope: boxed, recipientSecretKeyOrSeed: secret });
-    } finally { secret.fill(0); }
+
+    if (scoped.length > 0) {
+        const { credentials, targetServerUrl } = operation.authority.context;
+        if (credentials) {
+            const { serverId, accountId } = operation.lifetime.scope;
+            try {
+                const encryption = await resolveScopedAccountEncryption({
+                    serverId,
+                    serverUrl: targetServerUrl,
+                    credentials,
+                    observedIdentity: operation.encryptionIdentity,
+                });
+                if (encryption) {
+                    const opened = await encryption.decryptEncryptionKeys(
+                        scoped.map((entry) => entry.envelope),
+                        {
+                            serverId,
+                            accountId,
+                            signal: operation.signal,
+                            workClass: 'interactive',
+                            dataKeyPurpose: 'collection',
+                            shouldContinue: () => !getPreparedCollectionOperationCurrentness(operation),
+                        },
+                    );
+                    scoped.forEach((entry, offset) => {
+                        results[entry.index] = opened[offset] ?? null;
+                    });
+                }
+            } catch {
+                // Preserve exact null fallback on scoped encryption resolution/decryption error.
+            }
+        }
+    }
+
+    if (localLegacy.length > 0 && material && material.type !== 'contentRoot') {
+        const secret = resolveAccountContentSecretKey(material);
+        try {
+            for (const entry of localLegacy) {
+                results[entry.index] = openEncryptedDataKeyEnvelopeV1({
+                    envelope: entry.boxed,
+                    recipientSecretKeyOrSeed: secret,
+                });
+            }
+        } finally {
+            secret.fill(0);
+        }
+    }
+
+    return results;
+}
+
+async function openCollectionResourceKey(envelope: string, operation: PreparedCollectionOperation): Promise<Uint8Array | null> {
+    const [opened] = await openCollectionResourceKeys([envelope], operation);
+    return opened ?? null;
 }
 
 function isLogicalCollectionValue<TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition>>(
@@ -994,13 +1055,21 @@ export function createActivePluginCollectionClient<
             if (!response.ok) return mapReadError(response.body, response.httpStatus);
             const result = PluginCollectionQueryResultV1Schema.safeParse(response.body);
             if (!result.success) return unavailable('response-invalid');
+            const resourceKeys = await openCollectionResourceKeys(
+                result.data.rows.map((row) => row.encryptedDataKey),
+                prepared.operation,
+            );
+            const currentnessAfterKeys = getPreparedCollectionOperationCurrentness(prepared.operation);
+            if (currentnessAfterKeys) return unavailable(currentnessAfterKeys);
             const rows: ActivePluginCollectionLogicalRowV1<TValue>[] = [];
-            for (const row of result.data.rows) {
+            for (let index = 0; index < result.data.rows.length; index += 1) {
+                const row = result.data.rows[index]!;
                 const materialized = await mergeLogicalRow<TValue>({
                     contract: params.contract,
                     storedReadSchema: contractSchema().storedReadSchema,
                     row,
                     operation: prepared.operation,
+                    preopenedResourceDataKey: { key: resourceKeys[index] ?? null },
                 });
                 const currentness = getPreparedCollectionOperationCurrentness(prepared.operation);
                 if (currentness) return unavailable(currentness);
@@ -1049,23 +1118,37 @@ export function createActivePluginCollectionClient<
     ): Promise<Readonly<{ status: 'ready'; keys: ReadonlyMap<string, Uint8Array> }> | ActivePluginCollectionUnavailableV1 | ActivePluginCollectionRejectedV1> => {
         const keys = new Map<string, Uint8Array>();
         if (operation.encryptionMode === 'plain') return { status: 'ready', keys };
-        const rowIds = new Set(operations.flatMap(candidate => candidate.kind === 'put' && candidate.expectedRevision !== 'absent'
-            && typeof candidate.value?.[params.contract.rowIdField] === 'string' ? [String(candidate.value[params.contract.rowIdField])] : []));
-        for (const rowId of rowIds) {
-            const response = await requestCollectionOperation({ operation, path: PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
-                kind: 'read', readerRef: readerContext, fresh: true, options, body: {
-                    pluginId: readerContext.pluginId, collectionId: readerContext.collectionId, readerContext, rowId,
-                } });
+        const rowIds = [...new Set(operations.flatMap(candidate => candidate.kind === 'put' && candidate.expectedRevision !== 'absent'
+            && typeof candidate.value?.[params.contract.rowIdField] === 'string' ? [String(candidate.value[params.contract.rowIdField])] : []))];
+        if (rowIds.length === 0) return { status: 'ready', keys };
+        const responses = await Promise.all(rowIds.map(rowId => requestCollectionOperation({
+            operation, path: PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+            kind: 'read', readerRef: readerContext, fresh: true, options, body: {
+                pluginId: readerContext.pluginId, collectionId: readerContext.collectionId, readerContext, rowId,
+            },
+        })));
+        const pendingKeys: Array<Readonly<{ rowId: string; envelope: string }>> = [];
+        for (let index = 0; index < rowIds.length; index += 1) {
+            const rowId = rowIds[index]!;
+            const response = responses[index]!;
             if (response.status === 'unavailable') return response;
             if (!response.ok) return mapReadError(response.body, response.httpStatus);
             const result = PluginCollectionGetResultV1Schema.safeParse(response.body);
             if (!result.success) return unavailable('response-invalid');
             if (result.data.row?.encryptedDataKey) {
-                const key = await openCollectionResourceKey(result.data.row.encryptedDataKey, operation);
-                if (!key) return unavailable('account-content-mismatch');
-                keys.set(rowId, key);
+                pendingKeys.push({ rowId, envelope: result.data.row.encryptedDataKey });
             } else if (result.data.row?.content.t === 'encrypted' && result.data.row.content.k === 'collection') {
                 return unavailable('account-content-mismatch');
+            }
+        }
+        if (pendingKeys.length > 0) {
+            const openedKeys = await openCollectionResourceKeys(pendingKeys.map(entry => entry.envelope), operation);
+            const currentness = getPreparedCollectionOperationCurrentness(operation);
+            if (currentness) return unavailable(currentness);
+            for (let index = 0; index < pendingKeys.length; index += 1) {
+                const key = openedKeys[index];
+                if (!key) return unavailable('account-content-mismatch');
+                keys.set(pendingKeys[index]!.rowId, key);
             }
         }
         return { status: 'ready', keys };

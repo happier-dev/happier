@@ -24,6 +24,10 @@ import { buildSessionListCollapseContextKey, buildSessionListCollapseKey, readSe
 import { useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import { Platform, View, type ViewToken } from 'react-native';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
+import {
+    useWorkspaceFocusedPathnameEffect,
+    useWorkspaceFocusedPathnameSelector,
+} from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getSessionListScrollActive, subscribeSessionListScrollActivity } from '@/sync/domains/session/listing/sessionListScrollActivity';
@@ -573,6 +577,34 @@ export function useSessionListViewState(
     });
 }
 
+const EXPLICIT_PATHNAME_SENTINEL: unique symbol = Symbol('explicit session list pathname');
+const SELECT_EXPLICIT_PATHNAME = (): typeof EXPLICIT_PATHNAME_SENTINEL => EXPLICIT_PATHNAME_SENTINEL;
+
+/**
+ * Project only the route facts consumed by `useSessionListViewStateFromPaneState`:
+ * - the normalized `/session/<id>` prefix (ignoring within-session sub-routes `/details`, `/files`, `/terminal`),
+ * - `/workflows/runs/...` when a workflow run row is selected,
+ * - `''` for all other non-session routes (so non-session navigations cause 0 commits).
+ */
+function selectSessionListRouteIdentity(pathname: string | null): string | null {
+    if (pathname === null) return null;
+    if (pathname.startsWith('/session/')) {
+        const sessionIdCandidate = pathname.slice('/session/'.length).split('/')[0] ?? '';
+        if (!sessionIdCandidate) return '';
+        try {
+            const decoded = decodeURIComponent(sessionIdCandidate).trim();
+            return decoded ? `/session/${encodeURIComponent(decoded)}` : '';
+        } catch {
+            const trimmed = sessionIdCandidate.trim();
+            return trimmed ? `/session/${trimmed}` : '';
+        }
+    }
+    if (pathname.startsWith('/workflows/runs/')) {
+        return pathname;
+    }
+    return '';
+}
+
 export function useSessionListViewStateFromPaneState(
     storageKind: SessionListStorageFilter,
     sessionListPaneState: VisibleSessionListPaneState,
@@ -581,15 +613,25 @@ export function useSessionListViewStateFromPaneState(
 ) {
     const mountedAttentionInteraction = React.useContext(SessionListAttentionInteractionContext);
     const attentionInteraction = options.attentionInteraction ?? mountedAttentionInteraction;
-    const pathname = usePathname();
-    const effectivePathname = options.pathname ?? pathname;
+    useWorkspaceFocusedPathnameEffect(React.useCallback(() => {
+        attentionInteraction?.releaseKeyboard();
+    }, [attentionInteraction]));
+    const workspaceRouteIdentity = useWorkspaceFocusedPathnameSelector(
+        options.pathname !== undefined ? SELECT_EXPLICIT_PATHNAME : selectSessionListRouteIdentity,
+    );
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- workspace route ownership is stable for the mounted list.
+    const fallbackPathname = options.pathname === undefined && workspaceRouteIdentity === null ? usePathname() : null;
+    const effectivePathname = options.pathname
+        ?? (workspaceRouteIdentity !== null && workspaceRouteIdentity !== EXPLICIT_PATHNAME_SENTINEL
+            ? workspaceRouteIdentity
+            : (fallbackPathname ?? ''));
     const surfaceOwnership = normalizeSessionListSurfaceOwnership(options.surfaceOwnership);
     const sessionListFocusBoundary = usePaneRegionFocusBoundary(
         'sessionList', Platform.OS === 'web' && surfaceOwnership.interactive, undefined, 'region',
     );
     React.useEffect(() => {
         attentionInteraction?.releaseKeyboard();
-    }, [attentionInteraction, effectivePathname, pathname]);
+    }, [attentionInteraction, options.pathname, fallbackPathname]);
     React.useEffect(() => () => attentionInteraction?.reset(), [attentionInteraction]);
     React.useEffect(() => {
         if (!surfaceOwnership.interactive) attentionInteraction?.reset();

@@ -19,12 +19,20 @@ import { voiceSurfaceHaptics } from '@/components/voice/surface/voiceSurfaceHapt
 import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import {
+    deriveLatestPendingRequestObservedAtFromSession,
+    derivePendingRequestFlagsFromSession,
+} from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { storage, useStorage, useActiveServerAccountScope, useSession, useSetting } from '@/sync/domains/state/storage';
+import { storage, useStorage, useActiveServerAccountScope, useSessionSelector, useSetting } from '@/sync/domains/state/storage';
+import { EMPTY_STORAGE_SCOPE, type StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { readLocalConversationVoiceSettings, readVoiceProviderSettingsConfig, voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
-import { useSessionStatus } from '@/utils/sessions/sessionUtils';
+import { getSessionStatus, useSessionStatus, type SessionStatus } from '@/utils/sessions/sessionUtils';
 import {
     getVoiceSessionAttemptStartedAt,
     getVoiceSessionPresentedAttemptId,
@@ -97,6 +105,106 @@ type OpenConversationTarget = Readonly<{ address: SessionAddress | null; request
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 const selectPurposeValue = (snapshot: ConnectedAccountCatalogValueSnapshot<'purposes'>) => snapshot.value;
+
+function selectIsVoiceCustodySession(session: Session | null): boolean {
+    return session !== null
+        && isVoiceConversationCustodySessionMetadata(readSessionOwnerMetadataView(session));
+}
+
+type VoiceAttemptStatusSessionKey = Readonly<{
+    id: string;
+    serverId: string | undefined;
+    state: SessionStatus['state'];
+    statusText: string;
+    actionRequiredReason: SessionStatus['actionRequiredReason'];
+    thinkingAt: number;
+    optimisticThinkingAt: number | null | undefined;
+    resumingAt: number | null | undefined;
+    activeAtWhenOffline: number | null;
+    active: boolean;
+    archivedAt: number | null | undefined;
+    agentState: Session['agentState'];
+    pendingPermissionRequestCount: number | undefined;
+    pendingUserActionRequestCount: number | undefined;
+    pendingRequestObservedAt: number | null | undefined;
+    pendingCountPositive: boolean;
+}>;
+
+function readVoiceAttemptStatusSessionKey(session: Session): VoiceAttemptStatusSessionKey {
+    const resolved = readSessionRuntimeObservation(session);
+    const pendingFlags = derivePendingRequestFlagsFromSession(resolved, []);
+    const pendingRequests = {
+        hasPendingPermissionRequests: pendingFlags.hasPendingPermissionRequests,
+        hasPendingUserActionRequests: pendingFlags.hasPendingUserActionRequests,
+        pendingRequestObservedAt: pendingFlags.hasPendingPermissionRequests || pendingFlags.hasPendingUserActionRequests
+            ? deriveLatestPendingRequestObservedAtFromSession(resolved, [])
+            : null,
+    };
+    const status = getSessionStatus(resolved, Date.now(), { pendingRequests });
+    return {
+        id: resolved.id,
+        serverId: resolved.serverId,
+        state: status.state,
+        statusText: status.statusText,
+        actionRequiredReason: status.actionRequiredReason,
+        thinkingAt: resolved.thinkingAt,
+        optimisticThinkingAt: resolved.optimisticThinkingAt,
+        resumingAt: resolved.resumingAt,
+        activeAtWhenOffline: resolved.presence === 'online' ? null : resolved.activeAt,
+        active: resolved.active,
+        archivedAt: resolved.archivedAt,
+        agentState: resolved.agentState,
+        pendingPermissionRequestCount: resolved.pendingPermissionRequestCount,
+        pendingUserActionRequestCount: resolved.pendingUserActionRequestCount,
+        pendingRequestObservedAt: resolved.pendingRequestObservedAt,
+        pendingCountPositive: (resolved.pendingCount ?? 0) > 0,
+    };
+}
+
+function areVoiceAttemptStatusSessionKeysEqual(
+    left: VoiceAttemptStatusSessionKey,
+    right: VoiceAttemptStatusSessionKey,
+): boolean {
+    return left.id === right.id
+        && left.serverId === right.serverId
+        && left.state === right.state
+        && left.statusText === right.statusText
+        && left.actionRequiredReason === right.actionRequiredReason
+        && left.thinkingAt === right.thinkingAt
+        && left.optimisticThinkingAt === right.optimisticThinkingAt
+        && left.resumingAt === right.resumingAt
+        && left.activeAtWhenOffline === right.activeAtWhenOffline
+        && left.active === right.active
+        && left.archivedAt === right.archivedAt
+        && left.agentState === right.agentState
+        && left.pendingPermissionRequestCount === right.pendingPermissionRequestCount
+        && left.pendingUserActionRequestCount === right.pendingUserActionRequestCount
+        && left.pendingRequestObservedAt === right.pendingRequestObservedAt
+        && left.pendingCountPositive === right.pendingCountPositive;
+}
+
+function useVoiceAttemptStatusSession(
+    sessionId: string,
+    serverId: string | null | undefined,
+): Session | null {
+    const retainedRef = React.useRef<Readonly<{
+        key: VoiceAttemptStatusSessionKey;
+        session: Session;
+    }> | null>(null);
+    const selectSession = React.useCallback((session: Session | null): Session | null => {
+        if (!session) {
+            retainedRef.current = null;
+            return null;
+        }
+        const key = readVoiceAttemptStatusSessionKey(session);
+        if (retainedRef.current && areVoiceAttemptStatusSessionKeysEqual(retainedRef.current.key, key)) {
+            return retainedRef.current.session;
+        }
+        retainedRef.current = { key, session };
+        return session;
+    }, []);
+    return useSessionSelector(sessionId, serverId?.trim() || undefined, selectSession);
+}
 
 /**
  * The conversation a surface creates when **nothing is running** (§2.5).
@@ -415,20 +523,72 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         },
         [capturedAttemptTarget, startSessionAddress, recoverySessionId],
     );
-    // Recovery reads the Session's Home and owner metadata; its record changes on every turn write.
+    const providerEntry = credentialEntry;
+    const providerConnectedServicesBinding =
+        providerEntry?.providerSettings?.connectedServicesBinding ?? null;
+    // Recovery reads the Session's Home, machineId, and (only when the provider declares a
+    // connected-services binding) connected-service bindings; unrelated metadata churn such as
+    // summary updates must not re-render Voice chrome.
     const selectRecoverySessionServerId = React.useCallback(
         (state: ReturnType<typeof storage.getState>) => readRecoverySession(state)?.serverId,
         [readRecoverySession],
     );
-    const selectRecoverySessionOwnerMetadata = React.useCallback(
+    const selectRecoverySessionMachineId = React.useCallback(
         (state: ReturnType<typeof storage.getState>) => {
             const session = readRecoverySession(state);
-            return session ? readSessionOwnerMetadataView(session) : null;
+            return session ? readSessionOwnerMetadataView(session)?.machineId ?? null : null;
         },
         [readRecoverySession],
     );
-    const recoverySessionOwnerMetadata = useStorage(selectRecoverySessionOwnerMetadata, { sessions: recoverySessionId ? [recoverySessionId] : [] });
-    const recoverySessionServerId = normalizeNonEmptyString(useStorage(selectRecoverySessionServerId, { sessions: recoverySessionId ? [recoverySessionId] : [] }));
+    const needsRecoverySessionConnectMetadata = recoveryBindingScope === 'session'
+        && providerConnectedServicesBinding !== null
+        && !(snap.errorConnectedServiceDiagnostic?.serviceId && snap.errorConnectedServiceDiagnostic.profileId)
+        && agentRuntimeIdentity !== null;
+    const retainedConnectMetadataRef = React.useRef<Readonly<{
+        agentId: string;
+        signature: string | null;
+        metadata: ReturnType<typeof readSessionOwnerMetadataView>;
+    }> | null>(null);
+    const selectRecoverySessionConnectMetadata = React.useCallback(
+        (state: ReturnType<typeof storage.getState>) => {
+            if (!needsRecoverySessionConnectMetadata || !agentRuntimeIdentity) {
+                retainedConnectMetadataRef.current = null;
+                return null;
+            }
+            const session = readRecoverySession(state);
+            const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
+            if (!ownerMetadata) {
+                retainedConnectMetadataRef.current = null;
+                return null;
+            }
+            const bindings = readSessionConnectedServiceBindings({
+                metadata: ownerMetadata,
+                agentId: agentRuntimeIdentity.localId,
+            });
+            const signature = bindings ? JSON.stringify(bindings) : null;
+            const prev = retainedConnectMetadataRef.current;
+            if (prev && prev.agentId === agentRuntimeIdentity.localId && prev.signature === signature) {
+                return prev.metadata;
+            }
+            retainedConnectMetadataRef.current = {
+                agentId: agentRuntimeIdentity.localId,
+                signature,
+                metadata: ownerMetadata,
+            };
+            return ownerMetadata;
+        },
+        [agentRuntimeIdentity, needsRecoverySessionConnectMetadata, readRecoverySession],
+    );
+    const recoverySessionScope = React.useMemo<StorageSubscriptionScope>(
+        () => (recoverySessionId ? { sessions: [recoverySessionId] } : EMPTY_STORAGE_SCOPE),
+        [recoverySessionId],
+    );
+    const recoverySessionMachineId = useStorage(selectRecoverySessionMachineId, recoverySessionScope);
+    const recoverySessionConnectMetadata = useStorage(
+        selectRecoverySessionConnectMetadata,
+        needsRecoverySessionConnectMetadata ? recoverySessionScope : EMPTY_STORAGE_SCOPE,
+    );
+    const recoverySessionServerId = normalizeNonEmptyString(useStorage(selectRecoverySessionServerId, recoverySessionScope));
     const runtimeRecoveryTarget = React.useMemo<VoiceAttemptRecoveryRuntimeTarget | null>(() => {
         if (expectedAttempt) return resolveVoiceAttemptRecoveryRuntimeTarget({
             agentRuntime: snap.recoveryTarget?.agentRuntime ?? null,
@@ -437,27 +597,24 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         });
         return resolveVoiceAttemptRecoveryRuntimeTarget({ agentRuntime: agentRuntimeIdentity,
             serverId: recoveryBindingScope === 'session' ? capturedAttemptTarget?.serverId ?? recoverySessionServerId : activeServerSnapshot.serverId,
-            machineId: recoveryBindingScope === 'session' ? recoverySessionOwnerMetadata?.machineId : voiceExecutionMachine.machineId });
+            machineId: recoveryBindingScope === 'session' ? recoverySessionMachineId : voiceExecutionMachine.machineId });
     }, [
         activeServerSnapshot.serverId,
         agentRuntimeIdentity,
         recoveryBindingScope,
         capturedAttemptTarget,
-        recoverySessionOwnerMetadata,
+        recoverySessionMachineId,
         recoverySessionServerId,
         voiceExecutionMachine.machineId,
         snap.recoveryTarget,
         expectedAttempt,
     ]);
-    const providerEntry = voiceProviderRegistry.get(providerId);
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const serviceTitle = providerEntry ? resolveVoiceServiceTitle(providerEntry, tLoose, localizePluginText) : t('voicePresence.title');
     const providerSourcePluginId = providerEntry?.source.kind === 'bundled'
         || providerEntry?.source.kind === 'external'
         ? providerEntry.source.pluginId
         : null;
-    const providerConnectedServicesBinding =
-        providerEntry?.providerSettings?.connectedServicesBinding ?? null;
     const connectRecoveryTarget = React.useMemo(() => resolveVoiceConnectRecoveryTarget({
         uxDiagnostic: snap.errorConnectedServiceDiagnostic,
         agentRuntime: agentRuntimeIdentity,
@@ -472,7 +629,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         providerConfig: recoveryBindingScope === 'session'
             ? null
             : readVoiceProviderSettingsConfig(canonicalVoice, providerId),
-        sessionMetadata: recoveryBindingScope === 'session' ? recoverySessionOwnerMetadata : null,
+        sessionMetadata: recoveryBindingScope === 'session' ? recoverySessionConnectMetadata : null,
         connectedServiceEntries: connectedServicesRegistry.entries,
     }), [
         snap.errorConnectedServiceDiagnostic,
@@ -484,7 +641,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         providerEntry,
         providerId,
         providerSourcePluginId,
-        recoverySessionOwnerMetadata,
+        recoverySessionConnectMetadata,
         runtimeRecoveryTarget,
     ]);
     const globalStartAuthorized = recoveryBindingScope === 'global';
@@ -524,9 +681,11 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         : capturedAttemptTarget;
     const targetServerId = presentedTarget?.serverId ?? null;
     const targetSessionId = presentedTarget?.sessionId ?? null;
-    const targetSession = useSession(targetSessionId ?? '', targetServerId);
-    const hiddenTarget = targetSession !== null
-        && isVoiceConversationCustodySessionMetadata(readSessionOwnerMetadataView(targetSession));
+    const hiddenTarget = useSessionSelector(
+        targetSessionId ?? '',
+        targetServerId ?? undefined,
+        selectIsVoiceCustodySession,
+    );
     const targetSessionAddress = React.useMemo<SessionAddress | null>(
         () => !hiddenTarget && targetSessionId && targetServerId ? { serverId: targetServerId, sessionId: targetSessionId } : null,
         [hiddenTarget, targetServerId, targetSessionId],
@@ -615,15 +774,20 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     }, [executeControl, expectedAttempt, openConversationTarget]);
 
 
-    const primarySession = useSession(primaryRequestSessionAddress?.sessionId ?? openConversationSessionId ?? snapSessionId ?? '',
-        primaryRequestSessionAddress?.serverId ?? openConversationSessionAddress?.serverId ?? recoverySessionServerId);
+    const primarySession = useVoiceAttemptStatusSession(
+        primaryRequestSessionAddress?.sessionId ?? openConversationSessionId ?? snapSessionId ?? '',
+        primaryRequestSessionAddress?.serverId ?? openConversationSessionAddress?.serverId ?? recoverySessionServerId,
+    );
     const primaryStatus = useSessionStatus(primarySession, { subscribeToSession: false });
     // A native Voice Agent raises approvals on its own conversation Session,
     // independently of the coding target. Both retain ordinary Session custody.
     const conversationRequestAddress = activeOpenConversationTarget?.requestAddress ?? null;
     const otherRequestAddress = areSessionAddressesEqual(primaryRequestSessionAddress, conversationRequestAddress)
         ? null : conversationRequestAddress;
-    const conversationSession = useSession(otherRequestAddress?.sessionId ?? '', otherRequestAddress?.serverId);
+    const conversationSession = useVoiceAttemptStatusSession(
+        otherRequestAddress?.sessionId ?? '',
+        otherRequestAddress?.serverId,
+    );
     const conversationStatus = useSessionStatus(conversationSession, { subscribeToSession: false });
     const presentConversationRequest = resolveVoiceSessionNeedsYou(conversationStatus)
         && !resolveVoiceSessionNeedsYou(primaryStatus);
@@ -801,7 +965,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     // machine, through the machine-label owner; nothing is read unless that is the failure.
     const unreachableSessionMachineId = expectedAttempt && !snap.recoveryTarget?.machineLabel && snap.errorCode
         && resolveVoiceMachineErrorKind(snap.errorCode) === 'execution_machine_unavailable'
-        ? recoverySessionOwnerMetadata?.machineId ?? null : null;
+        ? recoverySessionMachineId : null;
     const unreachableSessionMachineLabel = useServerScopedMachineLabel(
         unreachableSessionMachineId ? recoverySessionServerId : null, unreachableSessionMachineId);
     const agentMachineLabel = expectedAttempt ? snap.recoveryTarget?.machineLabel ?? unreachableSessionMachineLabel : runtimeRecoveryTarget?.machineId === voiceExecutionMachine.machineId

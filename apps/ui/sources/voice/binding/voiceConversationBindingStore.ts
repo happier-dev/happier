@@ -7,7 +7,12 @@ import { readPreferredVoiceConversationBindingMetadata } from './voiceConversati
 import type { VoiceSessionBinding } from './voiceConversationBindingTypes';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
-import { getServerProfilesGeneration, subscribeServerProfiles } from '@/sync/domains/server/serverProfiles';
+import {
+    areServerProfileIdentifiersEquivalent,
+    getServerProfilesGeneration,
+    subscribeServerProfiles,
+} from '@/sync/domains/server/serverProfiles';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { areSessionAddressesEqual, normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 
@@ -244,6 +249,120 @@ export function mergeVoiceConversationBindings(
     ]);
 }
 
+type VoiceBindingSessionInput = Readonly<{
+    serverId?: unknown;
+    metadataLayoutVersion?: unknown;
+    metadata?: unknown;
+    ownerMetadataView?: unknown;
+}> | null | undefined;
+
+type VoiceBindingRowInput = Readonly<{
+    metadataLayoutVersion?: unknown;
+    metadata?: unknown;
+    ownerMetadataView?: unknown;
+}> | null | undefined;
+
+function haveVoiceBindingRowInputsChanged(
+    previousRows: NonNullable<SessionServerLookupStateLike>['sessionListRowsByServerId'],
+    nextRows: NonNullable<SessionServerLookupStateLike>['sessionListRowsByServerId'],
+    session: VoiceBindingSessionInput,
+    sessionId: string,
+    activeServerId: string,
+): boolean {
+    if (previousRows === nextRows) return false;
+    const sourceServerId = normalizeId(session?.serverId) ?? normalizeId(activeServerId);
+    const address = normalizeSessionAddress(sourceServerId, sessionId);
+    if (!address) return false;
+    const previousRow = readSessionListRowForServerId(previousRows, address.serverId, address.sessionId) as VoiceBindingRowInput;
+    const nextRow = readSessionListRowForServerId(nextRows, address.serverId, address.sessionId) as VoiceBindingRowInput;
+    if (previousRow === nextRow) return false;
+    if (!previousRow || !nextRow) return true;
+    return previousRow.metadataLayoutVersion !== nextRow.metadataLayoutVersion
+        || previousRow.metadata !== nextRow.metadata
+        || previousRow.ownerMetadataView !== nextRow.ownerMetadataView;
+}
+
+function haveVoiceBindingSessionInputsChanged(
+    previous: VoiceBindingSessionInput,
+    next: VoiceBindingSessionInput,
+    previousRows: NonNullable<SessionServerLookupStateLike>['sessionListRowsByServerId'],
+    nextRows: NonNullable<SessionServerLookupStateLike>['sessionListRowsByServerId'],
+    sessionId: string,
+    activeServerId: string,
+): boolean {
+    if (!previous && !next) return false;
+    if (previous === next) {
+        if (previousRows === nextRows) return false;
+        const layout = next?.metadataLayoutVersion;
+        if (layout !== undefined && layout !== 0) return false;
+        return haveVoiceBindingRowInputsChanged(previousRows, nextRows, next, sessionId, activeServerId);
+    }
+    if (!previous || !next) return true;
+    if (
+        previous.serverId !== next.serverId
+        || previous.metadataLayoutVersion !== next.metadataLayoutVersion
+        || previous.metadata !== next.metadata
+        || previous.ownerMetadataView !== next.ownerMetadataView
+    ) {
+        return true;
+    }
+    if (previousRows === nextRows) return false;
+    const layout = next.metadataLayoutVersion;
+    if (layout !== undefined && layout !== 0) return false;
+    return haveVoiceBindingRowInputsChanged(previousRows, nextRows, next, sessionId, activeServerId);
+}
+
+/**
+ * When `sessions`, `activeServerId`, and `profilesGeneration` are unchanged and only
+ * `sessionListRowsByServerId` changed without a renderable delta, collect only the row ids
+ * whose bucket entries actually changed. Returns `null` if a server bucket was removed or a
+ * newly added bucket aliases an existing key so the caller falls back to full discovery.
+ */
+function collectChangedRowOnlySessionIds(
+    previousRows: NonNullable<SessionServerLookupStateLike>['sessionListRowsByServerId'],
+    nextRows: NonNullable<SessionServerLookupStateLike>['sessionListRowsByServerId'],
+): Set<string> | null {
+    const prev = previousRows ?? {};
+    const next = nextRows ?? {};
+    const changed = new Set<string>();
+    const prevKeys = Object.keys(prev);
+    const nextKeys = Object.keys(next);
+    for (let i = 0; i < prevKeys.length; i += 1) {
+        const serverKey = prevKeys[i]!;
+        const prevBucket = prev[serverKey];
+        const nextBucket = next[serverKey];
+        if (prevBucket === nextBucket) continue;
+        if (!prevBucket || !nextBucket) return null;
+        for (const sessionId in prevBucket) {
+            if (Object.prototype.hasOwnProperty.call(prevBucket, sessionId)
+                && prevBucket[sessionId] !== nextBucket[sessionId]) {
+                changed.add(sessionId);
+            }
+        }
+        for (const sessionId in nextBucket) {
+            if (Object.prototype.hasOwnProperty.call(nextBucket, sessionId)
+                && prevBucket[sessionId] !== nextBucket[sessionId]) {
+                changed.add(sessionId);
+            }
+        }
+    }
+    for (let i = 0; i < nextKeys.length; i += 1) {
+        const serverKey = nextKeys[i]!;
+        if (Object.prototype.hasOwnProperty.call(prev, serverKey)) continue;
+        const nextBucket = next[serverKey];
+        if (!nextBucket) continue;
+        for (let j = 0; j < prevKeys.length; j += 1) {
+            if (areServerProfileIdentifiersEquivalent(prevKeys[j]!, serverKey)) return null;
+        }
+        for (const sessionId in nextBucket) {
+            if (Object.prototype.hasOwnProperty.call(nextBucket, sessionId)) {
+                changed.add(sessionId);
+            }
+        }
+    }
+    return changed;
+}
+
 function readPersistedBindingFromState(state: BindingSourceState, sessionId: string): VoiceSessionBinding | null {
     const session = state?.sessions?.[sessionId];
     if (!session) return null;
@@ -411,20 +530,39 @@ export function createVoiceSessionBindingStore() {
                 const delta = state?.sessionListRenderableDelta;
                 // A delta is exhaustive only for the exact publication we last consumed.
                 // Unknown replacements and Home identity changes still rebuild discovery.
-                const incremental = persistedSource && previousState
-                    && persistedSource.sessions === previousState.sessions
-                    && persistedSource.rows === previousState.sessionListRowsByServerId
+                const sameSourceContext = Boolean(persistedSource
                     && persistedSource.activeServerId === activeServerId
                     && persistedSource.profilesGeneration === profilesGeneration
-                    && delta && delta.revision === (previousState.sessionListRenderableDelta?.revision ?? 0) + 1;
+                    && (!previousState || (
+                        persistedSource.sessions === previousState.sessions
+                        && persistedSource.rows === previousState.sessionListRowsByServerId
+                    )));
+                const incremental = sameSourceContext && Boolean(previousState
+                    && delta && delta.revision === (previousState.sessionListRenderableDelta?.revision ?? 0) + 1);
                 if (!incremental) changedControlSessionIds = null;
                 else if (replacedPersistedBindings === persistedBindings) changedControlSessionIds = new Set();
-                const ids = incremental
+                const previousSessions = sameSourceContext ? persistedSource!.sessions : undefined;
+                const previousRows = sameSourceContext ? persistedSource!.rows : undefined;
+                const rowOnlyChangedIds = !incremental && sameSourceContext && persistedSource!.sessions === sessions
+                    ? collectChangedRowOnlySessionIds(previousRows, rows)
+                    : null;
+                const ids = incremental && delta
                     ? new Set([...delta.changedSessionIds, ...delta.removedSessionIds, ...(delta.hydratedSessionIds ?? [])])
-                    : new Set([...persistedBySessionId.keys(), ...Object.keys(sessions ?? {}), ...Object.keys(get().runtimeBindingsByConversationSessionId)]);
+                    : rowOnlyChangedIds
+                        ?? new Set([...persistedBySessionId.keys(), ...Object.keys(sessions ?? {}), ...Object.keys(get().runtimeBindingsByConversationSessionId)]);
+                const admitted = get();
                 let changed = false;
                 for (const id of ids) {
-                    const admitted = get();
+                    if (sameSourceContext && !haveVoiceBindingSessionInputsChanged(
+                        previousSessions?.[id] as VoiceBindingSessionInput,
+                        sessions?.[id] as VoiceBindingSessionInput,
+                        previousRows,
+                        rows,
+                        id,
+                        activeServerId,
+                    )) {
+                        continue;
+                    }
                     const runtimeBinding = admitted.runtimeBindingsByConversationSessionId[id];
                     if (runtimeBinding && (admitted.bindingsByConversationSessionId[id] === runtimeBinding)
                         !== isVoiceSessionBindingAvailableInState(runtimeBinding, state)) {

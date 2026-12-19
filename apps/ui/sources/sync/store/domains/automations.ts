@@ -19,6 +19,7 @@ import { projectSessionWorkflowTriggerSets } from '@/sync/domains/workflows/work
 import { matchesWorkflowTriggerQuery, workflowTriggerQueryKey } from '@/sync/domains/workflows/workflowTriggerQuery';
 
 import type { StoreGet, StoreSet } from './_shared';
+import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createRowInventoryReceiptOrdering } from '@/sync/store/settings/rowInventoryReceiptOrdering';
 import {
@@ -53,14 +54,16 @@ type AutomationRunsSlice = WorkflowRunsDomain;
 function mergeTriggerSets(previous: AutomationsDomain['workflowTriggerSetsById'], incoming: readonly WorkflowTriggerSetV1[],
     scope: ServerAccountScope, ordering: ReturnType<typeof createRowInventoryReceiptOrdering>) {
     let next: Record<string, WorkflowTriggerSetV1> | null = null;
+    const changedKeys: string[] = [];
     for (const value of incoming) {
         const known = (next ?? previous)[value.automationId];
         if (!ordering.admitRead(scope, value.automationId, value.revision, known?.revision)
             || sameStrictJsonValue(known, value)) continue;
         next ??= { ...previous };
         next[value.automationId] = value;
+        changedKeys.push(value.automationId);
     }
-    return next ?? previous;
+    return next ? markChangedStorageKeys(next, previous, changedKeys) : previous;
 }
 
 function matchesTriggerTargetQuery(queryKey: string, set: WorkflowTriggerSetV1 | undefined) {
@@ -89,13 +92,17 @@ function reconcileTriggerTargetMemberships(
     windows: AutomationsDomain['workflowTriggerSetIdsByQuery'],
     facts: AutomationsDomain['workflowTriggerSetsById'],
     observedIds: ReadonlySet<string>,
+    changedKeys?: Set<string>,
 ) {
     let next = windows;
     for (const [queryKey, ids] of Object.entries(windows)) {
         if (queryKey !== 'account_inline' && queryKey !== 'account_source_unavailable'
             && !queryKey.startsWith('workflow:') && !queryKey.startsWith('managed:')) continue;
         const retained = ids.filter(id => !observedIds.has(id) || matchesTriggerTargetQuery(queryKey, facts[id]));
-        if (retained.length !== ids.length) next = { ...next, [queryKey]: retained };
+        if (retained.length !== ids.length) {
+            next = { ...next, [queryKey]: retained };
+            changedKeys?.add(queryKey);
+        }
     }
     return next;
 }
@@ -441,17 +448,22 @@ function collectReferencedRunIds(
 function reconcileAutomationRecords<T>(previous: Record<string, T>, incoming: Record<string, T>): Record<string, T> {
     if (previous === incoming) return previous;
     const entries = Object.entries(incoming);
-    let changed = Object.keys(previous).length !== entries.length;
+    const changedKeys: string[] = [];
     const reconciled: Record<string, T> = {};
     for (const [id, value] of entries) {
         if (Object.prototype.hasOwnProperty.call(previous, id) && sameStrictJsonValue(previous[id], value)) {
             reconciled[id] = previous[id]!;
         } else {
             reconciled[id] = value;
-            changed = true;
+            changedKeys.push(id);
         }
     }
-    return changed ? reconciled : previous;
+    for (const id of Object.keys(previous)) {
+        if (!Object.prototype.hasOwnProperty.call(incoming, id)) {
+            changedKeys.push(id);
+        }
+    }
+    return changedKeys.length > 0 ? markChangedStorageKeys(reconciled, previous, changedKeys) : previous;
 }
 
 /**
@@ -480,7 +492,10 @@ function commitAutomationRunWindows<S extends AutomationsDomain & AutomationRuns
             else changed.add(id);
         }
         if (changed.size === 0) automations = previous.automations;
-        else workflowTriggerChanges = publishAutomationTriggerChanges(previous, automations, changed);
+        else {
+            markChangedStorageKeys(automations, previous.automations, changed);
+            workflowTriggerChanges = publishAutomationTriggerChanges(previous, automations, changed);
+        }
     }
     const automationRunIdsByAutomationId = reconcileAutomationRecords(previous.automationRunIdsByAutomationId, next.automationRunIdsByAutomationId);
     const automationRunNextCursorByAutomationId = reconcileAutomationRecords(previous.automationRunNextCursorByAutomationId, next.automationRunNextCursorByAutomationId);
@@ -620,11 +635,25 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
         },
         resetWorkflowTriggerSets: () => {
             triggerReceiptOrdering.reset();
-            set((state) => Object.keys(state.workflowTriggerSetsById).length === 0
-                && state.focusedAccountTriggerCensus === null
-                && state.focusedAccountDetailCensus === null
-                && Object.keys(state.workflowTriggerSetIdsByQuery).length === 0 ? state
-                : { ...state, workflowTriggerSetsById: {}, workflowTriggerSetIdsByQuery: {}, focusedAccountTriggerCensus: null, focusedAccountDetailCensus: null });
+            set((state) => {
+                const triggerSetKeys = Object.keys(state.workflowTriggerSetsById);
+                const triggerQueryKeys = Object.keys(state.workflowTriggerSetIdsByQuery);
+                if (triggerSetKeys.length === 0
+                    && state.focusedAccountTriggerCensus === null
+                    && state.focusedAccountDetailCensus === null
+                    && triggerQueryKeys.length === 0) return state;
+                return {
+                    ...state,
+                    workflowTriggerSetsById: triggerSetKeys.length === 0
+                        ? state.workflowTriggerSetsById
+                        : markChangedStorageKeys({}, state.workflowTriggerSetsById, triggerSetKeys),
+                    workflowTriggerSetIdsByQuery: triggerQueryKeys.length === 0
+                        ? state.workflowTriggerSetIdsByQuery
+                        : markChangedStorageKeys({}, state.workflowTriggerSetIdsByQuery, triggerQueryKeys),
+                    focusedAccountTriggerCensus: null,
+                    focusedAccountDetailCensus: null,
+                };
+            });
         },
         beginFocusedAccountTriggerRead: lifetime => {
             set(state => {
@@ -646,8 +675,17 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                 const ids = observedIds.filter(id => matchesTriggerTargetQuery(queryKey, facts[id]));
                 const previous = state.workflowTriggerSetIdsByQuery[queryKey];
                 const unchanged = previous !== undefined && ids.length === previous.length && ids.every((id, index) => previous[index] === id);
-                const windows = reconcileTriggerTargetMemberships(unchanged ? state.workflowTriggerSetIdsByQuery
-                    : { ...state.workflowTriggerSetIdsByQuery, [queryKey]: ids }, facts, observedIdSet);
+                const changedWindowKeys = new Set<string>();
+                const windowsBase = unchanged
+                    ? state.workflowTriggerSetIdsByQuery
+                    : (() => {
+                        changedWindowKeys.add(queryKey);
+                        return { ...state.workflowTriggerSetIdsByQuery, [queryKey]: ids };
+                    })();
+                const windows = reconcileTriggerTargetMemberships(windowsBase, facts, observedIdSet, changedWindowKeys);
+                if (windows !== state.workflowTriggerSetIdsByQuery) {
+                    markChangedStorageKeys(windows, state.workflowTriggerSetIdsByQuery, changedWindowKeys);
+                }
                 const projectionChanged = facts !== state.workflowTriggerSetsById || windows !== state.workflowTriggerSetIdsByQuery;
                 const census = state.focusedAccountTriggerCensus;
                 const currentRevision = selectFocusedAccountTriggerRevision(state);
@@ -683,21 +721,28 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                     || !triggerReceiptOrdering.admit(state.profileScope, written.automationId, written.revision)) return state;
                 const facts = mergeTriggerSets(state.workflowTriggerSetsById, [written], state.profileScope, triggerReceiptOrdering);
                 let windows = state.workflowTriggerSetIdsByQuery;
+                const changedWindowKeys = new Set<string>();
                 if (queryKey && matchesTriggerTargetQuery(queryKey, written) && !(windows[queryKey] ?? []).includes(written.automationId)) {
                     windows = { ...windows, [queryKey]: [...(windows[queryKey] ?? []), written.automationId] };
+                    changedWindowKeys.add(queryKey);
                 }
                 // A committed new set is also part of an already-open Account census. Its body
                 // remains shared, so Session Habits and Scheduled work see the same ACK.
                 if (windows.account_all && !windows.account_all.includes(written.automationId)) {
                     windows = { ...windows, account_all: [...windows.account_all, written.automationId] };
+                    changedWindowKeys.add('account_all');
                 }
                 for (const [managedQuery, ids] of Object.entries(windows)) {
                     if (managedQuery.startsWith('managed:') && !ids.includes(written.automationId)
                         && matchesWorkflowTriggerQuery(managedQuery, written) === true) {
                         windows = { ...windows, [managedQuery]: [...ids, written.automationId] };
+                        changedWindowKeys.add(managedQuery);
                     }
                 }
-                windows = reconcileTriggerTargetMemberships(windows, facts, new Set([written.automationId]));
+                windows = reconcileTriggerTargetMemberships(windows, facts, new Set([written.automationId]), changedWindowKeys);
+                if (windows !== state.workflowTriggerSetIdsByQuery) {
+                    markChangedStorageKeys(windows, state.workflowTriggerSetIdsByQuery, changedWindowKeys);
+                }
                 if (facts === state.workflowTriggerSetsById && windows === state.workflowTriggerSetIdsByQuery && state.focusedAccountDetailCensus === null) return state;
                 return { ...state, workflowTriggerSetsById: facts, workflowTriggerSetIdsByQuery: windows, focusedAccountDetailCensus: null };
             });
@@ -861,12 +906,17 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
                 if (nextTriggerSets[automationId] !== undefined) {
                     const remaining = { ...nextTriggerSets };
                     delete remaining[automationId];
-                    nextTriggerSets = remaining;
+                    nextTriggerSets = markChangedStorageKeys(remaining, state.workflowTriggerSetsById, [automationId]);
                 }
                 let nextTriggerQueries = state.workflowTriggerSetIdsByQuery;
+                const changedTriggerQueryKeys: string[] = [];
                 for (const [key, ids] of Object.entries(state.workflowTriggerSetIdsByQuery)) {
                     if (!ids.includes(automationId)) continue;
                     nextTriggerQueries = { ...nextTriggerQueries, [key]: ids.filter(id => id !== automationId) };
+                    changedTriggerQueryKeys.push(key);
+                }
+                if (nextTriggerQueries !== state.workflowTriggerSetIdsByQuery) {
+                    markChangedStorageKeys(nextTriggerQueries, state.workflowTriggerSetIdsByQuery, changedTriggerQueryKeys);
                 }
                 const nextAutomations = { ...state.automations };
                 const nextRunIdsByAutomationId = { ...state.automationRunIdsByAutomationId };

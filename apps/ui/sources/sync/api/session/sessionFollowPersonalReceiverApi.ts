@@ -7,14 +7,14 @@ import { SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1, SessionFollowObserveAcco
     SessionFollowObserveAccountSourceRoutesResponseV1Schema, SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema,
     type SessionFollowObserveAccountSourceRoutesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import type { SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessageV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionFollowSourceRequestsV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import { resolveRequestFollowEventV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { fetchSessionMessagesPage, openSessionStoredContent, type SessionStoredContentContext } from '@happier-dev/sync-client';
+import { fetchSessionMessagesPage, resolveSessionStoredContentEnvelope, type SessionStoredContentContext } from '@happier-dev/sync-client';
 import { readStoredSessionMessages, type Message } from '@happier-dev/session-core/messages';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { classifyInboxSessionCandidate } from '@/activity/presentation/buildInboxSessionPresentation';
@@ -224,6 +224,12 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
             const contentContext: SessionStoredContentContext | null = session.encryptionMode === 'plain' ? { mode: 'plain' }
                 : session.encryptionMode === 'e2ee' && encryption ? { mode: 'e2ee', encryption } : null;
             if (!contentContext) return;
+            const sessionEncryptionCurrentness = contentContext.mode === 'e2ee'
+                ? captureEncryptionGenerationCurrentness(authority.context.encryption, {
+                    ...input.lifetime.scope,
+                    sessionId: sourceSessionId,
+                })
+                : null;
             const organizationKey = buildSessionOrganizationSessionKey(input.lifetime.scope.serverId, sourceSessionId);
             const folder = state.sessionOrganizationFolderAssignmentsBySessionKey[organizationKey];
             let sourceMessages: readonly Message[] = readStoredSessionMessages(state, sourceSessionId) ?? [];
@@ -331,21 +337,82 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
             const terminal = new Map<string, OriginalVisit>();
             while (sourceAvailable && afterSeq < session.seq) {
                 check();
+                if (sessionEncryptionCurrentness && !sessionEncryptionCurrentness.isCurrent()) {
+                    sourceAvailable = false;
+                    break;
+                }
                 const page = await readMessagePage(sourceSessionId, afterSeq).catch((error: unknown) => {
                     // A failed later page must not discard the readable prefix.
                     retainReadablePrefix();
                     throw error;
                 });
                 check();
+                if (sessionEncryptionCurrentness && !sessionEncryptionCurrentness.isCurrent()) {
+                    sourceAvailable = false;
+                    break;
+                }
                 let scannedThroughSeq = afterSeq;
+                const eligibleRows: SessionMessageV1[] = [];
+                let prefixSeq = afterSeq;
+                let nonMonotonic = false;
                 for (const row of page.messages) {
                     if (row.seq > session.seq) break;
-                    if (row.seq <= scannedThroughSeq) { sourceAvailable = false; break; }
-                    const opened = await openSessionStoredContent(contentContext, row.content);
-                    check();
-                    if (opened.status !== 'ready') { sourceAvailable = false; break; }
+                    if (row.seq <= prefixSeq) { nonMonotonic = true; break; }
+                    eligibleRows.push(row);
+                    prefixSeq = row.seq;
+                }
+                const openedValues: unknown[] = [];
+                let openedPrefixComplete = true;
+                if (contentContext.mode === 'plain') {
+                    for (const row of eligibleRows) {
+                        const resolved = resolveSessionStoredContentEnvelope(contentContext, row.content);
+                        if (resolved.status !== 'ready' || resolved.content.t !== 'plain') {
+                            openedPrefixComplete = false;
+                            break;
+                        }
+                        openedValues.push(resolved.content.v);
+                    }
+                } else {
+                    const encryptedRows: SessionMessageV1[] = [];
+                    for (const row of eligibleRows) {
+                        const resolved = resolveSessionStoredContentEnvelope(contentContext, row.content);
+                        if (resolved.status !== 'ready' || resolved.content.t !== 'encrypted') {
+                            openedPrefixComplete = false;
+                            break;
+                        }
+                        encryptedRows.push(resolved.content === row.content ? row : { ...row, content: resolved.content });
+                    }
+                    if (encryptedRows.length > 0) {
+                        check();
+                        if (sessionEncryptionCurrentness && !sessionEncryptionCurrentness.isCurrent()) {
+                            openedPrefixComplete = false;
+                        } else {
+                            let decrypted: Awaited<ReturnType<NonNullable<typeof encryption>['decryptMessages']>> | null;
+                            try {
+                                decrypted = await encryption!.decryptMessages(encryptedRows, { signal });
+                            } catch {
+                                decrypted = null;
+                            }
+                            check();
+                            if (sessionEncryptionCurrentness && !sessionEncryptionCurrentness.isCurrent()) {
+                                openedPrefixComplete = false;
+                            } else {
+                                for (let index = 0; index < encryptedRows.length; index += 1) {
+                                    const value = decrypted?.[index]?.content;
+                                    if (value === null || value === undefined) {
+                                        openedPrefixComplete = false;
+                                        break;
+                                    }
+                                    openedValues.push(value);
+                                }
+                            }
+                        }
+                    }
+                }
+                for (let index = 0; index < openedValues.length; index += 1) {
+                    const row = eligibleRows[index]!;
                     const read = readOpenedSessionFollowOriginalV1({ sourceSessionId, serverId: input.lifetime.scope.serverId,
-                        ownerAccountId, origin: session.origin ?? null, row, opened: opened.value });
+                        ownerAccountId, origin: session.origin ?? null, row, opened: openedValues[index] });
                     if (read.status === 'unavailable') { sourceAvailable = false; break; }
                     if (read.status === 'occurrence' && !('sourceRequests' in read.occurrence)) {
                         // Message admission uses the same stored createdAt as this row.
@@ -361,6 +428,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                     }
                     scannedThroughSeq = row.seq;
                 }
+                if (sourceAvailable && (!openedPrefixComplete || nonMonotonic)) sourceAvailable = false;
                 if (!sourceAvailable || page.hasMore === false) { afterSeq = scannedThroughSeq; break; }
                 if (page.hasMore !== true || page.nextAfterSeq == null || page.nextAfterSeq <= afterSeq
                     || page.nextAfterSeq !== scannedThroughSeq) { sourceAvailable = false; break; }
