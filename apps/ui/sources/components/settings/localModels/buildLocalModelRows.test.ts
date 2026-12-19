@@ -25,18 +25,19 @@ function status(packId: string, overrides: Partial<DaemonVoiceInferenceModelStat
 describe('buildLocalModelRows', () => {
     it('shows verified published speech bytes and licence terms while omitting unknown metadata', () => {
         const facts = [
-            ['kokoro-82m-v1.0-onnx-q8-wasm', 186_129_644, 'Apache-2.0 AND GPL-3.0-or-later'],
-            ['sherpa-onnx-streaming-zipformer-en-2023-06-26', 72_703_581, 'Apache-2.0'],
-            ['sherpa-onnx-streaming-zipformer-en-20M-2023-02-17', 43_696_431, 'Apache-2.0'],
-            ['sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8', 670_498_712, 'CC-BY-4.0'],
+            ['kokoro-82m-v1.0-onnx-q8-wasm', 186_129_644],
+            ['sherpa-onnx-streaming-zipformer-en-2023-06-26', 72_703_581],
+            ['sherpa-onnx-streaming-zipformer-en-20M-2023-02-17', 43_696_431],
+            ['sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8', 670_498_712],
         ] as const;
         const groups = buildLocalModelRows({ statuses: facts.map(([packId]) => status(packId)) });
-        for (const [packId, sizeBytes, licenseId] of facts) {
+        for (const [packId, sizeBytes] of facts) {
+            const license = getModelPackCatalogEntry(packId)!.license!;
             expect(groups.available.find(model => model.row.packId === packId), packId)
-                .toMatchObject({ sizeBytes, licenseId });
+                .toMatchObject({ sizeBytes, licenseLabel: license.title, licenseUrl: license.url });
         }
         const unknown = buildLocalModelRows({ statuses: [status('kokoro-en-v0_19', { installState: 'installed' })] });
-        expect(unknown.installed[0]).toMatchObject({ sizeBytes: null, licenseId: null });
+        expect(unknown.installed[0]).toMatchObject({ sizeBytes: null, licenseLabel: null });
         expect(unknown.installedBytes).toBeNull();
     });
 
@@ -52,7 +53,10 @@ describe('buildLocalModelRows', () => {
         expect(groups.available.map(model => model.row.packId)).toEqual(
             expect.arrayContaining([BIREFNET_GENERAL_MODEL_PACK_ID, MEMORY_PACK]));
         const lite = groups.installed[0]!;
-        expect(lite).toMatchObject({ task: 'background-removal', sizeBytes: 98_451_949 + 81 + 389, licenseId: 'MIT' });
+        expect(lite).toMatchObject({
+            task: 'background-removal', sizeBytes: 98_451_949 + 81 + 389,
+            licenseLabel: getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!.license!.title,
+        });
         expect(groups.available.find(model => model.row.packId === BIREFNET_GENERAL_MODEL_PACK_ID))
             .toMatchObject({ task: 'background-removal', sizeBytes: getModelPackCatalogEntry(BIREFNET_GENERAL_MODEL_PACK_ID)!.sizeBytes });
         expect(groups.installedBytes).toBe((getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID)!.sizeBytes ?? 0)

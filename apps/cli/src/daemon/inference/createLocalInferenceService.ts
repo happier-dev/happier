@@ -7,7 +7,7 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { LocalInferenceRequest, LocalInferenceService } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
-import { BIREFNET_LITE_MODEL_PACK_ID, getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
+import { getDefaultModelPackId, getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 
 import { ensureOptionalRuntime, resolveInstalledOptionalRuntime, type OptionalRuntimeInvocationRequester } from '@/packagedRuntime/installables/optionalRuntimes';
 import { logger } from '@/ui/logger';
@@ -40,7 +40,8 @@ export function createLocalInferenceService(
     async function readModel(request: Pick<LocalInferenceRequest, 'task' | 'model'>) {
         const worker = readWorker();
         if (!worker) return null;
-        const packId = request.model ?? BIREFNET_LITE_MODEL_PACK_ID;
+        const packId = request.model ?? getDefaultModelPackId('transformers_onnx');
+        if (packId === null) return null;
         const status = (await worker.getModelsStatus([packId]))[0];
         if (status?.task !== request.task) return null;
         const catalogEntry = getModelPackCatalogEntry(packId);
