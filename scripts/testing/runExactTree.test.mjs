@@ -222,10 +222,14 @@ test('exact test failures retain payload time and the original outcome', async t
 
 test('named CLI tests collect both unit and source integration files and judge RED across the whole selection', async t => {
   const component = 'apps/cli';
-  const { repo, base } = fixture(t, { component });
+  const files = ['src/unit.test.ts', 'src/attached.integration.test.ts'];
+  const { repo, base } = fixture(t, { component, setupSource(root) {
+    mkdirSync(join(root, component, 'src'));
+    for (const file of files) writeFileSync(join(root, component, file), '');
+  } });
   const cwd = join(repo, component);
   const input = prepareExactTreeInput(repo, ['--base', base, '--component', component,
-    '--test', 'src/unit.test.ts', '--test', 'src/attached.integration.test.ts']);
+    ...files.flatMap(file => ['--test', file])]);
   // Substitute only the Vitest executable. Its default config excludes integration files.
   const executable = [process.execPath, '-e', `
     const args = process.argv.slice(1);
@@ -242,8 +246,8 @@ test('named CLI tests collect both unit and source integration files and judge R
   await check('GREEN', '');
   await check('RED', input.tests[1]);
   await check('RED', input.tests[0]);
-  await assert.rejects(check('RED', ''), /expected exit 1/);
-  await assert.rejects(check('GREEN', input.tests[1]), /expected exit 0/);
+  await assert.rejects(check('RED', ''), { code: 'exact-tree-test-unexpected-pass', message: /expected exit 1/ });
+  await assert.rejects(check('GREEN', input.tests[1]), { code: 'exact-tree-test-assertion-failure', message: /expected exit 0/ });
 });
 
 test('CLI global setup build failure is a setup verdict even when RED expects exit 1', async t => {

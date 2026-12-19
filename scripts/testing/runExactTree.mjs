@@ -109,7 +109,7 @@ export async function runTest({ phase, expected, cwd, scratch, tests, command, c
       : await run(command[0], command.slice(1), { cwd, env, signal });
     if (status !== expected) {
       const detail = `expected exit ${expected}, received ${status}`;
-      if (vitest) throw testVerdictError(phase, 'unrelated-failure', detail);
+      if (vitest) throw testVerdictError(phase, status === 0 ? 'unexpected-pass' : 'assertion-failure', detail);
       throw new Error(`${phase} ${detail}`);
     }
     if (vitest) verdict = ` verdict=${status === 1 ? 'valid-red' : 'green'}`;

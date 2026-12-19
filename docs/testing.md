@@ -2539,7 +2539,9 @@ Omit the RED options for a single GREEN run. You can also use `-- command args`
 in place of `--test`. Named Vitest files and direct Vitest commands share the
 same execution check. Every named file must run a test. A Vitest RED requires
 exit 1 and assertion errors from the test body after Vitest finishes fixture
-setup. The runner reports setup or collection errors, missing execution, and unrelated failures
+setup. A passing RED reports `unexpected-pass`. A GREEN that fails only on test-body
+assertions reports `assertion-failure`. Both invalidate the pair. The runner
+reports setup or collection errors, missing execution, and unrelated failures
 as separate verdicts. Browser projects and custom Vitest runners keep their
 configured runner, so a failed run without test-body evidence is classified
 as unrelated. For a custom command that wraps several steps, its exit status
