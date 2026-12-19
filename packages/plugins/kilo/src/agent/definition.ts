@@ -1,5 +1,20 @@
 const KILO_AGENT_ID = 'kilo';
 
+export const AGENT_STATE_SHARING_DESCRIPTOR = {
+  nativeHome: {
+    environmentKey: 'XDG_DATA_HOME',
+    defaultRelativePath: '.local/share',
+    requesterEnvironment: {
+      paths: { HOME: '.', USERPROFILE: '.', XDG_CONFIG_HOME: 'config' },
+      values: { KILO_DISABLE_PROJECT_CONFIG: '1', KILO_DISABLE_EXTERNAL_SKILLS: '1' },
+    },
+  },
+  providerSupportStatus: 'unsupported',
+  config: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
+  state: { supported: false, modes: ['isolated'], entries: [], unavailableReason: 'not_implemented' },
+  authIsolation: { mode: 'process_env', secretEntries: ['KILO_AUTH_CONTENT', 'kilo/auth.json'] },
+} as const;
+
 // IMPORTANT: this must stay JSON-serializable (data-only).
 export const AGENT_DEFINITION = Object.freeze({
   id: KILO_AGENT_ID,

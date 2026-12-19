@@ -4,7 +4,7 @@ import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/
 import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1, OPENAI_RESPONSES_BEARER_TRANSPORT_V1 } from '@happier-dev/plugin-sdk/providers';
 
-import { AGENT_DEFINITION } from './agent/definition.js';
+import { AGENT_DEFINITION, AGENT_STATE_SHARING_DESCRIPTOR } from './agent/definition.js';
 import { KILO_ACP_COMMAND, KILO_NATIVE_STORE_ENV_KEYS, KILO_SERVER_PASSWORD_ENV, KILO_SERVER_USERNAME_ENV } from './agent/acp/command.js';
 import { KILO_PERMISSION_ENV } from './agent/permissions/kiloPermissionPolicy.js';
 import { KILO_CLOUD_ORGANIZATION_ENV } from './agent/runtime/cloud.js';
@@ -176,6 +176,7 @@ export const KILO_PLUGIN = definePlugin({
       },
       factory: createKiloAgentRuntime,
       connectedAccountLaunch: {
+        stateSharingDescriptor: AGENT_STATE_SHARING_DESCRIPTOR,
         environmentUses: KILO_KEY_ENVIRONMENT_USES,
         requestAuthUses: [{ purpose: KILO_CODEX_PURPOSE, materialization: {
           kind: 'httpHeaders', origin: 'https://chatgpt.com', headerNames: ['authorization', 'chatgpt-account-id'],

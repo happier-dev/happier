@@ -473,15 +473,14 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     // The operation directory only becomes a native home when the Agent's
     // native-home projection uses it. Keep the exact v0.2.1 layout intact.
     let targetMaterializedRoot: string | null = params.legacyV021 ? params.rootDir : null;
+    // Requester isolation is separate from sharing state with the Machine's native Agent.
     const nativeHome = stateSharingDescriptor?.nativeHome;
-    if (params.nativeHomeOnly && (!stateSharingDescriptor?.nativeHome
-      || stateSharingDescriptor.providerSupportStatus !== 'supported')) {
+    const supportsNativeHome = stateSharingDescriptor?.providerSupportStatus === 'supported'
+      || (params.allowNativeAccountState === false && nativeHome?.requesterEnvironment !== undefined);
+    if (params.nativeHomeOnly && (!supportsNativeHome || !nativeHome)) {
       throw new Error('agent_native_home_unavailable');
     }
-    if (
-      stateSharingDescriptor?.providerSupportStatus === 'supported'
-      && nativeHome
-    ) {
+    if (stateSharingDescriptor && nativeHome && supportsNativeHome) {
       const homesRoot = join(params.activeServerDir, 'daemon', 'connected-services', 'homes');
       const homesRootIsOwned = await isCanonicalConnectedServiceMaterializedRoot({
         baseDir: params.activeServerDir, rootDir: homesRoot, allowMissing: true,
