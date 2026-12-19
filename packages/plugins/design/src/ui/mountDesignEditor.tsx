@@ -2004,6 +2004,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         proposals: projection.flatMap(item => item.proposals),
       };
     }
+    const discussionProjection = projected;
     const appearance = input.appearanceSource?.current();
     const editor = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
@@ -2057,8 +2058,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             exportRevision={artifact?.revision.bodyVersion ?? repo?.basis}
             {...(input.frozenPreview && artifact ? { frozenPreview: { revision: artifact.revision.bodyVersion } } : {})}
             onCommentDraftChange={clearPreparedComment}
-            comments={projected.comments}
-            proposals={projected.proposals}
+            comments={discussionProjection.comments}
+            proposals={discussionProjection.proposals}
             {...(shareChoices.length && !repo?.failure ? { share: shareChoices } : {})}
             {...(repo && input.openSourceControl && canWrite() ? {
               onCommitCheckout: reportOperation(commitCheckout, 'Could not open Source Control for this checkout.'),
