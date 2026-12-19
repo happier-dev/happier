@@ -603,6 +603,7 @@ function describeLifecycle(
 function controlsFor(
   lifecycle: TriageSourceSettingsRowLifecycleV1,
   hasDraft: boolean,
+  configuredReadPending: boolean,
   title: string,
   outcome: TriageSourceSettingsConfigurationV1 | undefined,
   text: PluginTranslate,
@@ -616,7 +617,9 @@ function controlsFor(
   // and configuration to submit. Without one only Remove names sufficient facts.
   switch (lifecycle.kind) {
     case 'unknown':
-      return hasDraft
+      // Discovery can finish first. Opening Add would capture its default
+      // draft before the configured read can supply the saved selection.
+      return hasDraft && !configuredReadPending
         ? [{
           id: 'add',
           label: text('plugins.triage.sourceSettings.control.add', 'Add'),
@@ -668,6 +671,7 @@ function controlsFor(
 function projectTriageSourceSettingsRow(input: Readonly<{
   subject: TriageSourceSettingsRowSubjectV1;
   lifecycle: TriageSourceSettingsRowLifecycleV1;
+  configuredReadPending: boolean;
   configuredConfiguration: TriageSourceInstanceConfigurationV1 | null;
   /** `undefined` is spelled out: a row with no settled answer is the common case. */
   outcome?: TriageSourceSettingsConfigurationV1 | undefined;
@@ -687,7 +691,7 @@ function projectTriageSourceSettingsRow(input: Readonly<{
     status: settled?.text ?? standing?.text ?? null,
     locator: subject.locator === subject.label ? null : subject.locator,
     tone: settled?.tone ?? standing?.tone ?? 'neutral',
-    controls: controlsFor(lifecycle, draft !== null, subject.label, input.outcome, input.text),
+    controls: controlsFor(lifecycle, draft !== null, input.configuredReadPending, subject.label, input.outcome, input.text),
     sourceInstanceId: lifecycle.kind === 'unknown' ? null : lifecycle.sourceInstanceId,
     draft,
     configuredConfiguration: input.configuredConfiguration,
@@ -786,6 +790,7 @@ export function projectTriageSourceSettingsRows(input: Readonly<{
     return projectTriageSourceSettingsRow({
       subject,
       lifecycle,
+      configuredReadPending: configured.kind === 'loading',
       configuredConfiguration: (lifecycle.kind === 'unknown' ? undefined : lifecycle.configuration)
         ?? byKey.get(subject.key)?.configuration ?? null,
       ...(outcomes[subject.key] === undefined ? {} : { outcome: outcomes[subject.key] }),
