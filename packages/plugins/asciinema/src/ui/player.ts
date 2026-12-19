@@ -10,6 +10,7 @@ async function mount(): Promise<void> {
     const retry = document.getElementById('retry');
     if (!status || !root || !(retry instanceof HTMLButtonElement)) return;
     const context = await createPluginUiRenderContext();
+    document.documentElement.dataset.targetKind = context.surface.target.kind;
     const applyTheme = (surface: typeof context.surface) => {
         applyPluginUiThemeCssVariables(surface.theme, document.documentElement);
         document.documentElement.dataset.colorScheme = surface.colorScheme;

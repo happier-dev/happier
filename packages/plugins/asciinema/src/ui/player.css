@@ -4,6 +4,8 @@
   color: var(--happier-plugin-color-text, CanvasText);
   font-family: var(--happier-plugin-text-body-family, system-ui, sans-serif);
 }
+/* The Session Files frame provides the pane surface beneath the player. */
+:root[data-target-kind="session"] { background: transparent; }
 :root[data-color-scheme="light"] { color-scheme: light; }
 :root[data-color-scheme="dark"] { color-scheme: dark; }
 
