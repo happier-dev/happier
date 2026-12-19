@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // React Native is the platform boundary; Expo Router and navigation state stay real.
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock();
+    const { View, ScrollView, Text } = await import('react-native-web');
+    return createReactNativeWebMock({ View, ScrollView, Text });
 });
 vi.mock('expo-router', async () =>
     (await import('@/dev/testkit/mocks/router')).loadActualExpoRouterModule('expo-router/build/index'));
@@ -26,8 +27,9 @@ vi.mock('expo-router/build/react-navigation/native-stack/index', () => ({
 }));
 
 import type { Href } from 'expo-router';
+import type { RouteProp } from 'expo-router/build/react-navigation/native/index';
 import type { NativeStackNavigationProp } from 'expo-router/build/react-navigation/native-stack/index';
-const { useNavigation } = await import('expo-router/build/react-navigation/native/index');
+const { useNavigation, useRoute } = await import('expo-router/build/react-navigation/native/index');
 const { ExpoRoot, Stack, router } = await import('expo-router');
 const { getMockContext } = await import('expo-router/build/testing-library/mock-config');
 import { WebRouteModalPresenter } from './WebRouteModalPresenter';
@@ -191,5 +193,39 @@ describe('web route-modal continuity', () => {
 
         expect(document.querySelector('[data-testid="home-page"]')).toBe(homePage);
         expect(pageStackBoundary.render).toHaveBeenCalledTimes(pageRenderCount);
+    });
+
+    it('keeps new nested page parameters when a root modal closes', async () => {
+        type HomeRoutes = { index: { selection?: string } };
+        let homeNavigation: NativeStackNavigationProp<HomeRoutes> | undefined;
+        function HomeRoute() {
+            const navigation = useNavigation<NativeStackNavigationProp<HomeRoutes>>();
+            const route = useRoute<RouteProp<HomeRoutes, 'index'>>();
+            React.useLayoutEffect(() => { homeNavigation = navigation; }, [navigation]);
+            return <div data-testid="nested-home">{route.params?.selection}</div>;
+        }
+        const context = getMockContext({
+            _layout: () => <WebRouteModalStack initialRouteName="home">
+                <Stack.Screen name="home" options={{ headerShown: false }} />
+                <Stack.Screen name="picker" options={{ presentation: 'modal', title: 'Select machine' }} />
+            </WebRouteModalStack>,
+            'home/_layout': () => <WebRouteModalStack screenOptions={{ headerShown: false }} />,
+            'home/index': HomeRoute,
+            picker: () => <div data-testid="modal-page">Modal</div>,
+        });
+        await act(async () => {
+            root.render(<ExpoRoot context={context} location={new URL(window.location.href)} />);
+        });
+        const homePage = () => document.querySelector('[data-testid="nested-home"]');
+        await vi.waitFor(() => { expect(homeNavigation).toBeDefined(); });
+        await act(async () => { homeNavigation!.setParams({ selection: 'earlier' }); });
+        expect(homePage()?.textContent).toBe('earlier');
+
+        await act(async () => { router.push('/picker' as Href); });
+        await vi.waitFor(() => { expect(document.querySelector('[data-testid="modal-page"]')).not.toBeNull(); });
+        await act(async () => { homeNavigation!.setParams({ selection: 'changed underneath' }); });
+        await act(async () => { router.back(); });
+        await vi.waitFor(() => { expect(document.querySelector('[data-testid="modal-page"]')).toBeNull(); });
+        expect(homePage()?.textContent).toBe('changed underneath');
     });
 });

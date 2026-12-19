@@ -7,6 +7,7 @@ import {
   StackActions,
   StackRouter,
   useNavigationBuilder,
+  useTheme,
   type DefaultNavigatorOptions,
   type ParamListBase,
   type NavigationHelpers,
@@ -44,6 +45,26 @@ function arraysShallowEqual<T>(left: readonly T[], right: readonly T[]): boolean
   return true;
 }
 
+function shallowEqualRecords(left: object, right: object): boolean {
+  if (left === right) return true;
+  const leftEntries = Object.entries(left);
+  if (leftEntries.length !== Object.keys(right).length) return false;
+  return leftEntries.every(([key, value]) => Object.hasOwn(right, key)
+    && Object.is(value, (right as Record<string, unknown>)[key]));
+}
+
+/**
+ * Expo Router rebuilds every descriptor on each navigator render, so identity alone cannot tell a page
+ * that changed from one that did not. The same route, navigation and options draw the same page.
+ */
+function descriptorsDrawTheSamePage(left: StackDescriptors[string], right: StackDescriptors[string]): boolean {
+  return left === right
+    || (left.route === right.route
+      && left.navigation === right.navigation
+      && left.routeSource === right.routeSource
+      && shallowEqualRecords(left.options, right.options));
+}
+
 /**
  * The web view of a stack: its pages in the native-stack view, and every route declared with a modal
  * presentation lifted over them into the route-modal presenter. Dismissing a presented route pops it,
@@ -54,10 +75,12 @@ export function WebRouteModalStackView(
     state: StackState;
     navigation: StackNavigation;
     descriptors: StackDescriptors;
+    screens: React.ReactNode;
   }>,
 ) {
-  const { state, navigation, descriptors } = props;
+  const { state, navigation, descriptors, screens } = props;
   const { colors } = useGlassNavigationTheme();
+  const navigationTheme = useTheme();
   const preventedRoutes = useRoutesWithRemovalPrevented();
   const optionsOf = (route: Readonly<{ key: string }>) =>
     descriptors[route.key].options;
@@ -66,59 +89,55 @@ export function WebRouteModalStackView(
     { routes: activeRoutes, index: state.index },
     optionsOf,
   );
-  const prevPageStateRef = React.useRef<StackState | null>(null);
+  const prevPageStateRef = React.useRef<StackViewProps['state'] | null>(null);
   const prevPageState = prevPageStateRef.current;
-  let pageState: StackState;
-  if (
-    prevPageState !== null &&
-    prevPageState.key === state.key &&
-    prevPageState.type === state.type &&
-    prevPageState.stale === state.stale &&
-    prevPageState.index === pageIndex &&
-    arraysShallowEqual(prevPageState.routeNames, state.routeNames) &&
-    arraysShallowEqual(prevPageState.routes, [...pageRoutes, ...preloadedRoutes])
-  ) {
-    pageState = prevPageState;
-  } else if (modalRoutes.length === 0 && state.index === pageIndex) {
-    pageState = state;
-  } else {
-    pageState = {
-      ...state,
-      routes: [...pageRoutes, ...preloadedRoutes],
-      index: pageIndex,
-    };
-  }
+  const routes = modalRoutes.length === 0 ? state.routes : [...pageRoutes, ...preloadedRoutes];
+  // The web stack draws the projected routes and index. Router bookkeeping can settle during a modal pop.
+  const pageState = prevPageState && prevPageState.index === pageIndex
+    && arraysShallowEqual(prevPageState.routes, routes) ? prevPageState : { routes, index: pageIndex };
   prevPageStateRef.current = pageState;
 
-  const prevPageDescriptorsRef = React.useRef<StackDescriptors | null>(null);
-  const prevPageDescriptors = prevPageDescriptorsRef.current;
-  let pageDescriptors: StackDescriptors;
-  if (modalRoutes.length === 0 && prevPageDescriptors === null) {
-    pageDescriptors = descriptors;
-  } else {
-    const neededCount = pageState.routes.length;
-    let reusable = prevPageDescriptors !== null && Object.keys(prevPageDescriptors).length === neededCount;
-    if (reusable && prevPageDescriptors) {
-      for (const route of pageState.routes) {
-        if (prevPageDescriptors[route.key] !== descriptors[route.key]) {
-          reusable = false;
-          break;
-        }
-      }
+  const prevPageDescriptorsRef = React.useRef<Readonly<{
+    descriptors: StackDescriptors;
+    screens: React.ReactNode;
+    theme: typeof navigationTheme;
+  }> | null>(null);
+  const previous = prevPageDescriptorsRef.current;
+  const prevPageDescriptors = previous && previous.screens === screens && previous.theme === navigationTheme
+    ? previous.descriptors : null;
+  const nextPageDescriptors: Record<string, StackDescriptors[string]> = {};
+  let reusable = prevPageDescriptors !== null
+    && Object.keys(prevPageDescriptors).length === pageState.routes.length;
+  for (const [index, route] of pageState.routes.entries()) {
+    const next = descriptors[route.key];
+    if (next === undefined) {
+      reusable = false;
+      continue;
     }
-    if (reusable && prevPageDescriptors) {
-      pageDescriptors = prevPageDescriptors;
-    } else if (modalRoutes.length === 0) {
-      pageDescriptors = descriptors;
-    } else {
-      const nextDescriptors: Record<string, StackDescriptors[string]> = {};
-      for (const route of pageState.routes) {
-        if (descriptors[route.key] !== undefined) nextDescriptors[route.key] = descriptors[route.key];
-      }
-      pageDescriptors = nextDescriptors as StackDescriptors;
-    }
+    const previousDescriptor = prevPageDescriptors?.[route.key];
+    // The descriptor's route comes from the SDK cache. Its render closes over the raw child state.
+    const previousRoute = prevPageState?.routes[index];
+    const kept = previousDescriptor !== undefined && previousRoute?.key === route.key
+      && previousRoute.state === route.state && descriptorsDrawTheSamePage(previousDescriptor, next)
+      ? previousDescriptor : next;
+    if (kept !== previousDescriptor) reusable = false;
+    nextPageDescriptors[route.key] = kept;
   }
-  prevPageDescriptorsRef.current = pageDescriptors;
+  const pageDescriptors = reusable && prevPageDescriptors
+    ? prevPageDescriptors
+    : nextPageDescriptors as StackDescriptors;
+  prevPageDescriptorsRef.current = { descriptors: pageDescriptors, screens, theme: navigationTheme };
+
+  // The memoized page view only isolates the pages when every prop it receives is stable.
+  const isPreloaded = React.useMemo(() => {
+    const keys = new Set(pageState.routes.slice(pageState.index + 1).map(route => route.key));
+    return (key: string) => keys.has(key);
+  }, [pageState]);
+  const isRemovalPrevented = React.useCallback((key: string) => preventedRoutes.has(key), [preventedRoutes]);
+  const pop = React.useMemo(
+    () => makePopAction(navigation.dispatchSync, state.key),
+    [navigation.dispatchSync, state.key],
+  );
 
   const dismiss = React.useCallback(() => {
     navigation.goBack();
@@ -128,9 +147,9 @@ export function WebRouteModalStackView(
       <MemoizedNativeStackView
         state={pageState}
         emit={navigation.emit}
-        isPreloaded={(key) => preloadedRoutes.some((route) => route.key === key)}
-        isRemovalPrevented={(key) => preventedRoutes.has(key)}
-        pop={makePopAction(navigation.dispatchSync, state.key)}
+        isPreloaded={isPreloaded}
+        isRemovalPrevented={isRemovalPrevented}
+        pop={pop}
         descriptors={pageDescriptors}
       />
       {modalRoutes.map((route) => (
@@ -221,6 +240,7 @@ function WebRouteModalStackNavigator({
         state={state}
         navigation={navigation as StackNavigation}
         descriptors={descriptors as StackDescriptors}
+        screens={children}
       />
     </NavigationContent>
   );
