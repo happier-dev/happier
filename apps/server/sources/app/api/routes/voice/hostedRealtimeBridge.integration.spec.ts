@@ -5,7 +5,7 @@ import { createConnection, type AddressInfo } from "node:net";
 import jwt from "jsonwebtoken";
 import { expect, it, vi } from "vitest";
 import { z } from "zod/mini";
-import { hostedVoiceBalanceSchema, voiceHeartbeatGraceMs } from "@happier-dev/protocol/voice/hostedVoice";
+import { hostedVoiceBalanceSchema, hostedVoiceProviderUsageSchema, voiceHeartbeatGraceMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { createVoiceRealtimeBridge, voiceHeartbeatIntervalMs } from "../../../../../../../packages/voice-realtime-bridge/src/index";
 import { createVoiceLeaseHttpCallbacks, createVoiceRealtimeBridgeFromEnv } from "../../../../../../../packages/voice-realtime-bridge/src/serve";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
@@ -13,6 +13,8 @@ import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createPolarClient } from "@/app/billing/polarClient";
 import { reconcileBillingForRef } from "@/app/billing/reconcileBilling";
 import { billingRoutes } from "@/app/billing/registerBillingRoutes";
+import { materializeDailyAccountCosts, measuredVoice, seedOperatorCostRateV1 } from "@/app/economics/operatorCosts";
+import { readOperatorEconomicsPeriod } from "@/app/economics/operatorEconomicsRead";
 import { applyUsageGrantInTx } from "@/app/plans/usageGrants";
 import { resolveVoiceQuotaWindow } from "@/app/voice/voiceQuotaWindow";
 import { sweepHostedVoiceLeasesWithNextDeadline } from "@/app/voice/hostedVoiceLeaseSweeper";
@@ -990,6 +992,251 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
     }
 });
 
+
+it.each(["completed", "interrupted", "withheld on a managed Plan", "withheld on Pack credit"] as const)("settles the native Gemini tool turn when %s through its Home", async (outcome) => {
+    const managedPlan = outcome === "withheld on a managed Plan";
+    const packFunded = outcome === "withheld on Pack credit";
+    const imageGranted = !managedPlan && !packFunded;
+    const interrupted = outcome === "interrupted";
+    const included = managedPlan ? 1_200 : packFunded ? 60 : 120;
+    const signingSecret = "native-image-signing";
+    const internalSecret = "native-image-internal";
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "hosted-voice-image-", env: {
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_FREE_MINUTES_PER_MONTH: packFunded ? "0" : "2",
+        VOICE_MAX_SESSION_SECONDS: "60",
+        VOICE_BRIDGE_SIGNING_SECRET: signingSecret,
+        VOICE_BRIDGE_INTERNAL_SECRET: internalSecret,
+        HAPPIER_PLANS__CONFIG: managedPlan ? "cloud" : undefined,
+        ...(managedPlan ? {
+            VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "10",
+            VOICE_PROVIDER_USD_PER_MINUTE: "0.1",
+        } : {}),
+    } });
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => internalApp.server.listening);
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC";
+    const geminiUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse";
+    const providerBodies: unknown[] = [];
+    const functionCall = { id: "observe-selected-source", name: "observeSelectedSource", args: {} };
+    const toolOutput = { status: "queried", state: "dialogue open" };
+    const nativeFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        if (url.href === geminiUrl) {
+            providerBodies.push(JSON.parse(String(init?.body)));
+            const initial = providerBodies.length === 1;
+            const imageTokens = !initial && imageGranted ? 4 : 0;
+            const inputTokens = initial ? 8 : 12;
+            const cachedTokens = initial ? 1 : 2;
+            const frame = `data: ${JSON.stringify({
+                candidates: [{ content: { role: "model", parts: initial
+                    ? [{ functionCall, thoughtSignature: "opaque-tool-signature" }] : [{ text: "Blue." }] },
+                    ...(initial || !interrupted ? { finishReason: "STOP" } : {}) }],
+                usageMetadata: {
+                    promptTokenCount: inputTokens, candidatesTokenCount: 3, totalTokenCount: inputTokens + 3,
+                    cachedContentTokenCount: cachedTokens,
+                    promptTokensDetails: [{ modality: "TEXT", tokenCount: inputTokens - imageTokens },
+                        ...(imageTokens ? [{ modality: "IMAGE", tokenCount: imageTokens }] : [])],
+                    cacheTokensDetails: [{ modality: "TEXT", tokenCount: cachedTokens - Number(imageTokens > 0) },
+                        ...(imageTokens ? [{ modality: "IMAGE", tokenCount: 1 }] : [])],
+                },
+            })}\n\n`;
+            const body = interrupted && !initial ? new ReadableStream<Uint8Array>({
+                start(controller) {
+                    controller.enqueue(new TextEncoder().encode(frame));
+                    init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason), { once: true });
+                },
+            }) : frame;
+            return Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+        }
+        if (url.href === "https://api.openai.com/v1/audio/speech") return Promise.resolve(new Response(new Uint8Array([1, 0])));
+        return nativeFetch(input, init);
+    });
+    let bridge: ReturnType<typeof createVoiceRealtimeBridgeFromEnv> | undefined;
+    let socket: WebSocket | undefined;
+    try {
+        const internalUrl = await internalApp.listen({ host: "127.0.0.1", port: 0 });
+        bridge = createVoiceRealtimeBridgeFromEnv({
+            VOICE_BRIDGE_SIGNING_SECRET: signingSecret,
+            VOICE_BRIDGE_INTERNAL_SECRET: internalSecret,
+            VOICE_BRIDGE_SERVER_INTERNAL_URL: internalUrl,
+            DEEPGRAM_API_KEY: "test-deepgram",
+            GEMINI_API_KEY: "test-gemini",
+            OPENAI_API_KEY: "test-openai",
+            VOICE_BRIDGE_TTS_PROVIDER: "openai",
+            VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE: "1",
+            VOICE_BRIDGE_LLM_INPUT_DOLLARS_PER_MILLION_TOKENS: "0.30",
+            VOICE_BRIDGE_LLM_CACHED_INPUT_DOLLARS_PER_MILLION_TOKENS: "0.03",
+            VOICE_BRIDGE_LLM_OUTPUT_DOLLARS_PER_MILLION_TOKENS: "2.50",
+            VOICE_BRIDGE_STT_DOLLARS_PER_MINUTE: "0.01",
+            VOICE_BRIDGE_TTS_DOLLARS_PER_MILLION_CHARACTERS: "10",
+        });
+        bridge.server.listen(0, "127.0.0.1");
+        await once(bridge.server, "listening");
+        const endpointUrl = `ws://127.0.0.1:${(bridge.server.address() as AddressInfo).port}/v1/realtime`;
+        harness.resetEnv({ VOICE_BRIDGE_WS_URL: endpointUrl });
+        const account = await db.account.create({ data: {
+            encryptionMode: "plain", ...(managedPlan ? { plan: "plus", planSource: "manual" } : {}),
+        } });
+        if (packFunded) {
+            await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{
+                id: randomUUID(), grantSeconds: included, refund: null,
+            }]));
+        }
+        const otherAccount = await db.account.create({ data: { encryptionMode: "plain" } });
+        const post = (url: string, accountId: string, payload: object) => app.inject({
+            method: "POST", url, headers: { "x-test-user-id": accountId }, payload,
+        });
+        const balance = async () => hostedVoiceBalanceSchema.parse((await app.inject({
+            method: "GET", url: "/v1/voice/balance", headers: { "x-test-user-id": account.id },
+        })).json());
+        expect(await balance()).toMatchObject({
+            remainingSeconds: included, packRemainingSeconds: packFunded ? included : 0,
+        });
+        const mint = await post("/v1/voice/token", account.id, {});
+        expect(mint.statusCode, mint.body).toBe(200);
+        const lease = z.object({ token: z.string(), leaseId: z.string(), endpointUrl: z.literal(endpointUrl) }).parse(mint.json());
+        const realtime = new WebSocket(lease.endpointUrl, ["realtime", `openai-insecure-api-key.${lease.token}`]);
+        socket = realtime;
+        const events: Array<{
+            type: string;
+            session?: { id: string; happier_image_tool_results?: boolean };
+            response?: { status: string };
+            call_id?: string;
+            error?: { code: string };
+        }> = [];
+        realtime.addEventListener("message", event => events.push(JSON.parse(event.data)));
+        await vi.waitFor(() => expect(events[0]?.type).toBe("session.created"));
+        const sessionId = events[0]?.session?.id;
+        expect(sessionId).toBeTypeOf("string");
+        expect(events[0]?.session?.happier_image_tool_results).toBe(imageGranted ? true : undefined);
+        realtime.send(JSON.stringify({ type: "session.update", session: {
+            tools: [{ type: "function", name: functionCall.name, parameters: { type: "object" } }],
+        } }));
+        realtime.send(JSON.stringify({ type: "conversation.item.create", item: { type: "message", role: "user", content: [
+            { type: "input_text", text: "What color is my selected window?" },
+        ] } }));
+        realtime.send(JSON.stringify({ type: "response.create" }));
+        const call = () => events.find(event => event.type === "response.function_call_arguments.done");
+        await vi.waitFor(() => expect(call()?.call_id).toBe(functionCall.id));
+        expect(JSON.stringify(providerBodies[0])).not.toContain(image);
+
+        const closed = new Promise(resolve => realtime.addEventListener("close", resolve, { once: true }));
+        vi.setSystemTime(Date.now() + 2_500);
+        const sendResult = (includeImage: boolean) => realtime.send(JSON.stringify({ type: "conversation.item.create", item: {
+            type: "function_call_output", call_id: call()?.call_id, output: JSON.stringify(toolOutput),
+            ...(includeImage ? { image: { type: "input_image", image_url: `data:image/png;base64,${image}` } } : {}),
+        } }));
+        if (!imageGranted) {
+            sendResult(true);
+            await vi.waitFor(() => expect(events.find(event => event.type === "error")?.error?.code)
+                .toBe("voice_image_input_unavailable"));
+            expect(providerBodies).toHaveLength(1);
+        }
+        sendResult(imageGranted);
+        realtime.send(JSON.stringify({ type: "response.create", response: { output_modalities: ["text"] } }));
+        if (interrupted) {
+            // Text arrives after the partial usage frame, while the stream is still open.
+            await vi.waitFor(() => expect(events.some(event => event.type === "response.output_text.delta")).toBe(true));
+            realtime.send(JSON.stringify({ type: "response.cancel" }));
+        }
+        const completions = () => events.filter(event => event.type === "response.done");
+        await vi.waitFor(() => expect(completions()).toHaveLength(2));
+        expect(completions().at(-1)).toMatchObject({ response: { status: interrupted ? "cancelled" : "completed" } });
+        expect(events.filter(event => event.type === "error").map(event => event.error?.code))
+            .toEqual(imageGranted ? [] : ["voice_image_input_unavailable"]);
+        expect(providerBodies).toHaveLength(2);
+        if (!imageGranted) expect(JSON.stringify(providerBodies[1])).not.toContain(image);
+        expect(providerBodies[1]).toMatchObject({ contents: expect.arrayContaining([
+            expect.objectContaining({ parts: expect.arrayContaining([{
+                functionResponse: {
+                    id: functionCall.id, name: functionCall.name,
+                    response: { output: toolOutput, ...(!imageGranted ? {} : { image: { $ref: "observation" } }) },
+                    ...(!imageGranted ? {} : { parts: [{ inlineData: {
+                        mimeType: "image/png", data: image, displayName: "observation",
+                    } }] }),
+                },
+            }]) }),
+        ]) });
+
+        if (realtime.readyState === WebSocket.OPEN) realtime.close();
+        await closed;
+        await vi.waitFor(async () => expect(await db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.leaseId } }))
+            .toMatchObject({
+                accountId: account.id, endedAt: expect.any(Date),
+                providerUsage: {
+                    inputTokens: 20, imageInputTokens: imageGranted ? 4 : 0, cachedInputTokens: 3,
+                    cachedImageInputTokens: imageGranted ? 1 : 0, outputTokens: 6, llmUsageIncomplete: false,
+                },
+            }));
+        const complete = (accountId: string) => post("/v1/voice/session/complete", accountId, {
+            leaseId: lease.leaseId, providerConversationId: sessionId,
+        });
+        const refused = await complete(otherAccount.id);
+        expect(refused.statusCode, refused.body).toBe(404);
+        expect(refused.json()).toEqual({ ok: false, reason: "not_found" });
+        const completed = await complete(account.id);
+        expect(completed.statusCode, completed.body).toBe(200);
+        const settlement = z.object({ ok: z.literal(true), durationSeconds: z.number() }).parse(completed.json());
+        expect(settlement.durationSeconds).toBeGreaterThanOrEqual(2);
+        expect((await complete(account.id)).json()).toEqual(settlement);
+        const remaining = included - settlement.durationSeconds;
+        expect(await balance()).toMatchObject({ remainingSeconds: remaining, packRemainingSeconds: packFunded ? remaining : 0 });
+        if (packFunded) {
+            expect(await db.voicePackCreditEntry.findMany({
+                where: { accountId: account.id, polarOrderId: null }, select: { seconds: true },
+            })).toEqual([{ seconds: -settlement.durationSeconds }]);
+        }
+        const conversations = await db.voiceConversation.findMany({
+            where: { leaseId: lease.leaseId }, select: { accountId: true, createdAt: true, providerUsage: true },
+        });
+        expect(conversations).toHaveLength(1);
+        const [conversation] = conversations;
+        expect(conversation!.accountId).toBe(account.id);
+        const usage = hostedVoiceProviderUsageSchema.parse(conversation!.providerUsage);
+        expect(usage.imageInputTokens).toBe(imageGranted ? 4 : 0);
+        expect(usage.llmUsageIncomplete).toBe(false);
+        if (interrupted) {
+            expect(usage.interruptedOutputTokens).toBeGreaterThan(0);
+        } else {
+            expect(usage.interruptedInputTokens ?? 0).toBe(0);
+            expect(usage.interruptedOutputTokens ?? 0).toBe(0);
+        }
+
+        const operatorEnv = {
+            HAPPIER_PLANS__CONFIG: "cloud",
+            HAPPIER_COST_RATES__CONFIG: JSON.stringify({ v: 1, voice: {
+                // Amplify the fixture's input cost so duplicate tokens change the rounded cents.
+                inputPerMillionTokens: 10_000, cachedInputPerMillionTokens: 1_000,
+                outputPerMillionTokens: 0, sttPerMinute: 0, ttsPerMillionCharacters: 0,
+            }, storageUsdPerGiBMonth: 1 }),
+        };
+        expect(await seedOperatorCostRateV1(operatorEnv)).toBe(true);
+        const day = conversation!.createdAt.toISOString().slice(0, 10);
+        const nextDay = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10);
+        const expectEconomics = async (measured: boolean) => {
+            const { costs } = await readOperatorEconomicsPeriod(day, nextDay, account.id);
+            expect(costs).toHaveLength(1);
+            expect(costs[0]!.measuredMask & measuredVoice).toBe(measured ? measuredVoice : 0);
+            if (!interrupted) expect(costs[0]!.voiceCents).toBe(17);
+        };
+        await expectEconomics(false);
+        await materializeDailyAccountCosts(operatorEnv, day);
+        await expectEconomics(true);
+    } finally {
+        vi.useRealTimers();
+        socket?.close();
+        bridge?.close();
+        vi.unstubAllGlobals();
+        await internalApp.close();
+        await app.close();
+        await harness.close();
+    }
+});
 
 it("requires a provider budget for a paid JSON catalog and enforces it across accounts", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-global-", env: {

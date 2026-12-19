@@ -19,6 +19,7 @@ import { type Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { readDailyHostedVoiceUsage, readHostedVoiceProviderDollarCapSeconds, readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { hostedVoiceBilledSeconds, hostedVoiceMaxDurationSeconds } from "@/app/voice/hostedVoiceBillingSeconds";
+import { hostedVoiceImageInputBindingRef } from "@/app/voice/hostedVoiceLeaseLifecycle";
 
 type VoiceDenyReason =
     | "voice_disabled"
@@ -214,6 +215,8 @@ export function registerVoiceMintRoute(
                         grantedBy: billedSeconds === packReservedSeconds ? "pack" : quota.grantedBy,
                         providerId: hostedRealtimeBridgeProviderId,
                         providerBindingNonce: bindingNonce,
+                        ...(quota.selfHosted && purpose === "conversation" && packReservedSeconds === 0
+                            ? { providerBindingRef: hostedVoiceImageInputBindingRef } : {}),
                         reservedSeconds,
                         purpose,
                         packReservedSeconds,

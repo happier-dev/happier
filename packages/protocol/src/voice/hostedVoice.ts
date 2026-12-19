@@ -27,16 +27,34 @@ export function hostedVoicePackOfferIdV1(minutes: number): string {
 }
 
 const usageCounter = z.int().check(z.minimum(0));
-export const hostedVoiceProviderUsageSchema = z.object({
+export const hostedVoiceProviderModalityUsageSchema = z.object({
+    textInputTokens: z.optional(usageCounter),
+    imageInputTokens: z.optional(usageCounter),
+    audioInputTokens: z.optional(usageCounter),
+    cachedTextInputTokens: z.optional(usageCounter),
+    cachedImageInputTokens: z.optional(usageCounter),
+    cachedAudioInputTokens: z.optional(usageCounter),
+});
+
+/** A bridge report can advance the aggregates even when its breakdown is unusable. */
+export const hostedVoiceProviderUsageReportSchema = z.object({
     inputTokens: usageCounter,
     outputTokens: usageCounter,
     cachedInputTokens: usageCounter,
+    ...hostedVoiceProviderModalityUsageSchema.shape,
     interruptedInputTokens: z.optional(usageCounter),
     interruptedOutputTokens: z.optional(usageCounter),
     sttAudioBytes: usageCounter,
     ttsCharacters: usageCounter,
     llmUsageIncomplete: z.boolean(),
 }).check(z.refine(usage => usage.cachedInputTokens <= usage.inputTokens));
+
+export const hostedVoiceProviderUsageSchema = hostedVoiceProviderUsageReportSchema.check(z.refine(usage =>
+    (usage.textInputTokens ?? 0) + (usage.imageInputTokens ?? 0) + (usage.audioInputTokens ?? 0) <= usage.inputTokens &&
+    (usage.cachedTextInputTokens ?? 0) + (usage.cachedImageInputTokens ?? 0) + (usage.cachedAudioInputTokens ?? 0) <= usage.cachedInputTokens &&
+    (usage.imageInputTokens === undefined || (usage.cachedImageInputTokens ?? 0) <= usage.imageInputTokens) &&
+    (usage.audioInputTokens === undefined || (usage.cachedAudioInputTokens ?? 0) <= usage.audioInputTokens)
+));
 export type HostedVoiceProviderUsage = z.infer<typeof hostedVoiceProviderUsageSchema>;
 
 export const emptyHostedVoiceProviderUsage: HostedVoiceProviderUsage = {

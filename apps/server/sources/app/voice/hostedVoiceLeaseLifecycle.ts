@@ -1,8 +1,12 @@
-import { emptyHostedVoiceProviderUsage, hostedVoiceProviderUsageSchema, voiceHeartbeatIntervalMs, voiceHeartbeatGraceMs,
+import { emptyHostedVoiceProviderUsage, hostedVoiceProviderModalityUsageSchema, hostedVoiceProviderUsageReportSchema,
+    hostedVoiceProviderUsageSchema, voiceHeartbeatIntervalMs, voiceHeartbeatGraceMs,
     type HostedVoiceProviderUsage } from "@happier-dev/protocol/voice/hostedVoice";
 
 /** Two heartbeat intervals give a disconnected socket a short opportunity to reconnect. */
 export const voiceReconnectWindowMs = 2 * voiceHeartbeatIntervalMs;
+
+/** Hosted provider binding for an admitted visual conversation. Older leases have no visual binding. */
+export const hostedVoiceImageInputBindingRef = "hosted-image-input";
 
 export function getHostedVoiceLeaseRecoveryDeadlineMs(
     lease: Readonly<{
@@ -38,11 +42,23 @@ export function hostedVoiceLeaseHeartbeatWhere(now: Date, state: "live" | "stale
     ] };
 }
 
+const modalityFields = Object.keys(
+    hostedVoiceProviderModalityUsageSchema.shape,
+) as (keyof typeof hostedVoiceProviderModalityUsageSchema.shape)[];
+
+function readStoredProviderUsage(stored: unknown): HostedVoiceProviderUsage {
+    if (stored === null) return emptyHostedVoiceProviderUsage;
+    const usage = hostedVoiceProviderUsageReportSchema.parse(stored);
+    if (hostedVoiceProviderUsageSchema.safeParse(usage).success) return usage;
+    for (const field of modalityFields) delete usage[field];
+    return { ...usage, llmUsageIncomplete: true };
+}
+
 /** Cumulative reports can arrive out of order; a fenced socket can only add observed usage. */
 export function mergeHostedVoiceProviderUsage(stored: unknown, reported?: HostedVoiceProviderUsage): HostedVoiceProviderUsage {
-    const previous = stored === null ? emptyHostedVoiceProviderUsage : hostedVoiceProviderUsageSchema.parse(stored);
+    const previous = readStoredProviderUsage(stored);
     if (!reported) return previous;
-    return {
+    const aggregate = {
         inputTokens: Math.max(previous.inputTokens, reported.inputTokens),
         outputTokens: Math.max(previous.outputTokens, reported.outputTokens),
         cachedInputTokens: Math.max(previous.cachedInputTokens, reported.cachedInputTokens),
@@ -54,4 +70,17 @@ export function mergeHostedVoiceProviderUsage(stored: unknown, reported?: Hosted
         ttsCharacters: Math.max(previous.ttsCharacters, reported.ttsCharacters),
         llmUsageIncomplete: previous.llmUsageIncomplete || reported.llmUsageIncomplete,
     };
+    const fallback = { ...previous, ...aggregate, llmUsageIncomplete: true };
+    if (!hostedVoiceProviderUsageSchema.safeParse(reported).success) return fallback;
+
+    const merged = { ...previous, ...aggregate };
+    for (const field of modalityFields) {
+        const count = reported[field];
+        if (count !== undefined) merged[field] = Math.max(previous[field] ?? 0, count);
+    }
+    // Individually valid reports can disagree on the breakdown of the same
+    // aggregate. Keep the last usable breakdown and mark the report incomplete.
+    return hostedVoiceProviderUsageSchema.safeParse(merged).success
+        ? merged
+        : fallback;
 }
