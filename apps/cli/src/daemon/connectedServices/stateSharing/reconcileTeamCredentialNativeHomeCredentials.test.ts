@@ -151,4 +151,634 @@ describe('reconcileTeamCredentialNativeHomeCredentials', () => {
       expect((await readConnectedServiceStateSharingManifest(home)).teamCredentialDeliveries).toEqual([delivery]);
     } finally { await rm(baseDir, { recursive: true, force: true }); }
   });
+
+  it('overlaps independent top-level and nested homes under reverse-order completion with deduplicated RPC counts and boundary containment', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-native-withdraw-overlap-'));
+    try {
+      const createCustomHome = async (params: Readonly<{
+        rootDir?: string;
+        key: string;
+        storedAgentId: string;
+        deliveries: readonly Readonly<{
+          teamId: string;
+          resourceId: string;
+          credentialPaths: readonly string[];
+        }>[];
+      }>) => {
+        const home = join(params.rootDir ?? baseDir, normalizeMaterializationKeyForPath(params.key), params.storedAgentId);
+        await mkdir(join(home, 'muse'), { recursive: true });
+        for (const item of params.deliveries) {
+          for (const relPath of item.credentialPaths) {
+            await writeFile(join(home, relPath), deliveredAuth);
+          }
+        }
+        await writeFile(join(home, 'muse', 'settings.json'), 'member settings');
+        await writeConnectedServiceStateSharingManifest(home, {
+          v: 1,
+          requestedStateMode: 'isolated',
+          effectiveStateMode: 'isolated',
+          lastSyncAtMs: 0,
+          configEntries: ['muse/settings.json'],
+          stateEntries: [],
+          sessionFileMappings: [],
+          diagnostics: [],
+          teamCredentialDeliveries: params.deliveries.map(item => ({
+            teamId: item.teamId,
+            resourceId: item.resourceId,
+            credentialPaths: [...item.credentialPaths],
+          })),
+        });
+        return home;
+      };
+
+      const sortedTopKeys = ['run-top-0', 'run-top-1', 'run-top-2', 'run-top-3']
+        .sort((left, right) => normalizeMaterializationKeyForPath(left).localeCompare(normalizeMaterializationKeyForPath(right)));
+      const sortedNestedKeys = ['csm_nested_0', 'csm_nested_1', 'csm_nested_2', 'csm_nested_3']
+        .sort((left, right) => normalizeMaterializationKeyForPath(left).localeCompare(normalizeMaterializationKeyForPath(right)));
+
+      const topResourceIds = sortedTopKeys.map((_, index) => `share-top-${index}`);
+      const nestedResourceIds = sortedNestedKeys.map((_, index) => `share-nested-${index}`);
+      const sharedResourceId = 'share-shared-retained';
+
+      const withdrawnHomes: string[] = [];
+      const retainedHomes: string[] = [];
+
+      for (let index = 0; index < sortedTopKeys.length; index += 1) {
+        withdrawnHomes.push(await createCustomHome({
+          key: sortedTopKeys[index]!,
+          storedAgentId: 'muse',
+          deliveries: [{ teamId: 'team-1', resourceId: topResourceIds[index]!, credentialPaths: ['muse/auth.json'] }],
+        }));
+      }
+      for (let index = 0; index < sortedNestedKeys.length; index += 1) {
+        withdrawnHomes.push(await createCustomHome({
+          key: sortedNestedKeys[index]!,
+          storedAgentId: agentId,
+          deliveries: [{ teamId: 'team-1', resourceId: nestedResourceIds[index]!, credentialPaths: ['muse/auth.json'] }],
+        }));
+      }
+      for (const sharedKey of ['csm_shared_a', 'csm_shared_b']) {
+        retainedHomes.push(await createCustomHome({
+          key: sharedKey,
+          storedAgentId: agentId,
+          deliveries: [{ teamId: 'team-1', resourceId: sharedResourceId, credentialPaths: ['muse/auth.json'] }],
+        }));
+      }
+
+      const nestedState = await createCustomHome({
+        rootDir: join(withdrawnHomes[0]!, 'muse/native-state'),
+        key: 'nested',
+        storedAgentId: 'muse',
+        deliveries: [{ teamId: 'team-1', resourceId: topResourceIds[0]!, credentialPaths: ['muse/auth.json'] }],
+      });
+      const foreignHome = await createCustomHome({
+        rootDir: join(baseDir, 'requester-accounts', 'foreign-account'),
+        key: 'csm_foreign',
+        storedAgentId: agentId,
+        deliveries: [{ teamId: 'team-1', resourceId: topResourceIds[0]!, credentialPaths: ['muse/auth.json'] }],
+      });
+
+      const topGates = new Map(topResourceIds.map(id => [id, Promise.withResolvers<void>()]));
+      const nestedOrder = [...nestedResourceIds, sharedResourceId];
+      const nestedGates = new Map(nestedOrder.map(id => [id, Promise.withResolvers<void>()]));
+      const topFallbackTimers: ReturnType<typeof setTimeout>[] = [];
+      const nestedFallbackTimers: ReturnType<typeof setTimeout>[] = [];
+      const topCompletionOrder: string[] = [];
+      const seenResources = new Set<string>();
+      let totalCalls = 0;
+      let topActive = 0;
+      let topPeak = 0;
+      let topArrived = 0;
+      let topReleased = false;
+      let nestedActive = 0;
+      let nestedPeak = 0;
+      let nestedArrived = 0;
+      let nestedReleased = false;
+
+      const reconcile = createTeamCredentialNativeHomeCredentialReconciler({
+        baseDir,
+        homeDomainAction: async request => {
+          const resourceId = String((request.input as { resourceId?: string } | undefined)?.resourceId ?? '');
+          totalCalls += 1;
+          seenResources.add(resourceId);
+
+          if (topGates.has(resourceId)) {
+            topActive += 1;
+            topPeak = Math.max(topPeak, topActive);
+            topArrived += 1;
+            const gate = topGates.get(resourceId)!;
+            const timer = setTimeout(() => { gate.resolve(); }, 25);
+            topFallbackTimers.push(timer);
+            if (topArrived === topResourceIds.length && !topReleased) {
+              topReleased = true;
+              for (const t of topFallbackTimers) clearTimeout(t);
+              void (async () => {
+                for (let idx = topResourceIds.length - 1; idx >= 0; idx -= 1) {
+                  topGates.get(topResourceIds[idx]!)!.resolve();
+                  await Promise.resolve();
+                  await Promise.resolve();
+                }
+              })();
+            }
+            try {
+              await gate.promise;
+              topCompletionOrder.push(resourceId);
+              return { resources: [], nextCursor: null };
+            } finally {
+              clearTimeout(timer);
+              topActive -= 1;
+            }
+          }
+
+          nestedActive += 1;
+          nestedPeak = Math.max(nestedPeak, nestedActive);
+          nestedArrived += 1;
+          const gate = nestedGates.get(resourceId)!;
+          const timer = setTimeout(() => { gate.resolve(); }, 25);
+          nestedFallbackTimers.push(timer);
+          if (nestedArrived === nestedOrder.length && !nestedReleased) {
+            nestedReleased = true;
+            for (const t of nestedFallbackTimers) clearTimeout(t);
+            void (async () => {
+              for (let idx = nestedOrder.length - 1; idx >= 0; idx -= 1) {
+                nestedGates.get(nestedOrder[idx]!)!.resolve();
+                await Promise.resolve();
+                await Promise.resolve();
+              }
+            })();
+          }
+          try {
+            await gate.promise;
+            if (resourceId === sharedResourceId) {
+              return {
+                resources: [{ ...catalog('current'), id: sharedResourceId }],
+                nextCursor: null,
+              };
+            }
+            return { resources: [], nextCursor: null };
+          } finally {
+            clearTimeout(timer);
+            nestedActive -= 1;
+          }
+        },
+      });
+
+      await reconcile();
+
+      expect(totalCalls).toBe(9);
+      expect(seenResources.size).toBe(9);
+      expect(topActive).toBe(0);
+      expect(nestedActive).toBe(0);
+      expect(topPeak).toBe(4);
+      expect(nestedPeak).toBe(5);
+      expect(topCompletionOrder).toEqual(['share-top-3', 'share-top-2', 'share-top-1', 'share-top-0']);
+
+      for (const home of withdrawnHomes) {
+        await expect(stat(join(home, 'muse/auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await readFile(join(home, 'muse/settings.json'), 'utf8')).toBe('member settings');
+        expect((await readConnectedServiceStateSharingManifest(home)).teamCredentialDeliveries).toEqual([]);
+      }
+      for (const home of retainedHomes) {
+        await expect(readFile(join(home, 'muse/auth.json'), 'utf8')).resolves.toContain('dummy-member-key');
+      }
+      await expect(stat(join(nestedState, 'muse/auth.json'))).resolves.toBeTruthy();
+      await expect(stat(join(foreignHome, 'muse/auth.json'))).resolves.toBeTruthy();
+    } finally {
+      await rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('overlaps multiple deliveries within one home under reverse-order completion while preserving exact retained manifest order', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-native-withdraw-multi-order-'));
+    try {
+      const deliveries = Array.from({ length: 6 }, (_, index) => ({
+        teamId: 'team-1',
+        resourceId: `share-multi-${index}`,
+        credentialPaths: [`muse/auth-${index}.json`],
+      }));
+      const home = join(baseDir, normalizeMaterializationKeyForPath('csm_multi_order'), 'muse');
+      await mkdir(join(home, 'muse'), { recursive: true });
+      for (const item of deliveries) {
+        await writeFile(join(home, item.credentialPaths[0]!), deliveredAuth);
+      }
+      await writeFile(join(home, 'muse', 'settings.json'), 'member settings');
+      await writeConnectedServiceStateSharingManifest(home, {
+        v: 1,
+        requestedStateMode: 'isolated',
+        effectiveStateMode: 'isolated',
+        lastSyncAtMs: 0,
+        configEntries: ['muse/settings.json'],
+        stateEntries: [],
+        sessionFileMappings: [],
+        diagnostics: [],
+        teamCredentialDeliveries: deliveries,
+      });
+
+      const gates = Array.from({ length: deliveries.length }, () => Promise.withResolvers<void>());
+      const fallbackTimers: ReturnType<typeof setTimeout>[] = [];
+      const completionOrder: number[] = [];
+      let calls = 0;
+      let active = 0;
+      let peak = 0;
+      let arrived = 0;
+      let released = false;
+
+      const reconcile = createTeamCredentialNativeHomeCredentialReconciler({
+        baseDir,
+        homeDomainAction: async request => {
+          const resourceId = String((request.input as { resourceId?: string } | undefined)?.resourceId ?? '');
+          const index = Number(resourceId.replace('share-multi-', ''));
+          calls += 1;
+          active += 1;
+          peak = Math.max(peak, active);
+          arrived += 1;
+          const gate = gates[index]!;
+          const timer = setTimeout(() => { gate.resolve(); }, 25);
+          fallbackTimers.push(timer);
+          if (arrived === deliveries.length && !released) {
+            released = true;
+            for (const t of fallbackTimers) clearTimeout(t);
+            void (async () => {
+              for (let idx = deliveries.length - 1; idx >= 0; idx -= 1) {
+                gates[idx]!.resolve();
+                await Promise.resolve();
+                await Promise.resolve();
+              }
+            })();
+          }
+          try {
+            await gate.promise;
+            completionOrder.push(index);
+            if (index % 2 === 0) {
+              return { resources: [{ ...catalog('current'), id: resourceId }], nextCursor: null };
+            }
+            return { resources: [], nextCursor: null };
+          } finally {
+            clearTimeout(timer);
+            active -= 1;
+          }
+        },
+      });
+
+      await reconcile();
+
+      expect(calls).toBe(6);
+      expect(active).toBe(0);
+      expect(peak).toBe(6);
+      expect(completionOrder).toEqual([5, 4, 3, 2, 1, 0]);
+      for (let index = 0; index < deliveries.length; index += 1) {
+        const filePath = join(home, deliveries[index]!.credentialPaths[0]!);
+        if (index % 2 === 0) {
+          await expect(stat(filePath)).resolves.toBeTruthy();
+        } else {
+          await expect(stat(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+        }
+      }
+      expect(
+        (await readConnectedServiceStateSharingManifest(home)).teamCredentialDeliveries?.map(item => item.resourceId),
+      ).toEqual(['share-multi-0', 'share-multi-2', 'share-multi-4']);
+    } finally {
+      await rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('settles all overlapping delivery checks and fails deterministically in declaration order without deleting any file on partial failure', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-native-withdraw-partial-delivery-'));
+    try {
+      const deliveries = Array.from({ length: 6 }, (_, index) => ({
+        teamId: 'team-1',
+        resourceId: `share-fail-${index}`,
+        credentialPaths: [`muse/auth-${index}.json`],
+      }));
+      const home = join(baseDir, normalizeMaterializationKeyForPath('csm_partial_delivery'), 'muse');
+      await mkdir(join(home, 'muse'), { recursive: true });
+      for (const item of deliveries) {
+        await writeFile(join(home, item.credentialPaths[0]!), deliveredAuth);
+      }
+      await writeFile(join(home, 'muse', 'settings.json'), 'member settings');
+      await writeConnectedServiceStateSharingManifest(home, {
+        v: 1,
+        requestedStateMode: 'isolated',
+        effectiveStateMode: 'isolated',
+        lastSyncAtMs: 0,
+        configEntries: ['muse/settings.json'],
+        stateEntries: [],
+        sessionFileMappings: [],
+        diagnostics: [],
+        teamCredentialDeliveries: deliveries,
+      });
+
+      const gates = Array.from({ length: deliveries.length }, () => Promise.withResolvers<void>());
+      const fallbackTimers: ReturnType<typeof setTimeout>[] = [];
+      let calls = 0;
+      let active = 0;
+      let peak = 0;
+      let arrived = 0;
+      let scheduled = false;
+
+      const reconcile = createTeamCredentialNativeHomeCredentialReconciler({
+        baseDir,
+        homeDomainAction: async request => {
+          const resourceId = String((request.input as { resourceId?: string } | undefined)?.resourceId ?? '');
+          const index = Number(resourceId.replace('share-fail-', ''));
+          calls += 1;
+          active += 1;
+          peak = Math.max(peak, active);
+          arrived += 1;
+          const gate = gates[index]!;
+          const timer = setTimeout(() => {
+            if (index === 0) {
+              gate.reject(Object.assign(new Error('broker down'), { code: 'broker_unavailable' }));
+            } else if (index === 3) {
+              gate.reject(Object.assign(new Error('transport down'), { status: 503 }));
+            } else {
+              gate.resolve();
+            }
+          }, 25);
+          fallbackTimers.push(timer);
+          if (arrived === deliveries.length && !scheduled) {
+            scheduled = true;
+            for (const t of fallbackTimers) clearTimeout(t);
+            gates[3]!.reject(Object.assign(new Error('transport down'), { status: 503 }));
+            gates[1]!.resolve();
+            gates[2]!.resolve();
+            gates[4]!.resolve();
+            gates[5]!.resolve();
+            setTimeout(() => {
+              gates[0]!.reject(Object.assign(new Error('broker down'), { code: 'broker_unavailable' }));
+            }, 15);
+          }
+          try {
+            await gate.promise;
+            return { resources: [], nextCursor: null };
+          } finally {
+            clearTimeout(timer);
+            active -= 1;
+          }
+        },
+      });
+
+      let caught: unknown;
+      try {
+        await reconcile();
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(AggregateError);
+      const errors = (caught as AggregateError).errors as Array<{ code?: string }>;
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.code).toBe('broker_unavailable');
+      expect(calls).toBe(6);
+      expect(active).toBe(0);
+      expect(peak).toBe(6);
+
+      for (const item of deliveries) {
+        await expect(stat(join(home, item.credentialPaths[0]!))).resolves.toBeTruthy();
+      }
+      expect((await readConnectedServiceStateSharingManifest(home)).teamCredentialDeliveries).toEqual(deliveries);
+    } finally {
+      await rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves deterministic sorted AggregateError order across independent homes under out-of-order partial failure while completing healthy siblings', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-native-withdraw-home-errors-'));
+    try {
+      const sortedErrKeys = ['run-err-a', 'run-err-b', 'run-err-c', 'run-err-d']
+        .sort((left, right) => normalizeMaterializationKeyForPath(left).localeCompare(normalizeMaterializationKeyForPath(right)));
+      const homes: string[] = [];
+      for (let index = 0; index < sortedErrKeys.length; index += 1) {
+        const home = join(baseDir, normalizeMaterializationKeyForPath(sortedErrKeys[index]!), 'muse');
+        await mkdir(join(home, 'muse'), { recursive: true });
+        await writeFile(join(home, 'muse', 'auth.json'), deliveredAuth);
+        await writeFile(join(home, 'muse', 'settings.json'), 'member settings');
+        await writeConnectedServiceStateSharingManifest(home, {
+          v: 1,
+          requestedStateMode: 'isolated',
+          effectiveStateMode: 'isolated',
+          lastSyncAtMs: 0,
+          configEntries: ['muse/settings.json'],
+          stateEntries: [],
+          sessionFileMappings: [],
+          diagnostics: [],
+          teamCredentialDeliveries: [{
+            teamId: 'team-1',
+            resourceId: `share-err-${index}`,
+            credentialPaths: ['muse/auth.json'],
+          }],
+        });
+        homes.push(home);
+      }
+
+      const gates = Array.from({ length: homes.length }, () => Promise.withResolvers<void>());
+      const fallbackTimers: ReturnType<typeof setTimeout>[] = [];
+      let calls = 0;
+      let active = 0;
+      let peak = 0;
+      let arrived = 0;
+      let scheduled = false;
+
+      const reconcile = createTeamCredentialNativeHomeCredentialReconciler({
+        baseDir,
+        homeDomainAction: async request => {
+          const resourceId = String((request.input as { resourceId?: string } | undefined)?.resourceId ?? '');
+          const index = Number(resourceId.replace('share-err-', ''));
+          calls += 1;
+          active += 1;
+          peak = Math.max(peak, active);
+          arrived += 1;
+          const gate = gates[index]!;
+          const timer = setTimeout(() => {
+            if (index === 0) {
+              gate.reject(Object.assign(new Error('broker down'), { code: 'broker_unavailable' }));
+            } else if (index === 3) {
+              gate.reject(Object.assign(new Error('transport down'), { status: 503 }));
+            } else {
+              gate.resolve();
+            }
+          }, 25);
+          fallbackTimers.push(timer);
+          if (arrived === homes.length && !scheduled) {
+            scheduled = true;
+            for (const t of fallbackTimers) clearTimeout(t);
+            gates[3]!.reject(Object.assign(new Error('transport down'), { status: 503 }));
+            gates[1]!.resolve();
+            gates[2]!.resolve();
+            setTimeout(() => {
+              gates[0]!.reject(Object.assign(new Error('broker down'), { code: 'broker_unavailable' }));
+            }, 15);
+          }
+          try {
+            await gate.promise;
+            return { resources: [], nextCursor: null };
+          } finally {
+            clearTimeout(timer);
+            active -= 1;
+          }
+        },
+      });
+
+      let caught: unknown;
+      try {
+        await reconcile();
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(AggregateError);
+      const errorCodes = ((caught as AggregateError).errors as Array<{ code?: string }>).map(error => error.code);
+      expect(errorCodes).toEqual(['broker_unavailable', 'provider_catalog_unavailable']);
+      expect(calls).toBe(4);
+      expect(active).toBe(0);
+      expect(peak).toBe(4);
+
+      await expect(stat(join(homes[0]!, 'muse/auth.json'))).resolves.toBeTruthy();
+      await expect(stat(join(homes[1]!, 'muse/auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(join(homes[2]!, 'muse/auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(join(homes[3]!, 'muse/auth.json'))).resolves.toBeTruthy();
+    } finally {
+      await rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('honors pre-aborted and mid-flight AbortSignal cancellation across overlapping Home RPCs with zero premature deletions', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-native-withdraw-abort-'));
+    try {
+      const topHomes: string[] = [];
+      const nestedHomes: string[] = [];
+      for (let index = 0; index < 4; index += 1) {
+        const home = join(baseDir, normalizeMaterializationKeyForPath(`run-abort-${index}`), 'muse');
+        await mkdir(join(home, 'muse'), { recursive: true });
+        await writeFile(join(home, 'muse', 'auth.json'), deliveredAuth);
+        await writeFile(join(home, 'muse', 'settings.json'), 'member settings');
+        await writeConnectedServiceStateSharingManifest(home, {
+          v: 1,
+          requestedStateMode: 'isolated',
+          effectiveStateMode: 'isolated',
+          lastSyncAtMs: 0,
+          configEntries: ['muse/settings.json'],
+          stateEntries: [],
+          sessionFileMappings: [],
+          diagnostics: [],
+          teamCredentialDeliveries: [{
+            teamId: 'team-1',
+            resourceId: `share-abort-top-${index}`,
+            credentialPaths: ['muse/auth.json'],
+          }],
+        });
+        topHomes.push(home);
+      }
+      for (let index = 0; index < 2; index += 1) {
+        const home = join(baseDir, normalizeMaterializationKeyForPath(`csm_abort_nested_${index}`), agentId);
+        await mkdir(join(home, 'muse'), { recursive: true });
+        await writeFile(join(home, 'muse', 'auth.json'), deliveredAuth);
+        await writeFile(join(home, 'muse', 'settings.json'), 'member settings');
+        await writeConnectedServiceStateSharingManifest(home, {
+          v: 1,
+          requestedStateMode: 'isolated',
+          effectiveStateMode: 'isolated',
+          lastSyncAtMs: 0,
+          configEntries: ['muse/settings.json'],
+          stateEntries: [],
+          sessionFileMappings: [],
+          diagnostics: [],
+          teamCredentialDeliveries: [{
+            teamId: 'team-1',
+            resourceId: `share-abort-nested-${index}`,
+            credentialPaths: ['muse/auth.json'],
+          }],
+        });
+        nestedHomes.push(home);
+      }
+
+      // Pre-aborted signal must fail fast with zero RPC calls and zero deletions.
+      const preController = new AbortController();
+      preController.abort(new Error('pre-aborted'));
+      let preCalls = 0;
+      const preReconcile = createTeamCredentialNativeHomeCredentialReconciler({
+        baseDir,
+        signal: preController.signal,
+        homeDomainAction: async () => {
+          preCalls += 1;
+          return { resources: [], nextCursor: null };
+        },
+      });
+      await expect(preReconcile()).rejects.toThrow('pre-aborted');
+      expect(preCalls).toBe(0);
+
+      // Mid-flight signal must cancel all overlapping top-level RPCs cleanly and never start nested phase.
+      const midController = new AbortController();
+      let active = 0;
+      let peak = 0;
+      let arrived = 0;
+      let abortedObservers = 0;
+      let nestedCalls = 0;
+      let abortFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const midReconcile = createTeamCredentialNativeHomeCredentialReconciler({
+        baseDir,
+        signal: midController.signal,
+        homeDomainAction: async request => {
+          const resourceId = String((request.input as { resourceId?: string } | undefined)?.resourceId ?? '');
+          if (resourceId.startsWith('share-abort-nested-')) {
+            nestedCalls += 1;
+          }
+          active += 1;
+          peak = Math.max(peak, active);
+          arrived += 1;
+          if (arrived === 1 && abortFallbackTimer === undefined) {
+            abortFallbackTimer = setTimeout(() => {
+              if (!midController.signal.aborted) midController.abort(new Error('mid-flight-cancel'));
+            }, 25);
+          }
+          if (arrived === topHomes.length) {
+            if (abortFallbackTimer !== undefined) clearTimeout(abortFallbackTimer);
+            queueMicrotask(() => {
+              if (!midController.signal.aborted) midController.abort(new Error('mid-flight-cancel'));
+            });
+          }
+          try {
+            await new Promise<void>((_, reject) => {
+              const signal = request.signal;
+              const onAbort = () => {
+                abortedObservers += 1;
+                reject(signal?.reason ?? new Error('aborted'));
+              };
+              if (signal?.aborted) {
+                onAbort();
+                return;
+              }
+              signal?.addEventListener('abort', onAbort, { once: true });
+            });
+            return { resources: [], nextCursor: null };
+          } finally {
+            active -= 1;
+          }
+        },
+      });
+
+      let caught: unknown;
+      try {
+        await midReconcile();
+      } catch (error) {
+        caught = error;
+      } finally {
+        if (abortFallbackTimer !== undefined) clearTimeout(abortFallbackTimer);
+      }
+
+      expect(caught).not.toBeInstanceOf(AggregateError);
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toBe('mid-flight-cancel');
+      expect(peak).toBe(4);
+      expect(abortedObservers).toBe(4);
+      expect(active).toBe(0);
+      expect(nestedCalls).toBe(0);
+      for (const home of [...topHomes, ...nestedHomes]) {
+        await expect(stat(join(home, 'muse/auth.json'))).resolves.toBeTruthy();
+      }
+    } finally {
+      await rm(baseDir, { recursive: true, force: true });
+    }
+  });
 });

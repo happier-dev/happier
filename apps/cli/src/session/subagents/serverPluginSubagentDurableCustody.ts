@@ -268,6 +268,24 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
         ? Object.freeze({ status: 'available' as const })
         : Object.freeze({ status: 'unavailable' as const, code: 'plugin_subagent_durable_custody_unverified' });
     },
+    async get(options) {
+      const credentials = await readCurrentCredentials(options.signal);
+      await ensureCapability(credentials, options.signal);
+      if (options.subagentId.trim().length === 0 || options.subagentId.length > 4_096) return null;
+      try {
+        const retained = await readSelected(credentials, options.subagentId, options.signal);
+        if (!retained) return null;
+        if (options.knownRevision !== undefined && Number(options.knownRevision) >= retained.revision) {
+          remember(retained);
+          return project(retained, params.identity.parentSessionId);
+        }
+        const nativeChild = await readNativeChild(retained, () => readCryptoContext(credentials, options.signal));
+        remember(retained, nativeChild);
+        return project(retained, params.identity.parentSessionId, nativeChild ?? undefined);
+      } catch (error) {
+        fail(error);
+      }
+    },
     async list(options) {
       const credentials = await readCurrentCredentials(options.signal);
       await ensureCapability(credentials, options.signal);

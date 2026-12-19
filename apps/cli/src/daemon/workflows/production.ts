@@ -2876,26 +2876,32 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
           && isWorkflowSeriesCondition(block.onlyWhen))) {
         const actionContext = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
+        const executeContext = { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) };
+        // Multi-row keyset page size for `workflow.run.list` (server accepts any positive page preference
+        // up to WORKFLOW_PAGE_DATABASE_BATCH_ROWS=128); the cursor loop remains unbounded until a rooted
+        // prior Run is found or `nextCursor` terminates.
+        const ALERT_COOLDOWN_PRIOR_RUN_LIST_PAGE_LIMIT = 20;
         let cursor: string | undefined;
-        while (true) {
+        priorRunPages: while (true) {
           const listed = await params.execution.detachedRun.actionExecutor.execute('workflow.run.list', {
             origin: 'automation', automationId: claim.automationId, triggerId: claim.automationCause.triggerId,
-            states: ['succeeded', 'failed', 'cancelled'], projection: 'membership', limit: 1,
+            states: ['succeeded', 'failed', 'cancelled'], projection: 'membership', limit: ALERT_COOLDOWN_PRIOR_RUN_LIST_PAGE_LIMIT,
             ...(cursor ? { cursor } : {}),
-          }, { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) });
+          }, executeContext);
           if (!listed.ok) throw Object.assign(new Error(listed.errorCode), { code: listed.errorCode });
           const page = WorkflowRunListResultV1Schema.parse(listed.result);
-          const priorRun = page.runs[0];
-          if (!priorRun) break;
-          const opened = await params.execution.detachedRun.actionExecutor.execute('workflow.run.invocations.list', {
-            runId: priorRun.id, parentRecordId: null, memberOrdinal: '0', includeContent: true, limit: 1,
-          }, { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) });
-          if (!opened.ok) throw Object.assign(new Error(opened.errorCode), { code: opened.errorCode });
-          const priorRoot = WorkflowInvocationListResultV1Schema.parse(opened.result).invocationDetails?.find(detail =>
-            detail.progress.blockKind === 'root');
-          if (priorRoot) {
-            priorAlertConditionStates = priorRoot.progress.alertConditionStates;
-            break;
+          if (page.runs.length === 0) break;
+          for (const priorRun of page.runs) {
+            const opened = await params.execution.detachedRun.actionExecutor.execute('workflow.run.invocations.list', {
+              runId: priorRun.id, parentRecordId: null, memberOrdinal: '0', includeContent: true, limit: 1,
+            }, executeContext);
+            if (!opened.ok) throw Object.assign(new Error(opened.errorCode), { code: opened.errorCode });
+            const priorRoot = WorkflowInvocationListResultV1Schema.parse(opened.result).invocationDetails?.find(detail =>
+              detail.progress.blockKind === 'root');
+            if (priorRoot) {
+              priorAlertConditionStates = priorRoot.progress.alertConditionStates;
+              break priorRunPages;
+            }
           }
           if (!page.nextCursor) break;
           cursor = page.nextCursor;

@@ -21,57 +21,108 @@ export function createTeamCredentialNativeHomeCredentialReconciler(input: Withdr
   return createCoalescedAsyncPass(() => reconcileTeamCredentialNativeHomeCredentials(input)).trigger;
 }
 
+type HomeReconcileOutcome =
+  | Readonly<{ kind: 'notManifest'; home: string }>
+  | Readonly<{ kind: 'ok'; home: string }>
+  | Readonly<{ kind: 'failed'; home: string; error: unknown }>;
+
+async function settleAllInOrder<T, R>(
+  items: readonly T[],
+  signal: AbortSignal | undefined,
+  run: (item: T) => Promise<R>,
+): Promise<R[]> {
+  signal?.throwIfAborted();
+  if (items.length === 0) return [];
+  const settled = await Promise.allSettled(items.map((item) => run(item)));
+  signal?.throwIfAborted();
+  const results: R[] = [];
+  for (const outcome of settled) {
+    if (outcome.status === 'rejected') throw outcome.reason;
+    results.push(outcome.value);
+  }
+  return results;
+}
+
 async function reconcileTeamCredentialNativeHomeCredentials(input: WithdrawalScope): Promise<void> {
   input.signal?.throwIfAborted();
   const resources = new Map<string, Promise<readonly TeamCredentialResourceCatalogEntryV1[]>>();
   const failures: unknown[] = [];
-  const reconcileHome = async (home: string): Promise<boolean> => {
+  const readDeliveryResource = (delivery: Readonly<{ teamId?: string; resourceId: string }>) => {
+    const key = JSON.stringify([delivery.teamId ?? null, delivery.resourceId]);
+    let current = resources.get(key);
+    if (!current) {
+      current = readSessionTeamCredentialResourceCatalog({
+        homeDomainAction: input.homeDomainAction, applications: [], resourceId: delivery.resourceId,
+        ...(delivery.teamId ? { teamIds: [delivery.teamId] } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+      });
+      resources.set(key, current);
+    }
+    return current;
+  };
+  const reconcileHome = async (home: string): Promise<HomeReconcileOutcome> => {
+    input.signal?.throwIfAborted();
     try {
       return await runSerializedMaterializationPromotion(home, async () => {
         const manifest = await readExistingConnectedServiceStateSharingManifest(home);
-        if (!manifest) return false;
-        if (!manifest.teamCredentialDeliveries?.length) return true;
+        if (!manifest) return { kind: 'notManifest' as const, home };
+        if (!manifest.teamCredentialDeliveries?.length) return { kind: 'ok' as const, home };
+        const deliveryChecks = await settleAllInOrder(
+          manifest.teamCredentialDeliveries,
+          input.signal,
+          async (delivery) => {
+            const rows = await readDeliveryResource(delivery);
+            const resource = rows.find(row => row.id === delivery.resourceId);
+            // Successful absence is Home's unentitled answer. A source outage,
+            // corrupt projection, stale tuple or transport failure cannot prove withdrawal.
+            const withdrawn = !resource || resource.readiness.kind === 'available' && !resource.mayReceiveDirect;
+            return { delivery, withdrawn };
+          },
+        );
         const retained = [];
-        for (const delivery of manifest.teamCredentialDeliveries) {
+        for (const { delivery, withdrawn } of deliveryChecks) {
           input.signal?.throwIfAborted();
-          const key = JSON.stringify([delivery.teamId ?? null, delivery.resourceId]);
-          let current = resources.get(key);
-          if (!current) {
-            current = readSessionTeamCredentialResourceCatalog({
-              homeDomainAction: input.homeDomainAction, applications: [], resourceId: delivery.resourceId,
-              ...(delivery.teamId ? { teamIds: [delivery.teamId] } : {}),
-              ...(input.signal ? { signal: input.signal } : {}),
-            });
-            resources.set(key, current);
-          }
-          const rows = await current;
-          const resource = rows.find(row => row.id === delivery.resourceId);
-          // Successful absence is Home's unentitled answer. A source outage,
-          // corrupt projection, stale tuple or transport failure cannot prove withdrawal.
-          const withdrawn = !resource || resource.readiness.kind === 'available' && !resource.mayReceiveDirect;
           if (!withdrawn) { retained.push(delivery); continue; }
           await removeConnectedServiceNativeHomeCredentials({ targetRoot: home, declaredSecretEntries: delivery.credentialPaths });
         }
         if (retained.length !== manifest.teamCredentialDeliveries.length) {
           await writeConnectedServiceStateSharingManifest(home, { ...manifest, teamCredentialDeliveries: retained }, undefined, manifest);
         }
-        return true;
+        return { kind: 'ok' as const, home };
       }, input.signal);
     } catch (error) {
       input.signal?.throwIfAborted();
-      failures.push(error);
-      return true;
+      return { kind: 'failed', home, error };
     }
   };
-  for (const identity of await listConnectedServiceMaterializedIdentityRoots(input.baseDir)) {
-    input.signal?.throwIfAborted();
-    // The existing hierarchy has either routing-id or plugin/local-id homes.
-    // Recognize stored manifests even after plugin uninstall, and stop at a home;
-    // never traverse native state, attempts, or another requester's namespace.
-    for (const directory of await readConnectedServiceHomeDirectoryNames(identity.path)) {
-      const home = join(identity.path, directory);
-      if (await reconcileHome(home)) continue;
-      for (const localId of await readConnectedServiceHomeDirectoryNames(home)) await reconcileHome(join(home, localId));
+  const identities = [...(await listConnectedServiceMaterializedIdentityRoots(input.baseDir))]
+    .sort((left, right) => left.name.localeCompare(right.name));
+  // The existing hierarchy has either routing-id or plugin/local-id homes.
+  // Recognize stored manifests even after plugin uninstall, and stop at a home;
+  // never traverse native state, attempts, or another requester's namespace.
+  const topLevelHomes = (await settleAllInOrder(identities, input.signal, async (identity) => {
+    const directories = [...(await readConnectedServiceHomeDirectoryNames(identity.path))]
+      .sort((left, right) => left.localeCompare(right));
+    return directories.map((directory) => join(identity.path, directory));
+  })).flat();
+  const topLevelOutcomes = await settleAllInOrder(topLevelHomes, input.signal, reconcileHome);
+  const nonManifestDirs: string[] = [];
+  for (const outcome of topLevelOutcomes) {
+    if (outcome.kind === 'notManifest') {
+      nonManifestDirs.push(outcome.home);
+    } else if (outcome.kind === 'failed') {
+      failures.push(outcome.error);
+    }
+  }
+  if (nonManifestDirs.length > 0) {
+    const nestedHomes = (await settleAllInOrder(nonManifestDirs, input.signal, async (home) => {
+      const localIds = [...(await readConnectedServiceHomeDirectoryNames(home))]
+        .sort((left, right) => left.localeCompare(right));
+      return localIds.map((localId) => join(home, localId));
+    })).flat();
+    const nestedOutcomes = await settleAllInOrder(nestedHomes, input.signal, reconcileHome);
+    for (const outcome of nestedOutcomes) {
+      if (outcome.kind === 'failed') failures.push(outcome.error);
     }
   }
   if (failures.length) throw new AggregateError(failures, 'Team delivered credential cleanup failed');

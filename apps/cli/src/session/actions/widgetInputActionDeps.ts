@@ -29,6 +29,17 @@ type Candidate = Descriptor & WidgetCandidateIdentityV1 & Readonly<{
     configurationAvailable?: true;
 }>;
 
+/** Overlap finite independent transport reads while preserving declaration-order failure settlement. */
+async function awaitAllInOrder<T extends readonly unknown[] | []>(
+    values: T,
+): Promise<{ -readonly [P in keyof T]: Awaited<T[P]> }> {
+    const settled = await Promise.allSettled(values);
+    for (const entry of settled) {
+        if (entry.status === 'rejected') throw entry.reason;
+    }
+    return settled.map(entry => (entry as PromiseFulfilledResult<unknown>).value) as { -readonly [P in keyof T]: Awaited<T[P]> };
+}
+
 /** Host-specific transport reads feed the same binding/schema/options owner used by the UI. */
 export function createCliWidgetInputActionDepsV1(input: Readonly<{
     serverId: string;
@@ -104,18 +115,24 @@ export function createCliWidgetInputActionDepsV1(input: Readonly<{
         if ((reference.kind === 'inline' || reference.kind === 'artifact') && !authored) return unavailable;
         const definition = authored?.body.kind === 'installed' || authored?.body.kind === 'builtin' ? authored.body : reference;
         const sessionTarget = readWidgetActionSessionTargetV1(consumer.surface, consumer.selectedSession);
-        const candidate = (await input.readCandidates(context.signal, sessionTarget,
-            definition.kind === 'installed' ? definition.surface.pluginId : undefined)).find(candidate => candidate.availability === 'available'
+        context.signal?.throwIfAborted();
+        const [candidates, resources, current] = await awaitAllInOrder([
+            input.readCandidates(context.signal, sessionTarget,
+                definition.kind === 'installed' ? definition.surface.pluginId : undefined),
+            authored && authored.body.kind !== 'installed' && authored.body.kind !== 'builtin'
+                ? input.readResources?.(context.signal, sessionTarget) ?? Promise.resolve(null)
+                : Promise.resolve(null),
+            input.readViewerPurposeContext?.(context.signal, context) ?? Promise.resolve(null),
+        ]);
+        const candidate = candidates.find(candidate => candidate.availability === 'available'
             && isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition));
         const native = definition.kind === 'builtin' ? readBuiltinWidgetDescriptorV1(definition) : null;
-        const resources = authored && authored.body.kind !== 'installed' && authored.body.kind !== 'builtin' ? await input.readResources?.(context.signal, sessionTarget) : null;
         const descriptor: Descriptor | undefined = authored?.body.kind === 'builtin'
             ? native ? { ...native, ...authored } : undefined
             : authored && authored.body.kind !== 'installed'
             ? { ...authored, resources: readWidgetDefinitionResourcesV1(authored), resourceDeclarations: resources?.resources ?? [] }
             : candidate && (authored ? { ...candidate, sizeDeclaration: authored.sizeDeclaration, inputs: authored.inputs, inputSchema: authored.inputSchema,
                 connectedAccountPurposeBindings: authored.connectedAccountPurposeBindings } : candidate);
-        const current = await input.readViewerPurposeContext?.(context.signal, context);
         context.signal?.throwIfAborted();
         if (!descriptor || current?.profile.id !== input.accountId) return unavailable;
         return resolveWidgetConnectedAccountOptionsV1({ descriptor, resources: descriptor.resourceDeclarations ?? [],
@@ -162,8 +179,13 @@ export function createCliWidgetInputActionDepsV1(input: Readonly<{
                 const targetDeclaration = readWidgetInputTargetV1(descriptor);
                 if (targetDeclaration.kind === 'invalid') return null;
                 if (targetDeclaration.kind === 'session') {
-                    const bound = resolveConfiguredWidgetTargetInputV1({ instance: request.instance, descriptor, providedContext: await readProvidedContext(request),
-                        viewerValues: (await readViewerPurpose(request, descriptor))?.values ?? {} });
+                    request.signal?.throwIfAborted();
+                    const [providedContext, viewerPurpose] = await awaitAllInOrder([
+                        readProvidedContext(request),
+                        readViewerPurpose(request, descriptor),
+                    ]);
+                    const bound = resolveConfiguredWidgetTargetInputV1({ instance: request.instance, descriptor, providedContext,
+                        viewerValues: viewerPurpose?.values ?? {} });
                     const session = bound.status === 'ready' ? VoiceTrackedSessionAddressV1Schema.safeParse(readInputPath(bound.input, targetDeclaration.path)) : null;
                     if (session?.success && isSessionHomeAdmitted(session.data.serverId) && await input.validateSession(session.data, request.signal)) {
                         const target = resources.length > 0 ? await input.readResources?.(request.signal, session.data) : undefined;
@@ -185,19 +207,25 @@ export function createCliWidgetInputActionDepsV1(input: Readonly<{
             // a unique current binding value, retaining exact Session access checks.
             if (!candidate && !authored) {
                 const providedContext = await readProvidedContext(request);
-                const discovered: Candidate[] = [];
+                const eligibleBindings: Array<Readonly<{ path: string; target: { serverId: string; sessionId: string } }>> = [];
                 for (const [path, binding] of Object.entries(request.instance.bindings)) {
                     const values = binding.kind === 'value' ? [binding.value]
                         : binding.kind === 'context' ? providedContext[binding.slot] ?? [] : [];
                     if (values.length !== 1) continue;
                     const target = VoiceTrackedSessionAddressV1Schema.safeParse(values[0]);
-                    if (!target.success || !isSessionHomeAdmitted(target.data.serverId) || !await input.validateSession(target.data, request.signal)) continue;
-                    const current = (await input.readCandidates(request.signal, target.data, requiredPluginId)).filter(candidate => {
+                    if (!target.success || !isSessionHomeAdmitted(target.data.serverId)) continue;
+                    eligibleBindings.push({ path, target: target.data });
+                }
+                request.signal?.throwIfAborted();
+                const discoveredGroups = await awaitAllInOrder(eligibleBindings.map(async ({ path, target }) => {
+                    if (!await input.validateSession(target, request.signal)) return [];
+                    request.signal?.throwIfAborted();
+                    return (await input.readCandidates(request.signal, target, requiredPluginId)).filter(candidate => {
                         const declaration = readWidgetInputTargetV1(candidate);
                         return matches(candidate) && declaration.kind === 'session' && declaration.path === path;
                     });
-                    discovered.push(...current);
-                }
+                }));
+                const discovered = discoveredGroups.flat();
                 if (discovered.length !== 1) return null;
                 candidate = discovered[0];
             }
@@ -205,8 +233,13 @@ export function createCliWidgetInputActionDepsV1(input: Readonly<{
             const targetDeclaration = targetDescriptor ? readWidgetInputTargetV1(targetDescriptor) : null;
             if (targetDeclaration?.kind === 'invalid') return null;
             if (targetDescriptor && targetDeclaration?.kind === 'session') {
+                request.signal?.throwIfAborted();
+                const [providedContext, viewerPurpose] = await awaitAllInOrder([
+                    readProvidedContext(request),
+                    readViewerPurpose(request, targetDescriptor),
+                ]);
                 const bound = resolveConfiguredWidgetTargetInputV1({ instance: request.instance, descriptor: targetDescriptor,
-                    providedContext: await readProvidedContext(request), viewerValues: (await readViewerPurpose(request, targetDescriptor))?.values ?? {} });
+                    providedContext, viewerValues: viewerPurpose?.values ?? {} });
                 const target = bound.status === 'ready' ? VoiceTrackedSessionAddressV1Schema.safeParse(readInputPath(bound.input, targetDeclaration.path)) : null;
                 if (target?.success && isSessionHomeAdmitted(target.data.serverId) && await input.validateSession(target.data, request.signal)) {
                     const current = (await input.readCandidates(request.signal, target.data, requiredPluginId)).find(matches);
@@ -227,8 +260,13 @@ export function createCliWidgetInputActionDepsV1(input: Readonly<{
             if (!descriptor) return null;
             const targetDeclaration = readWidgetInputTargetV1(descriptor);
             if (targetDeclaration.kind === 'invalid') return null;
+            request.signal?.throwIfAborted();
+            const [providedContext, viewerPurpose] = await awaitAllInOrder([
+                readProvidedContext(request),
+                readViewerPurpose(request),
+            ]);
             const bound = resolveConfiguredWidgetTargetInputV1({ instance: request.instance, descriptor,
-                providedContext: await readProvidedContext(request), viewerValues: (await readViewerPurpose(request))?.values ?? {} });
+                providedContext, viewerValues: viewerPurpose?.values ?? {} });
             const selected = targetDeclaration.kind === 'session' && bound.status === 'ready'
                 ? VoiceTrackedSessionAddressV1Schema.safeParse(readInputPath(bound.input, targetDeclaration.path)) : null;
             // The widget's selected daemon projection is the type catalog for

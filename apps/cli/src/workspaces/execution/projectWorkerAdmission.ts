@@ -61,9 +61,8 @@ type Entry = {
 
 const hasWorkerSlot = (runAtMost: number | null, running: number): boolean => runAtMost === null || running < runAtMost;
 
-function fitsWorkerMemory(bytes: number, observation: ProjectWorkerMemoryObservation, active: readonly Entry[]): boolean {
+function fitsWorkerMemory(bytes: number, observation: ProjectWorkerMemoryObservation, heldBytes: number): boolean {
   // Available memory already accounts for RSS. Compare declared reservations separately against total memory.
-  const heldBytes = active.reduce((sum, entry) => sum + entry.bytes, 0);
   return bytes <= observation.availableBytes && bytes <= observation.totalBytes - heldBytes;
 }
 
@@ -89,15 +88,19 @@ export function createProjectWorkerAdmission(options: Readonly<{
   const queue: Entry[] = [];
   const readMemory = options.readMemory ?? (() => null);
   let admissionTail: Promise<void> = Promise.resolve();
-  let pumping: Promise<void> | null = null;
+  let pumping: Promise<MachineFinitePolicyGetResultV1 | undefined> | null = null;
   let changedWhilePumping = false;
+  let policyInvalidated = false;
   let headWaitsOnPolicy = false;
   let policyChangedDuringArrival = false;
+  let activeCount = 0;
+  let activeHeldBytes = 0;
+  let queuedMemoryDemandCount = 0;
   let waitingOnMemory: ProjectWorkerMemoryObservation | null | undefined;
   let memoryHold: ReturnType<NonNullable<typeof options.holdMemoryDemand>> | null = null;
 
   function syncMemoryHold() {
-    const waiting = queue.some(entry => entry.bytes > 0);
+    const waiting = queuedMemoryDemandCount > 0;
     if (waiting && !memoryHold) memoryHold = options.holdMemoryDemand?.(() => { void pumpQueue(); }) ?? null;
     else if (!waiting && memoryHold) { memoryHold.release(); memoryHold = null; }
   }
@@ -112,10 +115,9 @@ export function createProjectWorkerAdmission(options: Readonly<{
         && observation.availableBytes <= observation.totalBytes ? observation : null;
     } catch { return null; }
   }
-  function reservations() { return [...entries.values()].filter(entry => entry.state !== 'queued'); }
   function observedLoad(policy: MachineFinitePolicyGetResultV1): WorkerLoadObservationV1 {
     return policy.status !== 'ready' ? { kind: 'unknown' } : {
-      kind: 'known', running: reservations().length, queued: queue.length,
+      kind: 'known', running: activeCount, queued: queue.length,
       accepting: policy.policy.accepting && !options.admissionDrain.isQuiescing(), runAtMost: policy.policy.runAtMost,
     };
   }
@@ -167,30 +169,50 @@ export function createProjectWorkerAdmission(options: Readonly<{
   }
   function finish(entry: Entry, result: ActionExecuteResult) {
     if (entries.get(entry.request.operationId) !== entry) return;
-    const queuedIndex = queue.indexOf(entry);
+    const queuedIndex = entry.state === 'queued' ? queue.indexOf(entry) : -1;
     if (queuedIndex === 0) headWaitsOnPolicy = false;
-    if (queuedIndex >= 0) { queue.splice(queuedIndex, 1); syncMemoryHold(); }
+    if (queuedIndex >= 0) {
+      queue.splice(queuedIndex, 1);
+      if (entry.bytes > 0) queuedMemoryDemandCount -= 1;
+      syncMemoryHold();
+    } else if (entry.state !== 'queued') {
+      activeCount -= 1;
+      activeHeldBytes -= entry.bytes;
+    }
     entries.delete(entry.request.operationId);
     entry.removeAbortListener();
     entry.resolve(result);
     if (queuedIndex >= 0) publishQueuePositions(queuedIndex);
     if (queuedIndex <= 0 && queue.length > 0) void pumpQueue();
   }
-  async function pump(initial?: { entry: Entry; policy: MachineFinitePolicyGetResultV1 }) {
+  async function pump(initial?: { entry: Entry; policy: MachineFinitePolicyGetResultV1 }): Promise<MachineFinitePolicyGetResultV1 | undefined> {
+    let lastPolicy: MachineFinitePolicyGetResultV1 | undefined;
     do {
       changedWhilePumping = false;
+      policyInvalidated = false;
       waitingOnMemory = undefined;
+      let passPolicy: MachineFinitePolicyGetResultV1 | undefined;
       while (queue.length) {
         const entry = queue[0];
-        // An empty queue's first arrival already read policy for this head.
-        const policy = initial?.entry === entry ? initial.policy : await readPolicy();
-        initial = undefined;
+        if (policyInvalidated) {
+          policyInvalidated = false;
+          passPolicy = undefined;
+        }
+        if (passPolicy === undefined) {
+          // An empty queue's first arrival already read policy for this head.
+          passPolicy = initial?.entry === entry ? initial.policy : await readPolicy();
+          initial = undefined;
+          if (policyInvalidated) {
+            passPolicy = undefined;
+            continue;
+          }
+        }
+        const policy = passPolicy;
         if (queue[0] !== entry) continue;
         headWaitsOnPolicy = policy.status !== 'ready';
         if (policy.status !== 'ready') { markHeadWaiting(entry); break; }
         if (entry.request.signal.aborted) { finish(entry, cancelled()); continue; }
-        const active = reservations();
-        if (!hasWorkerSlot(policy.policy.runAtMost, active.length)) { markHeadWaiting(entry); break; }
+        if (!hasWorkerSlot(policy.policy.runAtMost, activeCount)) { markHeadWaiting(entry); break; }
         if (entry.bytes > 0) {
           const observation = memory(memoryHold ? memoryHold.readFresh : readMemory);
           // Execution-owner notifications/operation inspection can recover telemetry. Accepted custody stays put.
@@ -203,15 +225,18 @@ export function createProjectWorkerAdmission(options: Readonly<{
             finish(entry, { ok: false, errorCode: 'memory_insufficient', error: 'memory_insufficient' });
             continue;
           }
-          if (!fitsWorkerMemory(entry.bytes, observation, active)) {
+          if (!fitsWorkerMemory(entry.bytes, observation, activeHeldBytes)) {
             waitingOnMemory = observation;
             markHeadWaiting(entry);
             break;
           }
         }
         queue.shift();
+        if (entry.bytes > 0) queuedMemoryDemandCount -= 1;
         syncMemoryHold();
         entry.state = 'reserved';
+        activeCount += 1;
+        activeHeldBytes += entry.bytes;
         entry.request.onReserved?.();
         publishQueuePositions(0);
         // No work has entered the preparation/process owner yet, so this is a proved no-launch cancellation.
@@ -233,9 +258,11 @@ export function createProjectWorkerAdmission(options: Readonly<{
           }
         })();
       }
+      lastPolicy = !changedWhilePumping && !policyInvalidated ? passPolicy : undefined;
     } while (changedWhilePumping);
+    return lastPolicy;
   }
-  function pumpQueue(initial?: { entry: Entry; policy: MachineFinitePolicyGetResultV1 }): Promise<void> {
+  function pumpQueue(initial?: { entry: Entry; policy: MachineFinitePolicyGetResultV1 }): Promise<MachineFinitePolicyGetResultV1 | undefined> {
     changedWhilePumping = true;
     if (!pumping) {
       pumping = pump(initial).finally(() => {
@@ -273,13 +300,14 @@ export function createProjectWorkerAdmission(options: Readonly<{
           .map(related => ({ workspaceRefId: related.workspaceRefId,
             ...(related.relationshipId ? { relationshipId: related.relationshipId } : {}) }));
         const waitedInQueue = queue.length > 0
-          || (assessment.policy.status === 'ready' && !hasWorkerSlot(assessment.policy.policy.runAtMost, reservations().length));
+          || (assessment.policy.status === 'ready' && !hasWorkerSlot(assessment.policy.policy.runAtMost, activeCount));
         const entry: Entry = { request, state: 'queued', waitedInQueue, bytes, relatedWorkspaces, resolve, removeAbortListener: () => undefined };
         const abort = () => { if (entry.state === 'queued') finish(entry, cancelled()); };
         request.signal.addEventListener('abort', abort, { once: true });
         entry.removeAbortListener = () => request.signal.removeEventListener('abort', abort);
         entries.set(request.operationId, entry);
         queue.push(entry);
+        if (entry.bytes > 0) queuedMemoryDemandCount += 1;
         syncMemoryHold();
         request.accept({ kind: 'accepted', operationId: request.operationId, machineId: options.machineId,
           workspaceRefId: request.workspaceRefId });
@@ -297,30 +325,30 @@ export function createProjectWorkerAdmission(options: Readonly<{
     notifyChanged(reason: 'state' | 'memory' = 'state'): Promise<void> {
       if (reason === 'memory') {
         // Only a head blocked on memory can make progress because of a sample.
-        if (waitingOnMemory === undefined) return pumping ?? Promise.resolve();
+        if (waitingOnMemory === undefined) return (pumping ?? Promise.resolve()).then(() => undefined);
         const current = memory(memoryHold ? memoryHold.readFresh : readMemory);
         if (current?.availableBytes === waitingOnMemory?.availableBytes
-          && current?.totalBytes === waitingOnMemory?.totalBytes) return pumping ?? Promise.resolve();
+          && current?.totalBytes === waitingOnMemory?.totalBytes) return (pumping ?? Promise.resolve()).then(() => undefined);
       } else {
         policyChangedDuringArrival = true;
+        policyInvalidated = true;
       }
-      return pumpQueue();
+      return pumpQueue().then(() => undefined);
     },
     async observeFiniteEligibility(memoryDemand?: ProjectMemoryDemandV1): Promise<ProjectWorkerFiniteEligibility> {
       const { policy, reason, observedMemory } = await assessAdmission(memoryDemand);
       // Advisory inspection never pumps accepted work or acquires a reservation.
-      const active = reservations();
       const bytes = memoryDemand?.bytes ?? 0;
       const canStartNow = reason === undefined && policy.status === 'ready' && queue.length === 0
-        && hasWorkerSlot(policy.policy.runAtMost, active.length)
-        && (bytes === 0 || (observedMemory !== undefined && fitsWorkerMemory(bytes, observedMemory, active)));
+        && hasWorkerSlot(policy.policy.runAtMost, activeCount)
+        && (bytes === 0 || (observedMemory !== undefined && fitsWorkerMemory(bytes, observedMemory, activeHeldBytes)));
       return { eligible: reason === undefined, canStartNow, ...(reason ? { reason } : {}), load: observedLoad(policy),
         ...(observedMemory ? { observedMemory } : {}) };
     },
     observeServiceEligibility,
     async load(): Promise<WorkerLoadObservationV1> {
-      await pumpQueue();
-      return observedLoad(await readPolicy());
+      const policy = await pumpQueue();
+      return observedLoad(policy && !changedWhilePumping && !policyInvalidated ? policy : await readPolicy());
     },
     dependencies(filter: Readonly<{ workspaceRefId?: string; relationshipId?: string; requesterAccountId?: string }> = {}): readonly ProjectWorkerDependency[] {
       return [...entries.values()].filter(entry => (filter.requesterAccountId === undefined || entry.request.requesterAccountId === filter.requesterAccountId)

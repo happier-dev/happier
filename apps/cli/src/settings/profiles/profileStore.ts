@@ -226,7 +226,8 @@ function createCapturedCliProfileStore(input: Readonly<{
     assertCurrent,
     readStorageContext,
     readProfileCatalog,
-    readSourceSnapshot: () => readSourceSnapshot(),
+    readProfileCatalogCapture,
+    readSourceSnapshot: (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => readSourceSnapshot(admitted),
     replaceSource: async (value: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number;
       expectedProfileTransferRevision: number }>) => {
       const context = await readStorageContext();

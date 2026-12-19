@@ -18,6 +18,30 @@ export type SessionFollowReceiverSourceRanges = Readonly<{
 export type SessionFollowReceiverSourceRangesRead = Readonly<{ status: 'available'; value: SessionFollowReceiverSourceRanges }>
   | Readonly<{ status: 'unavailable'; reason: 'account-retired' | 'source-ranges-unavailable'; httpStatus?: number }>;
 
+type AccountFollowRuleValidators = Readonly<{
+  rulesEtag?: string;
+  preferencesEtag?: string;
+  encryptionIdentity: AccountEncryptionIdentity;
+}>;
+
+function readHttpEtagHeader(headers: unknown): string | undefined {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const getter = (headers as { get?: (name: string) => unknown }).get;
+  let raw: unknown = typeof getter === 'function'
+    ? getter.call(headers, 'etag')
+    : (headers as Record<string, unknown>).etag ?? (headers as Record<string, unknown>).ETag;
+  if (raw === undefined) {
+    for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+      if (key.toLowerCase() === 'etag') {
+        raw = value;
+        break;
+      }
+    }
+  }
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
 /** Own-Account transport captured by the daemon; restricted Session credentials never enter this reader. */
 export function createAccountSessionFollowRuleCache(input: Readonly<{
   accountId: string; credentials: StoredCredentials; serverHttpBaseUrl: string; signal: AbortSignal;
@@ -91,7 +115,7 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
     }
     return !retired && !input.signal.aborted;
   };
-  const cache = createSessionFollowRuleCache({
+  const cache = createSessionFollowRuleCache<AccountFollowRuleValidators>({
     signal: input.signal, isCurrent: () => !input.signal.aborted,
     subscribeInvalidation: listener => input.subscribeInvalidation(change => {
       if (change?.full !== false) originalWork.changed(change === undefined || change.continuityReset === true);
@@ -100,7 +124,7 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
       listener(change);
     }),
     onObserved: observeRules,
-    read: async () => {
+    read: async (validators) => {
       if (!await current()) return null;
       let identity: AccountEncryptionIdentity | null = null;
       const encryption = await resolveValidatedAutomationAccountEncryptionV1({ signal: input.signal,
@@ -123,20 +147,74 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
         token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl });
       encryptionIdentity = identity;
       if (!await current()) return null;
-      const options = {
-        headers: { Authorization: `Bearer ${input.credentials.token}` }, signal: input.signal, validateStatus: () => true,
-      };
+      const rulesIfNoneMatch = validators && sameAccountEncryptionIdentity(validators.encryptionIdentity, identity)
+        ? validators.rulesEtag
+        : undefined;
+      const preferencesIfNoneMatch = validators?.preferencesEtag;
       const [response, defaultsResponse] = await Promise.all([
-        axios.get<unknown>(`${input.serverHttpBaseUrl}${SESSION_FOLLOW_RULES_ROUTE_V1}`, options),
-        axios.get<unknown>(`${input.serverHttpBaseUrl}${SESSION_FOLLOW_HTTP_PATHS_V1.preferences}`, options),
+        axios.get<unknown>(`${input.serverHttpBaseUrl}${SESSION_FOLLOW_RULES_ROUTE_V1}`, {
+          headers: {
+            Authorization: `Bearer ${input.credentials.token}`,
+            ...(rulesIfNoneMatch ? { 'If-None-Match': rulesIfNoneMatch } : {}),
+          },
+          signal: input.signal,
+          validateStatus: () => true,
+        }),
+        axios.get<unknown>(`${input.serverHttpBaseUrl}${SESSION_FOLLOW_HTTP_PATHS_V1.preferences}`, {
+          headers: {
+            Authorization: `Bearer ${input.credentials.token}`,
+            ...(preferencesIfNoneMatch ? { 'If-None-Match': preferencesIfNoneMatch } : {}),
+          },
+          signal: input.signal,
+          validateStatus: () => true,
+        }),
       ]);
-      if (response.status !== 200 || defaultsResponse.status !== 200 || !await current()) return null;
-      const parsed = ListSessionFollowRulesResponseV1Schema.safeParse(response.data);
-      const defaults = SessionAutoFollowPreferencesResponseSchema.safeParse(defaultsResponse.data);
-      if (!parsed.success || !defaults.success) return null;
-      return { mode: encryption.witness.mode,
+      if (!await current()) return null;
+
+      let rules: ListSessionFollowRulesResponseV1['rules'] | 'not-modified';
+      let nextRulesEtag: string | undefined;
+      if (response.status === 304) {
+        if (!rulesIfNoneMatch) return null;
+        rules = 'not-modified';
+        nextRulesEtag = readHttpEtagHeader(response.headers) ?? rulesIfNoneMatch;
+      } else if (response.status === 200) {
+        const parsed = ListSessionFollowRulesResponseV1Schema.safeParse(response.data);
+        if (!parsed.success) return null;
+        rules = parsed.data.rules;
+        nextRulesEtag = readHttpEtagHeader(response.headers);
+      } else {
+        return null;
+      }
+
+      let defaultPreferences: ReturnType<typeof SessionAutoFollowPreferencesResponseSchema.parse> | 'not-modified';
+      let nextPreferencesEtag: string | undefined;
+      if (defaultsResponse.status === 304) {
+        if (!preferencesIfNoneMatch) return null;
+        defaultPreferences = 'not-modified';
+        nextPreferencesEtag = readHttpEtagHeader(defaultsResponse.headers) ?? preferencesIfNoneMatch;
+      } else if (defaultsResponse.status === 200) {
+        const defaults = SessionAutoFollowPreferencesResponseSchema.safeParse(defaultsResponse.data);
+        if (!defaults.success) return null;
+        defaultPreferences = defaults.data;
+        nextPreferencesEtag = readHttpEtagHeader(defaultsResponse.headers);
+      } else {
+        return null;
+      }
+
+      const nextValidators: AccountFollowRuleValidators | undefined = nextRulesEtag || nextPreferencesEtag
+        ? {
+          ...(nextRulesEtag ? { rulesEtag: nextRulesEtag } : {}),
+          ...(nextPreferencesEtag ? { preferencesEtag: nextPreferencesEtag } : {}),
+          encryptionIdentity: identity,
+        }
+        : undefined;
+      return {
+        mode: encryption.witness.mode,
         material: isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material : null,
-        rules: parsed.data.rules, defaultPreferences: defaults.data };
+        rules,
+        defaultPreferences,
+        ...(nextValidators ? { validators: nextValidators } : {}),
+      };
     },
   });
   // Requester custody already retains this exact Account feed. Only an exact

@@ -1,7 +1,7 @@
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { cpus, loadavg, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema,
     DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema,
@@ -677,5 +677,535 @@ describe('bundled daemon contribution describe cost', () => {
             await writeFile(join(installedRoot, relativePath), new Uint8Array(bytes.length).fill(98));
             expect(await read()).toMatchObject({ ok: false, code: 'artifact_integrity_failed' });
         } finally { invalidateDaemonContributionRegistryProjectionCache(); await fixture.dispose(); }
+    });
+});
+
+const abortableArtifactDelay = (ms: number, signal?: AbortSignal): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(signal.reason);
+            return;
+        }
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal!.reason);
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
+
+describe('generated plugin UI artifact graph parallel read cost contract', () => {
+    it('overlaps multi-file hostedWeb and reactNative artifact reads with matched 1:1 counts and declaration-order output under reverse completion', async () => {
+        // Hosted Web multi-file artifact graph (4 files in explicit declaration order).
+        const hostedSpecs = [
+            { relativePath: 'hosted-web/bundle/index.html', content: '<!doctype html><script src="./chunk-a.js"></script>', delayMs: 110 },
+            { relativePath: 'hosted-web/bundle/chunk-a.js', content: 'export const alpha = "a-payload";', delayMs: 80 },
+            { relativePath: 'hosted-web/bundle/chunk-b.js', content: 'export const beta = "b-payload";', delayMs: 50 },
+            { relativePath: 'hosted-web/bundle/styles.css', content: 'body { color: #111; }', delayMs: 20 },
+        ] as const;
+        const hostedBytesByPath = new Map(hostedSpecs.map((spec) => [spec.relativePath, Buffer.from(spec.content, 'utf8')]));
+        const hostedDelayByName = new Map(hostedSpecs.map((spec) => [basename(spec.relativePath), spec.delayMs]));
+        const hostedFileSetDigest = computePluginUiArtifactFileSetSha256DigestV1(
+            hostedSpecs.map((spec) => ({ relativePath: spec.relativePath, bytes: hostedBytesByPath.get(spec.relativePath)! })),
+        );
+        const hostedGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
+            artifactId: 'bundle',
+            tier: 'hostedWeb',
+            entry: hostedSpecs[0].relativePath,
+            files: hostedSpecs.map((spec) => {
+                const bytes = hostedBytesByPath.get(spec.relativePath)!;
+                return {
+                    relativePath: spec.relativePath,
+                    digest: computePluginUiArtifactSha256DigestV1(bytes),
+                    byteSize: bytes.byteLength,
+                };
+            }),
+            digest: hostedFileSetDigest,
+            builtWith: { staging: 'staticDirectory' },
+            hostUiApiRange: '^1.0.0',
+        });
+        const hostedAuthor = definePlugin({
+            id: 'cost.parallel-hosted',
+            version: '1.0.0',
+            entrypoints: { daemon: './daemon.mjs' },
+            ui: {
+                renderers: [{
+                    id: 'parallel-panel',
+                    kind: 'hostedWeb',
+                    source: { kind: 'artifact', artifact: 'bundle' },
+                }],
+            },
+        });
+        const hostedFiles: Record<string, string | Buffer> = {
+            'daemon.mjs': 'export function activate() {}',
+            [GENERATED_PLUGIN_UI_ARTIFACTS_MANIFEST_RELATIVE_PATH]: JSON.stringify({ version: 2, entries: [hostedGraph] }),
+        };
+        for (const spec of hostedSpecs) {
+            hostedFiles[`${GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH}/${spec.relativePath}`] = hostedBytesByPath.get(spec.relativePath)!;
+        }
+        const hostedFixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{ manifest: hostedAuthor.manifest, files: hostedFiles }],
+            coldStart: true,
+        });
+        try {
+            let inFlight = 0;
+            let peakReads = 0;
+            const readsByName = new Map<string, number>();
+            const completionOrder: string[] = [];
+            const response = await readDaemonPluginUiArtifactBytes(
+                {
+                    machineId: 'machine-parallel-hosted',
+                    artifactFamily: 'hostedWeb',
+                    cacheIdentity: { artifactDigest: hostedFileSetDigest },
+                },
+                {
+                    resolveRuntimeRegistry: async () => hostedFixture.registry,
+                    readArtifactFile: async (absolutePath) => {
+                        const name = basename(absolutePath);
+                        readsByName.set(name, (readsByName.get(name) ?? 0) + 1);
+                        inFlight += 1;
+                        peakReads = Math.max(peakReads, inFlight);
+                        try {
+                            await abortableArtifactDelay(hostedDelayByName.get(name) ?? 10);
+                            const bytes = await readFile(absolutePath);
+                            completionOrder.push(name);
+                            return bytes;
+                        } finally {
+                            inFlight -= 1;
+                        }
+                    },
+                },
+            );
+            expect(response.ok).toBe(true);
+            if (!response.ok) return;
+            expect(peakReads).toBe(4);
+            expect(inFlight).toBe(0);
+            expect(completionOrder).toEqual(['styles.css', 'chunk-b.js', 'chunk-a.js', 'index.html']);
+            expect(response.files.map((file) => file.relativePath)).toEqual(
+                hostedSpecs.map((spec) => spec.relativePath),
+            );
+            for (const spec of hostedSpecs) {
+                const name = basename(spec.relativePath);
+                expect(readsByName.get(name)).toBe(1);
+                const loaded = response.files.find((file) => file.relativePath === spec.relativePath);
+                expect(Buffer.from(loaded!.bytesBase64, 'base64').toString('utf8')).toBe(spec.content);
+                expect(loaded!.digest).toBe(computePluginUiArtifactSha256DigestV1(hostedBytesByPath.get(spec.relativePath)!));
+            }
+        } finally {
+            invalidateDaemonContributionRegistryProjectionCache();
+            await hostedFixture.dispose();
+        }
+
+        // React Native executable artifact graph (single-file V2 tuple contract).
+        const rnEntryPath = 'react-native/view/entry.cjs.bundle';
+        const rnContent = 'exports.activate = () => ({ ok: true });';
+        const rnBytes = Buffer.from(rnContent, 'utf8');
+        const rnFileSetDigest = computePluginUiArtifactFileSetSha256DigestV1([
+            { relativePath: rnEntryPath, bytes: rnBytes },
+        ]);
+        const rnGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
+            artifactId: 'view',
+            tier: 'reactNative',
+            entry: rnEntryPath,
+            files: [{
+                relativePath: rnEntryPath,
+                digest: computePluginUiArtifactSha256DigestV1(rnBytes),
+                byteSize: rnBytes.byteLength,
+            }],
+            digest: rnFileSetDigest,
+            builtWith: { bundler: 'esbuild', version: '0.25.0' },
+            executable: { exports: ['activate'] },
+            hostUiApiRange: '^1.0.0',
+        });
+        const rnFiles: Record<string, string | Buffer> = {
+            'daemon.mjs': 'export function activate() {}',
+            [GENERATED_PLUGIN_UI_ARTIFACTS_MANIFEST_RELATIVE_PATH]: JSON.stringify({ version: 2, entries: [rnGraph] }),
+            [`${GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH}/${rnEntryPath}`]: rnBytes,
+        };
+        const rnFixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            coldStart: true,
+            plugins: [{
+                manifest: createPluginManifestV2Fixture({
+                    id: 'cost.parallel-rn',
+                    contributes: {
+                        actions: [{
+                            id: 'open-view',
+                            title: 'Open view',
+                            dangerLevel: 'safe',
+                            scopes: ['global'],
+                            surfaces: ['ui'],
+                            placementBindings: [],
+                            execution: {
+                                target: 'client',
+                                platforms: ['web'],
+                                client: { artifactId: 'view', exportName: 'activate' },
+                            },
+                        }],
+                    },
+                }),
+                files: rnFiles,
+            }],
+        });
+        try {
+            let inFlight = 0;
+            let peakReads = 0;
+            const readsByName = new Map<string, number>();
+            const response = await readDaemonPluginUiArtifactBytes(
+                {
+                    machineId: 'machine-parallel-rn',
+                    artifactFamily: 'reactNative',
+                    cacheIdentity: { artifactDigest: rnFileSetDigest },
+                },
+                {
+                    resolveRuntimeRegistry: async () => rnFixture.registry,
+                    readArtifactFile: async (absolutePath) => {
+                        const name = basename(absolutePath);
+                        readsByName.set(name, (readsByName.get(name) ?? 0) + 1);
+                        inFlight += 1;
+                        peakReads = Math.max(peakReads, inFlight);
+                        try {
+                            await abortableArtifactDelay(20);
+                            return await readFile(absolutePath);
+                        } finally {
+                            inFlight -= 1;
+                        }
+                    },
+                },
+            );
+            expect(response.ok).toBe(true);
+            if (!response.ok) return;
+            expect(peakReads).toBe(1);
+            expect(inFlight).toBe(0);
+            expect(response.files.map((file) => file.relativePath)).toEqual([rnEntryPath]);
+            expect(readsByName.get('entry.cjs.bundle')).toBe(1);
+            expect(Buffer.from(response.files[0]!.bytesBase64, 'base64').toString('utf8')).toBe(rnContent);
+            expect(response.files[0]!.digest).toBe(computePluginUiArtifactSha256DigestV1(rnBytes));
+        } finally {
+            invalidateDaemonContributionRegistryProjectionCache();
+            await rnFixture.dispose();
+        }
+    });
+
+    it('preserves bidirectional declaration-order error precedence across corrupt, read-error, missing, and symlink path-escape files', async () => {
+        const specs = [
+            { relativePath: 'hosted-web/err-panel/index.html', content: '<html>entry-valid</html>' },
+            { relativePath: 'hosted-web/err-panel/chunk-a.js', content: 'export const a = "valid-a";' },
+            { relativePath: 'hosted-web/err-panel/chunk-b.js', content: 'export const b = "valid-b";' },
+        ] as const;
+        const originalBytes = new Map(specs.map((spec) => [spec.relativePath, Buffer.from(spec.content, 'utf8')]));
+        const fileSetDigest = computePluginUiArtifactFileSetSha256DigestV1(
+            specs.map((spec) => ({ relativePath: spec.relativePath, bytes: originalBytes.get(spec.relativePath)! })),
+        );
+        const graph = PluginUiArtifactsManifestEntryV2Schema.parse({
+            artifactId: 'err-panel',
+            tier: 'hostedWeb',
+            entry: specs[0].relativePath,
+            files: specs.map((spec) => {
+                const bytes = originalBytes.get(spec.relativePath)!;
+                return {
+                    relativePath: spec.relativePath,
+                    digest: computePluginUiArtifactSha256DigestV1(bytes),
+                    byteSize: bytes.byteLength,
+                };
+            }),
+            digest: fileSetDigest,
+            builtWith: { staging: 'staticDirectory' },
+            hostUiApiRange: '^1.0.0',
+        });
+        const author = definePlugin({
+            id: 'cost.parallel-errors',
+            version: '1.0.0',
+            entrypoints: { daemon: './daemon.mjs' },
+            ui: {
+                renderers: [{
+                    id: 'err-renderer',
+                    kind: 'hostedWeb',
+                    source: { kind: 'artifact', artifact: 'err-panel' },
+                }],
+            },
+        });
+        const files: Record<string, string | Buffer> = {
+            'daemon.mjs': 'export function activate() {}',
+            [GENERATED_PLUGIN_UI_ARTIFACTS_MANIFEST_RELATIVE_PATH]: JSON.stringify({ version: 2, entries: [graph] }),
+        };
+        for (const spec of specs) {
+            files[`${GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH}/${spec.relativePath}`] = originalBytes.get(spec.relativePath)!;
+        }
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{ manifest: author.manifest, files }],
+            coldStart: true,
+        });
+        const generation = fixture.committed.generations.get('cost.parallel-errors');
+        if (!generation) throw new Error('Missing admitted error-precedence fixture');
+        const installedRoot = join(generation.rootPath, GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH);
+        const outsideDir = await mkdtemp(join(tmpdir(), 'happier-artifact-escape-'));
+        const outsideFile = join(outsideDir, 'secret-outside.txt');
+        await writeFile(outsideFile, 'outside-root-secret', 'utf8');
+
+        const restoreAllFiles = async () => {
+            for (const spec of specs) {
+                const target = join(installedRoot, spec.relativePath);
+                await unlink(target).catch(() => undefined);
+                await writeFile(target, originalBytes.get(spec.relativePath)!);
+            }
+        };
+
+        const request = {
+            machineId: 'machine-parallel-errors',
+            artifactFamily: 'hostedWeb',
+            cacheIdentity: { artifactDigest: fileSetDigest },
+        };
+
+        try {
+            // Direction A: slow corrupt index 0 vs fast read-error index 1 vs immediate symlink escape index 2 -> index 0 wins.
+            await writeFile(join(installedRoot, specs[0].relativePath), Buffer.from('<html>corrupted-0!</html>', 'utf8'));
+            await unlink(join(installedRoot, specs[2].relativePath));
+            await symlink(outsideFile, join(installedRoot, specs[2].relativePath));
+            {
+                let inFlight = 0;
+                let peakReads = 0;
+                const readsByName = new Map<string, number>();
+                const result = await readDaemonPluginUiArtifactBytes(request, {
+                    resolveRuntimeRegistry: async () => fixture.registry,
+                    readArtifactFile: async (absolutePath) => {
+                        const name = basename(absolutePath);
+                        readsByName.set(name, (readsByName.get(name) ?? 0) + 1);
+                        inFlight += 1;
+                        peakReads = Math.max(peakReads, inFlight);
+                        try {
+                            if (name === 'index.html') {
+                                await abortableArtifactDelay(80);
+                                return await readFile(absolutePath);
+                            }
+                            if (name === 'chunk-a.js') {
+                                await abortableArtifactDelay(15);
+                                throw new Error('EIO_chunk_a');
+                            }
+                            return await readFile(absolutePath);
+                        } finally {
+                            inFlight -= 1;
+                        }
+                    },
+                });
+                expect(peakReads).toBe(2);
+                expect(inFlight).toBe(0);
+                expect(readsByName.get('chunk-b.js') ?? 0).toBe(0);
+                expect(result).toEqual({
+                    ok: false,
+                    code: 'artifact_integrity_failed',
+                    diagnostics: ['hosted_web_artifact_file_integrity_failed'],
+                });
+            }
+
+            // Direction B (reversed failure types): slow read-error index 0 vs fast corrupt index 1 vs missing index 2 -> index 0 wins.
+            await restoreAllFiles();
+            await writeFile(join(installedRoot, specs[1].relativePath), Buffer.from('export const a = "corrupt";', 'utf8'));
+            await unlink(join(installedRoot, specs[2].relativePath));
+            {
+                let inFlight = 0;
+                let peakReads = 0;
+                const result = await readDaemonPluginUiArtifactBytes(request, {
+                    resolveRuntimeRegistry: async () => fixture.registry,
+                    readArtifactFile: async (absolutePath) => {
+                        const name = basename(absolutePath);
+                        inFlight += 1;
+                        peakReads = Math.max(peakReads, inFlight);
+                        try {
+                            if (name === 'index.html') {
+                                await abortableArtifactDelay(80);
+                                throw new Error('EIO_index');
+                            }
+                            await abortableArtifactDelay(15);
+                            return await readFile(absolutePath);
+                        } finally {
+                            inFlight -= 1;
+                        }
+                    },
+                });
+                expect(peakReads).toBe(2);
+                expect(inFlight).toBe(0);
+                expect(result).toEqual({
+                    ok: false,
+                    code: 'artifact_read_failed',
+                    diagnostics: ['hosted_web_artifact_read_failed'],
+                });
+            }
+
+            // Direction C: real symlink path-escape at index 0 vs fast corrupt index 1 vs fast read-error index 2 -> index 0 wins, 0 reads of escaped file.
+            await restoreAllFiles();
+            await unlink(join(installedRoot, specs[0].relativePath));
+            await symlink(outsideFile, join(installedRoot, specs[0].relativePath));
+            await writeFile(join(installedRoot, specs[1].relativePath), Buffer.from('export const a = "corrupt";', 'utf8'));
+            {
+                let inFlight = 0;
+                let peakReads = 0;
+                const readsByName = new Map<string, number>();
+                const result = await readDaemonPluginUiArtifactBytes(request, {
+                    resolveRuntimeRegistry: async () => fixture.registry,
+                    readArtifactFile: async (absolutePath) => {
+                        const name = basename(absolutePath);
+                        readsByName.set(name, (readsByName.get(name) ?? 0) + 1);
+                        inFlight += 1;
+                        peakReads = Math.max(peakReads, inFlight);
+                        try {
+                            await abortableArtifactDelay(20);
+                            if (name === 'chunk-b.js') throw new Error('EIO_chunk_b');
+                            return await readFile(absolutePath);
+                        } finally {
+                            inFlight -= 1;
+                        }
+                    },
+                });
+                expect(peakReads).toBe(2);
+                expect(inFlight).toBe(0);
+                expect(readsByName.get('index.html') ?? 0).toBe(0);
+                expect(readsByName.get('secret-outside.txt') ?? 0).toBe(0);
+                expect(result).toEqual({
+                    ok: false,
+                    code: 'artifact_unavailable',
+                    diagnostics: ['hosted_web_artifact_path_invalid'],
+                });
+            }
+
+            // Direction D: missing/unlinked index 0 vs corrupt index 1 -> index 0 wins.
+            await restoreAllFiles();
+            await unlink(join(installedRoot, specs[0].relativePath));
+            await writeFile(join(installedRoot, specs[1].relativePath), Buffer.from('export const a = "corrupt";', 'utf8'));
+            {
+                const result = await readDaemonPluginUiArtifactBytes(request, {
+                    resolveRuntimeRegistry: async () => fixture.registry,
+                });
+                expect(result).toEqual({
+                    ok: false,
+                    code: 'artifact_unavailable',
+                    diagnostics: ['hosted_web_artifact_path_invalid'],
+                });
+            }
+        } finally {
+            invalidateDaemonContributionRegistryProjectionCache();
+            await fixture.dispose();
+            await rm(outsideDir, { recursive: true, force: true });
+        }
+    });
+
+    it('honors pre-aborted and mid-flight AbortSignal cancellation without misclassifying aborts as artifact_read_failed', async () => {
+        const specs = [
+            { relativePath: 'hosted-web/abort-panel/index.html', content: '<html>abort-entry</html>' },
+            { relativePath: 'hosted-web/abort-panel/a.js', content: 'export const a = 1;' },
+            { relativePath: 'hosted-web/abort-panel/b.js', content: 'export const b = 2;' },
+        ] as const;
+        const bytesByPath = new Map(specs.map((spec) => [spec.relativePath, Buffer.from(spec.content, 'utf8')]));
+        const fileSetDigest = computePluginUiArtifactFileSetSha256DigestV1(
+            specs.map((spec) => ({ relativePath: spec.relativePath, bytes: bytesByPath.get(spec.relativePath)! })),
+        );
+        const graph = PluginUiArtifactsManifestEntryV2Schema.parse({
+            artifactId: 'abort-panel',
+            tier: 'hostedWeb',
+            entry: specs[0].relativePath,
+            files: specs.map((spec) => {
+                const bytes = bytesByPath.get(spec.relativePath)!;
+                return {
+                    relativePath: spec.relativePath,
+                    digest: computePluginUiArtifactSha256DigestV1(bytes),
+                    byteSize: bytes.byteLength,
+                };
+            }),
+            digest: fileSetDigest,
+            builtWith: { staging: 'staticDirectory' },
+            hostUiApiRange: '^1.0.0',
+        });
+        const author = definePlugin({
+            id: 'cost.parallel-abort',
+            version: '1.0.0',
+            entrypoints: { daemon: './daemon.mjs' },
+            ui: {
+                renderers: [{
+                    id: 'abort-renderer',
+                    kind: 'hostedWeb',
+                    source: { kind: 'artifact', artifact: 'abort-panel' },
+                }],
+            },
+        });
+        const files: Record<string, string | Buffer> = {
+            'daemon.mjs': 'export function activate() {}',
+            [GENERATED_PLUGIN_UI_ARTIFACTS_MANIFEST_RELATIVE_PATH]: JSON.stringify({ version: 2, entries: [graph] }),
+        };
+        for (const spec of specs) {
+            files[`${GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH}/${spec.relativePath}`] = bytesByPath.get(spec.relativePath)!;
+        }
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{ manifest: author.manifest, files }],
+            coldStart: true,
+        });
+        const request = {
+            machineId: 'machine-parallel-abort',
+            artifactFamily: 'hostedWeb',
+            cacheIdentity: { artifactDigest: fileSetDigest },
+        };
+        try {
+            // Pre-aborted signal makes zero filesystem reads.
+            let preReadCount = 0;
+            const pre = new AbortController();
+            const preReason = new Error('artifact_graph_pre_aborted');
+            pre.abort(preReason);
+            await expect(
+                readDaemonPluginUiArtifactBytes(
+                    request,
+                    {
+                        resolveRuntimeRegistry: async () => fixture.registry,
+                        readArtifactFile: async (absolutePath) => {
+                            preReadCount += 1;
+                            return await readFile(absolutePath);
+                        },
+                    },
+                    pre.signal,
+                ),
+            ).rejects.toBe(preReason);
+            expect(preReadCount).toBe(0);
+
+            // Mid-flight abort cancels overlapping reads and propagates signal.reason.
+            const mid = new AbortController();
+            const midReason = new Error('artifact_graph_mid_aborted');
+            let inFlight = 0;
+            let peakReads = 0;
+            let abortTimer: ReturnType<typeof setTimeout> | null = null;
+            try {
+                await expect(
+                    readDaemonPluginUiArtifactBytes(
+                        request,
+                        {
+                            resolveRuntimeRegistry: async () => fixture.registry,
+                            readArtifactFile: async (absolutePath) => {
+                                inFlight += 1;
+                                peakReads = Math.max(peakReads, inFlight);
+                                if (inFlight === specs.length && !mid.signal.aborted) {
+                                    if (abortTimer) clearTimeout(abortTimer);
+                                    abortTimer = setTimeout(() => mid.abort(midReason), 0);
+                                } else if (!abortTimer) {
+                                    abortTimer = setTimeout(() => mid.abort(midReason), 120);
+                                }
+                                try {
+                                    await abortableArtifactDelay(300, mid.signal);
+                                    return await readFile(absolutePath);
+                                } finally {
+                                    inFlight -= 1;
+                                }
+                            },
+                        },
+                        mid.signal,
+                    ),
+                ).rejects.toBe(midReason);
+                expect(peakReads).toBe(3);
+                expect(inFlight).toBe(0);
+            } finally {
+                if (abortTimer) clearTimeout(abortTimer);
+            }
+        } finally {
+            invalidateDaemonContributionRegistryProjectionCache();
+            await fixture.dispose();
+        }
     });
 });

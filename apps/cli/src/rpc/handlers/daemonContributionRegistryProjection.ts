@@ -2361,6 +2361,7 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
         entryMissing: string;
     }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
+    signal?: AbortSignal;
 }>): Promise<
     | Readonly<{
         ok: true;
@@ -2370,6 +2371,7 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
     }>
     | Readonly<{ ok: false; response: DaemonPluginUiArtifactBytesReadResponse }>
 > {
+    params.signal?.throwIfAborted();
     const uniqueFiles = new Set(params.graph.files.map((file) => file.relativePath));
     if (uniqueFiles.size !== params.graph.files.length || !uniqueFiles.has(params.graph.entry)) {
         return Object.freeze({
@@ -2385,34 +2387,61 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
         });
     }
     const installedRoot = join(pluginRootPath, GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH);
-    const loadedFiles: Array<Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>> = [];
-    for (const file of params.graph.files) {
-        const resolved = await resolveContainedPluginResourcePath({
-            pluginRootPath: installedRoot,
-            resourcePath: file.relativePath,
-        });
-        if (!resolved) {
-            return Object.freeze({
-                ok: false,
-                response: artifactBytesError('artifact_unavailable', [params.diagnostics.pathInvalid]),
+    type LoadedArtifactFile = Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>;
+    type ArtifactFileLoadOutcome =
+        | Readonly<{ ok: true; file: LoadedArtifactFile }>
+        | Readonly<{ ok: false; response: DaemonPluginUiArtifactBytesReadResponse }>;
+    const fileReader = params.readArtifactFile
+        ?? ((path: string) => readFile(path, params.signal ? { signal: params.signal } : undefined));
+    const settled = await Promise.allSettled(
+        params.graph.files.map(async (file): Promise<ArtifactFileLoadOutcome> => {
+            params.signal?.throwIfAborted();
+            const resolved = await resolveContainedPluginResourcePath({
+                pluginRootPath: installedRoot,
+                resourcePath: file.relativePath,
             });
-        }
-        try {
-            const bytes = await (params.readArtifactFile ?? readFile)(resolved.absolutePath);
-            const digest = bytes.byteLength === file.byteSize ? computePluginUiArtifactSha256DigestV1(bytes) : null;
-            if (digest === null || digest !== file.digest) {
+            params.signal?.throwIfAborted();
+            if (!resolved) {
                 return Object.freeze({
                     ok: false,
-                    response: artifactBytesError('artifact_integrity_failed', [params.diagnostics.fileIntegrityFailed]),
+                    response: artifactBytesError('artifact_unavailable', [params.diagnostics.pathInvalid]),
                 });
             }
-            loadedFiles.push(Object.freeze({ relativePath: file.relativePath, bytes, digest }));
-        } catch {
-            return Object.freeze({
-                ok: false,
-                response: artifactBytesError('artifact_read_failed', [params.diagnostics.readFailed]),
-            });
+            try {
+                const bytes = await fileReader(resolved.absolutePath);
+                params.signal?.throwIfAborted();
+                const digest = bytes.byteLength === file.byteSize ? computePluginUiArtifactSha256DigestV1(bytes) : null;
+                if (digest === null || digest !== file.digest) {
+                    return Object.freeze({
+                        ok: false,
+                        response: artifactBytesError('artifact_integrity_failed', [params.diagnostics.fileIntegrityFailed]),
+                    });
+                }
+                return Object.freeze({
+                    ok: true,
+                    file: Object.freeze({ relativePath: file.relativePath, bytes, digest }),
+                });
+            } catch (error) {
+                if (params.signal?.aborted) {
+                    throw error;
+                }
+                return Object.freeze({
+                    ok: false,
+                    response: artifactBytesError('artifact_read_failed', [params.diagnostics.readFailed]),
+                });
+            }
+        }),
+    );
+    params.signal?.throwIfAborted();
+    const loadedFiles: LoadedArtifactFile[] = [];
+    for (const outcome of settled) {
+        if (outcome.status === 'rejected') {
+            throw outcome.reason;
         }
+        if (!outcome.value.ok) {
+            return outcome.value;
+        }
+        loadedFiles.push(outcome.value.file);
     }
 
     const integrity = verifyPluginUiArtifactFileSetIntegrityV1({
@@ -2452,6 +2481,7 @@ type GeneratedReactNativeArtifactReadParams = Readonly<{
         | ResolvedGeneratedReactNativeClientContributionArtifactOwner;
     identity: Readonly<{ artifactDigest: PluginUiArtifactDigestV1 }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
+    signal?: AbortSignal;
 }>;
 
 /**
@@ -2482,6 +2512,7 @@ async function readGeneratedReactNativeArtifactBytesByCacheIdentity(
             entryMissing: 'generated_react_native_entry_missing',
         },
         ...(params.readArtifactFile ? { readArtifactFile: params.readArtifactFile } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
     });
     if (!loaded.ok) return loaded.response;
     // The success contract pins `format: 'plainJs'`, so this authority verifies
@@ -2517,6 +2548,7 @@ async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readon
     owner: ResolvedGeneratedHostedWebArtifactOwner;
     identity: Readonly<{ artifactDigest: PluginUiArtifactDigestV1 }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
+    signal?: AbortSignal;
 }>): Promise<DaemonPluginUiArtifactBytesReadResponse> {
     const graph = findGeneratedHostedWebArtifactGraph(params);
     if (!graph || graph.tier !== 'hostedWeb' || graph.builtWith.staging !== 'staticDirectory') {
@@ -2537,6 +2569,7 @@ async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readon
             entryMissing: 'generated_hosted_web_entry_missing',
         },
         ...(params.readArtifactFile ? { readArtifactFile: params.readArtifactFile } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
     });
     if (!loaded.ok) return loaded.response;
 
@@ -2562,6 +2595,7 @@ async function readHostedWebArtifactBytesByCacheIdentity(params: Readonly<{
     registry: ResolvedContributionRegistry;
     identity: Readonly<{ artifactDigest: PluginUiArtifactDigestV1 }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
+    signal?: AbortSignal;
 }>): Promise<DaemonPluginUiArtifactBytesReadResponse> {
     const generatedOwner = collectResolvedGeneratedHostedWebArtifactOwners(params.registry)
         .map((owner) => ({ owner, graph: findGeneratedHostedWebArtifactGraph({ owner, identity: params.identity }) }))
@@ -2607,7 +2641,9 @@ function readPluginUiResourceWatchFailure(error: unknown): Readonly<{
 export async function readDaemonPluginUiArtifactBytes(
     raw: unknown,
     opts?: DaemonContributionRegistryProjectionRegistrationOptions,
+    signal?: AbortSignal,
 ): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+    signal?.throwIfAborted();
     const request = DaemonPluginUiArtifactBytesReadRequestSchema.safeParse(raw);
     if (!request.success) {
         return artifactBytesError('invalid_request', ['plugin_ui_artifact_bytes_request_invalid']);
@@ -2615,6 +2651,7 @@ export async function readDaemonPluginUiArtifactBytes(
 
     const lease = await acquireProjectionRuntimeRegistryLease(opts);
     try {
+        signal?.throwIfAborted();
         if (request.data.artifactFamily === 'reactNative') {
             const owner = [
                 ...collectResolvedGeneratedReactNativeArtifactOwners(lease.registry.contributes),
@@ -2628,11 +2665,13 @@ export async function readDaemonPluginUiArtifactBytes(
             return await readGeneratedReactNativeArtifactBytesByCacheIdentity({
                 registry: lease.registry.contributes, owner, identity: request.data.cacheIdentity,
                 ...(opts?.readArtifactFile ? { readArtifactFile: opts.readArtifactFile } : {}),
+                ...(signal ? { signal } : {}),
             });
         }
         return await readHostedWebArtifactBytesByCacheIdentity({
             registry: lease.registry.contributes, identity: request.data.cacheIdentity,
             ...(opts?.readArtifactFile ? { readArtifactFile: opts.readArtifactFile } : {}),
+            ...(signal ? { signal } : {}),
         });
     } finally {
         await lease.release();

@@ -186,25 +186,30 @@ export function createCapabilitiesService(opts: {
         }))];
         const execute = async (selectedRequests: CapabilityDetectRequest[], source?: AgentSessionFactorySource): Promise<CapabilitiesDetectResponse> => {
             const checkedAt = Date.now();
-            const context = { ...await opts.buildContext(selectedRequests.filter(request => capabilityMap.has(request.id)), source), accountId: custody?.accountId };
+            const context = Object.freeze({
+                ...await opts.buildContext(selectedRequests.filter(request => capabilityMap.has(request.id)), source),
+                accountId: custody?.accountId,
+            });
 
             try {
                 const results: Partial<Record<CapabilityId, CapabilityDetectResult>> = {};
-                for (const req of selectedRequests) {
+                const settled = await Promise.all(selectedRequests.map(async (req): Promise<readonly [CapabilityId, CapabilityDetectResult]> => {
                     const cap = capabilityMap.get(req.id);
                     if (!cap) {
-                        results[req.id] = { ok: false, checkedAt, error: { message: `Unknown capability: ${req.id}`, code: 'unknown-capability' } };
-                        continue;
+                        return [req.id, { ok: false, checkedAt, error: { message: `Unknown capability: ${req.id}`, code: 'unknown-capability' } }];
                     }
 
                     try {
                         const dataOut = await cap.detect({ request: req, context });
-                        results[req.id] = { ok: true, checkedAt, data: dataOut };
+                        return [req.id, { ok: true, checkedAt, data: dataOut }];
                     } catch (e) {
                         const message = e instanceof Error ? e.message : 'Detect failed';
                         const code = e instanceof CapabilityError ? e.code : 'detect-failed';
-                        results[req.id] = { ok: false, checkedAt, error: { message, code } };
+                        return [req.id, { ok: false, checkedAt, error: { message, code } }];
                     }
+                }));
+                for (const [id, result] of settled) {
+                    results[id] = result;
                 }
                 return { protocolVersion: 1, results };
             } finally {

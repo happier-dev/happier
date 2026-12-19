@@ -1,13 +1,23 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
+import { resetAccountProfileHttpCacheForTests } from '@/api/accountProfile';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
-import { createRequesterSessionRuntimeContextResolver } from '../sessionEncryption/requesterSessionCredentials';
+import {
+  createRequesterSessionRuntimeContextResolver,
+  type RequesterSessionRuntimeContext,
+} from '../sessionEncryption/requesterSessionCredentials';
 import { legacyPidSessionTrackingKey, type TrackedSessionMap } from '../sessions/sessionTrackingKey';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
+import type { TrackedSession } from '../types';
 
 it('returns session control before retained Session recovery needs the requester factory', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-startup-requester-readiness-'));
@@ -63,4 +73,763 @@ it('returns session control before retained Session recovery needs the requester
     await fixture.dispose();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+const abortableDelay = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+
+async function startProfileLoopbackServer(
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+): Promise<Readonly<{ baseUrl: string; close: () => Promise<void> }>> {
+  const server = createServer(handler);
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  const address = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    close: async () => {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+function buildConnectedProfileJson(accountId: string, profileId: string): string {
+  return JSON.stringify({
+    id: accountId,
+    connectedServicesV2: [
+      {
+        serviceId: 'openai-codex',
+        profiles: [{ profileId, status: 'connected' }],
+        groups: [],
+      },
+    ],
+    connectedServiceCredentialRevisionsV1: [
+      {
+        serviceId: 'openai-codex',
+        profileId,
+        credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+      },
+    ],
+  });
+}
+
+function createMinimalRequesterContext(input: Readonly<{
+  sessionId: string;
+  accountId: string;
+  serverId: string;
+  machineId: string;
+  serverHttpBaseUrl: string;
+  token: string;
+  isCurrent?: (signal?: AbortSignal) => Promise<boolean>;
+}>): RequesterSessionRuntimeContext {
+  return {
+    bootstrap: {
+      attribution: {
+        accountId: input.accountId,
+        serverId: input.serverId,
+        machineId: input.machineId,
+      },
+      credentials: { token: input.token, encryption: null },
+      serverHttpBaseUrl: input.serverHttpBaseUrl,
+      getBoundSessionId: () => input.sessionId,
+    },
+    isCurrent: input.isCurrent ?? (async (signal?: AbortSignal) => {
+      signal?.throwIfAborted();
+      return true;
+    }),
+    dispose: async () => {},
+  } as unknown as RequesterSessionRuntimeContext;
+}
+
+function createReattachedSessionFixture(input: Readonly<{
+  pid: number;
+  sessionId: string;
+  directory: string;
+  profileId: string;
+  materializationId: string;
+  includeSelectionsEnv?: boolean;
+  withRunnerIdentity?: boolean;
+  attribution?: Readonly<{ accountId: string; serverId: string; machineId: string }>;
+}>): TrackedSession {
+  const trackingKey = legacyPidSessionTrackingKey(input.pid);
+  return {
+    trackingKey,
+    pid: input.pid,
+    startedBy: 'daemon',
+    happySessionId: input.sessionId,
+    reattachedFromDiskMarker: true,
+    ...(input.attribution ? { requesterWorkAttributionV1: input.attribution } : {}),
+    ...(input.withRunnerIdentity
+      ? {
+          processStartTimeMs: 1_700_000_000_000 + input.pid,
+          processCommandHash: 'a'.repeat(64),
+          agentRuntimeDaemonServiceAuthorityFilePath: join(
+            input.directory,
+            `authority-${input.sessionId}.json`,
+          ),
+        }
+      : {}),
+    spawnOptions: {
+      directory: input.directory,
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      connectedServiceMaterializationIdentityV1: { v: 1, id: input.materializationId, createdAt: 1 },
+      connectedServices: {
+        v: 1,
+        bindingsByServiceId: {
+          'openai-codex': { source: 'connected', selection: 'profile', profileId: input.profileId },
+        },
+      },
+      ...(input.includeSelectionsEnv === false
+        ? {}
+        : {
+            environmentVariables: {
+              [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([
+                {
+                  kind: 'profile',
+                  serviceId: 'openai-codex',
+                  profileId: input.profileId,
+                  credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+                },
+              ]),
+            },
+          }),
+    },
+  };
+}
+
+describe('reattached session startup parallel recovery cost contract', () => {
+  afterEach(() => {
+    resetAccountProfileHttpCacheForTests();
+  });
+
+  it('overlaps borrowed-account projection reads with matched 1:1 HTTP counts, reverse-completion order determinism, and zero cross-session auth leakage', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-reattach-borrowed-parallel-'));
+    const serverId = 'home';
+    const machineId = 'machine-reattach';
+    const sessionSpecs = [
+      { pid: 8101, sessionId: 'session-1', accountId: 'acct-alpha', token: 'tok-alpha', profileId: 'profile-alpha', delayMs: 110 },
+      { pid: 8102, sessionId: 'session-2', accountId: 'acct-beta', token: 'tok-beta', profileId: 'profile-beta', delayMs: 70 },
+      { pid: 8103, sessionId: 'session-3', accountId: 'acct-gamma', token: 'tok-gamma', profileId: 'profile-gamma', delayMs: 30 },
+    ] as const;
+    const specByToken = new Map(sessionSpecs.map((spec) => [spec.token, spec]));
+
+    let httpInFlight = 0;
+    let peakHttpInFlight = 0;
+    const profileReadsByToken = new Map<string, number>();
+    const completionOrder: string[] = [];
+
+    const server = await startProfileLoopbackServer((req, res) => {
+      if (req.method !== 'GET' || req.url !== '/v1/account/profile') {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      const authHeader = req.headers.authorization ?? '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length) : '';
+      profileReadsByToken.set(token, (profileReadsByToken.get(token) ?? 0) + 1);
+      const spec = specByToken.get(token);
+      if (!spec) {
+        res.statusCode = 401;
+        res.end();
+        return;
+      }
+      httpInFlight += 1;
+      peakHttpInFlight = Math.max(peakHttpInFlight, httpInFlight);
+      const timer = setTimeout(() => {
+        httpInFlight -= 1;
+        completionOrder.push(token);
+        res.setHeader('Content-Type', 'application/json');
+        res.end(buildConnectedProfileJson(spec.accountId, spec.profileId));
+      }, spec.delayMs);
+      res.once('close', () => {
+        if (!res.writableEnded) {
+          clearTimeout(timer);
+          httpInFlight -= 1;
+        }
+      });
+    });
+
+    const trackedSessions: TrackedSessionMap = new Map(
+      sessionSpecs.map((spec) => {
+        const tracked = createReattachedSessionFixture({
+          pid: spec.pid,
+          sessionId: spec.sessionId,
+          directory,
+          profileId: spec.profileId,
+          materializationId: `csm_${spec.sessionId}`,
+          attribution: { accountId: spec.accountId, serverId, machineId },
+        });
+        return [tracked.trackingKey, tracked] as const;
+      }),
+    );
+    const contextBySessionId = new Map(
+      sessionSpecs.map((spec) => [
+        spec.sessionId,
+        createMinimalRequesterContext({
+          sessionId: spec.sessionId,
+          accountId: spec.accountId,
+          serverId,
+          machineId,
+          serverHttpBaseUrl: server.baseUrl,
+          token: spec.token,
+        }),
+      ]),
+    );
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const fixture = await createRequesterSessionControlRuntimeFixture({
+      happyHomeDir: join(directory, 'home'),
+      activeServerDir: join(directory, 'home', 'servers', serverId),
+      serverId,
+      serverHttpBaseUrl: server.baseUrl,
+      machineId,
+      custodianAccountId: 'custodian-owner',
+      credentials: { token: 'tok-custodian', encryption: null },
+      connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
+      registry,
+      trackedSessions,
+      getRequester: () => null,
+      resolveRequesterSessionRuntimeContext: async (sessionId, _attribution, signal) => {
+        signal?.throwIfAborted();
+        return contextBySessionId.get(sessionId) ?? null;
+      },
+      resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+    });
+
+    try {
+      await fixture.runtime.initializeReattachedSessions();
+      expect(peakHttpInFlight).toBe(3);
+      expect(httpInFlight).toBe(0);
+      expect(completionOrder).toEqual(['tok-gamma', 'tok-beta', 'tok-alpha']);
+      expect(profileReadsByToken.get('tok-alpha')).toBe(1);
+      expect(profileReadsByToken.get('tok-beta')).toBe(1);
+      expect(profileReadsByToken.get('tok-gamma')).toBe(1);
+      expect(profileReadsByToken.get('tok-custodian') ?? 0).toBe(0);
+      expect(registry.listTargets().map((target) => target.sessionId)).toEqual([
+        'session-1',
+        'session-2',
+        'session-3',
+      ]);
+    } finally {
+      await fixture.dispose();
+      await server.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('shares one in-flight ownedProjectionPromise across concurrent custodian sessions while preserving declaration order', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-reattach-owned-shared-'));
+    const serverId = 'home';
+    const machineId = 'machine-owned';
+    const sessionSpecs = [
+      { pid: 8201, sessionId: 'owned-1', delayMs: 70 },
+      { pid: 8202, sessionId: 'owned-2', delayMs: 45 },
+      { pid: 8203, sessionId: 'owned-3', delayMs: 20 },
+    ] as const;
+    const delayBySessionId = new Map(sessionSpecs.map((spec) => [spec.sessionId, spec.delayMs]));
+
+    let custodianProfileReads = 0;
+    const server = await startProfileLoopbackServer((req, res) => {
+      if (req.method !== 'GET' || req.url !== '/v1/account/profile') {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      if (req.headers.authorization !== 'Bearer tok-custodian') {
+        res.statusCode = 401;
+        res.end();
+        return;
+      }
+      custodianProfileReads += 1;
+      const timer = setTimeout(() => {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(buildConnectedProfileJson('custodian-owner', 'primary'));
+      }, 90);
+      res.once('close', () => {
+        if (!res.writableEnded) clearTimeout(timer);
+      });
+    });
+
+    const trackedSessions: TrackedSessionMap = new Map(
+      sessionSpecs.map((spec) => {
+        const tracked = createReattachedSessionFixture({
+          pid: spec.pid,
+          sessionId: spec.sessionId,
+          directory,
+          profileId: 'primary',
+          materializationId: `csm_${spec.sessionId}`,
+        });
+        return [tracked.trackingKey, tracked] as const;
+      }),
+    );
+
+    let resolveInFlight = 0;
+    let peakResolveInFlight = 0;
+    const firstResolveSeen = new Set<string>();
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const fixture = await createRequesterSessionControlRuntimeFixture({
+      happyHomeDir: join(directory, 'home'),
+      activeServerDir: join(directory, 'home', 'servers', serverId),
+      serverId,
+      serverHttpBaseUrl: server.baseUrl,
+      machineId,
+      custodianAccountId: 'custodian-owner',
+      credentials: { token: 'tok-custodian', encryption: null },
+      connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
+      registry,
+      trackedSessions,
+      getRequester: () => null,
+      resolveRequesterSessionRuntimeContext: async (sessionId, _attribution, signal) => {
+        signal?.throwIfAborted();
+        if (!firstResolveSeen.has(sessionId)) {
+          firstResolveSeen.add(sessionId);
+          resolveInFlight += 1;
+          peakResolveInFlight = Math.max(peakResolveInFlight, resolveInFlight);
+          try {
+            await abortableDelay(delayBySessionId.get(sessionId) ?? 10, signal);
+          } finally {
+            resolveInFlight -= 1;
+          }
+        }
+        return null;
+      },
+      resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+    });
+
+    try {
+      await fixture.runtime.initializeReattachedSessions();
+      expect(peakResolveInFlight).toBe(3);
+      expect(resolveInFlight).toBe(0);
+      expect(custodianProfileReads).toBe(1);
+      expect(registry.listTargets().map((target) => target.sessionId)).toEqual([
+        'owned-1',
+        'owned-2',
+        'owned-3',
+      ]);
+    } finally {
+      await fixture.dispose();
+      await server.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('isolates per-session failures in both target registration and reattached request-auth recovery without blocking siblings', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-reattach-partial-failure-'));
+    const serverId = 'home';
+    const machineId = 'machine-partial';
+    const specs = [
+      { pid: 8301, sessionId: 'ok-1', accountId: 'acct-ok-1', token: 'tok-ok-1', profileId: 'prof-1', httpStatus: 200, delayMs: 80, failResolve: false },
+      { pid: 8302, sessionId: 'fail-resolve', accountId: 'acct-fail-r', token: 'tok-fail-r', profileId: 'prof-r', httpStatus: 200, delayMs: 20, failResolve: true },
+      { pid: 8303, sessionId: 'fail-http', accountId: 'acct-fail-h', token: 'tok-fail-h', profileId: 'prof-h', httpStatus: 500, delayMs: 25, failResolve: false },
+      { pid: 8304, sessionId: 'ok-3', accountId: 'acct-ok-3', token: 'tok-ok-3', profileId: 'prof-3', httpStatus: 200, delayMs: 30, failResolve: false },
+    ] as const;
+    const specByToken = new Map(specs.map((spec) => [spec.token, spec]));
+    const specBySessionId = new Map(specs.map((spec) => [spec.sessionId, spec]));
+
+    let httpInFlight = 0;
+    let peakHttpInFlight = 0;
+    const server = await startProfileLoopbackServer((req, res) => {
+      if (req.method !== 'GET' || req.url !== '/v1/account/profile') {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      const authHeader = req.headers.authorization ?? '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length) : '';
+      const spec = specByToken.get(token);
+      if (!spec) {
+        res.statusCode = 401;
+        res.end();
+        return;
+      }
+      httpInFlight += 1;
+      peakHttpInFlight = Math.max(peakHttpInFlight, httpInFlight);
+      const timer = setTimeout(() => {
+        httpInFlight -= 1;
+        res.statusCode = spec.httpStatus;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(spec.httpStatus === 200 ? buildConnectedProfileJson(spec.accountId, spec.profileId) : '{}');
+      }, spec.delayMs);
+      res.once('close', () => {
+        if (!res.writableEnded) {
+          clearTimeout(timer);
+          httpInFlight -= 1;
+        }
+      });
+    });
+
+    const trackedSessions: TrackedSessionMap = new Map(
+      specs.map((spec) => {
+        const tracked = createReattachedSessionFixture({
+          pid: spec.pid,
+          sessionId: spec.sessionId,
+          directory,
+          profileId: spec.profileId,
+          materializationId: `csm_${spec.sessionId}`,
+          attribution: { accountId: spec.accountId, serverId, machineId },
+        });
+        return [tracked.trackingKey, tracked] as const;
+      }),
+    );
+    const contextBySessionId = new Map(
+      specs.map((spec) => [
+        spec.sessionId,
+        createMinimalRequesterContext({
+          sessionId: spec.sessionId,
+          accountId: spec.accountId,
+          serverId,
+          machineId,
+          serverHttpBaseUrl: server.baseUrl,
+          token: spec.token,
+        }),
+      ]),
+    );
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const fixture = await createRequesterSessionControlRuntimeFixture({
+      happyHomeDir: join(directory, 'home'),
+      activeServerDir: join(directory, 'home', 'servers', serverId),
+      serverId,
+      serverHttpBaseUrl: server.baseUrl,
+      machineId,
+      custodianAccountId: 'custodian-owner',
+      credentials: { token: 'tok-custodian', encryption: null },
+      connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
+      registry,
+      trackedSessions,
+      getRequester: () => null,
+      resolveRequesterSessionRuntimeContext: async (sessionId, _attribution, signal) => {
+        signal?.throwIfAborted();
+        const spec = specBySessionId.get(sessionId);
+        if (spec?.failResolve) {
+          throw new Error('requester_session_not_current');
+        }
+        return contextBySessionId.get(sessionId) ?? null;
+      },
+      resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+    });
+
+    try {
+      await fixture.runtime.initializeReattachedSessions();
+      expect(peakHttpInFlight).toBe(3);
+      expect(registry.listTargets().map((target) => target.sessionId)).toEqual(['ok-1', 'ok-3']);
+    } finally {
+      await fixture.dispose();
+      await server.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('overlaps recoverReattachedAgentRequestAuth across reattached sessions with matched 1:1 resolution and partial-failure isolation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-reattach-auth-parallel-'));
+    const serverId = 'home';
+    const machineId = 'machine-auth-parallel';
+    const specs = [
+      { pid: 8401, sessionId: 'auth-1', delayMs: 90, failResolve: false },
+      { pid: 8402, sessionId: 'auth-2', delayMs: 55, failResolve: true },
+      { pid: 8403, sessionId: 'auth-3', delayMs: 20, failResolve: false },
+    ] as const;
+    const specBySessionId = new Map(specs.map((spec) => [spec.sessionId, spec]));
+
+    const trackedSessions: TrackedSessionMap = new Map(
+      specs.map((spec) => {
+        const tracked = createReattachedSessionFixture({
+          pid: spec.pid,
+          sessionId: spec.sessionId,
+          directory,
+          profileId: 'primary',
+          materializationId: `csm_${spec.sessionId}`,
+          includeSelectionsEnv: false,
+          withRunnerIdentity: true,
+        });
+        return [tracked.trackingKey, tracked] as const;
+      }),
+    );
+
+    let authResolveInFlight = 0;
+    let peakAuthResolveInFlight = 0;
+    const callsBySessionId = new Map<string, number>();
+    const completionOrder: string[] = [];
+    const pluginRuntimeController = createPluginReloadController({
+      happyHomeDir: join(directory, 'home'),
+      resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({
+        happyHomeDir: join(directory, 'home'),
+        contributes: createResolvedContributionRegistry({}),
+        pluginIds: [],
+      }),
+    });
+    const startupLease = await pluginRuntimeController.acquireRuntimeRegistry();
+    await startupLease.release();
+
+    const fixture = await createRequesterSessionControlRuntimeFixture({
+      happyHomeDir: join(directory, 'home'),
+      activeServerDir: join(directory, 'home', 'servers', serverId),
+      serverId,
+      serverHttpBaseUrl: 'http://127.0.0.1:9',
+      machineId,
+      custodianAccountId: 'custodian-owner',
+      credentials: { token: 'tok-custodian', encryption: null },
+      connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
+      registry: new ConnectedServiceRuntimeRegistry(),
+      trackedSessions,
+      getRequester: () => null,
+      resolveRequesterSessionRuntimeContext: async (sessionId, _attribution, signal) => {
+        signal?.throwIfAborted();
+        callsBySessionId.set(sessionId, (callsBySessionId.get(sessionId) ?? 0) + 1);
+        authResolveInFlight += 1;
+        peakAuthResolveInFlight = Math.max(peakAuthResolveInFlight, authResolveInFlight);
+        const spec = specBySessionId.get(sessionId);
+        try {
+          await abortableDelay(spec?.delayMs ?? 10, signal);
+          completionOrder.push(sessionId);
+          if (spec?.failResolve) {
+            throw new Error('requester_session_not_current');
+          }
+          return null;
+        } finally {
+          authResolveInFlight -= 1;
+        }
+      },
+      resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+      startup: {
+        pluginRuntimeController,
+      },
+    });
+
+    try {
+      await fixture.runtime.initializeReattachedSessions();
+      expect(peakAuthResolveInFlight).toBe(3);
+      expect(authResolveInFlight).toBe(0);
+      expect(completionOrder).toEqual(['auth-3', 'auth-2', 'auth-1']);
+      expect(callsBySessionId.get('auth-1')).toBe(1);
+      expect(callsBySessionId.get('auth-2')).toBe(1);
+      expect(callsBySessionId.get('auth-3')).toBe(1);
+    } finally {
+      await fixture.dispose();
+      await pluginRuntimeController.shutdown();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts pre-shutdown and mid-flight reattached session recovery cleanly via daemon shutdown cancellation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-reattach-shutdown-cancel-'));
+    const serverId = 'home';
+    const machineId = 'machine-shutdown-cancel';
+    const specs = [
+      { pid: 8501, sessionId: 'cancel-1', accountId: 'acct-c1', token: 'tok-c1', profileId: 'prof-c1' },
+      { pid: 8502, sessionId: 'cancel-2', accountId: 'acct-c2', token: 'tok-c2', profileId: 'prof-c2' },
+      { pid: 8503, sessionId: 'cancel-3', accountId: 'acct-c3', token: 'tok-c3', profileId: 'prof-c3' },
+    ] as const;
+    const specByToken = new Map(specs.map((spec) => [spec.token, spec]));
+
+    // Case A: Pre-shutdown daemon skips all reattached recovery work.
+    {
+      let preResolveCalls = 0;
+      let preHttpCalls = 0;
+      const server = await startProfileLoopbackServer((req, res) => {
+        if (req.method !== 'GET' || req.url !== '/v1/account/profile') {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        preHttpCalls += 1;
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(buildConnectedProfileJson('acct-c1', 'prof-c1'));
+      });
+      const trackedSessions: TrackedSessionMap = new Map(
+        specs.slice(0, 2).map((spec) => {
+          const tracked = createReattachedSessionFixture({
+            pid: spec.pid,
+            sessionId: spec.sessionId,
+            directory,
+            profileId: spec.profileId,
+            materializationId: `csm_pre_${spec.sessionId}`,
+            withRunnerIdentity: true,
+            attribution: { accountId: spec.accountId, serverId, machineId },
+          });
+          return [tracked.trackingKey, tracked] as const;
+        }),
+      );
+      const registry = new ConnectedServiceRuntimeRegistry();
+      const fixture = await createRequesterSessionControlRuntimeFixture({
+        happyHomeDir: join(directory, 'home-pre'),
+        activeServerDir: join(directory, 'home-pre', 'servers', serverId),
+        serverId,
+        serverHttpBaseUrl: server.baseUrl,
+        machineId,
+        custodianAccountId: 'custodian-owner',
+        credentials: { token: 'tok-custodian', encryption: null },
+        connectedServicesMaterializationBaseDir: join(directory, 'materialized-pre'),
+        registry,
+        trackedSessions,
+        getRequester: () => null,
+        resolveRequesterSessionRuntimeContext: async (sessionId, _attribution, signal) => {
+          preResolveCalls += 1;
+          signal?.throwIfAborted();
+          const spec = specs.find((candidate) => candidate.sessionId === sessionId);
+          return spec
+            ? createMinimalRequesterContext({
+                sessionId: spec.sessionId,
+                accountId: spec.accountId,
+                serverId,
+                machineId,
+                serverHttpBaseUrl: server.baseUrl,
+                token: spec.token,
+              })
+            : null;
+        },
+        resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+      });
+      try {
+        await fixture.runtime.stopControlServer();
+        preResolveCalls = 0;
+        preHttpCalls = 0;
+        await fixture.runtime.initializeReattachedSessions();
+        expect(preResolveCalls).toBe(0);
+        expect(preHttpCalls).toBe(0);
+        expect(registry.listTargets()).toEqual([]);
+      } finally {
+        await fixture.dispose();
+        await server.close();
+      }
+    }
+
+    // Case B: Mid-flight daemon shutdown cancels overlapping HTTP reads, registers 0 targets, and skips auth recovery.
+    {
+      let httpInFlight = 0;
+      let peakHttpInFlight = 0;
+      let completedResponses = 0;
+      let shutdownTriggered = false;
+      let shutdownPromise: Promise<void> | null = null;
+      let stopRuntime: (() => Promise<void>) | null = null;
+      let postShutdownResolveCalls = 0;
+      const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+
+      const server = await startProfileLoopbackServer((req, res) => {
+        if (req.method !== 'GET' || req.url !== '/v1/account/profile') {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        const authHeader = req.headers.authorization ?? '';
+        const token = authHeader.startsWith('Bearer ') ? authHeader.slice('Bearer '.length) : '';
+        const spec = specByToken.get(token);
+        if (!spec) {
+          res.statusCode = 401;
+          res.end();
+          return;
+        }
+        httpInFlight += 1;
+        peakHttpInFlight = Math.max(peakHttpInFlight, httpInFlight);
+        if (!shutdownTriggered) {
+          shutdownTriggered = true;
+          const shutdownTimer = setTimeout(() => {
+            pendingTimers.delete(shutdownTimer);
+            shutdownPromise = stopRuntime?.() ?? null;
+          }, 35);
+          pendingTimers.add(shutdownTimer);
+        }
+        const timer = setTimeout(() => {
+          pendingTimers.delete(timer);
+          httpInFlight -= 1;
+          completedResponses += 1;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(buildConnectedProfileJson(spec.accountId, spec.profileId));
+        }, 200);
+        pendingTimers.add(timer);
+        res.once('close', () => {
+          if (!res.writableEnded) {
+            clearTimeout(timer);
+            pendingTimers.delete(timer);
+            httpInFlight -= 1;
+          }
+        });
+      });
+
+      const trackedSessions: TrackedSessionMap = new Map(
+        specs.map((spec) => {
+          const tracked = createReattachedSessionFixture({
+            pid: spec.pid,
+            sessionId: spec.sessionId,
+            directory,
+            profileId: spec.profileId,
+            materializationId: `csm_mid_${spec.sessionId}`,
+            withRunnerIdentity: true,
+            attribution: { accountId: spec.accountId, serverId, machineId },
+          });
+          return [tracked.trackingKey, tracked] as const;
+        }),
+      );
+      const contextBySessionId = new Map(
+        specs.map((spec) => [
+          spec.sessionId,
+          createMinimalRequesterContext({
+            sessionId: spec.sessionId,
+            accountId: spec.accountId,
+            serverId,
+            machineId,
+            serverHttpBaseUrl: server.baseUrl,
+            token: spec.token,
+          }),
+        ]),
+      );
+      const registry = new ConnectedServiceRuntimeRegistry();
+      const fixture = await createRequesterSessionControlRuntimeFixture({
+        happyHomeDir: join(directory, 'home-mid'),
+        activeServerDir: join(directory, 'home-mid', 'servers', serverId),
+        serverId,
+        serverHttpBaseUrl: server.baseUrl,
+        machineId,
+        custodianAccountId: 'custodian-owner',
+        credentials: { token: 'tok-custodian', encryption: null },
+        connectedServicesMaterializationBaseDir: join(directory, 'materialized-mid'),
+        registry,
+        trackedSessions,
+        getRequester: () => null,
+        resolveRequesterSessionRuntimeContext: async (sessionId, _attribution, signal) => {
+          if (shutdownPromise) {
+            postShutdownResolveCalls += 1;
+          }
+          signal?.throwIfAborted();
+          return contextBySessionId.get(sessionId) ?? null;
+        },
+        resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+      });
+      stopRuntime = () => fixture.runtime.stopControlServer();
+
+      try {
+        await fixture.runtime.initializeReattachedSessions();
+        await shutdownPromise;
+        expect(peakHttpInFlight).toBe(3);
+        expect(completedResponses).toBe(0);
+        expect(postShutdownResolveCalls).toBe(0);
+        expect(registry.listTargets()).toEqual([]);
+      } finally {
+        for (const timer of pendingTimers) clearTimeout(timer);
+        pendingTimers.clear();
+        await fixture.dispose();
+        await server.close();
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
+  });
 });

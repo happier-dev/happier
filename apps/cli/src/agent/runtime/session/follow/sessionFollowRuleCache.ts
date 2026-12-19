@@ -12,15 +12,22 @@ type RuleReadUnavailable = Readonly<{
 export type SessionFollowRuleCacheSnapshot = Readonly<{ status: 'available'; rules: readonly OpenedSessionFollowRuleV1[]; defaultPreferences?: SessionAutoFollowPreferencesV1 }>
   | RuleReadUnavailable;
 export type SessionFollowRuleInvalidation = Readonly<{ full: boolean; receiverSessionIds?: readonly string[]; continuityReset?: true }>;
+export type SessionFollowRuleReadSource<TValidators = unknown> = Readonly<{
+  mode: 'plain' | 'e2ee';
+  material: AccountScopedCryptoMaterial | null;
+  rules: readonly SessionFollowRuleV1[] | 'not-modified';
+  defaultPreferences?: SessionAutoFollowPreferencesV1 | 'not-modified';
+  validators?: TValidators;
+}>;
 
 /** The admitted daemon owns this cache for one captured Account lifetime. */
-export function createSessionFollowRuleCache(input: Readonly<{
+export function createSessionFollowRuleCache<TValidators = unknown>(input: Readonly<{
   signal: AbortSignal; isCurrent: () => boolean;
   subscribeInvalidation: (listener: (change?: SessionFollowRuleInvalidation) => void) => () => void;
-  read: () => Promise<Readonly<{ mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; rules: readonly SessionFollowRuleV1[]; defaultPreferences?: SessionAutoFollowPreferencesV1 }> | RuleReadUnavailable | null>;
+  read: (validators?: TValidators) => Promise<SessionFollowRuleReadSource<TValidators> | RuleReadUnavailable | null>;
   onObserved?: (rules: readonly OpenedSessionFollowRuleV1[]) => void;
 }>) {
-  type Observation = Readonly<{ snapshot: SessionFollowRuleCacheSnapshot; revision: number; mode?: 'plain' | 'e2ee' }>;
+  type Observation = Readonly<{ snapshot: SessionFollowRuleCacheSnapshot; revision: number; mode?: 'plain' | 'e2ee'; validators?: TValidators }>;
   let retired = false;
   let revision = 0;
   let loaded: Observation | null = null;
@@ -29,6 +36,15 @@ export function createSessionFollowRuleCache(input: Readonly<{
   let refreshing: Promise<Observation> | null = null;
   const current = () => !retired && !input.signal.aborted && input.isCurrent();
   const unavailable = (reason: RuleReadUnavailable['reason']): Observation => ({ revision, snapshot: { status: 'unavailable', reason } });
+  const clearValidators = () => {
+    if (lastAvailable?.validators !== undefined) {
+      lastAvailable = {
+        snapshot: lastAvailable.snapshot,
+        revision: lastAvailable.revision,
+        ...(lastAvailable.mode !== undefined ? { mode: lastAvailable.mode } : {}),
+      };
+    }
+  };
   const invalidate = () => { revision++; loaded = null; };
   // Run/Discussion progress wakes consumers without changing rule configuration.
   // Unqualified notifications still withdraw the snapshot, including requester resets.
@@ -56,32 +72,72 @@ export function createSessionFollowRuleCache(input: Readonly<{
       ? baseline.snapshot.rules.map(rule => [rule.ruleId, rule]) : []);
     const load = async (): Promise<Observation> => {
       try {
-        const source = await input.read();
+        const source = await input.read(baseline?.snapshot.status === 'available' ? baseline.validators : undefined);
         if (!current()) return unavailable('account-retired');
         if (revision !== observedRevision || pending !== work) return unavailable('rules-changed');
-        if (!source) return unavailable('private-rules-unavailable');
-        if ('status' in source) return unavailable(source.reason);
-        const rules: OpenedSessionFollowRuleV1[] = [];
-        for (const row of source.rules) {
-          const admitted = definitions.get(row.ruleId);
-          // Progress changes cursors, not authoring version. Reuse only the
-          // definition; this read supplies fresh progress and no key is retained.
-          const reusable = admitted?.version === row.version && baseline?.mode === source.mode
-            && equalFollowRuleReceiverV1(admitted.receiver, row.receiver)
-            && (source.mode === 'plain' ? source.material === null : source.material !== null);
-          const opened = reusable ? { status: 'opened' as const, definition: admitted.definition }
-            : openSessionFollowRuleContentV1({ ...row, mode: source.mode, material: source.material });
-          if (opened.status !== 'opened') return unavailable(opened.reason);
-          rules.push({ ruleId: row.ruleId, version: row.version, receiver: row.receiver, definition: opened.definition,
-            ...(row.inception ? { inception: row.inception } : {}),
-            ...(row.sources ? { sources: row.sources } : {}) });
+        if (!source) {
+          clearValidators();
+          return unavailable('private-rules-unavailable');
+        }
+        if ('status' in source) {
+          clearValidators();
+          return unavailable(source.reason);
+        }
+        let rules: readonly OpenedSessionFollowRuleV1[];
+        if (source.rules === 'not-modified') {
+          if (baseline?.snapshot.status !== 'available'
+            || baseline.mode !== source.mode
+            || (source.mode === 'plain' ? source.material !== null : source.material === null)) {
+            clearValidators();
+            return unavailable('private-rules-unavailable');
+          }
+          rules = baseline.snapshot.rules;
+        } else {
+          const openedRules: OpenedSessionFollowRuleV1[] = [];
+          for (const row of source.rules) {
+            const admitted = definitions.get(row.ruleId);
+            // Progress changes cursors, not authoring version. Reuse only the
+            // definition; this read supplies fresh progress and no key is retained.
+            const reusable = admitted?.version === row.version && baseline?.mode === source.mode
+              && equalFollowRuleReceiverV1(admitted.receiver, row.receiver)
+              && (source.mode === 'plain' ? source.material === null : source.material !== null);
+            const opened = reusable ? { status: 'opened' as const, definition: admitted.definition }
+              : openSessionFollowRuleContentV1({ ...row, mode: source.mode, material: source.material });
+            if (opened.status !== 'opened') {
+              clearValidators();
+              return unavailable(opened.reason);
+            }
+            openedRules.push({ ruleId: row.ruleId, version: row.version, receiver: row.receiver, definition: opened.definition,
+              ...(row.inception ? { inception: row.inception } : {}),
+              ...(row.sources ? { sources: row.sources } : {}) });
+          }
+          rules = openedRules;
+        }
+        let defaultPreferences: SessionAutoFollowPreferencesV1 | undefined;
+        if (source.defaultPreferences === 'not-modified') {
+          if (baseline?.snapshot.status !== 'available' || baseline.snapshot.defaultPreferences === undefined) {
+            clearValidators();
+            return unavailable('private-rules-unavailable');
+          }
+          defaultPreferences = baseline.snapshot.defaultPreferences;
+        } else {
+          defaultPreferences = source.defaultPreferences;
         }
         // Unavailable is never memoized as an empty set; another source/change wake may repair it.
-        loaded = { revision: observedRevision, mode: source.mode, snapshot: { status: 'available', rules,
-          ...(source.defaultPreferences ? { defaultPreferences: source.defaultPreferences } : {}) } };
+        loaded = {
+          revision: observedRevision,
+          mode: source.mode,
+          ...(source.validators !== undefined ? { validators: source.validators } : {}),
+          snapshot: {
+            status: 'available',
+            rules,
+            ...(defaultPreferences ? { defaultPreferences } : {}),
+          },
+        };
         lastAvailable = loaded;
         return loaded;
       } catch {
+        clearValidators();
         return unavailable('private-rules-unavailable');
       }
     };

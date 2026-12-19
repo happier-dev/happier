@@ -62,7 +62,7 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
                     ?.find(child => child.action === 'localServices.launcher.start');
                 const selected = start ? DaemonLocalServiceLauncherStartRequestV1Schema.parse(start.input).workspace?.workspaceId : undefined;
                 const snapshot: Awaited<ReturnType<typeof readWorkspaceSyncWorkerRouteSnapshot>> & Partial<
-                    Pick<Awaited<ReturnType<typeof readWorkspaceSyncWorkerTargetSnapshot>>, 'relationshipStatuses'>
+                    Pick<Awaited<ReturnType<typeof readWorkspaceSyncWorkerTargetSnapshot>>, 'relationshipStatuses' | 'topology'>
                 > = await (selected ? readWorkspaceSyncWorkerRouteSnapshot : readWorkspaceSyncWorkerTargetSnapshot)({
                     serverId: request.workspace.serverId,
                     serverHttpBaseUrl: input.serverBaseUrl,
@@ -81,7 +81,7 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
                     relationships: snapshot.relationships,
                     childMachines: snapshot.childMachines,
                     relationshipStatuses: snapshot.relationshipStatuses ?? [],
-                });
+                }, snapshot.topology);
                 return basis.ok ? { status: 'resolved' as const, workspace: basis.target }
                     : refusal(basis.errorCode);
             } catch (error) {

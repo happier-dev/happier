@@ -91,6 +91,11 @@ type EnvironmentScope = Readonly<{
     kind: 'environment';
     environment: Readonly<{ serverId: string; environmentId: string; projectSourceId?: string }>;
 }>;
+type EnvironmentTargetsScope = Extract<DatabaseTargetsListInputV1['scope'], { kind: 'environment' }>;
+type AdmittedEnvironmentHost = Readonly<{
+    host: AttachmentHost;
+    context: NonNullable<PluginInvocationServicesSeed['approvalContext']>;
+}>;
 
 function managedDatabaseOrigin(
     origin: DatabaseDescriptorV1['origin'],
@@ -112,10 +117,11 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
     const telemetryCollector = read && 'telemetryCollector' in read ? read.telemetryCollector : undefined;
     const telemetryFacts = telemetryCollector && new Map(binding?.deploymentTelemetryRead?.map(fact => [fact.environmentId, fact]));
     const readEnvironment = async (scope: EnvironmentScope, targetLinkId?: string,
-        options: Readonly<{ includeDataTargetLinkContent?: true; nativeMember?: true }> = {}) => {
-        if (!context) return refuse('deployment_target_role_unavailable');
-        const captured = { ...context, signal: input.seed.signal };
-        const host = await input.readHost(captured);
+        options: Readonly<{ includeDataTargetLinkContent?: true; nativeMember?: true }> = {},
+        admitted?: AdmittedEnvironmentHost) => {
+        const captured = admitted?.context ?? (context ? { ...context, signal: input.seed.signal } : undefined);
+        if (!captured) return refuse('deployment_target_role_unavailable');
+        const host = admitted?.host ?? await input.readHost(captured);
         if (!host) return refuse('deployment_target_role_unavailable');
         const detail = await readDeploymentTargetEnvironmentForHost({ ...scope.environment, context: captured,
             ...(targetLinkId ? { targetLinkId } : {}),
@@ -373,6 +379,89 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         finally { bound.dispose(); }
     };
 
+    const listEnvironmentTargets = async (
+        scope: EnvironmentTargetsScope,
+        options?: Readonly<{
+            admitted?: AdmittedEnvironmentHost;
+            managedOnly?: true;
+            targetLinkIds?: ReadonlySet<string>;
+        }>,
+    ): Promise<{ targets: DatabaseDescriptorV1[]; completeness: DatabaseCompletenessV1 }> => {
+        const { selection, environment } = scope;
+        const admission = await readEnvironment(scope, selection?.kind === 'managed_link' ? selection.targetLinkId : undefined,
+            { ...(selection === undefined ? { includeDataTargetLinkContent: true } : {}), nativeMember: true }, options?.admitted);
+        const summary = access(admission, 'read');
+        const runtime = admission.detail.targetLinks.find(row => row.targetLink.id === admission.detail.environment.runtimeTargetLinkId)?.targetLink;
+        const detailContent = admission.detail.content;
+        const nativeServices = options?.managedOnly ? [] : (detailContent?.template?.data ?? []).filter(data =>
+            selection === undefined || selection.kind === 'native_service' && selection.service === data.service);
+        const discoverNative = async (): Promise<DatabaseDescriptorV1[]> => {
+            const targets: DatabaseDescriptorV1[] = [];
+            if (runtime?.targetKind !== 'ownServer' || !runtime.activeDeploymentId || nativeServices.length === 0 || !detailContent) return targets;
+            const { basis } = await readOwnServerDataServiceDeploymentForHost({
+                ...admission.host,
+                readReceipt: async req => {
+                    const receipt = await admission.host.readReceipt(req);
+                    return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
+                },
+            }, {
+                environmentId: admission.detail.environment.id, targetLinkId: runtime.id, deploymentId: runtime.activeDeploymentId,
+                machineId: admission.host.machineId, installationId: admission.placement.installationId,
+            }, admission.context, admission.detail);
+            for (const data of nativeServices) {
+                if (!basis.services.includes(data.service)) continue;
+                if (data.engine !== 'postgres' && data.engine !== 'mysql') continue;
+                const definition = resolveOwnServerDataQueryDefinitionForHost(detailContent, data.service, basis.bindings);
+                const target: Extract<DatabaseDescriptorV1['target'], { kind: 'deployment_service' }> = {
+                    kind: 'deployment_service', environment,
+                    deploymentId: runtime.activeDeploymentId, targetLinkId: runtime.id, serviceId: data.service, database: definition.database };
+                targets.push({ target, automationSubject: readAutomationDatabaseSubjectV1(admission.host.serverId, target),
+                    label: definition.database, engine: definition.engine, origin: admission.origin,
+                    capabilities: [...builtinDatabaseCapabilities(definition.engine)], access: summary, placement: admission.placement });
+            }
+            return targets;
+        };
+        const native = options?.managedOnly ? Promise.resolve<DatabaseDescriptorV1[]>([]) : discoverNative();
+        const managed: Promise<{ targets: DatabaseDescriptorV1[]; completeness: DatabaseCompletenessV1 }>[] = [];
+        for (const candidate of admission.detail.targetLinks) {
+            if (selection && (selection.kind === 'native_service' || selection.targetLinkId !== candidate.targetLink.id)) continue;
+            if (options?.targetLinkIds && !options.targetLinkIds.has(candidate.targetLink.id)) continue;
+            if (admission.detail.environment.controllerMachineId !== admission.host.machineId) continue;
+            if (candidate.targetLink.role !== 'data' || candidate.targetLink.deletedAtMs !== undefined
+                || candidate.targetLink.detachedAtMs !== undefined || candidate.targetLink.source.kind !== 'plugin') continue;
+            const source = candidate.targetLink.source.contribution;
+            if (!(input.contributes.deploymentTargets ?? []).some(entry => entry.pluginId === source.pluginId && entry.definition.id === source.localId
+                && entry.definition.role === 'data' && entry.definition.dataV1?.database)) continue;
+            const readLink = async () => {
+                const selected = selectLink(admission, candidate.targetLink.id);
+                const bound = await bind(admission, selected);
+                try {
+                    const result = await bound.runtime.listTargets({ preparation: bound.preparation, target: selected.target,
+                        placement: bound.placement }, bound.invocation);
+                    const targets = result.targets.map(descriptor => {
+                        if (descriptor.target.kind !== 'managed_deployment') return refuse('target_mismatch');
+                        const target: DatabaseManagedDeploymentTargetV1 = { ...selected.target, database: descriptor.target.database };
+                        return { ...descriptor, target, automationSubject: readAutomationDatabaseSubjectV1(admission.host.serverId, target),
+                            access: summary, origin: managedDatabaseOrigin(admission.origin, descriptor.origin.label, admission.detail.custodianOpenedEnvironmentContent), placement: bound.placement };
+                    });
+                    return { targets, completeness: result.completeness };
+                } finally { bound.dispose(); }
+            };
+            const pending = readLink();
+            // Consume results in catalogue order, including the first typed refusal.
+            void pending.catch(() => {});
+            managed.push(pending);
+        }
+        const targets = await native;
+        let completeness: DatabaseCompletenessV1 = { complete: true };
+        for (const pending of managed) {
+            const result = await pending;
+            targets.push(...result.targets);
+            if (!result.completeness.complete) completeness = result.completeness;
+        }
+        return { targets, completeness };
+    };
+
     return Object.freeze<Required<DeploymentDatabasesServiceV1>>({
         attachReadAccess(request) {
             return setupReadAccess(request.target, 'attach', owner => owner.attach({
@@ -515,17 +604,49 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                     if (page.coverage === 'partial') completeness = unavailable;
                     const environments = new Map(page.items.map(row => [row.id, row]));
                     const projects = new Map(page.projectSources?.map(row => [row.id, row.name]));
-                    // Each admitted data link has one controller. The exact Action owns provider discovery and admission.
-                    const reads = (page.dataTargetLinks ?? []).flatMap(link => {
-                        const row = environments.get(link.environmentId);
+                    const groupedLinks = new Map<string, Set<string>>();
+                    for (const link of page.dataTargetLinks ?? []) {
+                        let linkIds = groupedLinks.get(link.environmentId);
+                        if (!linkIds) {
+                            linkIds = new Set<string>();
+                            groupedLinks.set(link.environmentId, linkIds);
+                        }
+                        linkIds.add(link.id);
+                    }
+                    const localContext: NonNullable<PluginInvocationServicesSeed['approvalContext']> = {
+                        ...captured,
+                        ...(caller ? { actionCaller: caller } : {}),
+                        ...(invocation?.authority ? { authority: invocation.authority } : {}),
+                    };
+                    // Group admitted data links by Environment so each controller reads the Environment once.
+                    // Direct local bearer calls on this controller skip Home hairpinning; signed external Actions
+                    // and Session children still route through Home/Session so per-Environment read admission
+                    // (required for batched link-artifact opens) and grant/policy checks stay server-enforced.
+                    const reads = [...groupedLinks.entries()].flatMap(([environmentId, linkIds]) => {
+                        const row = environments.get(environmentId);
                         if (!row?.controllerMachineId) {
                             completeness = unavailable;
                             return [];
                         }
                         const environment = { serverId: row.serverId, projectSourceId: row.projectSourceId, environmentId: row.id };
-                        const exactInput = { action, input: { scope: {
-                            kind: 'environment', environment, selection: { kind: 'managed_link', targetLinkId: link.id },
-                        } } };
+                        const selection = linkIds.size === 1
+                            ? { kind: 'managed_link' as const, targetLinkId: linkIds.values().next().value! }
+                            : undefined;
+                        const environmentScope: EnvironmentTargetsScope = {
+                            kind: 'environment',
+                            environment,
+                            ...(selection ? { selection } : {}),
+                        };
+                        const projectName = projects.get(row.projectSourceId);
+                        if (!sessionChild && !binding && row.controllerMachineId === host.machineId) {
+                            const result = listEnvironmentTargets(environmentScope, {
+                                admitted: { host, context: localContext },
+                                managedOnly: true,
+                                targetLinkIds: linkIds,
+                            }).then(value => ({ ok: true as const, result: value }));
+                            return [{ result, projectName, linkIds }];
+                        }
+                        const exactInput = { action, input: { scope: environmentScope } };
                         const target = { kind: 'machine' as const, machineId: row.controllerMachineId };
                         const requestId = deriveActionChildRequestIdV1({ parentRequestId,
                             parentActionId: ACTION_INVOKE_ACTION_ID_V1, childActionId: ACTION_INVOKE_ACTION_ID_V1,
@@ -536,7 +657,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                                 credentials: host.credentials, authority: invocation?.authority, invocation,
                                 serverIdentityId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl,
                                 ...(requester ? { isCurrent: requester.isCurrent } : {}), signal });
-                        return [{ result, projectName: projects.get(row.projectSourceId) }];
+                        return [{ result, projectName, linkIds }];
                     });
                     const replies = await Promise.allSettled(reads.map(read => read.result));
                     signal.throwIfAborted();
@@ -550,8 +671,13 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                             completeness = unavailable;
                             continue;
                         }
-                        const projectName = reads[index]?.projectName;
+                        const entry = reads[index];
+                        const projectName = entry?.projectName;
+                        const linkIds = entry?.linkIds;
                         for (const descriptor of result.data.targets) {
+                            if (descriptor.target.kind !== 'managed_deployment' || !linkIds?.has(descriptor.target.targetLinkId)) {
+                                continue;
+                            }
                             targets.push(projectName === undefined ? descriptor
                                 : { ...descriptor, origin: { ...descriptor.origin, projectName } });
                         }
@@ -561,78 +687,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 return { targets, completeness };
             }
             if (request.scope.kind !== 'environment') return { targets: [], completeness: { complete: true } };
-            const { selection, environment } = request.scope;
-            const admission = await readEnvironment(request.scope, selection?.kind === 'managed_link' ? selection.targetLinkId : undefined,
-                { ...(selection === undefined ? { includeDataTargetLinkContent: true } : {}), nativeMember: true });
-            const summary = access(admission, 'read');
-            const runtime = admission.detail.targetLinks.find(row => row.targetLink.id === admission.detail.environment.runtimeTargetLinkId)?.targetLink;
-            const detailContent = admission.detail.content;
-            const nativeServices = (detailContent?.template?.data ?? []).filter(data =>
-                selection === undefined || selection.kind === 'native_service' && selection.service === data.service);
-            const discoverNative = async (): Promise<DatabaseDescriptorV1[]> => {
-                const targets: DatabaseDescriptorV1[] = [];
-                if (runtime?.targetKind !== 'ownServer' || !runtime.activeDeploymentId || nativeServices.length === 0 || !detailContent) return targets;
-                const { basis } = await readOwnServerDataServiceDeploymentForHost({
-                    ...admission.host,
-                    readReceipt: async req => {
-                        const receipt = await admission.host.readReceipt(req);
-                        return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
-                    },
-                }, {
-                    environmentId: admission.detail.environment.id, targetLinkId: runtime.id, deploymentId: runtime.activeDeploymentId,
-                    machineId: admission.host.machineId, installationId: admission.placement.installationId,
-                }, admission.context, admission.detail);
-                for (const data of nativeServices) {
-                    if (!basis.services.includes(data.service)) continue;
-                    if (data.engine !== 'postgres' && data.engine !== 'mysql') continue;
-                    const definition = resolveOwnServerDataQueryDefinitionForHost(detailContent, data.service, basis.bindings);
-                    const target: Extract<DatabaseDescriptorV1['target'], { kind: 'deployment_service' }> = {
-                        kind: 'deployment_service', environment,
-                        deploymentId: runtime.activeDeploymentId, targetLinkId: runtime.id, serviceId: data.service, database: definition.database };
-                    targets.push({ target, automationSubject: readAutomationDatabaseSubjectV1(admission.host.serverId, target),
-                        label: definition.database, engine: definition.engine, origin: admission.origin,
-                        capabilities: [...builtinDatabaseCapabilities(definition.engine)], access: summary, placement: admission.placement });
-                }
-                return targets;
-            };
-            const native = discoverNative();
-            const managed: Promise<{ targets: DatabaseDescriptorV1[]; completeness: DatabaseCompletenessV1 }>[] = [];
-            for (const candidate of admission.detail.targetLinks) {
-                if (selection && (selection.kind === 'native_service' || selection.targetLinkId !== candidate.targetLink.id)) continue;
-                if (admission.detail.environment.controllerMachineId !== admission.host.machineId) continue;
-                if (candidate.targetLink.role !== 'data' || candidate.targetLink.deletedAtMs !== undefined
-                    || candidate.targetLink.detachedAtMs !== undefined || candidate.targetLink.source.kind !== 'plugin') continue;
-                const source = candidate.targetLink.source.contribution;
-                if (!(input.contributes.deploymentTargets ?? []).some(entry => entry.pluginId === source.pluginId && entry.definition.id === source.localId
-                    && entry.definition.role === 'data' && entry.definition.dataV1?.database)) continue;
-                const readLink = async () => {
-                    const selected = selectLink(admission, candidate.targetLink.id);
-                    const bound = await bind(admission, selected);
-                    try {
-                        const result = await bound.runtime.listTargets({ preparation: bound.preparation, target: selected.target,
-                            placement: bound.placement }, bound.invocation);
-                        const targets = result.targets.map(descriptor => {
-                            if (descriptor.target.kind !== 'managed_deployment') return refuse('target_mismatch');
-                            const target: DatabaseManagedDeploymentTargetV1 = { ...selected.target, database: descriptor.target.database };
-                            return { ...descriptor, target, automationSubject: readAutomationDatabaseSubjectV1(admission.host.serverId, target),
-                                access: summary, origin: managedDatabaseOrigin(admission.origin, descriptor.origin.label, admission.detail.custodianOpenedEnvironmentContent), placement: bound.placement };
-                        });
-                        return { targets, completeness: result.completeness };
-                    } finally { bound.dispose(); }
-                };
-                const pending = readLink();
-                // Consume results in catalogue order, including the first typed refusal.
-                void pending.catch(() => {});
-                managed.push(pending);
-            }
-            const targets = await native;
-            let completeness: DatabaseCompletenessV1 = { complete: true };
-            for (const pending of managed) {
-                const result = await pending;
-                targets.push(...result.targets);
-                if (!result.completeness.complete) completeness = result.completeness;
-            }
-            return { targets, completeness };
+            return listEnvironmentTargets(request.scope);
         },
         async resolve(request, operation) {
             if (request.operation === 'stats.enable' && request.target.kind === 'deployment_service') {

@@ -46,6 +46,43 @@ function readDefinition(instance: NonNullable<WorkBoardV1['widgets']>[number]['i
   return Promise.resolve(null);
 }
 
+function installedWidgetReadKey(
+  boardSurface: WidgetInstanceRefV1['surface'],
+  installedSurface: PluginContributionIdentityV1,
+): string {
+  const { owner } = boardSurface;
+  let ownerKey: readonly (string | null)[];
+  switch (owner.kind) {
+    case 'home':
+      ownerKey = [owner.kind];
+      break;
+    case 'sessionBoard':
+    case 'companion':
+      ownerKey = [owner.kind, owner.sessionId];
+      break;
+    case 'workBoard':
+      ownerKey = [owner.kind, owner.boardId];
+      break;
+    case 'project':
+      ownerKey = [owner.kind, owner.projectId, owner.layoutId ?? null];
+      break;
+    case 'pluginArea':
+      ownerKey = [owner.kind, owner.pluginId, owner.pageId, owner.area, owner.layoutId ?? null];
+      break;
+    case 'corePage':
+      ownerKey = [owner.kind, owner.pageId, owner.area, owner.layoutId ?? null];
+      break;
+  }
+  return JSON.stringify([
+    boardSurface.serverId,
+    boardSurface.accountId,
+    boardSurface.artifactId ?? null,
+    ownerKey,
+    installedSurface.pluginId,
+    installedSurface.localId,
+  ]);
+}
+
 /**
  * The native Action's one consumed vertical: read a canonical Board revision, freeze selected machine-readable
  * declarative Widget results, persist one immutable snapshot, then obtain its Home-rendered delivery body.
@@ -72,12 +109,25 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
     return pending;
   };
 
+  type InstalledWidgetReadResult = Awaited<ReturnType<NonNullable<BoardDigestPreparationRequest['readInstalledWidget']>>>;
+  const installedWidgetsByKey = new Map<string, Promise<InstalledWidgetReadResult | null>>();
+  const readInstalledWidget = (ref: WidgetInstanceRefV1, surface: PluginContributionIdentityV1) => {
+    if (!request.readInstalledWidget) return Promise.resolve(null);
+    const key = installedWidgetReadKey(ref.surface, surface);
+    let pending = installedWidgetsByKey.get(key);
+    if (!pending) {
+      pending = request.readInstalledWidget({ ref, surface });
+      installedWidgetsByKey.set(key, pending);
+    }
+    return pending;
+  };
+
   const widgets: BoardReportSnapshotV1['widgets'] = await Promise.all(
     placements.map(async (placement): Promise<BoardReportSnapshotV1['widgets'][number]> => {
       const definition = await readDefinition(placement.instance, readArtifactDefinition);
       const installedSurface = placement.instance.definition.kind === 'installed' ? placement.instance.definition.surface
         : definition?.body.kind === 'installed' ? definition.body.surface : null;
-      const installed = installedSurface ? await request.readInstalledWidget?.({ ref: placement.ref, surface: installedSurface }) : null;
+      const installed = installedSurface ? await readInstalledWidget(placement.ref, installedSurface) : null;
       const availableInstalled = installed && !('ok' in installed) ? installed : null;
       const title = placement.instance.displayName ?? definition?.name ?? availableInstalled?.title ?? 'Widget';
       if (installed && 'ok' in installed && installed.ok === false) {
