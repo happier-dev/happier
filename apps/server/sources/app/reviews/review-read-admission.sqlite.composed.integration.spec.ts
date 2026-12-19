@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsReviewHumanV1';
 import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -9,11 +9,14 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 
 import { registerReviewReadRoutes } from './readRoutes';
 import { registerReviewHumanRoutes } from './reviewHumanRoutes';
@@ -22,14 +25,18 @@ describe('Review Home route admission', () => {
     let harness: LightSqliteHarness;
     let app: ReturnType<typeof createAuthenticatedTestApp>;
     let accountId: string;
+    let foreignAccountId: string;
     const ownReviewId = randomUUID();
     const foreignReviewId = randomUUID();
+    const viewReviewId = randomUUID();
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'review-home-admission-', initAuth: true, initEncrypt: true });
         ({ accountId } = await createRotatedE2eeAccount({ seed: 56 }));
-        const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
-        for (const [artifactId, ownerAccountId] of [[ownReviewId, accountId], [foreignReviewId, foreign.id]]) {
+        ({ id: foreignAccountId } = await db.account.create({ data: { encryptionMode: 'plain' } }));
+        for (const [artifactId, ownerAccountId] of [
+            [ownReviewId, accountId], [foreignReviewId, foreignAccountId], [viewReviewId, foreignAccountId],
+        ]) {
             // The producer's retained Artifact and Review metadata. This journey reads metadata, without opening content.
             await db.artifact.create({ data: { id: artifactId, accountId: ownerAccountId,
                 header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
@@ -42,7 +49,7 @@ describe('Review Home route admission', () => {
         registerReviewHumanRoutes(app);
         registerRemoteMcpRoutes(app);
         await app.ready();
-    }, 120_000);
+    }, 180_000);
 
     afterAll(async () => {
         await app?.close();
@@ -100,7 +107,7 @@ describe('Review Home route admission', () => {
 
     it('admits requests to Review people routes and keeps verdict submission person-only', async () => {
         const { get, setReviewers, submitVerdict } = REVIEW_HUMAN_ACTION_IDS_V1;
-        const { headers } = await issueToken();
+        const { tokenId, headers } = await issueToken();
         const { headers: scoped } = await issueToken([get, setReviewers]);
         const review = { reviewId: ownReviewId };
         const target = { ...review, roundOrdinal: 1 };
@@ -120,6 +127,19 @@ describe('Review Home route admission', () => {
         const verdict = await direct(submitVerdict, { ...target, verdict: 'approve' }, headers);
         expect(verdict.statusCode, verdict.body).toBe(403);
         expect(verdict.json()).toEqual({ error: 'present_user_required' });
+
+        const peopleRoutes = [[get, review], [setReviewers, { ...target, reviewers: [] }]] as const;
+        for (const [actionId, input] of peopleRoutes) {
+            const refused = await direct(actionId, input, scoped);
+            expect(refused.statusCode, actionId).toBe(403);
+            expect(refused.json()).toEqual({ error: 'present_user_required' });
+        }
+        expect(await auth.revokeApiToken({ accountId, tokenId })).toMatchObject({ revoked: true });
+        for (const [actionId, input] of peopleRoutes) {
+            const refused = await direct(actionId, input, headers);
+            expect(refused.statusCode, actionId).toBe(401);
+            expect(refused.json()).toEqual({ error: 'invalid_token' });
+        }
     });
 
     it('serves the same Review metadata to an admitted remote MCP requester and preserves typed refusals', async () => {
@@ -139,5 +159,36 @@ describe('Review Home route admission', () => {
         const revoked = await auth.revokeApiToken({ accountId, tokenId });
         expect(revoked.revoked).toBe(true);
         expect((await remote('review.get', { reviewId: ownReviewId }, headers)).statusCode).toBe(401);
+    });
+
+    it('requires edit access for a PAT reviewer write and hides a foreign Review', async () => {
+        await makeShareEligibleForTest(foreignAccountId, accountId);
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, {
+            actorAccountId: foreignAccountId, artifactId: viewReviewId,
+            principal: { kind: 'account', accountId }, accessLevel: 'view',
+        }))).toMatchObject({ ok: true });
+        const { headers } = await issueToken();
+        const { get, setReviewers } = REVIEW_HUMAN_ACTION_IDS_V1;
+        const visible = await direct(get, { reviewId: viewReviewId }, headers);
+        expect(visible.statusCode, visible.body).toBe(200);
+        expect(visible.json()).toMatchObject({ reviewId: viewReviewId, requests: [] });
+        const input = { roundOrdinal: 1, reviewers: [{ principal: { kind: 'account', accountId }, required: true }] };
+
+        const viewOnly = await direct(setReviewers, { ...input, reviewId: viewReviewId }, headers);
+        expect(viewOnly.statusCode, viewOnly.body).toBe(403);
+        expect(viewOnly.json()).toEqual({ error: 'review_access_forbidden' });
+        const foreign = await direct(setReviewers, { ...input, reviewId: foreignReviewId }, headers);
+        expect(foreign.statusCode, foreign.body).toBe(404);
+        expect(foreign.json()).toEqual({ error: 'review_not_found' });
+
+        const reopened = await direct(get, { reviewId: viewReviewId }, headers);
+        expect(reopened.statusCode, reopened.body).toBe(200);
+        expect(reopened.json()).toMatchObject({ reviewId: viewReviewId, requests: [] });
+    });
+
+    it('refuses Review creation audience preview over MCP with a full PAT grant', async () => {
+        const { headers } = await issueToken();
+        await expect(remoteResult(REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, { projectSourceId: randomUUID() }, headers))
+            .resolves.toMatchObject({ errorCode: 'present_user_required' });
     });
 });
