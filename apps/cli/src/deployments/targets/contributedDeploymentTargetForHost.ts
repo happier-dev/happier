@@ -108,10 +108,10 @@ function observedReceiptContent(content: ContributedReceiptContent,
     const observed = { ...retained, steps: progress.steps ?? content.steps,
         platform: { ...content.platform, observation: { ...progress,
             ...(uploadProvenance ? { uploadProvenance } : {}) } } };
-    return failureCause && progress.state === 'outcome_unknown'
-        ? receiptFailureContent(observed, { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
-            failureCause, effectAttempted: true }, 'observe')
-        : observed;
+    if (!failureCause || (progress.state !== 'failed' && progress.state !== 'outcome_unknown')) return observed;
+    const code = progress.state === 'failed' ? failureCause.errorCode ?? 'deployment_failed' : 'outcome_unknown';
+    return receiptFailureContent(observed, { ok: false, errorCode: code, error: code,
+        failureCause, effectAttempted: true }, 'observe');
 }
 
 function captureControllerBuildLog(content: ContributedReceiptContent, output: DeploymentStageLogWriter | undefined,

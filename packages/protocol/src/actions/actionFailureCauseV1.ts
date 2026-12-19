@@ -43,7 +43,7 @@ export type ActionFailureCauseV1 = KnownActionFailureCauseV1 | typeof UNKNOWN_AC
 export const ActionFailurePhaseV1Schema = lazyZodSchema(() => z.union([z.literal('dispatch'), z.literal('execution_authorization'), ActionIdSchema,
   z.string().check(z.regex(/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/u))]));
 
-const ActionNativeErrorCodeV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[a-z0-9_.:-]+$/iu)));
+const ActionNativeErrorCodeV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_.:-]+$/u)));
 
 export const ActionFailureCauseV1Schema: z.ZodMiniType<ActionFailureCauseV1> = lazyZodSchema(() => z.union([z.strictObject({
   phase: ActionFailurePhaseV1Schema,

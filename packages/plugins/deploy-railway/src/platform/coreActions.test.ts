@@ -139,6 +139,18 @@ it.each([true, false])('projects the service address only while this deployment 
   expect(requests).toHaveLength(1);
 }));
 
+it.each(['FAILED', 'CRASHED', 'SKIPPED', 'REMOVED'])(
+  'settles a retained Railway attempt with terminal status %s and its native reason', status => withVendor(() => ({ data: {
+    deployment: { ...providerObservation, status },
+    serviceInstance: { ...railwayServiceInstance, activeDeployments: [] },
+  } }), async (kit, requests) => {
+    await expect(kit.invokeAction('observe', { ...lifecycle, providerDeploymentId: nativeDeploymentId, operation: 'deploy' }))
+      .resolves.toMatchObject({ state: 'failed', providerDeploymentId: nativeDeploymentId,
+        failureCause: { phase: 'deployment.railway.observe', nativeErrorCode: status } });
+    expect(requests).toHaveLength(1);
+  }),
+);
+
 it('settles an acknowledged cancellation of a queued deployment without waiting for its record', () =>
   withVendor(request => request.query.includes('deploymentCancel') ? { data: { deploymentCancel: true } }
     : { data: null, errors: [{ message: 'Deployment not found' }] },

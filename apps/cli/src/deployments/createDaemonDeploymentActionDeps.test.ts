@@ -1590,7 +1590,7 @@ describe('installed deployment storage and target composition', () => {
             }]);
         } finally { await requester.dispose(); }
     });
-    it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
+    it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'runtime logs follow only', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'terminal provider receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
     'admits the declared platform target without native history, a builder or an app-host Machine (%s)', async scenario => {
         const pluginId = 'example.platform';
         const receiptId = `platform-receipt-${scenario.replaceAll(' ', '-')}`;
@@ -1685,6 +1685,7 @@ describe('installed deployment storage and target composition', () => {
         const sdkBackgroundObservation = scenario === 'SDK background receipt observe';
         const settlementObservationRefused = scenario === 'settlement observation refused';
         const backgroundObservation = scenario === 'background receipt observe' || scenario === 'uncertain receipt observe'
+            || scenario === 'terminal provider receipt observe'
             || sdkBackgroundObservation || settlementObservationRefused;
         const settlementPointerChanged = scenario === 'settlement pointer changed';
         {
@@ -1937,6 +1938,10 @@ describe('installed deployment storage and target composition', () => {
                         sourceRevision: input.providerDeploymentId, text: 'Runtime ready\\n', truncated: true, nextCursor: null } }`};` : ''}
                     ${backgroundObservation && role === 'observe' ? `if (++observationCount === 1) return {
                         v: 1, state: 'queued', providerDeploymentId: 'existing-provider-deployment', observedAtMs: 2 };` : ''}
+                    ${scenario === 'terminal provider receipt observe' && role === 'observe' ? `return {
+                        v: 1, state: 'failed', providerDeploymentId: 'existing-provider-deployment', observedAtMs: 3,
+                        failureCause: { phase: 'deployment.railway.observe', errorClass: 'Error',
+                            errorCode: 'deployment_failed', httpStatus: null, nativeErrorCode: 'FAILED' } };` : ''}
                     ${rootApproval && role === 'uploadDeploy' ? `
                     await context.services.deploymentSource.materialize({ environmentId: input.environmentId, deploymentId: input.deploymentId });
                     ` : ''}
@@ -3753,6 +3758,18 @@ describe('installed deployment storage and target composition', () => {
                     return;
                 }
                 const observationContext = context;
+                if (scenario === 'terminal provider receipt observe') {
+                    await expect(executor.execute('deployments.receipts.observe', input, observationContext))
+                        .resolves.toMatchObject({ ok: true, result: { state: 'queued' } });
+                    await expect(executor.execute('deployments.receipts.observe', input, observationContext))
+                        .resolves.toMatchObject({ ok: true, result: { state: 'failed' } });
+                    expect(receipt.state).toBe('failed');
+                    const stored = decodePlainArtifactStoredContent(String(documents.get(receipt.contentArtifactId)!.body));
+                    const content = DeploymentPlatformContentV1Schema.parse(JSON.parse(z.object({ body: z.string() }).parse(stored).body));
+                    expect(content.failure).toMatchObject({ failureCause: { phase: 'deployment.railway.observe', nativeErrorCode: 'FAILED' } });
+                    expect(providerSends).toBe(0);
+                    return;
+                }
                 if (settlementObservationRefused) {
                     await expect(executor.execute('deployments.receipts.observe', input, observationContext))
                         .resolves.toMatchObject({ ok: true, result: { state: 'queued' } });
