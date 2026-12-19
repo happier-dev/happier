@@ -26,6 +26,7 @@ import { parseSourceRuntimeSourceCapturesLine, parseSourceRuntimeSourceTimesLine
 
 import { appendBoundedTail, formatFailureDiagnostic, killProcessTree, redactFailureDiagnostic, run, spawnProc } from '../proc/proc.mjs';
 import { createForwardReadiness } from './forward_readiness.mjs';
+import { observeSharedLoopback } from './forward_topology.mjs';
 import { resolveMutagenSessionName } from './mutagen_project.mjs';
 import {
   buildMutagenMonitorArgs,
@@ -720,6 +721,7 @@ export async function startStackDevTargets(
     // Foreground forwards and retirement retain their own transport custody.
     const openSsh = syncProject.openSsh;
     const mutagenEnv = syncProject.env;
+    const sharedLoopbackByTarget = new Map();
     const mutagenMonitorEnv = {
       ...mutagenEnv,
       HAPPIER_STACK_PROCESS_KIND: 'infra',
@@ -788,6 +790,7 @@ export async function startStackDevTargets(
       if (existingTunnel && existingTunnel.exitCode == null && existingTunnel.signalCode == null) return existingTunnel;
       if (existingTunnel && tunnelsByTarget.get(target.name) === existingTunnel) tunnelsByTarget.delete(target.name);
       const forwards = remoteStackOptionsByTarget.get(target.name).forwards;
+      if (!forwards.length) return null;
       const readiness = createForwardReadiness({ forwards, env: infraEnv });
       const tunnel = spawnProcess({
         label: `remote:${target.name}`,
@@ -808,7 +811,7 @@ export async function startStackDevTargets(
     };
     const verifyTargetForward = async (plan) => {
       const tunnel = tunnelsByTarget.get(plan.target.name);
-      await forwardReadinessByTunnel.get(tunnel).wait({ tunnel, waitForProcess, closeRequested });
+      if (tunnel) await forwardReadinessByTunnel.get(tunnel).wait({ tunnel, waitForProcess, closeRequested });
       if (plan.services.server) return;
       requireSuccessful(await runProcess({
         label: `remote:${plan.target.name}`,
@@ -1222,9 +1225,19 @@ export async function startStackDevTargets(
           remoteServerPort = allocation.port;
           if (services.server) portAllocationsByTarget.set(target.name, allocation);
         }
+        if (!sharedLoopbackByTarget.has(target.name)) {
+          sharedLoopbackByTarget.set(target.name, observeSharedLoopback({
+            target, sshArgs: openSsh.sshArgs, env: infraEnv,
+          }, runProcess));
+        }
+        const sharedLoopback = await sharedLoopbackByTarget.get(target.name);
+        if (closed || isSuperseded) return null;
+        // Keep the advertised Expo bind (including LAN binds) distinct from
+        // Metro when the controller and worker draw from one socket namespace.
+        const reservedExpoPorts = sharedLoopback ? [remoteServerPort, localExpoPort] : [remoteServerPort];
         const remoteExpoPort = services.expo
           ? (retainedRemoteServerPort ? remoteStackOptionsByTarget.get(target.name)?.remoteExpoPort : null)
-            ?? (await selectPort('expo', { startPort: localExpoPort, reservedPorts: [remoteServerPort] })).port
+            ?? (await selectPort('expo', { startPort: localExpoPort, reservedPorts: reservedExpoPorts })).port
           : null;
         servicePortsByTarget.set(target.name, {
           ...(services.daemon ? { daemon: remoteServerPort } : {}),
@@ -1279,7 +1292,9 @@ export async function startStackDevTargets(
           }
         }
         const remoteStackOptions = {
-          forwards,
+          // A self-forward would bind the listener that must serve its target.
+          forwards: sharedLoopback ? forwards.filter(forward => forward.listenPort !== forward.targetPort
+            || forward.listenHost !== forward.targetHost) : forwards,
           env: sourceSnapshot ? { ...env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK:
             resolveRuntimeBuildAuthority({ rootDir: sourceDir, consumerStackName: stackName,
               env: { ...env, HAPPIER_STACK_REPO_DIR: sourceDir }, createRepoIdentityIfMissing: false }).producerStackName } : env,
@@ -1498,13 +1513,13 @@ export async function startStackDevTargets(
           }
         };
         while (!closed) {
-          if (tunnel && (worker || plan.preserveDaemon)) {
+          if (worker || plan.preserveDaemon) {
             const readinessController = (!serverReady || !companionPreparationReady || !expoReady || !daemonReady)
               ? new AbortController()
               : null;
             const outcomePromises = [
               ...(worker ? [waitForProcess(worker).then((result) => ({ kind: 'worker-exit', result }))] : []),
-              waitForProcess(tunnel).then((result) => ({ kind: 'tunnel-exit', result })),
+              ...(tunnel ? [waitForProcess(tunnel).then((result) => ({ kind: 'tunnel-exit', result }))] : []),
               closeRequested.then(() => ({ kind: 'close' })),
             ];
             if (readinessController) {
@@ -1594,7 +1609,7 @@ export async function startStackDevTargets(
                 }),
               });
               if (!await waitForTargetRetry([
-                ...(worker ? [waitForProcess(worker)] : []), waitForProcess(tunnel),
+                ...(worker ? [waitForProcess(worker)] : []), ...(tunnel ? [waitForProcess(tunnel)] : []),
               ])) return;
               continue;
             }
@@ -1642,7 +1657,7 @@ export async function startStackDevTargets(
                 serviceStatus: readinessServiceStatus({ [failedService]: 'degraded' }),
               });
               if (!await waitForTargetRetry([
-                ...(worker ? [waitForProcess(worker)] : []), waitForProcess(tunnel),
+                ...(worker ? [waitForProcess(worker)] : []), ...(tunnel ? [waitForProcess(tunnel)] : []),
               ])) return;
               continue;
             }
@@ -1669,7 +1684,7 @@ export async function startStackDevTargets(
               if (workersByTarget.get(target.name) === worker) workersByTarget.delete(target.name);
               if (tunnelsByTarget.get(target.name) === tunnel) tunnelsByTarget.delete(target.name);
               await stopProcess(worker);
-              await stopProcess(tunnel);
+              if (tunnel) await stopProcess(tunnel);
               targetFailuresByTarget.set(target.name, { name: target.name, phase: environmentRefusal.phase, error: environmentRefusal });
               publishTargetState(plan, 'failed', { phase: environmentRefusal.phase, error: environmentRefusal.message,
                 failure: readSourceReloadRefusal(environmentRefusal, infraEnv),
@@ -1773,7 +1788,7 @@ export async function startStackDevTargets(
                 }
               } catch (error) {
                 if (tunnelsByTarget.get(target.name) === tunnel) tunnelsByTarget.delete(target.name);
-                await stopProcess(tunnel).catch(() => {});
+                if (tunnel) await stopProcess(tunnel).catch(() => {});
                 tunnel = null;
                 targetFailuresByTarget.set(target.name, { name: target.name, phase: 'tunnel', error });
                 publishTargetState(plan, 'retrying', { phase: 'tunnel', error: error.message ?? String(error) });
@@ -1791,7 +1806,7 @@ export async function startStackDevTargets(
             }
             if (worker === NO_TARGET_LIFECYCLE) return;
             tunnel = tunnelsByTarget.get(target.name) ?? null;
-            if (tunnel && (worker || plan.preserveDaemon)) {
+            if (worker || plan.preserveDaemon) {
               serverReady = !services.server;
               companionPreparationReady = retainedRuntime || !planDefersRemoteCompanionPreparation(plan)
                 || provisionedTargets.has(target.name);

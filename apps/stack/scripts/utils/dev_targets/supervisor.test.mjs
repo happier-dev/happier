@@ -2518,8 +2518,14 @@ test('controlled lifecycle fails closed before a worker starts when retained-dat
   }
 });
 
-for (const remoteServerPort of [undefined, 3005]) {
-test(`controlled co-located supervisor transfers admitted bytes and owns only needed forwards (server port ${remoteServerPort ?? 'default'})`, async (t) => {
+for (const { remoteServerPort, sharesLoopback = false } of [
+  {}, { remoteServerPort: 3005 },
+  ...(process.platform === 'linux' ? [
+    { remoteServerPort: 3005, sharesLoopback: true },
+    { remoteServerPort: 3006, sharesLoopback: true },
+  ] : []),
+]) {
+test(`controlled co-located supervisor transfers admitted bytes and owns only needed forwards (server port ${remoteServerPort ?? 'default'}, ${sharesLoopback ? 'shared loopback' : 'separate hosts'})`, async (t) => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-controlled-lifecycle-' });
   const snapshot = await writeManagedRuntimeSnapshotLayout({ stackDir: join(root, 'producer') });
   const target = { name: 'linux', platform: 'posix', ssh: 'boundary-ssh', repoDir, cliHomeDir: join(root, 'remote'), remoteServerPort };
@@ -2552,6 +2558,9 @@ test(`controlled co-located supervisor transfers admitted bytes and owns only ne
     runProcess: async input => {
       calls.push(input);
       const command = input.args.at(-1);
+      if (input.command === 'ssh' && command.includes('HSTACK_SHARED_LOOPBACK')) {
+        return { code: 0, out: sharesLoopback ? 'HSTACK_SHARED_LOOPBACK\n' : '' };
+      }
       if (input.command === 'ssh' && command.includes('selectStackServicePort')) return { code: 0, out: JSON.stringify({ port: 3006 }) };
       if (input.command === 'ssh' && !/stack (?:start|stop)/.test(command)
         && (/runtime_artifact_transfer\.mjs|mkdir -p|s\.runtimeSnapshotId/.test(command))) {
@@ -2577,17 +2586,22 @@ test(`controlled co-located supervisor transfers admitted bytes and owns only ne
   });
   try {
     await running;
-    assert.equal(states.find(state => state.status === 'running')?.forwardPid, process.pid);
+    const directHome = sharesLoopback && remoteServerPort === 3005;
+    assert.equal(states.find(state => state.status === 'running')?.forwardPid, directHome ? null : process.pid);
     assert.ok(states.some(state => state.status === 'running' && state.runtimeSnapshotId === snapshot.snapshotId));
     const pointer = JSON.parse(await readFile(join(paths.stackBaseDir, 'runtime/current.json'), 'utf8'));
     assert.equal(pointer.snapshotId, snapshot.snapshotId);
     assert.equal(await readFile(join(pointer.snapshotPath, 'cli/happier'), 'utf8'), 'daemon\n');
     const tunnel = spawned.find(child => child.command === 'ssh' && child.args.includes('-N'));
-    assert.ok(tunnel.args.includes('-L'), 'the controller still reaches the co-located server');
-    if (remoteServerPort === 3005) {
+    if (directHome) {
+      assert.equal(tunnel, undefined, 'the remote worker owns the shared loopback listener');
+    } else {
+      assert.ok(tunnel?.args.includes('-L'), 'the controller still reaches the worker server');
+    }
+    if (!directHome && (remoteServerPort === 3005 || sharesLoopback)) {
       assert.equal(tunnel.args.includes('-R'), false,
         'an already-canonical server listener must not collide with a reverse forward');
-    } else {
+    } else if (!directHome) {
       assert.ok(tunnel.args.includes('-R') && tunnel.args.includes('127.0.0.1:3005:127.0.0.1:3005'),
         'the co-located daemon also reaches its descriptor-declared Home origin');
     }

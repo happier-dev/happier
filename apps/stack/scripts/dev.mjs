@@ -540,6 +540,7 @@ async function main() {
     serverRequested: startServer,
     serverTopology,
     serverTopologyReason: serverTopologyObservation?.reason,
+    serverTopologyFailure: serverTopologyObservation?.failure,
     daemonRequested: startDaemon,
     daemonRunning: daemonAlreadyRunning,
     expoRequested: startExpo,

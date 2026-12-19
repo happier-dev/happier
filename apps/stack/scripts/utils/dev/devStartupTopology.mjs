@@ -61,6 +61,7 @@ export async function observeDevServerStartupTopology({
     const topology = serverHealthObservation?.status == null ? 'inconclusive' : 'foreign';
     return Object.freeze({ topology, ...(topology === 'inconclusive' ? { reason: 'server-health-unobserved' } : {}), proxyOwned: false, listenerPid: null, availability });
   }
+  let probe = 'runtime-proxy-ownership';
   try {
     const proxyObservation = await observeRuntimePortOwnedByStackDevProxyImpl(ownershipArgs);
     if ((proxyObservation === true || proxyObservation?.owned === true) && proxyObservation?.runtimeOwnerGone !== true) return Object.freeze({
@@ -69,6 +70,7 @@ export async function observeDevServerStartupTopology({
       listenerPid: Number(proxyObservation?.listenerPid) || null,
       availability,
     });
+    probe = 'server-listener-ownership';
     const listenerPid = coerceRuntimePid(proxyObservation?.listenerPid)
       ?? coerceRuntimePid(await resolveStackOwnedServerListenPidImpl(ownershipArgs));
     if (!listenerPid) {
@@ -91,8 +93,16 @@ export async function observeDevServerStartupTopology({
       });
     }
     return Object.freeze({ topology: 'inconclusive', reason: 'listener-matches-no-single-role', proxyOwned: false, proxyPid, listenerPid, availability });
-  } catch {
-    return Object.freeze({ topology: 'inconclusive', reason: 'ownership-observation-failed', proxyOwned: false, listenerPid: null, availability });
+  } catch (error) {
+    const code = error?.code;
+    const reason = error?.observation?.reason;
+    const failure = Object.freeze({
+      port: serverPort,
+      probe,
+      ...(Number.isInteger(code) || (typeof code === 'string' && /^[A-Z][A-Z_0-9]*$/.test(code)) ? { code } : {}),
+      ...(typeof reason === 'string' && /^[a-z][a-z0-9-]*$/.test(reason) ? { reason } : {}),
+    });
+    return Object.freeze({ topology: 'inconclusive', reason: 'ownership-observation-failed', failure, proxyOwned: false, listenerPid: null, availability });
   }
 }
 
@@ -128,6 +138,7 @@ export function decideDevStartupTopology({
   serverRequested,
   serverTopology = 'absent',
   serverTopologyReason = null,
+  serverTopologyFailure = null,
   daemonRequested,
   daemonRunning,
   expoRequested,
@@ -151,9 +162,13 @@ export function decideDevStartupTopology({
         adoptedServer: Boolean(serverRequested),
       });
     }
+    const detail = serverTopologyFailure
+      ? ` on port ${serverTopologyFailure.port} at ${serverTopologyFailure.probe}${[serverTopologyFailure.code, serverTopologyFailure.reason].filter(Boolean).map(value => ` (${value})`).join('')}`
+      : '';
     const error = new Error(
-      `[local] server startup topology is ${serverTopology}${serverTopologyReason ? ` (${serverTopologyReason})` : ''}; ` +
+      `[local] server startup topology is ${serverTopology}${serverTopologyReason ? ` (${serverTopologyReason})` : ''}${detail}; ` +
         'refusing dependency, infrastructure, migration, ownership-claim, kill, or spawn side effects.',
+      serverTopologyFailure ? { cause: serverTopologyFailure } : undefined,
     );
     error.code = serverTopology === 'foreign' ? 'ESERVERTOPOLOGYFOREIGN' : 'ESERVERTOPOLOGYINCONCLUSIVE';
     if (serverTopologyReason) error.reason = serverTopologyReason;

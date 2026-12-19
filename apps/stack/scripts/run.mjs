@@ -621,6 +621,7 @@ async function main() {
     serverRequested,
     serverTopology,
     serverTopologyReason: serverTopologyObservation.reason,
+    serverTopologyFailure: serverTopologyObservation.failure,
     daemonRequested: startDaemon,
     // Explicit source starts select new code. Transport recovery keeps the
     // selection and adopts only a ping-healthy daemon through its existing owner.

@@ -12,6 +12,7 @@ const componentGraphs = Object.freeze({ daemon: 'daemon', cli: 'cli', server: 's
  * code?: string|number, phase?: string, retryable?: boolean, sourceStack?: string,
  * reason?: string, nextAction?: string, missingMigrations?: string[], failedMigration?: string,
  * dependencyIdentity?: string,
+ * serverTopologyFailure?: {port: number, probe: string, code?: string|number, reason?: string},
  * pluginFailures?: {pluginId: string, diagnostic: {code: string, message?: string}}[]}} SourceReloadRefusal */
 
 function publicIdentifier(value, env) {
@@ -29,6 +30,16 @@ export function readSourceReloadRefusal(error, env = process.env) {
     if (value) refusal[field] = value;
   }
   if (typeof error.code === 'string' || Number.isInteger(error.code)) refusal.code = error.code;
+  if (error.code === 'ESERVERTOPOLOGYINCONCLUSIVE') {
+    const failure = error.serverTopologyFailure ?? error.cause;
+    if (Number.isInteger(failure?.port) && failure.port > 0 && failure.port <= 65535
+      && ['runtime-proxy-ownership', 'server-listener-ownership'].includes(failure.probe)) {
+      const code = Number.isInteger(failure.code) ? failure.code : publicIdentifier(failure.code, env);
+      const reason = publicIdentifier(failure.reason, env);
+      refusal.serverTopologyFailure = { port: failure.port, probe: failure.probe,
+        ...(code != null ? { code } : {}), ...(reason ? { reason } : {}) };
+    }
+  }
   if (typeof error.dependencyIdentity === 'string' && /^[a-f0-9]{64}$/.test(error.dependencyIdentity)) {
     refusal.dependencyIdentity = error.dependencyIdentity;
   }
