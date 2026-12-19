@@ -42,6 +42,10 @@ import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { writeSessionMarker } from '@/daemon/sessionRegistry';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { createDeferred } from '@/testkit/async/deferred';
+import turnHttp from '@/api/client/credentialAxios';
+import { createSessionStartupProjectSpawn } from '@/session/actions/lifecycle/sessionStartupProjectOperation';
+import { settleCommittedSessionLaunchFailure } from '@/session/services/settleCommittedSessionLaunchFailure';
+import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { readSessionCapabilitySelectionFromMetadataV1, writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { normalizeAvailableCommands, publishSlashCommandsToMetadata } from '@/agent/acp/commands/publishSlashCommands';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
@@ -94,6 +98,60 @@ it('settles native-open exit from the captured runner cause while Home exit publ
     publication.resolve();
     await opened.catch(() => undefined);
     await exiting;
+  }
+});
+
+it.each([
+  { code: 23, signal: null },
+  { code: null, signal: 'SIGKILL' },
+] as const)('publishes the tracked native startup exit ($code, $signal) on the committed Session turn', async childExit => {
+  const fixture = await createInstalledProjectAgentDaemonFixture(
+    () => boundary.control as Parameters<typeof startDaemonControlServer>[0]);
+  const { tracked, sessionId, daemon } = fixture;
+  vi.spyOn(axios, 'get').mockRejectedValue(new Error('Home diagnostic unavailable'));
+  const mutations: SessionTurnMutationV1[] = [];
+  vi.spyOn(turnHttp, 'post').mockImplementation(async (url, body) => {
+    expect(String(url)).toMatch(new RegExp('/v1/sessions/' + sessionId + '/turns/mutations$'));
+    const mutation = SessionTurnMutationV1Schema.parse(body);
+    mutations.push(mutation);
+    const { v, mutationId, sessionId: addressedSession, action, observedAt } = mutation;
+    return { status: 200, data: { receipt: { v, mutationId, sessionId: addressedSession, action,
+      observedAt, ...('turnId' in mutation ? { turnId: mutation.turnId } : {}), decision: 'applied', appliedAt: observedAt } } };
+  });
+  const observationStarted = createDeferred<void>();
+  const controller = new AbortController();
+  const spawn = createSessionStartupProjectSpawn({
+    context: { signal: controller.signal },
+    spawnSession: async () => ({ type: 'success', sessionId }),
+    stopSession: async () => true,
+    awaitAgentSessionOpen: input => {
+      const observed = daemon.awaitAgentSessionOpen(input);
+      observationStarted.resolve();
+      return observed;
+    },
+  });
+  // This child already registered its Session. Only its OS disposition is supplied at the exit boundary.
+  tracked.agentRuntimeDaemonServiceAuthorityFilePath = join(fixture.f.directory, 'pending-open-authority.json');
+  tracked.childProcess = new ChildProcess();
+  const result = spawn({ directory: fixture.cwd, existingSessionId: sessionId });
+  try {
+    await observationStarted.promise;
+    Object.defineProperties(tracked.childProcess, {
+      exitCode: { value: childExit.code },
+      signalCode: { value: childExit.signal },
+    });
+    await daemon.onChildExited(tracked.pid, { reason: 'process-exited', ...childExit });
+    const failure = await result;
+    if (failure.type !== 'error') throw new Error('Expected a failure after the runner exited');
+    await settleCommittedSessionLaunchFailure({ token: 'fixture-token', sessionId, failure });
+    expect(mutations).toContainEqual(expect.objectContaining({ action: 'fail', sessionId,
+      issue: expect.objectContaining({ failureCause: expect.objectContaining({ phase: 'client_start',
+        providerErrorCode: childExit.code ?? childExit.signal }) }),
+    }));
+    expect(failure.errorDetail).toMatchObject({ kind: 'launch_error', code: 'agent_startup_failed', childExit });
+  } finally {
+    controller.abort();
+    await result.catch(() => undefined);
   }
 });
 

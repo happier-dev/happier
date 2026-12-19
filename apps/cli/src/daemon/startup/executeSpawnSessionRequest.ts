@@ -318,6 +318,7 @@ export async function executeSpawnSessionRequest(
     const startedAt = performance.now();
     const diagnosticRequestId = readWebLatencyTracePoint()?.requestId;
     let phaseStartedAt = startedAt;
+    let launchPhase = 'entered';
     let diagnosticSessionId = params.options.sessionId ?? params.options.existingSessionId
         ?? params.options.requesterSessionBootstrap?.preparedSessionId;
     const diagnosticOperationId = params.options.projectSetupOperation?.operationAcceptance?.operationId;
@@ -333,6 +334,7 @@ export async function executeSpawnSessionRequest(
             ...(refusal ? { operation: 'spawn_session', outcome: 'refused', failurePhase: refusal.phase, code: refusal.code } : {}),
         });
         phaseStartedAt = now;
+        launchPhase = phase;
     };
     recordPreparationPhase('entered');
     let options = params.options;
@@ -816,6 +818,7 @@ export async function executeSpawnSessionRequest(
             const priorBindingMetadata = persistedProviderResumeState.binding
                 ?? options.providerBindingMetadataV1
                 ?? null;
+            launchPhase = 'plugin_runtime';
             const appliedPluginRuntimeLease = await pluginRuntimeLease.acquire();
             // The Cloud factory owns its execution prerequisites. The daemon needs no local Agent executable.
             const cloudAgentCliAdmission: AdmittedSpawnAgentCliLaunch | undefined = catalogAgentId
@@ -959,6 +962,7 @@ export async function executeSpawnSessionRequest(
                 modelSelection = preparedProviderRestart.modelSelection;
                 launchResourceScope.register(preparedProviderRestart.retain());
             }
+            launchPhase = 'provider_authorization';
             const daemonProviderLaunch = await prepareDaemonProviderLaunch({
                 ...(preparedProviderRestart ? { preparedManagedPurpose: preparedProviderRestart.purpose } : {}),
                 admittedAgentCliLaunch: cloudAgentCliAdmission,
@@ -2415,7 +2419,9 @@ export async function executeSpawnSessionRequest(
             if (!childLaunchSubmitted) await rollbackManagedAllocation();
             const terminalDetail = readSessionCreationTerminalSpawnErrorDetail(error)
                 ?? resolveTerminalHostUnavailableSpawnErrorDetail(error);
-            const failureCause = readSessionRuntimeFailureCause(error, 'client_start');
+            const ownerCause = readSessionRuntimeFailureCause(error, 'client_start');
+            const failureCause = ownerCause
+                ?? projectSessionRuntimeFailureCause(error, 'client_start', `session.launch.${launchPhase}`);
             const actionFailure = parseActionExecuteFailure(error);
             const errorMessage = launchResourceScope.sanitize(error);
             const rawCauseCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
@@ -2448,11 +2454,11 @@ export async function executeSpawnSessionRequest(
             const materialFailure = !incompleteRetirement ? projectAgentIsolationLaunchMaterialFailure(error) : undefined;
             const censusFailure = !incompleteRetirement ? projectAccountPluginCensusLaunchError(error) : null;
             // Retirement already reports its own failure. Keep the startup owner's typed cause in the reply.
-            const retirementFallback = failureCause ? null : incompleteRetirement;
+            const retirementFallback = ownerCause ? null : incompleteRetirement;
             const launchCause = SessionSpawnLaunchErrorV1Schema.safeParse(pluginCodeRefusal ?? materialFailure ?? censusFailure ?? { kind: 'launch_error',
                 code: retirementFallback ? 'STARTUP_RETIREMENT_INCOMPLETE' : rawCauseCode,
                 message: retirementFallback ?? errorMessage,
-                ...(failureCause ? { failureCause } : {}) });
+                ...(failureCause && !retirementFallback ? { failureCause } : {}) });
             return {
                 type: 'error',
                 errorCode: terminalDetail && !incompleteRetirement
@@ -2464,7 +2470,7 @@ export async function executeSpawnSessionRequest(
                     : launchCause.success ? launchCause.data : { kind: 'launch_error',
                         code: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
                         message: retirementFallback ?? errorMessage,
-                        ...(failureCause ? { failureCause } : {}) },
+                        ...(failureCause && !retirementFallback ? { failureCause } : {}) },
                 errorMessage:
                     retirementFallback
                     ?? (

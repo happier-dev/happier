@@ -4,6 +4,7 @@ import { processIdentityMatches } from '@happier-dev/cli-common/processInstance'
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { readAgentStartupFailureCode, readSessionPreparationFailureCode, readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
@@ -134,6 +135,13 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
   return attestation;
 }
 
+type RunnerExitedBeforeOpen = Readonly<{
+  status: 'runner_exited';
+  code?: string;
+  failureCause?: SessionRuntimeIssueV1['failureCause'];
+  childExit?: SessionSpawnLaunchErrorV1['childExit'];
+}>;
+
 export async function awaitTrackedRunnerAgentSessionOpen(
   input: Readonly<{
     getTrackedSessions(): readonly TrackedSession[];
@@ -150,8 +158,7 @@ export async function awaitTrackedRunnerAgentSessionOpen(
       request: AgentSessionOpenRequest;
     }>
   /** A runner that had registered this child exited before committing its open. */
-  | Readonly<{ status: 'runner_exited'; code?: string;
-      failureCause?: SessionRuntimeIssueV1['failureCause'] }>
+  | RunnerExitedBeforeOpen
   | Readonly<{
       status: 'refused';
       code: 'native_agent_session_mode_unavailable';
@@ -175,15 +182,17 @@ export async function awaitTrackedRunnerAgentSessionOpen(
       : DEFAULT_OPEN_ATTESTATION_TIMEOUT_MS;
   const deadlineMs = timeoutMs === null ? null : Date.now() + timeoutMs;
   let observedTrackedSession: TrackedSession | null = null;
-  const exited = async (): Promise<Readonly<{ status: 'runner_exited'; code?: string;
-    failureCause?: SessionRuntimeIssueV1['failureCause'] }>> => {
+  const exited = async (): Promise<RunnerExitedBeforeOpen> => {
     const tracked = observedTrackedSession;
-    const detail = tracked?.spawnStartupReadinessFailure?.errorDetail;
+    const detail = tracked?.happySessionId === sessionId ? tracked.spawnStartupReadinessFailure?.errorDetail : undefined;
     const failureCause = detail?.kind === 'launch_error' ? detail.failureCause : undefined;
+    const exit = detail?.kind === 'launch_error' ? detail.childExit : undefined;
+    const observedExit = exit && (exit.code !== null || exit.signal !== null)
+      ? { childExit: { code: exit.code, signal: exit.signal } } : {};
     // The exit owner already correlated and validated this runner's stderr.
     // Consume its typed result even if the same outage prevents Home reads.
-    if (tracked?.happySessionId === sessionId && failureCause?.code) {
-      return Object.freeze({ status: 'runner_exited' as const, code: failureCause.code, failureCause });
+    if (failureCause?.code) {
+      return Object.freeze({ status: 'runner_exited' as const, code: failureCause.code, failureCause, ...observedExit });
     }
     try {
       const issue = tracked ? await input.readStartupFailure?.(tracked) : null;
@@ -206,13 +215,14 @@ export async function awaitTrackedRunnerAgentSessionOpen(
         && typeof runnerStartTimeMs === 'number' && Number.isFinite(runnerStartTimeMs)
         && issue.occurredAt >= runnerStartTimeMs) {
         return Object.freeze({ status: 'runner_exited' as const, code,
-          ...(issue.failureCause ? { failureCause: issue.failureCause } : {}) });
+          ...(issue.failureCause ? { failureCause: issue.failureCause } : {}), ...observedExit });
       }
     } catch {
       input.signal?.throwIfAborted();
       // A failed diagnostic read cannot turn an observed runner exit into open.
     }
-    return Object.freeze({ status: 'runner_exited' as const });
+    return Object.freeze({ status: 'runner_exited' as const,
+      ...(observedExit.childExit ? { code: 'agent_startup_failed', ...observedExit } : {}) });
   };
   // Subscribe before reading custody: a commit between subscription and the
   // first observation must not leave an unbounded native Fork waiting forever.

@@ -245,7 +245,9 @@ export async function attemptNativeForkOpen(params: Readonly<{
                         ? 'Child native Session construction failed'
                         : 'Child runner exited before native fork open attestation');
                 launchError = { kind: 'launch_error', code: failure.code, message,
-                    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}) };
+                    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}),
+                    ...(openAttestation.status === 'runner_exited' && openAttestation.childExit
+                        ? { childExit: openAttestation.childExit } : {}) };
                 throw new Error(message);
             }
             throw new Error('Child runner exited before native fork open attestation');

@@ -1195,6 +1195,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
       : undefined;
     const targetEffects: string[] = [];
     const mutations: SessionTurnMutationV1[] = [];
+    const placementRefusal = { code: 'credential_scope_denied', phase: 'authentication',
+      failureReason: 'permission_denied', providerErrorCode: 'credential_unavailable', retryable: false } as const;
     let row: V2SessionByIdResponse['session'] | undefined;
     const previousPost = vi.mocked(axios.post).getMockImplementation()!;
     vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
@@ -1281,7 +1283,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         if (outcome === 'person-cancel') expect(operations.runner.cancel({ accountId: attribution.accountId,
           machineId: attribution.machineId }, 'placed-target-operation')).toEqual({ kind: 'requested' });
         if (outcome === 'permanent-refusal') {
-          throw Object.assign(new Error('credential_scope_denied'), { code: 'credential_scope_denied' });
+          throw Object.assign(new Error('credential_scope_denied'), { code: placementRefusal.code, failureCause: placementRefusal });
         }
         throw Object.assign(new Error('unavailable'), { code: 'managed_target_unavailable',
           ...(outcome === 'transport-disconnect' ? { name: 'AbortError' } : {}) });
@@ -1303,6 +1305,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
       expect(placedBirths).toEqual([expect.objectContaining({ sessionId: 'target-holder-nonce', committedSessionId: sessionId })]);
       expect(targetEffects).toEqual(['birth', 'guest']);
       expect(mutations.map(mutation => mutation.action)).toEqual(['begin', 'fail']);
+      if (outcome === 'permanent-refusal') {
+        expect.soft(mutations[1]).toMatchObject({ issue: { failureCause: placementRefusal } });
+      }
       expect.soft(row?.archivedAt).toEqual(outcome === 'permanent-refusal' ? expect.any(Number)
         : outcome === 'person-cancel' ? 123 : null);
       if (managedTarget) {
@@ -1312,7 +1317,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (result?.type !== 'error') throw new Error('Expected committed launch failure');
       const action = settleActionOutput('session.spawn_new', completeSpawnActionResult(projectSessionSpawnFailure(result)));
       expect.soft(action).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: {
-        sessionId, retryable: outcome !== 'permanent-refusal', launchError: { code },
+        sessionId, retryable: outcome !== 'permanent-refusal', launchError: { code,
+          ...(outcome === 'permanent-refusal' ? { failureCause: placementRefusal } : {}) },
       } });
     } finally {
       if (requester) await releaseUnretainedRequesterSessionRuntimeContext(requester, []);
@@ -5054,13 +5060,16 @@ describe('Custom ACP fresh daemon launch composition', () => {
     } finally { reads.mockRestore(); storage.persistedToken = originalPersistedToken; }
   });
 
-  it('supplies a cause code for an unexpected uncoded launch failure', async () => {
+  it('carries the safe diagnostic for an uncoded exception from process launch', async () => {
     installPlainLaunchHomeBoundary();
-    const result = await executeSpawnSessionRequest(params('alpha', async () => { throw new Error('Unexpected launch failure'); }));
+    const result = await executeSpawnSessionRequest(params('alpha', async () => { throw new TypeError('Unexpected launch failure'); }));
     expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_FAILED',
       errorDetail: { kind: 'launch_error', code: 'SPAWN_FAILED', message: 'Unexpected launch failure' } });
     if (result.type !== 'error') throw new Error('Expected the daemon launch refusal');
-    expect(result.errorDetail).not.toHaveProperty('failureCause');
+    const action = settleActionOutput('session.spawn_new', completeSpawnActionResult(projectSessionSpawnFailure(result)));
+    expect(action).toMatchObject({ ok: false, errorCode: 'spawn_failed', failureCause: {
+      phase: 'session.launch.runner_launch', errorClass: 'TypeError', errorCode: null, httpStatus: null,
+    } });
   });
 
   it.each(['retires', 'fails retirement'] as const)('carries a typed launch refusal when cleanup %s', async (cleanup) => {

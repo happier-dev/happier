@@ -16,11 +16,14 @@ export async function settleCommittedSessionLaunchFailure(args: Readonly<{
   const launchError = 'launchError' in failure ? failure.launchError : undefined;
   const providerError = 'providerError' in failure ? failure.providerError : undefined;
   const code = launchError?.code ?? providerError?.code ?? args.failure.errorCode;
-  const failureCause = {
-    ...(launchError?.failureCause ?? readSessionRuntimeFailureCause(providerError, 'client_start')
-      ?? { phase: 'client_start' as const, failureReason: 'unknown' as const }),
-    providerErrorCode: sanitizeConnectedServiceDiagnosticString(code),
-  };
+  const ownerCause = launchError?.failureCause ?? readSessionRuntimeFailureCause(providerError, 'client_start');
+  const disposition = launchError?.childExit?.code ?? launchError?.childExit?.signal;
+  const failureCause = ownerCause
+    ? disposition == null || ownerCause.phase === 'workspace' || ownerCause.providerErrorCode !== undefined
+      ? ownerCause
+      : { ...ownerCause, providerErrorCode: disposition }
+    : { phase: 'client_start' as const, failureReason: 'unknown' as const, code,
+      providerErrorCode: disposition ?? sanitizeConnectedServiceDiagnosticString(code) };
   const lifecycle = createSessionTurnLifecycle({ session: {
     sessionId: args.sessionId,
     enqueueSessionTurnMutation: async mutation => {
