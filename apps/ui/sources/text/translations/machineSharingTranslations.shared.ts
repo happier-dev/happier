@@ -6,6 +6,8 @@ export type MachineSharingCopy = Readonly<{
     recipientTrustLead: string; recipientTrustDetail: string; manageHelp: string; recipientEncryptionIncompatible: string;
     loading: string; readError: string; offline: string; offlineRecipient: string; asleep: string; asleepRecipient: string; approvalPending: string; denied: string; use: string; manage: string;
     allMembers: string; pending: string; incompatible: string; incompatibleHelp: string; plain: string;
+    /** An encrypted Account whose original key can't receive a Machine key until its own first-use upgrade. */
+    keyUpgradePending: string;
     saved: string; yourAccess: string;
     /** What a machine is, as the share sheet's identity line names it ("Machine · Linux · End-to-end encrypted"). */
     kind: string; ownHistory: string; through: string; leave: string; inherited: string; unavailable: string; saveFailed: string;
@@ -50,6 +52,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
         use: copy.use, manage: copy.manage, allMembers: copy.allMembers, pending: machine(copy.pending),
         incompatible: (parameters: Readonly<{ machine: string; person: string }>) => format(copy.incompatible, parameters),
         incompatibleHelp: (parameters: Readonly<{ person: string }>) => format(copy.incompatibleHelp, parameters),
+        keyUpgradePending: (parameters: Readonly<{ machine: string; person: string }>) => format(copy.keyUpgradePending, parameters),
         plain: copy.plain, saved: copy.saved, yourAccess: copy.yourAccess, kind: copy.kind, ownHistory: machine(copy.ownHistory),
         through: (parameters: Readonly<{ audience: string }>) => format(copy.through, parameters),
         leave: copy.leave, inherited: (parameters: Readonly<{ audience: string }>) => format(copy.inherited, parameters),

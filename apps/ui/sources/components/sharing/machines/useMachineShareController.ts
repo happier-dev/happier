@@ -69,8 +69,10 @@ function failure(code: string, machine: string, person = t('shareSheet.person'),
     if (code === 'principal_ineligible') return { code, message: t('session.access.subjectIneligible'), retryable: false };
     if (code === 'unsupported_operation') return { code, message: t('machines.sharing.unsupportedOperation'), retryable: false };
     if (code === 'outcome_unknown') return { code, message: t('machines.sharing.outcomeUnknown'), retryable: false };
-    if (code === 'recipient_encryption_incompatible' || code === 'recipient_incompatible') return { code,
+    if (code === 'recipient_encryption_incompatible') return { code,
         message: t('machines.sharing.incompatible', { machine, person }), retryable: false };
+    // Key preparation skipped an encrypted Account whose original key can't receive it; that Account's own upgrade clears it.
+    if (code === 'recipient_incompatible') return { code, message: t('machines.sharing.keyUpgradePending', { machine, person }), retryable: false };
     if (isAuthorityLoss(code) || code === 'custodian_protected') return { code,
         message: code === 'custodian_protected' ? t('machines.sharing.custodianProtected') : t('machines.sharing.denied', { machine }), retryable: false };
     // An issued mutation without acknowledgement cannot safely be replayed by a row Retry, and a

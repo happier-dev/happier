@@ -8871,6 +8871,7 @@ localTailscale: {
     clientRequired: 'サインイン済みのデバイスでこのアクションを開いてから、もう一度お試しください。',
     apiTokenEncryptedContentRefusal: "このAPIトークンでは暗号化されたコンテンツを読めないため、サインイン済みのHappierアプリで開いてください。",
     pqAccountForeignMachine: "このマシンは別の人のもので、このアカウントの耐量子暗号化データを開けません。自分のマシンで開始してください。",
+    machineKeyPending: "このマシンにはまだあなたのアカウントの鍵がありません。アカウントが元の暗号化キーのままの場合は、復旧キーでサインインした場所で Happier を開くか、復旧キーで再度サインインしてアップグレードしてください。その後、マシン所有者の Happier が次にオンラインになったときに鍵を届けます。それから再度開始してください。",
     sessionOnOthersMachineUnavailable: "ほかの人のコンピューターではまだ利用できません",
     apiTokenPresentUserRefusal: "このAPIトークンではリクエストを完了できないため、サインイン済みのHappierアプリをお使いください。",
     secretSaveClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの保存をもう一度お試しください。',

@@ -23,6 +23,7 @@ export const machineSharing = createMachineSharingTranslations({
     denied: 'Seules les personnes pouvant gérer {machine} peuvent modifier le partage.', use: 'Peut utiliser', manage: 'Peut gérer', allMembers: 'Tous les membres actuels, y compris ceux qui rejoignent plus tard',
     pending: 'En attente d’une personne autorisée possédant la clé pour préparer l’accès à {machine}.', incompatible: '{machine} est chiffrée de bout en bout, mais le compte de {person} ne l’est pas. {person} ne peut donc pas l’ouvrir.',
     incompatibleHelp: 'Partage une machine non chiffrée ou demande à {person} d’activer le chiffrement de bout en bout dans les paramètres du compte.',
+    keyUpgradePending: '{person} ne peut pas encore recevoir la clé de {machine} : son compte utilise encore une ancienne clé de chiffrement. Il est mis à niveau la prochaine fois que {person} ouvre Happier là où la connexion a été faite avec la clé de récupération, puis {machine} reçoit sa clé automatiquement.',
     plain: 'Ses données ne sont pas chiffrées de bout en bout et sont lisibles par le Home.', saved: 'Partage mis à jour', yourAccess: 'Ton accès', kind: 'Machine',
     ownHistory: "Les sessions que tu démarres ici restent les tiennes dans Happier, même après la fin de ton accès.", through: "Via {audience}",
     leave: 'Quitter ce partage', inherited: 'Tu conserves l’accès via {audience}. Demande à son responsable de modifier ton accès.', unavailable: 'Impossible de vérifier l’accès à {machine}.',

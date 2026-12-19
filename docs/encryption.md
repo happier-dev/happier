@@ -6802,6 +6802,13 @@ and current recipient fingerprint before writing the X-Wing envelope.
 Authorized reads continue to accept retained classical envelopes and check an
 X-Wing envelope against the Account's current signed binding.
 
+An Account's first post-quantum enrollment makes the Machine keys owed to it
+deliverable. After that write commits, `publishMachineRecipientReadinessWake` publishes
+the existing recipient-access change to the people who manage each Machine another
+person shares with that Account. Their daemons then prepare the key as they do after an
+access change. Until then, a Session start there is refused with
+`recipient_key_pending`.
+
 With the protected writer profile active, the Home refuses classical recipient
 key writes after Account recovery rotation. Machine grants, signed-in Artifact
 links and Workflow Runs use the same Account check. Task and Collection

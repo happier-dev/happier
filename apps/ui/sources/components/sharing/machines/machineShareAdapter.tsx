@@ -86,7 +86,7 @@ export function createMachineShareAdapter(input: Readonly<{
                 <Text style={styles.detail}>{t('machines.sharing.incompatibleHelp', { person: member.displayName || t('shareSheet.person') })}</Text>
             </View>)}
             {row.operation.kind === 'error'
-                && ['recipient_encryption_incompatible', 'recipient_incompatible'].includes(row.operation.error.code)
+                && row.operation.error.code === 'recipient_encryption_incompatible'
                 && !row.audience.some(member => member.reason === 'recipient_encryption_incompatible') ? <Text style={styles.detail}>
                 {t('machines.sharing.incompatibleHelp', { person: row.principal.displayName })}
             </Text> : null}

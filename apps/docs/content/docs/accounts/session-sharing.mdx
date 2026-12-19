@@ -41,6 +41,8 @@ Open a person, Team, or Group grant and choose **Account access**. Starting work
 
 If your Account uses post-quantum encryption, starting a Session on another person's **Full** Machine doesn't send your Account-wide sign-in credential. Choose one connected account for the Agent, not a pool, and Happier sends that account to this Session only. For an API key, the Machine receives the key. The Machine's owner may be able to read what the Machine receives, and an API key keeps working after the Session until you revoke it with its provider. For a subscription sign-in, the Machine receives a temporary token without the part that renews it. Happier can't renew that token there, so if it expires during the Session, reconnect the account and start a new Session. A few sign-ins can't be used this way; Happier tells you before the Session starts, and you can choose an API key or start on your own Machine.
 
+If Happier says the Machine doesn't have your Account's key yet, your Account may still use its original encryption key. Open Happier where you signed in with your recovery key, or sign in with that key again, so your Account upgrades. The Machine owner's Happier sends your key the next time it's online; then start the Session again.
+
 While a Session created without your Account sign-in is running, you can send it
 messages through Home. If you stop the Session, **Send** explains when Happier
 can't reopen it on that Machine and keeps your draft.

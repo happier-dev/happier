@@ -6,13 +6,14 @@ import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/c
 import { acquireAccountChangePublicationLocksInTx, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { publishAutomationAssignmentResidencyChangesInTx } from "@/app/automations/automationChangePublisher";
-import { afterTx, type Tx } from "@/storage/inTx";
+import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { dispatchMachineAccessLossCustody } from "./machineAccessCustody";
 import { contributions, expandMachineIdsWithManagedGuestsInTx, projectEffectiveMachineAccessClasses, projectMachineRoles, readMachineRoleGraphForMachinesInTx, type Contribution } from './machineRole';
 import { readMachineAudienceAccountIdsForMachinesInTx } from './machineRecipientWork';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import {
+    listMachineCandidatesInTx,
     resolveEffectiveMachineAccessForMachinesInTx,
 } from "./machineAccess";
 
@@ -103,6 +104,33 @@ async function readMachineManageRecipientsInTx(tx: Tx, machineIds: readonly stri
     const accountIds = [...new Set([...audiences.values()].flat())];
     const current = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds, accountIds });
     return new Map([...audiences].map(([id, recipients]) => [id, recipients.filter(accountId => current.get(id)?.get(accountId) === 'manage')]));
+}
+
+/**
+ * A member's first post-quantum Account key makes the Machine keys owed to them deliverable.
+ * Wake the Manage holders of every Machine another person shares with them, through the
+ * recipient-access change their daemons already prepare keys from (Sessions use
+ * publishSessionRecipientReadinessWake). Run after the Account mutation commits.
+ */
+export async function publishMachineRecipientReadinessWake(accountId: string): Promise<void> {
+    await inTx(async (tx: Tx) => {
+        const candidates = await listMachineCandidatesInTx(tx, accountId);
+        const shared: string[] = [];
+        for (const ids of portableQueryChunks({ values: candidates, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.machine.findMany({ where: { id: { in: [...ids] }, accountId: { not: accountId }, revokedAt: null },
+                select: { id: true } });
+            for (const row of rows) shared.push(row.id);
+        }
+        if (shared.length === 0) return;
+        const managers = await readMachineManageRecipientsInTx(tx, shared);
+        const publications = new Map(shared.flatMap(machineId => {
+            const recipients = managers.get(machineId) ?? [];
+            return recipients.length > 0 ? [[machineId, recipients] as const] : [];
+        }));
+        if (publications.size === 0) return;
+        await acquireAccountChangePublicationLocksInTx(tx, [...new Set([...publications.values()].flat())]);
+        await markAccountProjectionChanges(tx, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, publications);
+    });
 }
 
 /** Pure complete publication/lifecycle census before an enclosing membership mutation. */

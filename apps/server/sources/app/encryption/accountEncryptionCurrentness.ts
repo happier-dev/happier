@@ -102,6 +102,9 @@ export async function publishAccountEncryptionCurrentnessAfterTx(tx: Tx, account
                 void import('@/app/session/encryption/sessionDataKeyEnvelopeService')
                     .then(({ publishSessionRecipientReadinessWake }) => publishSessionRecipientReadinessWake(accountId))
                     .catch(() => log({ module: 'session-recipient-envelopes', level: 'warn' }, 'Could not publish Session recipient readiness wake'));
+                void import('@/app/machines/machineAccessEffects')
+                    .then(({ publishMachineRecipientReadinessWake }) => publishMachineRecipientReadinessWake(accountId))
+                    .catch(() => log({ module: 'machine-recipient-envelopes', level: 'warn' }, 'Could not publish Machine recipient readiness wake'));
             }
         });
     });

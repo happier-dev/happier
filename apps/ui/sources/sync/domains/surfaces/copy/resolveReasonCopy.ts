@@ -1038,6 +1038,8 @@ export function resolveRequesterAccountMaterialCauseCopy(
     if (code === PQ_ACCOUNT_FOREIGN_MACHINE || cause?.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE) {
         return t('errors.pqAccountForeignMachine');
     }
+    // Another person's Machine holds no key for this Account yet: an older Account upgrades first, then the owner's Happier delivers it.
+    if (code === 'recipient_key_pending' || cause?.errorCode === 'recipient_key_pending') return t('errors.machineKeyPending');
     if (!cause || 'kind' in cause || cause.phase !== 'execution_authorization') return null;
     if ((code === 'requester_account_material_unavailable' || code === 'requester_session_custody_unavailable')
         && cause.nativeErrorReason === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) return t('errors.sessionOnOthersMachineUnavailable');
