@@ -43,6 +43,7 @@ export const discussionControlsCopy = {
     whoSearch: 'Search Sessions, bots and people',
     whoSearchWithEngines: 'Search Sessions, bots, people and engines',
     addAgentLine: 'Pick its agent, model, Machine and folder',
+    whoEmpty: 'No agents to choose yet',
   },
   ca: {
     commentsOnItems: 'Comentaris sobre elements',
@@ -84,6 +85,7 @@ export const discussionControlsCopy = {
     whoSearch: 'Cerca sessions, bots i persones',
     whoSearchWithEngines: 'Cerca sessions, bots, persones i motors',
     addAgentLine: 'Tria’n l’agent, el model, la màquina i la carpeta',
+    whoEmpty: 'Encara no hi ha agents per triar',
   },
   de: {
     commentsOnItems: 'Kommentare zu Elementen',
@@ -125,6 +127,7 @@ export const discussionControlsCopy = {
     whoSearch: 'Sitzungen, Bots und Personen suchen',
     whoSearchWithEngines: 'Sitzungen, Bots, Personen und Engines suchen',
     addAgentLine: 'Agent, Modell, Rechner und Ordner wählen',
+    whoEmpty: 'Noch keine Agents zur Auswahl',
   },
   es: {
     commentsOnItems: 'Comentarios sobre elementos',
@@ -166,6 +169,7 @@ export const discussionControlsCopy = {
     whoSearch: 'Buscar sesiones, bots y personas',
     whoSearchWithEngines: 'Buscar sesiones, bots, personas y motores',
     addAgentLine: 'Elige su agente, modelo, máquina y carpeta',
+    whoEmpty: 'Aún no hay agentes para elegir',
   },
   fr: {
     commentsOnItems: 'Commentaires sur les éléments',
@@ -205,6 +209,7 @@ export const discussionControlsCopy = {
     whoSearch: 'Rechercher des sessions, bots et personnes',
     whoSearchWithEngines: 'Rechercher des sessions, bots, personnes et moteurs',
     addAgentLine: 'Choisissez son agent, son modèle, sa machine et son dossier',
+    whoEmpty: 'Aucun agent à choisir pour l’instant',
   },
   it: {
     commentsOnItems: 'Commenti sugli elementi',
@@ -246,6 +251,7 @@ export const discussionControlsCopy = {
     whoSearch: 'Cerca sessioni, bot e persone',
     whoSearchWithEngines: 'Cerca sessioni, bot, persone e motori',
     addAgentLine: 'Scegli agente, modello, macchina e cartella',
+    whoEmpty: 'Ancora nessun agente da scegliere',
   },
   ja: {
     commentsOnItems: '項目へのコメント',
@@ -282,6 +288,7 @@ export const discussionControlsCopy = {
     whoSearch: 'セッション、ボット、メンバーを検索',
     whoSearchWithEngines: 'セッション、ボット、メンバー、エンジンを検索',
     addAgentLine: 'エージェント、モデル、マシン、フォルダーを選択',
+    whoEmpty: '選べるエージェントはまだありません',
   },
   pl: {
     commentsOnItems: 'Komentarze do elementów',
@@ -321,6 +328,7 @@ export const discussionControlsCopy = {
     whoSearch: 'Szukaj sesji, botów i osób',
     whoSearchWithEngines: 'Szukaj sesji, botów, osób i silników',
     addAgentLine: 'Wybierz agenta, model, maszynę i folder',
+    whoEmpty: 'Nie ma jeszcze agentów do wyboru',
   },
   pt: {
     commentsOnItems: 'Comentários sobre itens',
@@ -362,6 +370,7 @@ export const discussionControlsCopy = {
     whoSearch: 'Pesquisar sessões, bots e pessoas',
     whoSearchWithEngines: 'Pesquisar sessões, bots, pessoas e motores',
     addAgentLine: 'Escolha o agente, o modelo, a máquina e a pasta',
+    whoEmpty: 'Ainda não há agentes para escolher',
   },
   ru: {
     commentsOnItems: 'Комментарии к элементам',
@@ -398,6 +407,7 @@ export const discussionControlsCopy = {
     whoSearch: 'Искать сессии, ботов и людей',
     whoSearchWithEngines: 'Искать сессии, ботов, людей и движки',
     addAgentLine: 'Выберите агента, модель, машину и папку',
+    whoEmpty: 'Пока нет агентов для выбора',
   },
   'zh-Hans': {
     commentsOnItems: '条目评论',
@@ -433,6 +443,7 @@ export const discussionControlsCopy = {
     whoSearch: '搜索会话、机器人和成员',
     whoSearchWithEngines: '搜索会话、机器人、成员和引擎',
     addAgentLine: '选择它的智能体、模型、机器和文件夹',
+    whoEmpty: '暂无可选的智能体',
   },
   'zh-Hant': {
     commentsOnItems: '項目留言',
@@ -468,5 +479,6 @@ export const discussionControlsCopy = {
     whoSearch: '搜尋工作階段、機器人和成員',
     whoSearchWithEngines: '搜尋工作階段、機器人、成員和引擎',
     addAgentLine: '選擇它的代理、模型、機器和資料夾',
+    whoEmpty: '目前沒有可選的代理',
   },
 };

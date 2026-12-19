@@ -1186,7 +1186,9 @@ function DiscussionAgentsList(
     selected: NO_AGENT_SELECTIONS, onReplace: noAgentChange, question: '', onQuestionChange: noAgentChange,
     showWhere: false, onProject: noAgentChange });
   const picker = useContextualStartComposer({ ...source, question: undefined }, AGENTS_TAB_ADMISSIBLE);
-  const rootStep = React.useMemo(() => ({ id: 'root', sections: current }), [current]);
+  // The tab's own title already says Agents: its roster group goes untitled here, as one list under it.
+  const rootStep = React.useMemo(() => ({ id: 'root', sections: current.map(section => section.kind === 'static' && section.id === 'agents'
+    ? { ...section, title: undefined, rightAccessory: undefined, count: undefined } : section) }), [current]);
   return (
     <View testID="discussion-agents-tab" style={styles.panel}>
       <ScrollView style={styles.panelBody} contentContainerStyle={styles.agentsContent} keyboardShouldPersistTaps="handled">

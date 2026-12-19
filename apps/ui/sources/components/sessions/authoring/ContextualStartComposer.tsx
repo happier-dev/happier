@@ -128,6 +128,10 @@ export function useContextualStartComposer(source: ContextualStartSource, admiss
         return { id: 'contextual-start-who', sections,
             inputPlaceholder: sections.some(section => section.kind === 'dynamic')
                 ? t('session.collaboration.discussion.manage.invitePlaceholder') : undefined,
+            // Nothing typed is not a search: an empty list says there is no one to choose yet, and No matches is
+            // kept for a search that found nothing.
+            emptyStateLabel: t('session.collaboration.discussion.controls.whoEmpty'),
+            emptyStateForQuery: () => ({ label: t('selectionList.emptyMatch') }),
         };
     }, [admissible.who, source.sections]);
     const previousWhere = React.useRef(source.where);
@@ -376,9 +380,9 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         const peopleChosen = (participants?.input.people?.chosen.length ?? 0) > 0;
         // A kind's chip narrows the list to that kind, whole: people, or one kind of agent row.
         if (whoFilter !== 'all') {
-            const sections = whoFilter === 'person' ? peopleSections : agentSections
+            const sections = whoFilter === 'person' ? peopleSections : [...agentSections
                 .filter(section => categoryOf.get(section.id) === whoFilter)
-                .map(decorateSection);
+                .map(decorateSection), ...addSection];
             return { step: { ...model.rootStep, sections: splitWhoCommands(sections) }, allSections, selectedIds, added };
         }
         // A short list shows whole, people after it; only a longer one folds (people then wait inside Show all).
@@ -504,10 +508,11 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
 
     return <View testID="contextual-start-composer" style={styles.root}>
         <View>
-            {/* The label's own actions slot keeps Change, the accessory and Add agent together at its end, on its line. */}
+            {/* The label's own actions slot keeps Change and the accessory together at its end, on its line. Add an agent
+                is the list's own last row (lab presets-crews-final pcWho), so the label never offers it twice. */}
             <View style={styles.hang}>
                 <CollectionListGroupLabel title={whoLabel ?? t('agentStart.chips.engineTitle')} presentation="menu"
-                    actions={whoHint || hasChosen || whoAccessory || addAgent ? <View style={styles.groupActions}>
+                    actions={whoHint || hasChosen || whoAccessory ? <View style={styles.groupActions}>
                         {whoHint ? <Text style={styles.groupNote} numberOfLines={1}>{whoHint}</Text> : null}
                         {/* The role is a value picked from a menu: the bordered field select (U8 R2 E2). */}
                         {whoAccessory ? <View ref={accessoryAnchorRef} collapsable={false}><HappierPressable
@@ -525,9 +530,6 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                             disabled={busy} onPress={toggleWhoEditing} /></View> : null}
                         {whoCommandScope && hasChosen && !busy ? <WhoEditCommand scope={whoCommandScope}
                             editing={choosingWho} onToggle={toggleWhoEditing} /> : null}
-                        {addAgent ? <View style={styles.linkSlot}><TextLinkButton testID="contextual-start-add-agent-button" tone="strong" size="meta"
-                            label={t('session.collaboration.discussion.secondOpinion.addAgentShort')}
-                            disabled={busy || openRecipe !== null} onPress={startAdd} /></View> : null}
                     </View> : undefined} />
             </View>
             {/* Tiles stand on the form's edge, with the search over them (lab qa-1216); only the label hangs. */}

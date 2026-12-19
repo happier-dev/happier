@@ -376,6 +376,19 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await screen.unmount();
   });
 
+  it('says nobody can be chosen yet when the list is empty before anything is typed, and No matches only for a search', async () => {
+    const { t } = await import('@/text');
+    const empty = source({ models: 0, sessions: 0, bots: 0 });
+    const onChange = () => undefined;
+    const screen = await renderScreen(<Composer source={{ ...empty, search: { value: '', onChange } }} />);
+    expect(screen.getTextContent()).not.toContain(t('selectionList.emptyMatch'));
+    expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.controls.whoEmpty'));
+    await screen.update(<Composer source={{ ...empty, search: { value: 'lint', onChange } }} />);
+    expect(screen.getTextContent()).toContain(t('selectionList.emptyMatch'));
+    expect(screen.getTextContent()).not.toContain(t('session.collaboration.discussion.controls.whoEmpty'));
+    await screen.unmount();
+  });
+
   it('keeps its tiles when a host passes a new details map with the same agents (PC-NEON-HUNT H3)', async () => {
     const current = source({ models: 2, sessions: 2, bots: 0 });
     const model0 = () => <View testID="model-0-setup" />;

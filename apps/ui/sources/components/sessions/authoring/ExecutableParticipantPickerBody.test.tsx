@@ -515,9 +515,16 @@ describe('inline executable participant selection', () => {
       modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable,
       setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
       transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
+    storage.setState({ machineListByServerId: { [home]: [createMachineFixture({ id: 'tab-host', active: true, activeAt: Date.now() })] } });
     const screen = await renderScreen(<DiscussionAgentsPanel accountLifetime={accountLifetime} serverId={home}
       roster={roster} management={management} canManage />);
     await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who')).not.toBeNull());
+    // The tab's own title already says Agents, and Add an agent is offered once, as the list's last row.
+    const { t } = await import('@/text');
+    const agentsHeading = t('session.collaboration.discussion.participants.agentsGroup');
+    expect(screen.findAll(node => typeof node.type === 'string' && node.props.children === agentsHeading)).toHaveLength(0);
+    await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull());
+    expect(screen.findByTestId('contextual-start-add-agent-button')).toBeNull();
     const peer = () => screen.findAllByType(ListOptionPressable).find(node => node.props.testID === 'second-opinion.reviewer:tab-peer');
     await vi.waitFor(() => expect(peer()).toBeDefined());
     await act(async () => peer()!.props.onPress());
