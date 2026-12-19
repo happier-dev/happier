@@ -1,3 +1,4 @@
+import { resolveEffectiveInputFields } from '@happier-dev/plugin-sdk/actions/input-hints';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
@@ -93,6 +94,18 @@ async function runFixture(options: { processFailure?: PluginDiagnosticData; engi
 }
 
 describe('activated roborev reviewer', () => {
+  it('disables the published native panel field when a reviewer has a selected runner', () => {
+    const panelHint = PLUGIN_MANIFEST.contributes.executionRunProfiles?.find(profile => profile.id === 'review')
+      ?.optionsInputHints?.fields.find(field => field.path === 'panel');
+    if (!panelHint || typeof panelHint.title !== 'string') throw new Error('Expected the published native panel hint');
+    const { path, title, widget, disabledWhen } = panelHint;
+    const fieldsFor = (reviewRunnerSelected: boolean) => resolveEffectiveInputFields(
+      { inputHints: { fields: [{ path, title, widget, disabledWhen }] } },
+      { panel: 'repository-panel', reviewRunnerSelected },
+    );
+    expect(fieldsFor(false)).toContainEqual(expect.objectContaining({ path: 'panel', visible: true, disabled: false }));
+    expect(fieldsFor(true)).toContainEqual(expect.objectContaining({ path: 'panel', visible: true, disabled: true }));
+  });
   it('preserves the host process diagnostic when the native review cannot run', async () => {
     const diagnostic = { code: 'agent_isolation_unavailable', severity: 'error' as const,
       message: 'Native execution was unavailable; retry the command' };
@@ -190,6 +203,13 @@ describe('activated roborev reviewer', () => {
     const result = await runFixture({ panel: 'repository-panel', model: 'selected-model',
       providerBinding: { connectionId: 'selected-provider', upstream: { protocol: 'openai-responses', normalizedUrl: 'https://selected.example/v1', credential: 'apiKey' },
         model: { id: 'selected-model', name: 'Selected' }, materialization: { v: 1, kind: 'configFile', rootPath: '/host/codex', relativePaths: ['config.toml'] } },
+    });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'roborev_panel_account_unsupported' } });
+    expect(result.run).not.toHaveBeenCalled();
+  });
+  it('refuses a named panel when the selected runner uses Machine sign-in', async () => {
+    const result = await runFixture({ panel: 'repository-panel',
+      runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     });
     expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'roborev_panel_account_unsupported' } });
     expect(result.run).not.toHaveBeenCalled();

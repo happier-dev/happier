@@ -4,7 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitives.js';
 import { MachineAgentExecutionStateV1Schema } from '../capabilities/machineAgentInventory.js';
 import type { ReviewStartInput, ReviewReviewerSelectionV1 } from './reviewStart.js';
-import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
+import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '../plugins/runtime/sourceCustody.js';
 import { ExecutionRunProfileDescriptorSchema } from '../plugins/contributions/executionRunProfiles.js';
 import { PluginAgentRunnerV1Schema, PluginAgentRunnerSelectionV1Schema } from '../plugins/contributions/agentContributionV2.js';
 
@@ -65,6 +65,20 @@ export const ReviewEngineProfileSelectionSchema = lazyZodSchema(() => z.strictOb
 }));
 export type ReviewEngineProfileSelection = z.infer<typeof ReviewEngineProfileSelectionSchema>;
 
+/** Match an addressed Profile. A legacy row without custody can only describe a single candidate. */
+export function selectReviewEngineProfileRowV1<Row extends Pick<ReviewEngineListItem, 'profileId' | 'profileSourceCustody'>>(
+  rows: readonly Row[], selection: Pick<ReviewEngineProfileSelection, 'profileId' | 'profileSourceCustody'>,
+  matchesEngine: (row: Row) => boolean,
+): Row | undefined {
+  const candidates = rows.filter(row => row.profileId === selection.profileId && matchesEngine(row));
+  const custody = selection.profileSourceCustody;
+  const exact = candidates.find(row => custody && row.profileSourceCustody
+    ? pluginSourceCustodyV1Equal(row.profileSourceCustody, custody) : row.profileSourceCustody === custody);
+  if (exact || candidates.length !== 1) return exact;
+  const [legacy] = candidates;
+  return !custody || !legacy!.profileSourceCustody ? legacy : undefined;
+}
+
 export const ReviewEngineInventorySchema = lazyZodSchema(() => z.object({
   items: z.array(ReviewEngineListItemSchema),
   selectionItems: z.optional(z.array(ReviewEngineListItemSchema)),
@@ -118,8 +132,10 @@ export function refreshReviewNewRoundCostConsentV1(input: ReviewStartInput,
     const profileId = candidate.profileId ?? input.profileId;
     const items = 'items' in selection
       ? profileId ? selection.selectionItems ?? selection.items : selection.items : [selection];
-    const item = items.find(item => (item.engineId === candidate.engineId || item.value === candidate.engineId)
-      && (!('items' in selection) || !profileId || item.profileId === profileId));
+    const matchesEngine = (item: ReviewEngineListItem) => item.engineId === candidate.engineId || item.value === candidate.engineId;
+    const item = 'items' in selection && profileId
+      ? selectReviewEngineProfileRowV1(items, { profileId, profileSourceCustody: candidate.profileSourceCustody ?? input.profileSourceCustody }, matchesEngine)
+      : items.find(matchesEngine);
     if (!item?.costConsent) return candidate;
     refreshItem(item, candidate.engineId);
     // Preserve the reviewer's admitted JSON intersection; a spread widens opaque native option fields.

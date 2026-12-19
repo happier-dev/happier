@@ -95,7 +95,7 @@ it('keeps captured historical Review A names with no individual state or timing 
   }
 });
 
-it('uses the same persisted reviewer results on the round, Runs, notice and Activity despite running execution markers', async () => {
+it('uses the same persisted reviewer results on the round, Runs, notice and Activity despite running execution markers, and opens each reviewer\'s own Run', async () => {
   // Stored output captured from the real P02 round start/settlement producer; no internal reader is mocked.
   const reviewId = 'sealed-review';
   fixture = await createSessionFilesViewFixture({ serverUrl: 'https://sealed-review.test', request: async url =>
@@ -108,8 +108,13 @@ it('uses the same persisted reviewer results on the round, Runs, notice and Acti
         runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 5000 }) };
       return undefined;
     } });
+  // As the daemon's Workflow settlement saves a detached reviewer's Run (Machine, no Session), beside a native reviewer
+  // whose Run its Session saved.
+  const round = settledRound.rounds[0]!;
+  const record = { ...settledRound, rounds: [{ ...round, runs: [{ ...round.runs[0]!, machineId: 'native-review-machine' },
+    { ...round.runs[1]!, sessionId: fixture.session.id }] }] };
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Addition', isDecrypted: true,
-    header: { kind: 'review.v1', v: 1, reviewId, title: 'Addition' }, body: JSON.stringify(settledRound),
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Addition' }, body: JSON.stringify(record),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
@@ -126,6 +131,11 @@ it('uses the same persisted reviewer results on the round, Runs, notice and Acti
       .find((reviewer: { id: string }) => reviewer.id === 'first')?.tone).toBe('attention');
     expect(textOf('review-detail:participant:second')).toContain(t('reviewWalkthrough.collection.stateCompleted'));
     expect(screen.findHostByTestId('review-detail:partial')).toBeNull();
+    await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('activity'));
+    await vi.waitFor(() => {
+      expect(textOf('review-activity:reviewer:1:first')).toContain('Claude reviewer');
+      expect(textOf('review-activity:reviewer:1:second')).toContain('Codex reviewer');
+    });
     await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('runs'));
     expect(textOf('review-detail:run:claude')).toContain('Claude reviewer');
     expect(textOf('review-detail:run:claude')).toContain(t('reviewWalkthrough.collection.statePartial'));
@@ -133,9 +143,62 @@ it('uses the same persisted reviewer results on the round, Runs, notice and Acti
     expect(textOf('review-detail:run:claude')).not.toContain(t('reviewWalkthrough.collection.stateRunning'));
     expect(textOf('review-detail:run:codex')).toContain(t('reviewWalkthrough.collection.stateCompleted'));
     expect(textOf('review-detail:run:codex')).toContain(formatElapsedDuration(3000));
-    await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('activity'));
-    expect(textOf('review-activity:reviewer:1:first')).toContain('Claude reviewer');
-    expect(textOf('review-activity:reviewer:1:second')).toContain('Codex reviewer');
+    // Each reviewer opens its own Run: the Session's Run page, or the detached Run on its exact Home and Machine.
+    const { router } = await import('expo-router');
+    const { Modal } = await import('@/modal');
+    const { SessionExecutionRunDetailsView } = await import('@/components/sessions/runs/details/SessionExecutionRunDetailsView');
+    vi.mocked(router.push).mockClear();
+    vi.mocked(Modal.show).mockClear();
+    await screen.pressByTestIdAsync('review-detail:run:codex');
+    await vi.waitFor(() => expect(router.push).toHaveBeenCalledExactlyOnceWith(
+      `/session/${encodeURIComponent(fixture!.session.id)}/runs/codex?serverId=${encodeURIComponent(fixture!.scope.serverId)}`));
+    expect(Modal.show).not.toHaveBeenCalled();
+    const detachedReviewer = screen.findByTestId('review-detail:run:claude');
+    expect(detachedReviewer?.props.onPress ?? detachedReviewer?.props.onClick).toBeTypeOf('function');
+    await screen.pressByTestIdAsync('review-detail:run:claude');
+    await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      component: SessionExecutionRunDetailsView,
+      props: expect.objectContaining({ sessionId: null, serverId: fixture!.scope.serverId,
+        workspace: { machineId: 'native-review-machine' }, runId: 'claude' }) })));
+    expect(router.push).toHaveBeenCalledTimes(1);
+  } finally { await screen.unmount(); }
+});
+
+it('opens a running detached reviewer\'s own Run on its Machine, not the Workflow that runs it', async () => {
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://running-detached-review.test' });
+  const { ReviewRoundRuns } = await import('./ReviewDetailHost');
+  const { ExecutionRunRow } = await import('@/components/sessions/runs/ExecutionRunRow');
+  const { SessionExecutionRunDetailsView } = await import('@/components/sessions/runs/details/SessionExecutionRunDetailsView');
+  const { router } = await import('expo-router');
+  const { Modal } = await import('@/modal');
+  const run = ExecutionRunPublicStateSchema.parse({
+    runId: 'claude', callId: 'call', sidechainId: 'side', intent: 'review',
+    backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default', retentionPolicy: 'resumable',
+    runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 5000,
+  });
+  const screen = await fixture.render(<ReviewRoundRuns
+    scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }}
+    round={{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['first'],
+      reviewerDisplayNames: { first: 'Claude reviewer' }, runs: [
+        { kind: 'workflow', runId: '44444444-4444-4444-8444-444444444444' },
+        { kind: 'execution', runId: run.runId, machineId: fixture.scope.machineId },
+      ] }}
+    reads={new Map([[run.runId, { run, findingsCount: null, unavailableReason: null }]])}
+  />);
+  try {
+    vi.mocked(router.push).mockClear();
+    vi.mocked(Modal.show).mockClear();
+    const row = screen.findByType(ExecutionRunRow);
+    expect(row.props.onPress).toBeTypeOf('function');
+    await act(async () => { row.props.onPress(); });
+    // RED opens the Workflow route. GREEN opens the reviewer's exact detached Run through the shared opener.
+    expect(router.push).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      component: SessionExecutionRunDetailsView,
+      props: expect.objectContaining({ sessionId: null, serverId: fixture!.scope.serverId,
+        workspace: { machineId: fixture!.scope.machineId }, runId: run.runId }) })));
+    await screen.pressByTestIdAsync('review-detail:runs:workflow');
+    expect(router.push).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('44444444-4444-4444-8444-444444444444'));
   } finally { await screen.unmount(); }
 });
 

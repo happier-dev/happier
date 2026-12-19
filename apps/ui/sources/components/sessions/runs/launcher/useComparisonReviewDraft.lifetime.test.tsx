@@ -2,6 +2,7 @@ import * as React from 'react';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { ReviewEngineInventorySchema, type ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ExecutionRunStartResponseSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -103,7 +104,7 @@ const INVENTORY_REFUSAL_REQUEST_ID = 'review-inventory-ref';
 // HTTP is the external boundary: keep Account capture, binding and private requester sealing real.
 function reviewInventoryResponse(url: Parameters<RuntimeFetch>[0], init: Parameters<RuntimeFetch>[1], foreign = false,
     reviewer?: ReturnType<typeof reviewerFixture>, readiness: 'ready' | 'needsSignIn' | 'unknown' | 'notInstalled' = 'ready',
-    refused = false): Response | null {
+    refused = false, inventory?: ReviewEngineInventory): Response | null {
     const path = new URL(String(url)).pathname;
     if (!path.startsWith('/v1/actions/review.engines.list')) return null;
     const body: unknown = JSON.parse(String(init?.body));
@@ -121,15 +122,16 @@ function reviewInventoryResponse(url: Parameters<RuntimeFetch>[0], init: Paramet
     return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'review.engines.list', requestId: envelope.requestId,
         execution: refused ? { ok: false, errorCode: 'inventory_unavailable', error: 'Inventory unavailable', requestId: INVENTORY_REFUSAL_REQUEST_ID,
             failureCause: { phase: 'review.engines.list', errorClass: 'HttpStatusError', errorCode: 'inventory_unavailable', httpStatus: 503 } }
-            : { ok: true, result: { sessionId: null, items: [{ engineId: reviewer?.engineId ?? 'claude', value: reviewer?.engineId ?? 'claude', label: reviewer?.descriptor.title ?? 'Claude',
+            : { ok: true, result: inventory ?? { sessionId: null, items: [{ engineId: reviewer?.engineId ?? 'claude', value: reviewer?.engineId ?? 'claude', label: reviewer?.descriptor.title ?? 'Claude',
                 enabled: readiness === 'ready', readiness, backendId: reviewer?.engineId ?? 'claude', capabilities: { structuredNarration: true } }] } } }));
 }
 
-async function mountController(machineId: string, engineId = 'claude', comparisonId: string | null = COMPARISON_ID) {
+async function mountController(machineId: string, engineId = 'claude', comparisonId: string | null = COMPARISON_ID,
+    reviewerOptions?: Readonly<Record<string, unknown>>) {
     return renderHook(() => {
-        const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({ reviewers: [{ kind: 'engine', engineId }] });
+        const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({ reviewers: [{ kind: 'engine', engineId, ...reviewerOptions }] });
         const launcher = useExecutionRunLaunchContext('s1', fixture.home.id);
-        const inventory = useReviewEngineInventory({ enabled: true, sessionId: 's1', machineId,
+        const inventory = useReviewEngineInventory({ enabled: true, sessionId: 's1', machineId, actionInput,
             serverId: fixture.home.id, accountBinding: launcher.accountBinding });
         const comparison = useComparisonReviewDraft({ sessionId: 's1', machineId, serverId: fixture.home.id,
             comparisonReview: { cwd: '/repo', comparison: { kind: 'workingTree' }, comparisonId,
@@ -162,6 +164,7 @@ async function submit(controller: Controller, input?: Record<string, unknown>) {
         waitForMint: () => waitForRequest({ starts: 0, mintRequests: 1 }) };
 }
 async function setup(options: Readonly<{ signedIn?: boolean; reviewer?: 'configured' | 'external'; missingReadiness?: boolean;
+    inventoryRows?: ReviewEngineInventory; reviewerOptions?: Readonly<Record<string, unknown>>;
     inventoryRead?: () => unknown | Promise<unknown>; comparisonId?: string | null;
     inventoryReadiness?: () => 'ready' | 'needsSignIn' | 'unknown' | 'notInstalled';
     capture?: () => unknown; start?: () => SessionExecutionRunStartResult; holdMint?: boolean }> = {}) {
@@ -242,12 +245,12 @@ async function setup(options: Readonly<{ signedIn?: boolean; reviewer?: 'configu
             const refused = Boolean(observed && typeof observed === 'object' && 'ok' in observed && observed.ok === false);
             const readiness = options.inventoryReadiness?.()
                 ?? (options.signedIn === false ? 'needsSignIn' : options.missingReadiness ? 'unknown' : 'ready');
-            return reviewInventoryResponse(url, init, false, reviewer, readiness, refused) ?? (path === ACP_CATALOG_ROWS_ROUTE_V1
+            return reviewInventoryResponse(url, init, false, reviewer, readiness, refused, options.inventoryRows) ?? (path === ACP_CATALOG_ROWS_ROUTE_V1
             ? Response.json(AcpCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1, content: { t: 'plain', v: reviewer?.record ?? { v: 1, definitions: [] } } }))
             : sessionReads(url, init));
         },
     });
-    const controller = await mountController(machineId, reviewer?.engineId, options.comparisonId);
+    const controller = await mountController(machineId, reviewer?.engineId, options.comparisonId, options.reviewerOptions);
     return { controller, admission, releaseMint, readMintSignal: () => mintSignal, engineId: reviewer?.engineId ?? 'claude', machineId };
 }
 async function ready(controller: Controller) {
@@ -261,6 +264,25 @@ async function ready(controller: Controller) {
 }
 
 describe('comparison review controller — real readiness and admission lifetime', () => {
+    it('plans a captured comparison with the available addressed Profile when its default is disabled', async () => {
+        const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
+        const reviewer = { profileId: 'fixture.claude/security', profileSourceCustody, options: { securityFocus: 'orders' } };
+        const defaultRow = { engineId: 'claude', label: 'Claude', enabled: false, unavailableCode: 'review_scope_unsupported',
+            profileId: 'fixture.claude/default', profileSourceCustody, capabilities: { structuredNarration: true } };
+        const { controller, admission } = await setup({ reviewerOptions: reviewer,
+            inventoryRows: ReviewEngineInventorySchema.parse({ items: [defaultRow], selectionItems: [{
+                ...defaultRow, enabled: true, unavailableCode: undefined, profileId: reviewer.profileId,
+            }] }) });
+        await vi.waitFor(() => expect(controller.getCurrent().inventory.status).toBe('ready'));
+        expect(controller.getCurrent().comparison.plan).toMatchObject({ canStart: true, reviewers: [{ ...reviewer, engineId: 'claude' }] });
+        const started = await submit(controller);
+        await started.waitForStart();
+        expect(reviewStarts[0]?.input).toMatchObject({ comparisonId: COMPARISON_ID, reviewers: [{ ...reviewer, engineId: 'claude' }] });
+        await act(async () => admission.resolve({ runId: 'review-run', callId: 'review-call', sidechainId: 'review-call' }));
+        const result = await started.pending;
+        expect(result.comparison).toMatchObject({ ok: true, comparisonId: COMPARISON_ID });
+    });
+
     it('retries a refused start against one captured 54,849-file comparison even when working changes advance', async () => {
         let captures = 0;
         // PERF-E2E's observed large working-tree census, not a product limit.
@@ -343,8 +365,12 @@ describe('comparison review controller — real readiness and admission lifetime
     it('renews a mounted reviewer after Machine setup without reads for another Machine, idle renders or a retired Account', async () => {
         let installed = false;
         let reads = 0;
+        let inventoryGate: Promise<void> | undefined;
         const { controller, machineId } = await setup({
-            inventoryRead: () => { reads += 1; },
+            inventoryRead: () => {
+                reads += 1;
+                return inventoryGate;
+            },
             inventoryReadiness: () => installed ? 'ready' : 'notInstalled',
         });
         await vi.waitFor(() => expect(controller.getCurrent().inventory.status).toBe('ready'));
@@ -356,13 +382,43 @@ describe('comparison review controller — real readiness and admission lifetime
         await flushHookEffects();
         expect(reads).toBe(initialReads);
 
+        const initialInventory = controller.getCurrent().inventory;
+        if (initialInventory.status !== 'ready') throw new Error('Expected the settled inventory');
+        const equalReply = createDeferred<void>();
+        inventoryGate = equalReply.promise;
+        try {
+            await act(async () => publishMachineContributionRegistryProjectionInvalidation(scope, 'refresh'));
+            await vi.waitFor(() => expect(reads).toBe(initialReads + 1));
+            expect(controller.getCurrent().inventory.status).toBe('ready');
+        } finally {
+            await act(async () => equalReply.resolve());
+            inventoryGate = undefined;
+        }
+        await flushHookEffects();
+        const refreshed = controller.getCurrent().inventory;
+        if (refreshed.status !== 'ready') throw new Error('Expected the refreshed inventory');
+        expect(refreshed.inventory).toBe(initialInventory.inventory);
+
         // The existing Machine setup owner publishes this projection invalidation after installation.
         installed = true;
         await act(async () => publishMachineContributionRegistryProjectionInvalidation(scope, 'refresh'));
         await ready(controller);
-        expect(reads).toBe(initialReads + 1);
+        expect(reads).toBe(initialReads + 2);
         expect(controller.getCurrent().comparison.plan.selected.map(engine => engine.engineId)).toEqual(['claude']);
         expect(reviewStarts).toHaveLength(0);
+
+        const replacementReply = createDeferred<void>();
+        inventoryGate = replacementReply.promise;
+        try {
+            await act(async () => publishMachineContributionRegistryProjectionInvalidation(scope, 'authority'));
+            await vi.waitFor(() => expect(reads).toBe(initialReads + 3));
+            expect(controller.getCurrent().inventory.status).toBe('loading');
+            expect(controller.getCurrent().comparison.plan.canStart).toBe(false);
+        } finally {
+            await act(async () => replacementReply.resolve());
+            inventoryGate = undefined;
+        }
+        await ready(controller);
 
         await act(async () => {
             expect(await TokenStorage.removeCredentialsForServerUrl(fixture.home.serverUrl, { serverId: fixture.home.id })).toBe(true);

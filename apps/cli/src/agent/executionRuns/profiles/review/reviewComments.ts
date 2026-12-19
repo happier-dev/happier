@@ -206,10 +206,14 @@ export function createReviewRunCommentService(deps: Readonly<{
       const questionSummary = projectReviewQuestionSummaryV1(run.structuredMeta?.payload ?? run.latestToolResult);
       const outcome = run.status === 'cancelled' ? 'cancelled'
         : run.status === 'failed' || run.status === 'timeout' ? 'failed' : 'completed';
+      const failure = outcome === 'failed' ? run.error : undefined;
       const settlement = { ...binding.data,
         outcome,
         reviewerOutcomes: typeof input.reviewReviewerId === 'string' ? [{ key: input.reviewReviewerId, runId: run.runId,
-          outcome, ...(questionSummary ? { questionSummary } : {}), reviewOutcome: evidence.reviewOutcome, quality: evidence.quality, materialization: evidence.materialization,
+          outcome,
+          ...(failure ? { errorCode: failure.code, ...(failure.message?.trim() ? { error: failure.message } : {}),
+            failureCause: failure.failureCause, runtimeIssueV1: failure.runtimeIssueV1 } : {}),
+          ...(questionSummary ? { questionSummary } : {}), reviewOutcome: evidence.reviewOutcome, quality: evidence.quality, materialization: evidence.materialization,
           startedAt: run.startedAtMs, ...(run.finishedAtMs === undefined ? {} : { finishedAt: run.finishedAtMs }) }] : [],
         finishedAt: run.finishedAtMs ?? Date.now(), summary: run.summary,
         runs: [{ kind: 'execution', runId: run.runId, machineId: deps.scope.workspace.machineId,

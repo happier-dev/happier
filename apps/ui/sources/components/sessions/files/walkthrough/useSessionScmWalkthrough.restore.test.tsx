@@ -710,13 +710,22 @@ describe('saved output restoration', () => {
         boundary.runs['reading-run'] = ExecutionRunGetResponseSchema.parse({ run: {
             runId: 'reading-run', callId: 'reading-call', sidechainId: 'reading-sidechain', intent: 'scm_diff_summary',
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
-            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+            retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
         } });
         inventory([linked]);
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { createElement, useState } = await import('react');
+        let setPresented!: (value: boolean) => void;
         const hook = await renderHook(() => useScmDiffSummaryBinding({ host: { sessionId }, serverId,
             machine: { machineId: 'restore-machine', basePath: '/repo/exact' }, machineReachable: true,
             canControl: true, canSend: false, launch: { canLaunchExecutionRuns: false },
-            comparison: { kind: 'workingTree', comparisonId: comparison.id }, output: 'walkthrough' }));
+            comparison: { kind: 'workingTree', comparisonId: comparison.id }, output: 'walkthrough' }), {
+            wrapper: ({ children }) => {
+                const [presented, update] = useState(true);
+                setPresented = update;
+                return createElement(PluginSurfaceFocusEligibilityProvider, { active: presented, presentationActive: presented, children });
+            },
+        });
         await waitForHomeGovernance(() => expect(hook.getCurrent().viewModel?.latestRun?.runId).toBe('reading-run'));
         boundary.reads = [];
         boundary.runReads = [];
@@ -748,6 +757,26 @@ describe('saved output restoration', () => {
             await vi.waitFor(() => expect(boundary.runReads).toEqual(['reading-run']));
             expect(boundary.reads).toEqual([]);
         }
+        await act(async () => setPresented(false));
+        boundary.runReads = [];
+        await act(async () => notifyExecutionRunActivity({ sessionId, serverId: capturedScope.serverId }, { runId: 'reading-run' }));
+        expect.soft(boundary.runReads).toEqual([]);
+        boundary.runReads = [];
+
+        await act(async () => setPresented(true));
+        expect.soft(boundary.runReads).toEqual(['reading-run']);
+
+        const running = boundary.runs['reading-run']!.run;
+        boundary.runs['reading-run'] = ExecutionRunGetResponseSchema.parse({ run: {
+            ...running, status: 'succeeded', finishedAtMs: 2,
+            lifecycle: { v: 1, state: 'unavailable' },
+        } });
+        await act(async () => notifyExecutionRunActivity({ sessionId, serverId: capturedScope.serverId }, { runId: 'reading-run' }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().viewModel?.latestRun?.status).toBe('succeeded'));
+        boundary.runReads = [];
+        await act(async () => notifyExecutionRunActivity({ sessionId, serverId: capturedScope.serverId }, { runId: 'reading-run' }));
+        expect(boundary.runReads).toEqual([]);
+        expect(hook.getCurrent().viewModel?.outputs?.walkthrough?.value?.title).toBe('Current reading');
     });
     it('discovers an unbound seeded discussion and observes the replacement linkage returned by its saved owner', async () => {
         const { notifyScmDiffSummaryResultActivity } = await import('@/sync/ops/scmDiffSummary/resultActivity');

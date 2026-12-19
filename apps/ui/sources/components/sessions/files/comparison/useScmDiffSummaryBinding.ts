@@ -28,6 +28,8 @@ import { useScmReviewModelChoice } from './useSessionScmReviewTabState';
 import { useSessionSelector } from '@/sync/store/hooks';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 
 const AUTO_CHOICE: LlmTaskRunnerChoiceV1 = Object.freeze({ v: 1, mode: 'auto' });
 
@@ -56,11 +58,14 @@ export function useScmDiffSummaryBinding(params: Readonly<{
     /** Null while the view is not mounted in front; nothing is read or restored then. */
     comparison: SessionScmReviewComparison | null;
     output: ScmDiffSummaryOutputKind;
+    active?: boolean;
     restoration?: ScmWalkthroughRestoration;
     restoreSelections?: readonly ScmWalkthroughSelection[];
 }>) {
     const { host, serverId, comparison, output, machine, machineReachable, launch } = params;
     const sessionId = 'sessionId' in host ? host.sessionId : null;
+    const layoutPresented = useLayoutPresentationActive();
+    const observeWalkthroughRun = layoutPresented && params.active !== false;
     // The hosting Session's own Agent: Auto stays on it, and the picker's "currently" reads the same input.
     const sessionAgentTargetKey = useSessionSelector(sessionId ?? '', serverId, readSessionAgentTargetKey);
     const binding = useServerCredentialAccountScopeBinding(serverId).binding;
@@ -187,9 +192,15 @@ export function useScmDiffSummaryBinding(params: Readonly<{
             if (isCurrent()) setError(failure instanceof Error ? failure.message : t('walkthroughStart.unavailable'));
         }
     }, [operations, cwd, key, resultId, isCurrent]);
+    const latestRun = viewModel?.latestRun;
+    // The host can reopen a resumable Run. Only a terminal non-resumable Run is done observing.
+    const settledWalkthroughRun = latestRun?.retentionPolicy === 'ephemeral' && latestRun.runId === runId
+        && isExecutionRunTerminalStatus(latestRun.status);
+    const observeRun = output !== 'walkthrough' || (observeWalkthroughRun && !settledWalkthroughRun);
+
     // Run activity refreshes Run state; the exact result-revision push owns saved content.
     React.useEffect(() => {
-        if (!scope || !binding || !machineReachable || !key || !viewModel || !operations || !cwd) return;
+        if (!observeRun || !scope || !binding || !machineReachable || !key || !viewModel || !operations || !cwd) return;
         const abort = new AbortController();
         const current = () => isCurrent() && !abort.signal.aborted;
         let pending = false;
@@ -227,7 +238,7 @@ export function useScmDiffSummaryBinding(params: Readonly<{
             void refresh();
         }) : () => {};
         return () => { abort.abort(); unsubscribe(); };
-    }, [binding, isCurrent, hostKey, inputObservation, initialInputId, scope?.serverId, scope?.accountId, machineReachable, key, resultId, runId, linkedRunId, operations, cwd, sessionId, host.machineId]);
+    }, [observeRun, binding, isCurrent, hostKey, inputObservation, initialInputId, scope?.serverId, scope?.accountId, machineReachable, key, resultId, runId, linkedRunId, operations, cwd, sessionId, host.machineId]);
 
     return {
         host, serverId, comparison, paneScopeId: params.paneScopeId,

@@ -17,6 +17,8 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { ReviewStartBody } from './ReviewStartBody';
+import { readReviewLauncherCostConsents } from './reviewLauncherSelection';
+import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import { useExecutionRunLauncherDraft } from './useExecutionRunLauncherDraft';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { resolveReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkthroughPlan';
@@ -53,21 +55,22 @@ it('edits the mounted Review controls through semantic commands and the existing
             walkthrough, narratorEngineId: typeof draft.actionInput.narrator === 'object' && draft.actionInput.narrator !== null
                 && 'engineId' in draft.actionInput.narrator && typeof draft.actionInput.narrator.engineId === 'string'
                 ? draft.actionInput.narrator.engineId : null });
+        const choices = [{
+            backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            targetKey: 'agent:happier.agent.claude/claude', backendId: 'claude', agentId: 'claude', title: 'Claude', disabled: false,
+            reviewInventoryItem: ReviewEngineListItemSchema.parse({ engineId: 'claude', label: 'Claude', enabled: true,
+                capabilities: { structuredNarration: true }, costConsent: { optionKey: 'confirmedCostWarning', title: 'Accept this run cost' } }),
+        }, {
+            backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            targetKey: codexKey, backendId: 'codex', agentId: 'codex', title: 'Codex', disabled: false,
+        }] satisfies readonly ExecutionRunLauncherBackendChoice[];
         return <ReviewStartBody input={draft.actionInput} onChange={draft.setUserActionInput}
             source={{ enabled: true, busy: disabled, where: null, selectedIds: new Set(), sections: [{
                 category: 'engine', section: { kind: 'static', id: 'engines', options: [
                     { id: 'agent:happier.agent.claude/claude', label: 'Claude', onSelect: () => {} },
                     { id: codexKey, label: 'Codex', onSelect: () => {} },
                 ] },
-            }] }} choices={[{
-                backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-                targetKey: 'agent:happier.agent.claude/claude', backendId: 'claude', agentId: 'claude', title: 'Claude', disabled: false,
-                reviewInventoryItem: ReviewEngineListItemSchema.parse({ engineId: 'claude', label: 'Claude', enabled: true,
-                    capabilities: { structuredNarration: true }, costConsent: { optionKey: 'confirmedCostWarning', title: 'Accept this run cost' } }),
-            }, {
-                backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-                targetKey: codexKey, backendId: 'codex', agentId: 'codex', title: 'Codex', disabled: false,
-            }]}
+            }] }} choices={choices} costConsents={readReviewLauncherCostConsents(draft.actionInput, choices)}
             transcriptAvailable walkthrough={walkthrough}
             narrator={{ plan, onSelect: engineId => draft.setUserActionInput(previous => ({ ...previous, narrator: { engineId } })) }}
             disabled={disabled} />;

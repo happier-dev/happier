@@ -13,6 +13,7 @@ import { createScmReviewedMarksOperations } from '@/sync/ops/scmDiffSummary/revi
 import { createScmDiffSummaryResultOperations, type ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { ScmReviewedMarksRecordSource } from '@/sync/domains/scm/diffSummary/reviewedMarks';
 
 type ReviewedMarksView = Readonly<{
@@ -49,7 +50,9 @@ export function useScmReviewedMarks(params: Readonly<{
     comparisonSessionId?: string;
     writeUnavailableReason?: string | null;
     observation?: 'keyed';
+    readDemand?: LayoutPresentationSignal;
 }>): ScmReviewedMarks {
+    const { readDemand } = params;
     const credentials = useOptionalAuth()?.credentials ?? null;
     const server = useActiveServerSnapshot(credentials !== null);
     const execution = useMountedActionExecution(params.serverId ?? server.serverId, { retainInvocation: true });
@@ -122,7 +125,7 @@ export function useScmReviewedMarks(params: Readonly<{
                 accountId: lifetime.scope.accountId, shouldContinue: isCurrent,
             }).setReviewed({ ...input, ...(comparisonSessionId ? { sessionId: comparisonSessionId } : {}) }, reviewed);
         };
-        const operations = createScmReviewedMarksOperations({ ...selected, credentials, request, shouldContinue,
+        const operations = createScmReviewedMarksOperations({ ...selected, credentials, request, shouldContinue, readDemand,
             setReviewedAction: dispatch,
             getSelection: () => {
                 const current = selectionRef.current;
@@ -155,14 +158,14 @@ export function useScmReviewedMarks(params: Readonly<{
         };
         const unsubscribe = params.observation === 'keyed' ? operations.subscribeStatus(publish) : operations.subscribe(publish);
         publish();
-        void operations.read().catch(() => { /* the snapshot carries the typed failure */ });
+        operations.readWhenPresented();
         return () => {
             stopped = true;
             unsubscribe();
             operations.retire();
         };
         // Evidence changes update the intent ref; only scope or Account/Home changes retire observation.
-    }, [scopeId, credentials, sameHome, server.generation, server.runtimeOrigin, server.serverId, server.serverUrl, params.observation]);
+    }, [scopeId, credentials, sameHome, server.generation, server.runtimeOrigin, server.serverId, server.serverUrl, params.observation, readDemand]);
 
     const observed = published && sameHome && published.scopeId === scopeId && published.credentials === credentials
         && published.serverId === server.serverId && published.serverUrl === server.serverUrl

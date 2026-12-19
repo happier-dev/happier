@@ -24,6 +24,7 @@ const resolveProfileFieldOptions = buildSessionActionFieldOptionsResolver({});
 export function ExecutionRunProfileOptionFields(props: Readonly<{
     profile: ExecutionRunProfileCapability;
     options: Record<string, unknown>;
+    predicateContext?: Readonly<Record<string, unknown>>;
     editable: boolean;
     onPatch: (patch: Record<string, unknown>) => void;
 }>) {
@@ -34,7 +35,10 @@ export function ExecutionRunProfileOptionFields(props: Readonly<{
             ? normalizeInputHintsText(props.profile.optionsInputHints, value => localize(identity.pluginId, value))
             : undefined;
     }, [localize, props.profile.id, props.profile.optionsInputHints]);
-    const fields = React.useMemo(() => resolveEffectiveInputFields({ inputHints: hints }, props.options), [hints, props.options]);
+    // Context is visible to the predicate evaluator only. Fields display and update the authored options.
+    const fields = React.useMemo(() => resolveEffectiveInputFields({ inputHints: hints },
+        props.predicateContext ? { ...props.options, ...props.predicateContext } : props.options),
+    [hints, props.options, props.predicateContext]);
     return <ActionInputFields fields={fields} input={props.options} editable={props.editable}
         resolveFieldOptions={resolveProfileFieldOptions} onPatch={props.onPatch} />;
 }

@@ -6,7 +6,7 @@ import { normalizeExecutionBackendOptionValue } from '../executionRuns.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { readReviewNarratorOptions } from '../../../inputs/inputOptions.js';
 import { requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
-import { reviewScopeForInput, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS } from '../../../reviews/reviewEngines.js';
+import { reviewScopeForInput, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS, selectReviewEngineProfileRowV1, type ReviewEngineProfileSelection } from '../../../reviews/reviewEngines.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { isActionOutcomeUnknownErrorCodeV1 } from '../../actionExecutionResult.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
@@ -18,9 +18,12 @@ export type ReviewEngineAdmissionV1 = Readonly<{ inventory: unknown; costConsent
 
 /** Selection is shared by paid admission, availability, narration and execution. */
 export function selectReviewEngineItemV1(engineId: string, profileId: string | undefined,
-  defaults: ReturnType<typeof readReviewNarratorOptions>, profiles: ReturnType<typeof readReviewNarratorOptions>) {
-  return (profileId ? profiles : defaults).find(item => item.value === normalizeExecutionBackendOptionValue(engineId)
-    && (!profileId || item.profileId === profileId));
+  defaults: ReturnType<typeof readReviewNarratorOptions>, profiles: ReturnType<typeof readReviewNarratorOptions>,
+  profileSourceCustody?: ReviewEngineProfileSelection['profileSourceCustody']) {
+  const engine = normalizeExecutionBackendOptionValue(engineId);
+  const matchesEngine = (item: ReturnType<typeof readReviewNarratorOptions>[number]) => item.value === engine;
+  return profileId ? selectReviewEngineProfileRowV1(profiles, { profileId, profileSourceCustody }, matchesEngine)
+    : defaults.find(matchesEngine);
 }
 
 export async function readReviewStartEngineInventoryV1(deps: ActionExecutorDeps, input: ReviewStartInput,
@@ -103,7 +106,7 @@ export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: 
     if (selection.kind !== 'engine') return [];
     const launch = { ...review, ...selection, ...context.reviewReviewerLaunchInputs?.[index] };
     return [[review.reviewReviewerId ?? reviewReviewerIdForSelectionV1(index),
-      selectReviewEngineItemV1(selection.engineId, launch.profileId, defaults, profiles)] as const];
+      selectReviewEngineItemV1(selection.engineId, launch.profileId, defaults, profiles, launch.profileSourceCustody)] as const];
   }));
   const costConsentRequired = [...selectedItems.values()].some(item => item?.disabled !== true && item?.costConsent !== undefined);
   return { ok: true, admission: { inventory, selectedItems, costConsentRequired } };

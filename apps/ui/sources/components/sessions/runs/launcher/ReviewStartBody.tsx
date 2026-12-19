@@ -25,7 +25,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { t } from '@/text';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
-import { readReviewLauncherCostConsents, readReviewLauncherReviewers, readReviewLauncherSteps, updateReviewLauncherStepInput, selectReviewLauncherEngines } from './reviewLauncherSelection';
+import { type readReviewLauncherCostConsents, readReviewLauncherReviewers, readReviewLauncherSteps, updateReviewLauncherStepInput, selectReviewLauncherEngines } from './reviewLauncherSelection';
 import { presentReviewLauncherReviewer, readReviewLauncherReviewerReason, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
 
 const ADMISSIBLE = { who: ['newAgent', 'engine', 'session', 'bot', 'person'], machine: 'fixed', folder: 'fixed' } as const;
@@ -35,6 +35,7 @@ type Props = Readonly<{
     onChange: React.Dispatch<React.SetStateAction<Record<string, unknown>>>;
     source: ContextualStartSource;
     choices: readonly ExecutionRunLauncherBackendChoice[];
+    costConsents?: ReturnType<typeof readReviewLauncherCostConsents>;
     inheritedModel?: ReviewLauncherInheritedModel;
     transcriptAvailable: boolean;
     walkthrough: boolean;
@@ -148,7 +149,7 @@ export function ReviewStartBody(props: Props) {
                     viewerAccountId={accountLifetime?.scope.accountId ?? null} />,
             warning: choice && reviewer.kind === 'engine' ? readReviewLauncherReviewerReason(reviewer, choice, props.inheritedModel) : undefined };
     }, [props.choices, props.inheritedModel, labelsByReviewer, participantDiscovery, accountLifetime]);
-    const costs: ReviewStartOptionsProps['costs'] = readReviewLauncherCostConsents(props.input, props.choices)
+    const costs: ReviewStartOptionsProps['costs'] = (props.costConsents ?? [])
         .map(({ stepIndex, reviewerIndex, choice, consent, accepted }) => ({ id: `${stepIndex}:${reviewerIndex}`, engine: choice.title,
             title: consent.title, description: consent.description, accepted,
             onAcceptedChange: (next: boolean) => props.onChange(previous => updateReviewLauncherStepInput(previous, stepIndex, current => ({

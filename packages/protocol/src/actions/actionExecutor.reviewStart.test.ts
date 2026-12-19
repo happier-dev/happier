@@ -889,6 +889,33 @@ describe('createActionExecutor (review.start)', () => {
     expect(requests.map(request => ({ profileId: request.profileId, retentionPolicy: request.retentionPolicy })))
       .toEqual(enabled ? [{ profileId: 'authored-review', retentionPolicy: 'ephemeral' }] : []);
   });
+  it.each([true, false])('keeps current and stale custodies of the same selected profile distinct (stale first: %s)', async staleFirst => {
+    const profileId = 'installed-review';
+    const currentCustody = { kind: 'managed', immutableGenerationId: 'generation-2', installSource: 'archive' } as const;
+    const staleCustody = { ...currentCustody, immutableGenerationId: 'generation-1' };
+    const current = { value: 'codex', label: 'Codex', profileId, profileSourceCustody: currentCustody, enabled: true };
+    const stale = { ...current, profileSourceCustody: staleCustody, enabled: false, unavailableCode: 'execution_run_profile_stale' };
+    const sources: unknown[] = [];
+    const records = createInMemoryReviewRecordPortV1();
+    const reviewRound = await admitNativeReviewRound(records);
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => records,
+      reviewEnginesList: async () => ({ items: [], selectionItems: staleFirst ? [stale, current] : [current, stale] }),
+      executionRunStart: async (_sessionId, input) => {
+        sources.push(ExecutionRunStartRequestSchema.parse(input).profileSourceCustody);
+        return { runId: 'current-review', callId: 'call', sidechainId: 'call' };
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', {
+      sessionId: 's1', reviewRound, scope: 'repository', instructions: 'Review.',
+      reviewers: [currentCustody, staleCustody].map(profileSourceCustody =>
+        ({ kind: 'engine', engineId: 'codex', profileId, profileSourceCustody })),
+    }, { surface: 'ui' });
+    expect(result).toMatchObject({ ok: true, result: { results: [
+      { ok: true }, { ok: false, errorCode: 'execution_run_profile_stale' },
+    ] } });
+    expect(sources).toEqual([currentCustody]);
+  });
   it('uses the explicitly selected profile retention instead of the same Agent default', async () => {
     const requests: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
     const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'one-shot-review', installSource: 'archive' } as const;

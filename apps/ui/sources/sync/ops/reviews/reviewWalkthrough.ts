@@ -1,4 +1,4 @@
-import type { ReviewEngineInventory, ReviewEngineProfileSelection, ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
+import type { ReviewEngineInventory, ReviewEngineListItem, ReviewEngineProfileSelection, ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ReviewWalkthroughResponseSchema, type ReviewFindingIdentity } from '@happier-dev/protocol/reviews/reviewNarration';
 import type { ActionExecuteFailure, ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -83,11 +83,12 @@ export async function listReviewEngines(params: Readonly<{
 }
 
 /** The narration controls use the same engine row as the launcher. */
+export function projectReviewWalkthroughEngine(item: ReviewEngineListItem): ReviewWalkthroughEngine {
+    return { ...item, structuredNarration: item.capabilities.structuredNarration };
+}
+
 export function projectReviewWalkthroughEngines(inventory: ReviewEngineInventory): readonly ReviewWalkthroughEngine[] {
-    return inventory.items.map(item => ({
-        ...item,
-        structuredNarration: item.capabilities.structuredNarration,
-    }));
+    return inventory.items.map(projectReviewWalkthroughEngine);
 }
 
 async function resolveComparisonId(params: Readonly<{

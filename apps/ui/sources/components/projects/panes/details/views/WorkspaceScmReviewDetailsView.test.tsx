@@ -23,6 +23,8 @@ await prepareSessionFilesViewTestkit();
 const CHANGED_ENTRIES = [{ path: 'src/a.ts', previousPath: null, kind: 'modified' as const, includeStatus: '', pendingStatus: 'M',
     hasIncludedDelta: false, hasPendingDelta: true, stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 1, isBinary: false } }];
 const { WorkspaceScmReviewDetailsView } = await import('./WorkspaceScmReviewDetailsView');
+// Let the mounted timing case observe the Walkthrough lifecycle after the lazy module has loaded.
+await import('@/components/sessions/files/walkthrough/ScmWalkthroughView');
 const { t } = await import('@/text');
 afterEach(async () => {
     standardCleanup();
@@ -226,17 +228,40 @@ describe('WorkspaceScmReviewDetailsView', () => {
         expect(screen.findByType(ChangedFilesReview).props.allRepositoryChangedFiles).toHaveLength(entries.length);
         expect(screen.findByTestId('scm-review-load-more')).toBeNull();
     });
-    it('cold-opens a pinned Machine reading with one saved evidence read and no duplicate capture', async () => {
-        const { ScmDiffSummaryResultSchema } = await import('@happier-dev/protocol/scm');
+    it('cold-opens a pinned Machine reading without hidden mark reads or duplicate capture', async () => {
+        const { ScmDiffSummaryResultSchema, buildScmComparisonIdentity, buildScmReviewedMarksKey, buildScmReviewScopeId } = await import('@happier-dev/protocol/scm');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { createAccountKvHttpFixture } = await import('@/dev/testkit/fixtures/accountKvHttpFixture');
+        const kv = createAccountKvHttpFixture();
         const source = { kind: 'workingTree' as const };
-        const id = 'c'.repeat(64);
+        const before = 'a'.repeat(40);
+        const after = 'b'.repeat(40);
+        const id = buildScmComparisonIdentity({ source, repositoryRootPath: '/repo', beforeOid: before, afterOid: after });
+        const key = buildScmReviewedMarksKey(buildScmReviewScopeId({ repositoryRootPath: '/repo', source }));
         const result = ScmDiffSummaryResultSchema.parse({ resultId: 'machine-saved-result', revision: 1, canUndo: false,
             output: { success: true, resultId: 'machine-saved-result', revision: 1, sourceKey: id,
-                metadata: { sourceKey: id, source }, comparison: { id, source, repository: { rootPath: '/repo' }, endpoints: {},
-                    inventory: { state: 'complete', files: [], reasons: [] } }, requestedOutputs: ['walkthrough'],
-                outputs: { walkthrough: { state: 'pending' } },
-                analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] } } });
-        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+                metadata: { sourceKey: id, source }, comparison: { id, source, repository: { rootPath: '/repo' }, endpoints: { before, after },
+                    inventory: { state: 'complete', reasons: [], files: [{ path: 'a.ts', changeKind: 'modified',
+                        binary: false, generated: false, lockfile: false,
+                        evidence: { state: 'available', unifiedDiff: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-before\n+saved\n' },
+                        occurrences: [{ id: 'captured-change', alias: 'c1', path: 'a.ts', position: 0,
+                            before: { startLine: 1, lineCount: 1 }, after: { startLine: 1, lineCount: 1 } }],
+                    }] } }, requestedOutputs: ['walkthrough'],
+                outputs: { walkthrough: { state: 'complete', value: { title: 'Saved reading', intro: '',
+                    stops: [{ id: 'saved', title: 'Saved Workspace stop', importance: 'high',
+                        explanationMarkdown: 'The pinned comparison remains readable.', changeRefs: ['captured-change'] }],
+                    otherChangeRefs: [] } } },
+                analysis: { suppliedChangeRefs: ['captured-change'], analysedChangeRefs: ['captured-change'], remainingChangeRefs: [] } } });
+        let marksReads = 0;
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo',
+            request: async (url, init) => {
+                if (new URL(String(url)).pathname === '/v1/kv/bulk') {
+                    const { keys } = JSON.parse(await new Response(init?.body).text());
+                    if (keys.includes(key)) marksReads += 1;
+                }
+                return await kv.handleFetch(url, init) ?? new Response(null, { status: 404 });
+            },
+            rpc: request => {
             if (request.method === 'scm.status.snapshot') return { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) };
             if (request.method === 'scm.diffSummary.result.list') return { success: true, count: 1, bytes: 1,
                 results: [{ cwd: '/repo', resultId: result.resultId, revision: 1, comparisonId: id, source, bytes: 1, updatedAtMs: 1 }] };
@@ -245,11 +270,34 @@ describe('WorkspaceScmReviewDetailsView', () => {
             return undefined;
         } });
         fixture.storage.setState({ sessions: {} });
-        const screen = await renderMeasuredReview(<WorkspaceScmReviewDetailsView scopeId="project:cold-reading"
-            machineId="m1" serverId={fixture.home.id} rootPath="/repo"
-            comparison={{ ...source, comparisonId: id }} view="walkthrough" />);
+        let setPresented!: React.Dispatch<React.SetStateAction<boolean>>;
+        function Host() {
+            const [presented, update] = React.useState(false);
+            setPresented = update;
+            return <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+                <WorkspaceScmReviewDetailsView scopeId="project:cold-reading" machineId="m1" serverId={fixture.scope.serverId}
+                    rootPath="/repo" comparison={{ ...source, comparisonId: id }} view="walkthrough" />
+            </PluginSurfaceFocusEligibilityProvider>;
+        }
+        const screen = await fixture.render(<Host />);
         const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
-        await vi.waitFor(() => expect(screen.findByType(WorkspaceScmReviewBody).props.fileCount).toBe(0));
+        const savedReads = () => fixture.requests.filter(request => request.method === 'scm.diffSummary.result.read');
+        await vi.waitFor(() => {
+            expect(savedReads()).toHaveLength(1);
+            expect(screen.findByType(WorkspaceScmReviewBody).props.fileCount).toBe(1);
+        }, { timeout: 10_000 });
+        await flushHookEffects({ cycles: 10 });
+        expect(marksReads).toBe(0);
+        await act(async () => setPresented(true));
+        await measureReview(screen);
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain('Saved Workspace stop');
+            expect(marksReads).toBe(1);
+        }, { timeout: 10_000 });
+        await act(async () => setPresented(false));
+        await act(async () => setPresented(true));
+        await flushHookEffects({ cycles: 10 });
+        expect(marksReads).toBe(1);
         expect(fixture.requests.filter(request => request.method === 'scm.diffSummary.result.read').length).toBe(1);
         expect(fixture.requests.filter(request => request.method === 'scm.diffSummary.capture').length).toBe(0);
         expect(fixture.requests.filter(request => request.method === 'scm.status.snapshot').map(request => request.payload))

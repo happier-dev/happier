@@ -1,5 +1,16 @@
 import type { AgentExecutionRunOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { resolveEffectiveInputFields, type InputFieldHint } from '@happier-dev/plugin-sdk/actions/input-hints';
+
+// A native panel shares its daemon's environment. The Review roster supplies
+// one run per selected runner and owns account/member composition.
+export const ROBOREV_PANEL_OPTION_HINT = {
+  path: 'panel',
+  title: 'Panel',
+  widget: 'text',
+  description: 'Choose one runner per Review roster entry to use selected accounts. A repository-defined native panel shares one login environment.',
+  disabledWhen: { op: 'truthy', path: 'reviewRunnerSelected' },
+} satisfies InputFieldHint;
 
 /** Translate the host's admitted materialization, never select or acquire credentials. */
 export function roborevRunnerAccess(request: AgentExecutionRunOpenRequest, agent: string, panel: string) {
@@ -14,10 +25,16 @@ export function roborevRunnerAccess(request: AgentExecutionRunOpenRequest, agent
     status: 'unsupported' as const, code: 'roborev_provider_materialization_missing',
     message: 'The selected Provider was not materialized. Repair the selected account and retry.',
   };
-  // A native panel shares its daemon's environment. The existing Review roster
-  // must supply one run per selected runner; it owns account/member composition.
-  if ((binding || request.runnerAgentTarget) && panel !== 'none') return { status: 'unsupported' as const, code: 'roborev_panel_account_unsupported',
-    message: 'Choose one runner per Review roster entry to use selected accounts. A repository-defined native panel shares one login environment.' };
+  if (panel !== 'none') {
+    const [panelField] = resolveEffectiveInputFields({ inputHints: { fields: [ROBOREV_PANEL_OPTION_HINT] } }, {
+      reviewRunnerSelected: Boolean(binding || request.runnerAgentTarget),
+    });
+    if (panelField?.disabled) return {
+      status: 'unsupported' as const,
+      code: 'roborev_panel_account_unsupported',
+      message: ROBOREV_PANEL_OPTION_HINT.description,
+    };
+  }
   if (selectedAccount && !materialization) return unsupportedAccount;
   if (!binding && !selectedAccount) return { status: 'ready' as const, env, model, config: '' };
   const unsupported = { status: 'unsupported' as const, code: 'roborev_provider_transport_unsupported',

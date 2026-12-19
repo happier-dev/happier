@@ -41,7 +41,7 @@ import { ReviewWalkthroughSteps } from '@/components/sessions/reviews/walkthroug
 import { requestExplainReviewFindings } from '@/sync/ops/reviews/reviewWalkthrough';
 import { ChangedFilesReviewFindButton } from '@/components/workspaces/scm/review/ChangedFilesReviewFind';
 import { useFindSurfaceRuntime } from '@/keyboard/KeyboardShortcutProvider';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useBooleanSignal, useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -106,13 +106,14 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     const key = viewModel?.requestKey;
     const runId = viewModel?.executionRunId ?? null;
     const marksOfflineReason = bound.machineReachable ? null : t('walkthrough.notice.offlineA11y');
-    const ownedMarks = useScmReviewedMarks({ comparison: props.reviewedMarks ? null : capturedComparison,
-        serverId: props.serverId ?? null, host: bound.host,
-        observation: 'keyed',
-        writeUnavailableReason: marksOfflineReason });
-    const marks = props.reviewedMarks ?? ownedMarks;
     const layoutPresented = useLayoutPresentationActive();
     const presented = layoutPresented && props.active !== false;
+    const marksReadDemand = useBooleanSignal(presented);
+    const ownedMarks = useScmReviewedMarks({ comparison: props.reviewedMarks ? null : capturedComparison,
+        serverId: props.serverId ?? null, host: bound.host,
+        observation: 'keyed', readDemand: marksReadDemand,
+        writeUnavailableReason: marksOfflineReason });
+    const marks = props.reviewedMarks ?? ownedMarks;
     const evidence = useCapturedComparisonEvidence(presented ? capturedComparison : null, { host: bound.host, serverId: props.serverId, presented });
     const reading = useWalkthroughReading(evidence.comparison
         ? {

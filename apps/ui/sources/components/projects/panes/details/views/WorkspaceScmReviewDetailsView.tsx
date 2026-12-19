@@ -29,7 +29,7 @@ import { buildCommitSelectionPathHints, isFileSelectedForCommit } from '@/scm/op
 import { isDirectoryLikeScmFileStatus } from '@/scm/isDirectoryLikeScmFileStatus';
 import { WorkspaceScmCommitSelectionToggleButton } from '@/components/projects/scm/WorkspaceScmCommitSelectionToggleButton';
 import { activeReviewFileKeyForWorkspace } from '@/components/workspaces/scm/review/activeReviewFile';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useLayoutPresentationActive, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { WorkspaceScmReviewBody } from '@/components/projects/scm/WorkspaceScmReviewBody';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { useWorkspaceScmDiffSummaryBinding } from '@/components/projects/scm/useWorkspaceScmDiffSummaryBinding';
@@ -298,7 +298,9 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
         }
     });
     const onExplainDraft = React.useCallback(() => { void explainFiles(); }, [explainFiles]);
-    const marks = useScmReviewedMarks({ comparison: bound.capturedComparison, serverId: props.serverId, host: props.host });
+    const marksReadDemand = useLayoutPresentationSignal();
+    const marks = useScmReviewedMarks({ comparison: bound.capturedComparison, serverId: props.serverId, host: props.host,
+        readDemand: marksReadDemand });
     const filesPresented = presented && view === 'files';
     const explainPresented = filesPresented && explain;
     const filesReadingInput = filesPresented && bound.capturedComparison ? { comparison: bound.capturedComparison,
@@ -473,6 +475,7 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                     <ScmWalkthroughEntry bound={bound} displayMachineId={props.machineId} serverId={props.serverId}
                         sessionId={props.host.sessionId} startedReviewRunIds={props.host.sessionId ? startedReviewRunIds : null}
                         comparison={comparison} scopeLabel={scopeLabel} scopeDetail={scopeDetail} layout={layout} initialStopId={initialStopId}
+                        reviewedMarks={marks}
                         renderBar={renderBar} onShowFiles={onShowFiles} onOpenFile={layout === 'phone' ? openCapturedFile : (path) => props.onOpenFile?.(path)}
                         onAskStop={bound.capturedComparison ? (stop, question) => {
                             if (!readingIsCurrent() || !bound.capturedComparison) return;

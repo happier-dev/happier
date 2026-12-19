@@ -424,7 +424,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             const engineInput = { ...reviewInput, ...selection,
               ...(!workflowComposition ? ctx.reviewReviewerLaunchInputs?.[index] : undefined) };
             return selectReviewEngineItemV1(selection.engineId, engineInput.profileId,
-              defaultOptions, profileOptions)?.capabilities.sessionTranscript !== true;
+              defaultOptions, profileOptions, engineInput.profileSourceCustody)?.capabilities.sessionTranscript !== true;
           })) return { ok: false, errorCode: 'invalid_input', error: 'The selected review profile does not accept ordinary instructions.' };
         }
         if (transcript && !transcript.ok) return transcript;
@@ -664,7 +664,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const explicitProfileOptions = readReviewNarratorOptions({ items: readRecord(reviewEngineInventory).selectionItems });
         const selectedReviewEngineItems = inv.reviewEngineAdmission?.selectedItems
           ?? new Map(admittedEngineSelections.map(({ reviewerId, selection, engineInput }) => [reviewerId,
-            selectReviewEngineItemV1(selection.engineId, engineInput.profileId, narratorOptions, explicitProfileOptions)] as const));
+            selectReviewEngineItemV1(selection.engineId, engineInput.profileId, narratorOptions, explicitProfileOptions, engineInput.profileSourceCustody)] as const));
         const narrationRequested = reviewInput.outputs?.includes('walkthrough') === true;
         const narrationPolicy = resolveReviewNarratorPolicy({
           selectedEngineIds: engineSelections.map(entry => entry.reviewerId),

@@ -1078,6 +1078,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         { engineId: 'clawpatch', load: () => import('../../../../../../../packages/plugins/review-slices/src/manifest'),
             scope: 'repository', text: { label: 'Selected slice IDs', before: 'old-slice', value: 'auth\nstorage' },
             choice: undefined, before: { featureIds: ['old-slice'] }, after: { featureIds: ['auth', 'storage'] } },
+        { engineId: 'deepsec', load: () => import('../../../../../../../packages/plugins/review-deepsec/src/manifest'),
+            scope: 'changes', text: undefined,
+            choice: { label: 'Review scope', value: 'staged' }, before: { mode: 'current_diff', confirmedCostWarning: true },
+            after: { mode: 'staged', confirmedCostWarning: true } },
         { engineId: 'roborev', load: () => import('../../../../../../../packages/plugins/review-panels/src/manifest'),
             scope: 'changes', text: { label: 'Panel', before: 'old-panel', value: 'maintainers' },
             choice: { label: 'Review type', value: 'security' }, before: { panel: 'old-panel', reviewType: 'design' },
@@ -1095,7 +1099,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
 
         const launch = { intent: 'review' as const,
             initialActionInput: { scope: scenario.scope, reviewers: [{ kind: 'engine', engineId, options: before }] } };
-        const textField = () => screen.findAllByType(HappierTextField).find(node => node.props.label === text.label);
+        const textField = () => screen.findAllByType(HappierTextField).find(node => node.props.label === text?.label);
         const choiceField = (label: string) => screen.findAllByType(HappierChoiceField).find(node => node.props.label === label);
         async function openReviewer() {
             const row = agentRows().find(option => option.testID === `contextual-start-agent:${engineId}`);
@@ -1105,11 +1109,13 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
 
         await mount(launch);
         await openReviewer();
-        expect(textField()?.props.value, `${engineId} should render the declared ${text.label} field`).toBe(text.before);
-        await act(async () => textField()!.props.onChangeText(text.value));
+        if (text) {
+            expect(textField()?.props.value, `${engineId} should render the declared ${text.label} field`).toBe(text.before);
+            await act(async () => textField()!.props.onChangeText(text.value));
+        }
         if (choice) {
             const field = choiceField(choice.label);
-            expect(field?.props.options).toContainEqual(expect.objectContaining({ value: choice.value }));
+            expect(field?.props.options ?? []).toContainEqual(expect.objectContaining({ value: choice.value }));
             await act(async () => field!.props.onChange(choice.value));
         }
         const draftKey = composer().launcherDraftKey;
@@ -1122,12 +1128,235 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await screen.unmount();
         await mount(launch);
         await openReviewer();
-        expect(textField()?.props.value, `${engineId} should restore ${text.label} from the draft`).toBe(text.value);
+        if (text) expect(textField()?.props.value, `${engineId} should restore ${text.label} from the draft`).toBe(text.value);
         if (choice) expect(choiceField(choice.label)?.props.value).toBe(choice.value);
 
         expect(relayedReviewStarts).toEqual([]);
         await send('Review with the chosen options');
         expect(relayedReviewStarts).toMatchObject([{ reviewers: [{ engineId, options: after }] }]);
+    });
+
+    it('keeps the retained native panel visible and disabled when a runner is selected', async () => {
+        const engineId = 'roborev';
+        const { PLUGIN_MANIFEST: manifest } = await import('../../../../../../../packages/plugins/review-panels/src/manifest');
+        const profile = manifest.contributes.executionRunProfiles?.find(item => item.id === 'review');
+        if (!profile) throw new Error('Expected the RoboRev Review profile');
+        const profileId = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: profile.id });
+        const guidance = profile.optionsInputHints?.fields.find(field => field.path === 'panel')?.description;
+        if (!guidance) throw new Error('Expected the RoboRev panel guidance');
+        const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        backends[engineId] = { available: true, intents: ['review'] };
+        reviewProfileIds = { [engineId]: profileId };
+        executionRunProfiles = [{
+            ...profile, id: profileId, compatibleAgents: [engineId],
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' },
+            available: true,
+        }];
+        const launch = { intent: 'review' as const,
+            initialActionInput: { scope: 'changes', reviewers: [{ kind: 'engine', engineId, options: { panel: 'old-panel' } }] } };
+        const panel = () => screen.findAllByType(HappierTextField).find(field => field.props.label === 'Panel');
+        async function openReviewer() {
+            const row = agentRows().find(option => option.testID === `contextual-start-agent:${engineId}`);
+            if (!row) throw new Error('Expected the selected RoboRev reviewer');
+            await screen.pressByTestIdAsync(`contextual-start-change:${row.id}`);
+        }
+        await mount(launch);
+        await openReviewer();
+        expect(panel()?.props).toMatchObject({ value: 'old-panel', disabled: false });
+        await act(async () => panel()!.props.onChangeText('repository-panel'));
+        const draftKey = composer().launcherDraftKey;
+        if (!draftKey) throw new Error('Expected the retained Review draft');
+        const readRetainedReviewer = () => getSessionDraftDocumentField(getSessionDraftSnapshot(
+            { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+            executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value;
+        await waitFor(() => expect(readRetainedReviewer()).toMatchObject({
+            actionInput: { reviewers: [{ engineId, options: { panel: 'repository-panel' } }] },
+        }));
+        await screen.unmount();
+        reviewRunners = { [engineId]: { runnerSelection: 'perMember', runnerAgents: [{ agentTarget: runnerAgentTarget, providerProtocols: ['openai-responses'] }] } };
+        await mount(launch);
+        await openReviewer();
+        const runnerKey = canonicalTargetKey('codex');
+        const runnerMenu = screen.findAllByType(DropdownMenu).find(node =>
+            node.props.items.some((item: { testID?: string }) => item.testID === `review-runner:${runnerKey}`));
+        if (!runnerMenu) throw new Error('Expected the mounted runner picker to offer Codex');
+        await act(async () => runnerMenu.props.onSelect(runnerKey));
+        const reviewer = { engineId, runnerAgentTarget, options: { panel: 'repository-panel' } };
+        await waitFor(() => expect(readRetainedReviewer()).toMatchObject({ actionInput: { reviewers: [reviewer] } }));
+
+        await screen.unmount();
+        await mount(launch);
+        await openReviewer();
+        expect(panel()?.props.value).toBe('repository-panel');
+        expect(panel()?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain(guidance);
+        expect(JSON.stringify(readRetainedReviewer())).not.toContain('reviewRunnerSelected');
+        await send('Review with the retained options');
+        expect(relayedReviewStarts).toMatchObject([{ reviewers: [reviewer] }]);
+        expect(relayedReviewStarts[0]?.reviewers[0]).not.toHaveProperty('options.reviewRunnerSelected');
+    });
+
+    it('requests the selected reviewer Profile and custody from the Review launcher draft', async () => {
+        const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
+        const selected = { engineId: 'claude', profileId: 'fixture.claude/security', profileSourceCustody };
+        reviewProfileIds = { claude: 'fixture.claude/review' };
+        executionRunProfiles = [reviewProfileIds.claude, selected.profileId].map(id => ({
+            id, title: id === selected.profileId ? 'Security' : 'Review', intent: 'review', available: true,
+            compatibleAgents: ['claude'], sourceCustody: profileSourceCustody,
+            defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' },
+        }));
+        const reviewers = [{ kind: 'engine', ...selected }, { kind: 'engine', engineId: 'codex' }];
+
+        await mount({ intent: 'review', initialActionInput: { reviewers } });
+        const inventoryRequests = () => home.requests.filter(request => request.path === '/v1/actions/review.engines.list');
+        await vi.waitFor(() => expect(inventoryRequests().length).toBeGreaterThan(0));
+        const inputs = inventoryRequests().map(request => record(record(request.body).input));
+        expect(inputs, 'Review inventory must resolve the explicit draft Profile').toContainEqual(
+            expect.objectContaining({ profileSelections: expect.arrayContaining([selected]) }),
+        );
+    });
+
+    it('starts with the reopened alternate reviewer Profile, its options and its own consent', async () => {
+        const defaultProfileId = 'fixture.claude/review';
+        const selectedProfileId = 'fixture.claude/security';
+        const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
+        const consent = { optionKey: 'confirmedCostWarning', title: 'Accept the security reviewer estimate' };
+        executionRunProfiles = [
+            { id: defaultProfileId, title: 'Review', option: 'ordinaryFocus', label: 'Ordinary focus' },
+            { id: selectedProfileId, title: 'Security', option: 'securityFocus', label: 'Security focus' },
+        ].map(({ option, label, ...profile }) => ({
+            ...profile, intent: 'review', available: true, compatibleAgents: ['claude'], sourceCustody: profileSourceCustody,
+            defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' },
+            optionsSchema: { type: 'object', additionalProperties: false, properties: { [option]: { type: 'string' } } },
+            optionsInputHints: { fields: [{ path: option, title: label, widget: 'text' }] },
+        }));
+        const defaultRow = ReviewEngineListItemSchema.parse({ engineId: 'claude', value: 'claude', label: 'Claude', enabled: true,
+            capabilities: { structuredNarration: true }, profileId: defaultProfileId, profileSourceCustody });
+        const selectedRow = ReviewEngineListItemSchema.parse({ ...defaultRow, profileId: selectedProfileId, costConsent: consent });
+        const selection = { engineId: 'claude', profileId: selectedProfileId, profileSourceCustody };
+        reviewInventoryBoundary = async request => {
+            const body = record(request.body);
+            const { profileSelections } = record(body.input);
+            const selected = Array.isArray(profileSelections) && profileSelections.some(entry =>
+                record(entry).engineId === selection.engineId && record(entry).profileId === selection.profileId);
+            return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+                v: 1, actionId: 'review.engines.list', requestId: body.requestId,
+                execution: { ok: true, result: { items: [defaultRow], ...(selected ? { selectionItems: [selectedRow] } : {}) } },
+            }));
+        };
+        const reviewer = { kind: 'engine', ...selection, options: { securityFocus: 'orders' } };
+        const inventoryRequests = () => home.requests.filter(request => request.path === '/v1/actions/review.engines.list');
+        const addressedSelection = () => expect(inventoryRequests().map(request => record(record(request.body).input)))
+            .toContainEqual(expect.objectContaining({ profileSelections: expect.arrayContaining([selection]) }));
+        await mount({ intent: 'review', initialActionInput: { reviewers: [reviewer] } });
+        await waitFor(addressedSelection);
+        await type('Review order authorization');
+        const draftKey = composer().launcherDraftKey;
+        if (!draftKey) throw new Error('Expected the retained Review draft');
+        const savedSelection = () => getSessionDraftDocumentField(getSessionDraftSnapshot(
+            { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+            executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value;
+        await waitFor(() => expect(savedSelection()).toMatchObject({ actionInput: { reviewers: [reviewer] } }));
+
+        const earlierReads = inventoryRequests().length;
+        await screen.unmount();
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await waitFor(() => expect(inventoryRequests().length).toBeGreaterThan(earlierReads));
+        expect(inventoryRequests().slice(earlierReads).map(request => record(record(request.body).input)))
+            .toContainEqual(expect.objectContaining({ profileSelections: expect.arrayContaining([selection]) }));
+        const engine = agentRows().find(option => option.testID === 'contextual-start-agent:claude');
+        if (!engine) throw new Error('Expected the reopened reviewer');
+        await screen.pressByTestIdAsync('contextual-start-change:' + engine.id);
+        await waitFor(() => expect(screen.getTextContent()).toContain('Security focus'));
+        expect(screen.getTextContent()).not.toContain('Ordinary focus');
+        expect(screen.getTextContent(), 'consent for the reopened alternate Profile').toContain(consent.title);
+        expect(composer().isSendDisabled).toBe(true);
+        const settledReads = inventoryRequests().length;
+        const fields = screen.findAllByType(ActionInputFields).find(node => node.props.fields.some(
+            (field: { path: string }) => field.path === 'securityFocus'));
+        if (!fields) throw new Error('Expected the reopened Profile options');
+        await act(async () => fields.props.onPatch({ securityFocus: 'payments' }));
+        await type('Review payment authorization');
+        await waitFor(() => expect(savedSelection()).toMatchObject({ actionInput: { reviewers: [
+            { ...reviewer, options: { securityFocus: 'payments' } },
+        ] } }));
+        await screen.pressByTestIdAsync('review-start-cost-consent');
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        expect(inventoryRequests()).toHaveLength(settledReads);
+        expect(relayedReviewStarts).toEqual([]);
+        await send('Review payment authorization');
+        expect(relayedReviewStarts).toMatchObject([{ instructions: 'Review payment authorization', reviewers: [
+            { ...reviewer, options: { securityFocus: 'payments', confirmedCostWarning: true } },
+        ] }]);
+    });
+
+
+    it('gates standalone Start while the addressed Profile cost is unresolved', async () => {
+        const { ReviewStartBody } = await import('./ReviewStartBody');
+        const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
+        const selection = { engineId: 'claude', profileId: 'fixture.claude/security', profileSourceCustody };
+        const reviewer = { kind: 'engine', ...selection, options: { securityFocus: 'orders' } };
+        const consent = { optionKey: 'confirmedCostWarning', title: 'Accept the security reviewer estimate' };
+        const defaultRow = ReviewEngineListItemSchema.parse({ engineId: 'claude', value: 'claude', label: 'Claude', enabled: true,
+            capabilities: { structuredNarration: true }, profileId: 'fixture.claude/review', profileSourceCustody });
+        const selectedRow = ReviewEngineListItemSchema.parse({ ...defaultRow, enabled: true, available: true, reviewScopes: ['worktree'],
+            unavailableCode: undefined, profileId: selection.profileId, costConsent: consent });
+        let settleSelection = () => {};
+        const selectionResponse = new Promise<void>(resolve => { settleSelection = resolve; });
+        reviewInventoryBoundary = async request => {
+            const body = record(request.body);
+            const { profileSelections } = record(body.input);
+            const selected = Array.isArray(profileSelections) && profileSelections.some(entry => record(entry).profileId === selection.profileId);
+            if (selected) await selectionResponse;
+            return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+                v: 1, actionId: 'review.engines.list', requestId: body.requestId,
+                execution: { ok: true, result: { items: [defaultRow], ...(selected ? { selectionItems: [selectedRow] } : {}) } },
+            }));
+        };
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await type('Review order authorization');
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        try {
+            await act(async () => screen.findByType(ReviewStartBody).props.onChange((previous: Record<string, unknown>) =>
+                ({ ...previous, reviewers: [reviewer] })));
+            await waitFor(() => expect(home.requests.filter(request => request.path === '/v1/actions/review.engines.list')
+                .map(request => record(record(request.body).input))).toContainEqual(expect.objectContaining({ profileSelections: [selection] })));
+            expect(composer().isSendDisabled, 'Cost is unresolved while the selected inventory response is pending').toBe(true);
+        } finally {
+            settleSelection();
+        }
+        expect(relayedReviewStarts).toEqual([]);
+    });
+
+    it('keeps healthy reviewer choices available beside a stale retained Profile', async () => {
+        const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'old-generation', installSource: 'archive' } as const;
+        const stale = { engineId: 'claude', profileId: 'fixture.claude/security', profileSourceCustody };
+        const items = ['claude', 'codex'].map(engineId => ReviewEngineListItemSchema.parse({
+            engineId, label: engineId, enabled: true, capabilities: { structuredNarration: true },
+        }));
+        const refusal = { ...items[0], ...stale, enabled: false, available: false, unavailableCode: 'execution_run_profile_stale' };
+        reviewInventoryBoundary = async request => {
+            const body = record(request.body);
+            const { profileSelections } = record(body.input);
+            return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+                v: 1, actionId: 'review.engines.list', requestId: body.requestId,
+                execution: { ok: true, result: { items, ...(Array.isArray(profileSelections) ? { selectionItems: [refusal] } : {}) } },
+            }));
+        };
+        await mount({ intent: 'review', initialActionInput: { reviewers: [
+            { kind: 'engine', ...stale }, { kind: 'engine', engineId: 'codex' },
+        ] } });
+        await type('Review with the usable reviewer');
+        await waitFor(() => expect(agentRows().some(option => option.testID === 'contextual-start-agent:codex' && option.disabled !== true)).toBe(true));
+        expect.soft(composer().isSendDisabled).toBe(true);
+        expect.soft(screen.findAllByType(SurfaceStateCard).some(card => card.props.diagnosticCode === refusal.unavailableCode)).toBe(true);
+        expect(relayedReviewStarts).toEqual([]);
+
+        const claude = agentRows().find(option => option.testID === 'contextual-start-agent:claude');
+        if (!claude) throw new Error('Expected the authored reviewer to remain removable');
+        await selectEngine(claude.id);
+        await send('Review with the usable reviewer');
+        expect(relayedReviewStarts).toMatchObject([{ reviewers: [{ kind: 'engine', engineId: 'codex' }] }]);
     });
 
     it('retains sequential option patches from the same opened profile detail', async () => {

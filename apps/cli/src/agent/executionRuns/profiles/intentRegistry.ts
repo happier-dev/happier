@@ -89,8 +89,14 @@ export type ExecutionRunProfileCatalogOptions = Readonly<{
   }>) => Promise<readonly PromptBlockV1[]>;
 }>;
 
+export class ExecutionRunProfileSelectionError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+  }
+}
+
 function failProfileSelection(code: string, message: string): never {
-  throw Object.assign(new Error(message), { code });
+  throw new ExecutionRunProfileSelectionError(code, message);
 }
 
 function qualifyReference(

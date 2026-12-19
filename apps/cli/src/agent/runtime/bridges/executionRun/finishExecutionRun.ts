@@ -28,7 +28,7 @@ import {
 } from './executionRunTranscriptPublisher';
 import { buildExecutionRunConnectedServicesCleanupReceipt } from './connectedServicesCleanupReceipt';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { materializeReviewFindings, readExecutionRunWorkflowReviewContext } from './materializeReviewFindings';
+import { materializeReviewFindings, readExecutionRunWorkflowReviewContext, readReviewFindingsMaterializationError } from './materializeReviewFindings';
 import { projectExecutionRunPublicState } from './publicState';
 import { projectExecutionRunError } from './errors';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
@@ -160,7 +160,7 @@ export async function finishExecutionRun(args: Readonly<{
     expectFindings: next.status === 'succeeded' || (next.status === 'failed'
       && (inputStructuredMeta?.kind === 'review_findings.v2' || inputStructuredMeta?.kind === 'review_findings.v1')),
     reviewComments: args.reviewComments, ...reviewContext });
-  const materialization = projected.materialization;
+  const materializationError = readReviewFindingsMaterializationError(projected.materialization);
   toolResult = projected.toolResult;
   structuredMeta = projected.structuredMeta;
 
@@ -179,13 +179,10 @@ export async function finishExecutionRun(args: Readonly<{
     ...(ownedVendorSessionId ? { ownedVendorSessionId } : {}),
     terminalOccurrenceId: terminalEventId,
     ...(inputTurns ? { inputTurns } : {}),
-    status: materialization && materialization.status !== 'materialized' ? 'failed' : next.status,
+    status: materializationError ? 'failed' : next.status,
     summary: next.summary ?? existing.summary,
     finishedAtMs: next.finishedAtMs,
-    error: next.error,
-    ...(materialization && materialization.status !== 'materialized'
-      ? { error: { code: 'review_comment_materialization_failed', message: 'Review findings could not all be persisted' } }
-      : {}),
+    error: next.error ?? materializationError,
     ...(structuredMeta ? { structuredMeta } : {}),
     latestToolResult: toolResult.output,
     ...(existing.retentionPolicy === 'resumable' ? { resumeHandle } : {}),

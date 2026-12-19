@@ -14,6 +14,7 @@ import { isNativeAutomaticModelSelectionInputV1, type ProviderBoundModelRef } fr
 import { resolveModelStructuredOutputSupport, type AgentModelDescriptor } from '@happier-dev/protocol/models/descriptor';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import {
+  ExecutionRunProfileSelectionError,
   resolveExecutionRunProfileSelectionForAgent,
   resolveExecutionRunProfileContributionDescriptor,
   type ExecutionRunProfileContributionCatalog,
@@ -246,9 +247,25 @@ export async function buildReviewEngineInventory(
   const selectionItems = params.profileSelections.flatMap(selection => {
     const item = rosterByEngineId.get(selection.engineId);
     if (!item) return [];
-    const { capabilities, ...facts } = resolveReviewProfileFacts(item.backendId, params.profileCatalog, selection);
     const { costConsent: _defaultCostConsent, ...selectionItem } = item;
-    return forScope({ ...selectionItem, ...facts, capabilities: { ...capabilities, structuredNarration: item.capabilities.structuredNarration } });
+    try {
+      const { capabilities, ...facts } = resolveReviewProfileFacts(item.backendId, params.profileCatalog, selection);
+      return forScope({ ...selectionItem, ...facts, capabilities: { ...capabilities, structuredNarration: item.capabilities.structuredNarration } });
+    } catch (error) {
+      if (!(error instanceof ExecutionRunProfileSelectionError)) throw error;
+      return [{
+        engineId: item.engineId,
+        value: item.value,
+        backendId: item.backendId,
+        label: item.label,
+        enabled: false,
+        available: false,
+        capabilities: { structuredNarration: false },
+        unavailableCode: error.code,
+        profileId: selection.profileId,
+        ...(selection.profileSourceCustody ? { profileSourceCustody: selection.profileSourceCustody } : {}),
+      }];
+    }
   });
   return { items, selectionItems };
 }

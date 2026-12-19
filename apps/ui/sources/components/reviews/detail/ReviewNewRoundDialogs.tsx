@@ -1,10 +1,12 @@
 import * as React from 'react';
-import { ReviewEngineInventorySchema, type ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
+import { ReviewEngineInventorySchema, selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { resolveReviewRunContinuityV1, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { prepareWorkflowRunStartV1, type WorkflowReviewNewRoundReviewerV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { parseWorkflowRunStartActionResultReferenceV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -27,7 +29,9 @@ import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/
 import { projectReviewNewRoundStart, ReviewNewRoundDialog, type ReviewNewRoundReviewer, type ReviewNewRoundStart } from './ReviewNewRoundDialog';
 
 type Round = ReviewArtifactV1['rounds'][number];
-const NO_PREVIEW_ROWS: readonly WorkflowReviewNewRoundReviewerV1[] = Object.freeze([]);
+type CostConsent = ReviewNewRoundReviewer['costConsent'];
+type PricedWorkflowReviewer = WorkflowReviewNewRoundReviewerV1 & Readonly<{ costConsent: CostConsent }>;
+const NO_PREVIEW_ROWS: readonly PricedWorkflowReviewer[] = Object.freeze([]);
 type NativeRef = Extract<Round['runs'][number], { kind: 'execution' }>;
 type Execution = ReturnType<typeof useMountedActionExecution>;
 type RoundScopeChoice = Readonly<{
@@ -35,8 +39,16 @@ type RoundScopeChoice = Readonly<{
     onRangeRefusal?: (refusal: ReviewNewRoundRefusalV1) => void;
 }>;
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
-type WorkflowPreview = Readonly<{ kind: 'loading' } | { kind: 'failed'; message: string }
-    | { kind: 'ready'; machineId: string; reviewers: readonly WorkflowReviewNewRoundReviewerV1[]; inventory: ReviewEngineInventory }>;
+type PreviewFailure = Readonly<{ message: string; code?: string }>;
+type WorkflowPreview = Readonly<{ kind: 'loading' } | { kind: 'failed'; failure: PreviewFailure }
+    | { kind: 'ready'; machineId: string; reviewers: readonly PricedWorkflowReviewer[] }>;
+
+function previewFailure(error: unknown): PreviewFailure {
+    return {
+        message: resolveActionExecutionErrorMessage(error, t('common.error')),
+        code: readActionFailureEnvelope(error)?.errorCode,
+    };
+}
 
 async function readNewRoundInventory(execute: Execution['execute'], machineId: string,
     reviewers: readonly ReviewReviewerSelectionV1[]): Promise<ReviewEngineInventory> {
@@ -47,16 +59,22 @@ async function readNewRoundInventory(execute: Execution['execute'], machineId: s
     const result = await execute('review.engines.list', { sessionId: null, machineId, includeDisabled: false,
         engineIds: [...new Set(reviewers.flatMap(reviewer => reviewer.kind === 'engine' ? [reviewer.engineId] : []))],
         ...(profileSelections.length ? { profileSelections } : {}) }, { executionRunTargetMachineId: machineId });
-    if (!result.ok) throw Object.assign(new Error(resolveActionExecutionErrorMessage(result, t('common.error'))), result);
+    if (!result.ok) throw createActionExecuteFailureError(result);
     return ReviewEngineInventorySchema.parse(result.result);
 }
 
 function costForReviewer(inventory: ReviewEngineInventory, reviewer: ReviewReviewerSelectionV1) {
     if (reviewer.kind !== 'engine') return undefined;
-    const item = (reviewer.profileId ? inventory.selectionItems ?? inventory.items : inventory.items).find(item =>
-        (item.engineId === reviewer.engineId || item.value === reviewer.engineId)
-        && (!reviewer.profileId || item.profileId === reviewer.profileId));
-    if (!item) throw new Error(t('common.unavailable'));
+    const matchesEngine = (item: ReviewEngineListItem) => item.engineId === reviewer.engineId || item.value === reviewer.engineId;
+    const item = reviewer.profileId
+        ? selectReviewEngineProfileRowV1(inventory.selectionItems ?? inventory.items,
+            { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }, matchesEngine)
+        : inventory.items.find(matchesEngine);
+    if (!item?.enabled) {
+        const errorCode = item?.unavailableCode;
+        if (errorCode) throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
+        throw new Error(t('common.unavailable'));
+    }
     return item.costConsent;
 }
 
@@ -88,13 +106,11 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
                 const roster = prepared.reviewReviewers && retried
                     ? prepared.reviewReviewers.filter(row => retried.includes(row.id)) : prepared.reviewReviewers;
                 const inventory = await readNewRoundInventory(props.execute, opened.run.machineId, roster?.map(row => row.reviewer) ?? []);
-                for (const row of roster ?? []) costForReviewer(inventory, row.reviewer);
-                if (!controller.signal.aborted) setPreview(roster && roster.length > 0 ? { kind: 'ready', machineId: opened.run.machineId,
-                    reviewers: roster, inventory }
-                    : { kind: 'failed', message: t('common.unavailable') });
+                const reviewers = roster?.map(row => ({ ...row, costConsent: costForReviewer(inventory, row.reviewer) }));
+                if (!controller.signal.aborted) setPreview(reviewers?.length ? { kind: 'ready', machineId: opened.run.machineId, reviewers }
+                    : { kind: 'failed', failure: { message: t('common.unavailable') } });
             }).catch(error => {
-                if (!controller.signal.aborted) setPreview({ kind: 'failed',
-                    message: resolveActionExecutionErrorMessage(error, t('common.error')) });
+                if (!controller.signal.aborted) setPreview({ kind: 'failed', failure: previewFailure(error) });
             });
         return () => controller.abort();
         // The retried reviewers are part of what the preview reads (a refused retry reloads the whole roster).
@@ -126,11 +142,12 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
             mark: reviewer.kind === 'model' ? <ExecutionRunAgentMark size={18}
                 agentId={resolveBundledAgentIdFromContributionIdentity(reviewer.launch.agentTarget.identity)} />
                 : retriedById.get(row.id)?.agentId ? <ExecutionRunAgentMark size={18} agentId={retriedById.get(row.id)!.agentId} /> : null,
-            continuity: row.continuity, costConsent: costForReviewer(preview.inventory, reviewer) };
+            continuity: row.continuity, costConsent: row.costConsent };
     });
     return <ReviewNewRoundDialog {...props} reviewers={reviewers} retrying={retriedReviewers?.map(reviewer => reviewer.name)}
         retryingEveryone={Boolean(retriedReviewers && props.retriedEveryone)} ready={preview.kind === 'ready'} loading={preview.kind === 'loading'}
-        reason={preview.kind === 'failed' ? preview.message : null} onRetry={preview.kind === 'failed' ? retry : undefined}
+        reason={preview.kind === 'failed' ? preview.failure.message : null} reasonCode={preview.kind === 'failed' ? preview.failure.code : undefined}
+        onRetry={preview.kind === 'failed' ? retry : undefined}
         onStart={async costConsent => {
             if (preview.kind !== 'ready') return { ok: false, message: t('common.unavailable') };
             const result = await props.execute('review.new_round', { runId: props.runId,
@@ -166,7 +183,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
     const headers = useExecutionRunHeaders(props.lifetime, references);
     const snapshot = headers.owner?.read(source);
     const run = snapshot?.run;
-    const [costs, setCosts] = React.useState<Readonly<{ ready: boolean; inventory?: ReviewEngineInventory; error?: string }>>({ ready: false });
+    const [costs, setCosts] = React.useState<Readonly<{ ready: boolean; costConsent?: CostConsent; failure?: PreviewFailure }>>({ ready: false });
     const profileSourceCustodyKey = JSON.stringify(run?.profileSourceCustody ?? null);
     const nativeSelection = React.useMemo((): ReviewReviewerSelectionV1 | null => run?.backendTarget.kind === 'builtInAgent'
         ? { kind: 'engine', engineId: run.backendTarget.agentId, ...(run.profileId ? { profileId: run.profileId } : {}),
@@ -179,8 +196,10 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
         if (!nativeSelection) { setCosts({ ready: Boolean(run) }); return; }
         setCosts({ ready: false });
         void readNewRoundInventory(props.execute, props.reference.machineId, [nativeSelection])
-            .then(inventory => { costForReviewer(inventory, nativeSelection); if (active) setCosts({ ready: true, inventory }); })
-            .catch(error => { if (active) setCosts({ ready: false, error: resolveActionExecutionErrorMessage(error, t('common.error')) }); });
+            .then(inventory => {
+                if (active) setCosts({ ready: true, costConsent: costForReviewer(inventory, nativeSelection) });
+            })
+            .catch(error => { if (active) setCosts({ ready: false, failure: previewFailure(error) }); });
         return () => { active = false; };
     }, [nativeSelection, props.execute, props.reference.machineId, refresh, Boolean(run)]);
     const continuity = run ? resolveReviewRunContinuityV1(run, { kind: 'new_round', ...(fresh ? { fresh: true } : {}) }) : null;
@@ -192,7 +211,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
         // A finite engine resuming its interrupted scan says so; the Run owner decides it (reviewSavedWorkAvailable).
         continuity: !continuity?.ok || continuationUnavailable ? 'unavailable'
             : continuity.savedWork ? 'continues_saved_work' : continuity.continuity,
-        ...(nativeSelection && costs.inventory ? { costConsent: costForReviewer(costs.inventory, nativeSelection) } : {}) } : null;
+        ...(costs.costConsent ? { costConsent: costs.costConsent } : {}) } : null;
     const onStart: ReviewNewRoundStart = async costConsent => {
         const result = await props.execute('review.new_round', { runId: props.reference.runId,
             ...(props.scope === undefined ? {} : { scope: props.scope }),
@@ -207,9 +226,9 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
     };
     const failed = snapshot?.failed || snapshot?.unavailable;
     return <ReviewNewRoundDialog {...props} reviewers={reviewer ? [reviewer, ...props.people] : props.people}
-        ready={ready} loading={(snapshot?.loading ?? true) || Boolean(run && !costs.ready && !costs.error)} onStart={onStart}
-        reason={costs.error ?? (continuationUnavailable ? continuationFailure : continuity && !continuity.ok ? resolveActionExecutionErrorMessage(continuity, t('common.unavailable'))
+        ready={ready} loading={(snapshot?.loading ?? true) || Boolean(run && !costs.ready && !costs.failure)} onStart={onStart}
+        reason={costs.failure?.message ?? (continuationUnavailable ? continuationFailure : continuity && !continuity.ok ? resolveActionExecutionErrorMessage(continuity, t('common.unavailable'))
             : failed ? t('common.unavailable') : null)}
         onFresh={(continuationUnavailable || continuity && !continuity.ok) && !failed ? () => setFresh(true) : undefined}
-        onRetry={failed || costs.error ? retry : undefined} />;
+        reasonCode={costs.failure?.code} onRetry={failed || costs.failure ? retry : undefined} />;
 }

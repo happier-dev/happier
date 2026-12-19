@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import {
     ReviewEngineReviewerSelectionV1Schema,
@@ -114,16 +115,32 @@ export function readReviewLauncherSteps(input: Record<string, unknown>): readonl
         : [{ kind: 'review', reviewers: readReviewLauncherReviewers(input), instructions: '' }];
 }
 
+/** An explicit Profile resolves through the selected rows of the same inventory read. */
+export function readReviewInventoryItemForReviewer(
+    inventory: ReviewEngineInventory | undefined,
+    reviewer: ReviewEngineReviewerSelectionV1,
+    defaultItem?: ReviewEngineListItem,
+): ReviewEngineListItem | undefined {
+    const matchesEngine = (item: ReviewEngineListItem) => item.engineId === reviewer.engineId || item.value === reviewer.engineId;
+    if (!reviewer.profileId) return defaultItem ?? inventory?.items.find(matchesEngine);
+    const rows = inventory?.selectionItems ?? inventory?.items ?? [];
+    return selectReviewEngineProfileRowV1(rows, { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }, matchesEngine);
+}
+
 /**
  * The engine costs a review roster asks the person to accept for this start (lab start-deep): one per engine reviewer
  * whose inventory item carries a cost consent. The sheet draws these rows and the Start gate reads the same list, so a
  * roster with an unaccepted cost can't start; server admission still refuses it on its own.
  */
-export function readReviewLauncherCostConsents(input: Record<string, unknown>, choices: readonly ExecutionRunLauncherBackendChoice[]) {
+export function readReviewLauncherCostConsents(
+    input: Record<string, unknown>,
+    choices: readonly ExecutionRunLauncherBackendChoice[],
+    inventory?: ReviewEngineInventory,
+) {
     return readReviewLauncherSteps(input).flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, reviewerIndex) => {
         if (reviewer.kind !== 'engine') return [];
         const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
-        const consent = choice?.reviewInventoryItem?.costConsent;
+        const consent = readReviewInventoryItemForReviewer(inventory, reviewer, choice?.reviewInventoryItem)?.costConsent;
         return choice && consent ? [{ stepIndex, reviewerIndex, choice, consent,
             accepted: reviewer.options?.[consent.optionKey] === true }] : [];
     }));

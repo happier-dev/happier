@@ -77,7 +77,7 @@ import { useReviewNewRound } from './useReviewNewRound';
 import { projectReviewGlance } from './reviewGlance';
 import { reviewSubjectFact } from '../list/reviewSubjectLabel';
 import { reviewStateLabel } from '../list/reviewStateLabel';
-import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
+import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -733,10 +733,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     return { ok: false as const, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
   }, [setReviewers]);
 
-  const awaitingDecision = React.useMemo(
-    () => findings.rows.some(row => row.decision === 'undecided' && !row.fixed),
-    [findings.rows],
-  );
   const requesterByline = formatReviewRequesterByline(requester, names, scope?.accountId);
   const meta = React.useMemo(() => {
     if (!record) return [];
@@ -800,13 +796,15 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     title: t('runPage.review.implementFixes', { count: findings.implement.count }), testID: 'review-detail:implement-primary',
     disabled: findings.implement.destinationDisabled, loading: findings.implement.busy, onPress: implementFindings } : null;
   const newRoundAction = newRound.available ? { title: t('reviewWalkthrough.detail.newRound'), onPress: () => { void newRound.open(); } } : null;
-  // Which primary follows from the findings, so while they load there is none: never New round first and then a swap,
-  // and no grey placeholder held for one either (U8 R5 B6). The Runs tab doesn't read findings; it decides from what it has.
+  // Only the admitted Review can settle decisions across finding pages.
+  const settledNewRoundAction = review?.counts.needsDecision === 0 ? newRoundAction : null;
+  // Wait for findings before choosing the primary, so Implement does not replace a premature New round (U8 R5 B6).
+  // Runs does not demand the findings page.
   const findingsKnown = !scope || activeTab === 'runs' || comments.status === 'loaded' || comments.status === 'failed';
   const primaryAction = canSubmit ? { title: t('reviewWalkthrough.detail.submitReview'), onPress: () => setSubmitOpen(true) }
     : runningWorkflowRunId && stopAction ? stopAction
     : personPending || !findingsKnown ? null
-    : implementAction ?? (awaitingDecision ? null : newRoundAction);
+    : implementAction ?? settledNewRoundAction;
   // A finding's standing words: its round status and captured scope, then (a Hunt's) its standing across runs.
   const findingFacts = (row: (typeof findings.rows)[number]) => {
     const comment = commentById.get(row.rowId);
@@ -991,7 +989,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         const selectedImplement = implementAction && count > 0 ? { ...implementAction,
           title: t('runPage.review.implementFixes', { count }) } : null;
         const selectedPrimary = canSubmit || runningWorkflowRunId && stopAction || personPending || !findingsKnown
-          ? primaryAction : selectedImplement ?? (awaitingDecision ? null : newRoundAction);
+          ? primaryAction : selectedImplement ?? settledNewRoundAction;
         return { primaryAction: selectedPrimary, menu: headerMenu.flatMap(item => item.id === 'implement'
           ? selectedImplement ? [{ ...item, title: selectedImplement.title }] : []
           : item.id === 'copy-fix-prompt' ? [{ ...item, disabled: count === 0 || findings.implement.destinationDisabled }]
@@ -1152,6 +1150,7 @@ export function ReviewRoundRuns(props: Readonly<{
   onRetry?: ((reviewers: readonly ReviewRetriedReviewer[]) => void) | null;
 }>) {
   const router = useRouter();
+  const openRunDetails = useOpenExecutionRunDetails();
   const { theme } = useUnistyles();
   const { scope } = props;
   const settled = props.round.state !== 'running';
@@ -1183,8 +1182,11 @@ export function ReviewRoundRuns(props: Readonly<{
       />
     );
   }
-  const executionHref = (reference: ReviewRecordRound['runs'][number] | undefined) => scope && reference?.kind === 'execution'
-    && reference.sessionId ? buildSessionExecutionRunRouteHref({ sessionId: reference.sessionId, runId: reference.runId, serverId: scope.serverId }) : null;
+  // A reviewer's own Run opens its details through the Runs owner: its Session's Run page, else the Run on its Machine
+  // (a detached reviewer has no Session), from the exact Home, Machine and Run the round recorded.
+  const openRun = (reference: ReviewRecordRound['runs'][number] | undefined) => scope && reference?.kind === 'execution'
+    ? () => { void openRunDetails({ sessionId: reference.sessionId ?? null, serverId: scope.serverId,
+      machineId: reference.machineId, runId: reference.runId }); } : null;
   return (
     // The short link stays on the title row on phones too (section-header action anatomy, U8 R5 P9).
     <ItemGroup testID="review-detail:runs" title={t('reviewWalkthrough.detail.reviewers')} actionLayout="trailing"
@@ -1193,7 +1195,7 @@ export function ReviewRoundRuns(props: Readonly<{
       action={workflowHref ? <TextLinkButton testID="review-detail:runs:workflow" label={t('runs.openRun')}
         onPress={() => router.push(workflowHref as never)} /> : undefined}>
       {settled ? reviewers.map(reviewer => {
-        const href = executionHref(reviewer.runId ? runsById.get(reviewer.runId) : undefined);
+        const open = openRun(reviewer.runId ? runsById.get(reviewer.runId) : undefined);
         const duration = reviewer.startedAt !== undefined && reviewer.finishedAt !== undefined
           ? formatElapsedDuration(reviewer.finishedAt - reviewer.startedAt) : null;
         const model = reviewer.run ? resolveExecutionRunSelectionLabel(reviewer.run.resolvedSelection, () => null, null,
@@ -1217,13 +1219,12 @@ export function ReviewRoundRuns(props: Readonly<{
             testID={`review-detail:run-retry:${reviewer.reviewerId}`} title={t('common.retry')}
             accessibilityLabel={t('reviewWalkthrough.detail.retryReviewer', { name: reviewer.name })}
             onPress={() => props.onRetry?.([reviewer])} /> } : {})}
-          {...(href ? { onPress: () => router.push(href as never) } : {})} />;
+          {...(open ? { onPress: open } : {})} />;
       }) : reviewers.map(reviewer => {
         // A running reviewer: its read run as the shared Run row, else its name, how long it has run, and the way to
         // its run (its own when referenced, else the Workflow that runs it), lab `detail-running` (U8 R6 RN1).
         const reference = reviewer.runId ? runsById.get(reviewer.runId) : undefined;
-        const href = executionHref(reference) ?? workflowHref;
-        const onPress = href ? () => router.push(href as never) : undefined;
+        const onPress = openRun(reference) ?? (workflowHref ? () => router.push(workflowHref as never) : undefined);
         const testID = `review-detail:run:${reviewer.runId ?? reviewer.reviewerId}`;
         if (reviewer.run && reference?.kind === 'execution') {
           const read = reviewer.run;

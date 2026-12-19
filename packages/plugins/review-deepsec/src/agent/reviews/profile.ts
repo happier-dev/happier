@@ -3,6 +3,16 @@ import { DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID } from './
 
 export const DEEPSEC_AGENT_CLIS = ['claude', 'codex', 'both'] as const;
 
+const DEEPSEC_CHANGE_MODE_LABELS = {
+  current_diff: 'Current changes',
+  staged: 'Staged changes',
+  working_tree: 'Working tree',
+} as const;
+
+const DEEPSEC_CHANGE_MODE_OPTIONS = DEEPSEC_REVIEW_MODES
+  .filter(mode => mode !== 'repository_security_audit' && mode !== 'selected_files')
+  .map(value => ({ value, label: DEEPSEC_CHANGE_MODE_LABELS[value] }));
+
 export type DeepSecReviewProfileKind = 'review' | 'repository_security_audit';
 export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKind) {
   const repositoryAudit = kind === 'repository_security_audit';
@@ -21,10 +31,16 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
     },
     compatibleAgents: ['deepsec'],
     metadata: { reviewCostConsentOption: 'confirmedCostWarning', reviewInstructionsInput: 'unsupported', savedReviewImport: true },
-    optionsInputHints: { fields: [{
-      path: 'thinkingLevel', title: 'Reasoning effort', widget: 'select' as const,
-      options: DEEPSEC_THINKING_LEVELS.map(value => ({ value, label: value })),
-    }] },
+    optionsInputHints: { fields: [
+      ...(!repositoryAudit ? [{
+        path: 'mode', title: 'Review scope', widget: 'select' as const,
+        options: DEEPSEC_CHANGE_MODE_OPTIONS,
+      }] : []),
+      {
+        path: 'thinkingLevel', title: 'Reasoning effort', widget: 'select' as const,
+        options: DEEPSEC_THINKING_LEVELS.map(value => ({ value, label: value })),
+      },
+    ] },
     optionsSchema: {
       type: 'object' as const,
       additionalProperties: false as const,

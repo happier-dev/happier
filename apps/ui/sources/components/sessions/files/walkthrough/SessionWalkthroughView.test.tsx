@@ -425,10 +425,33 @@ async function mountWithAccountMarks(sessionId: string, suggestedQuestions?: str
         const machine = { ...current, active: false, activeAt };
         await act(async () => publishMachines(mounted.home, [machine]));
     };
-    return { ...mounted, offline, writes, observedAtMs: entry.observedAtMs };
+    return { ...mounted, offline, reads, writes, key, observedAtMs: entry.observedAtMs };
 }
 
 describe('SessionWalkthroughView retained offline reading through real Account marks', () => {
+    it('defers a hidden Walkthrough mark read until it is presented again', async () => {
+        const { dispatchKvFeedChanges } = await import('@/sync/engine/socket/kvUpdateDispatcher');
+        let setActive!: (active: boolean) => void;
+        function Destination(props: React.ComponentProps<typeof SessionWalkthroughView>) {
+            const [active, updateActive] = React.useState(true);
+            setActive = updateActive;
+            return <SessionWalkthroughView {...props} active={active} />;
+        }
+        const { screen, reads, key } = await mountWithAccountMarks('hidden-marks', undefined, props => <Destination {...props} />);
+        const initial = reads();
+        await act(async () => { setActive(false); });
+        await act(async () => {
+            dispatchKvFeedChanges({ credentials: accountCredentials, keys: [key], cursor: 1 });
+        });
+        expect(reads()).toBe(initial);
+        await act(async () => { setActive(true); });
+        await vi.waitFor(() => expect(reads()).toBe(initial + 1));
+        expect(screen.findByTestId('walkthrough-mark-retained')?.props.disabled).not.toBe(true);
+        await act(async () => { setActive(false); });
+        await act(async () => { setActive(true); });
+        expect(reads()).toBe(initial + 1);
+    }, 120_000);
+
     it('offers the chosen review Agent models, keeps Default first and follows engine changes without Account substitution', async () => {
         const { useReviewExecutionRunLaunchOptions } = await import('@/components/sessions/runs/launcher/useReviewExecutionRunLaunchOptions');
         const { useExecutionRunLaunchContext } = await import('@/components/sessions/runs/launcher/useExecutionRunLaunchContext');

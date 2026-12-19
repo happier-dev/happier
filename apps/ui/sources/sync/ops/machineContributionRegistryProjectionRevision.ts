@@ -112,6 +112,7 @@ export function captureMachineContributionRegistryProjectionScope(
     return {
         key,
         readRevision: () => readProjectionRevision(key),
+        readAuthorityRevision: () => authorityRevisionByScope.get(key) ?? 0,
         subscribe: (listener: () => void) => subscribeProjectionKey(key, listener),
     };
 }

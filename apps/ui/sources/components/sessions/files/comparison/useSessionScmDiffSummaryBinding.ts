@@ -23,6 +23,7 @@ type DiffSummarySessionSlice = Readonly<Pick<
 export function useSessionScmDiffSummaryBinding(params: Readonly<{
     sessionId: string; serverId?: string | null; comparison: SessionScmReviewComparison | null; output: ScmDiffSummaryOutputKind;
     paneScopeId?: string;
+    active?: boolean;
     restoration?: ScmWalkthroughRestoration;
 }>) {
     const serverId = usePreferredServerIdForSession(params);

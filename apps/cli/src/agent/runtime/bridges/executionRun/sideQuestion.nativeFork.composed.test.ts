@@ -15,6 +15,15 @@ import { createCliActionExecutor } from '@/session/actions/createCliActionExecut
 import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import * as processCustody from '@/subprocess/supervision/processCustody';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecutor, readReviewStartActionResultV1 } from '@happier-dev/protocol/actions';
+import { createReviewRecordPortV1, type ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { runGit } from '@/scm/rpc/__tests__/testRpcHarness';
+import { registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -22,7 +31,7 @@ import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/r
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
-import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -541,6 +550,122 @@ it('publishes the child OpenCode managed service refusal while the parent servic
       } finally {
         await parent.dispose();
       }
+    },
+  });
+});
+
+it('reopens the attached Review after managed-service refusal and preserves its admitted terminal state', async () => {
+  const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: null } as const;
+  const managerMachineId = 'admitted-machine';
+  let records: ReviewRecordPortV1;
+  let refuseUpdatesFor: string | undefined;
+  const refusedUpdates: string[] = [];
+  await withAdmittedSessionRun({
+    directOwner: true, fork: true, prepareAccountRoleOverrides: true,
+    runtimePluginIds: ['happier.scm.backend.git'],
+    registerArtifactHome(home, owner) {
+      home.addHook('onRequest', async (request, reply) => {
+        if (refuseUpdatesFor && request.method === 'POST' && request.url === `/v1/artifacts/${refuseUpdatesFor}`) {
+          refusedUpdates.push(refuseUpdatesFor);
+          return reply.code(403).send({ error: 'access_denied' });
+        }
+      });
+      registerPlainArtifactRoutes(home, owner.accountId);
+    },
+    reviewComments: createReviewRunCommentService({ cwd: '/repo', scope: { workspace: { machineId: managerMachineId, path: '/repo' } },
+      reviewRecords: { start: input => records.start(input), settle: input => records.settle(input) },
+      execute: async () => { throw new Error('A Review refused before input must not publish findings'); },
+    }),
+    async run(fixture) {
+      const { sessionId } = fixture.session;
+      const owner = fixture.requesterWorkAttributionV1;
+      expect(owner.machineId).toBe(managerMachineId);
+      runGit(fixture.directory, ['init', '--initial-branch=main']);
+      const bridge = fixture.bridge!;
+      const openRecords = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+        createCredentialedAccountArtifactStore(fixture.credentials),
+      ));
+      await runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, async () => {
+        records = openRecords();
+        const { executionRunStart } = createExecutionRunRpcActionDeps({ manager: bridge,
+          context: { sessionId, cwd: fixture.directory, runtimeAccountId: owner.accountId,
+            serverId: owner.serverId, serverUrl: fixture.serverHttpBaseUrl, machineId: owner.machineId,
+            readPromptCredentials: async () => fixture.credentials },
+          policy: resolveExecutionRunPolicy({}), isExecutionRunsEnabled: () => true,
+        });
+        const engineId = `${fixture.agentIdentity.pluginId}/${fixture.agentIdentity.localId}`;
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+          reviewRecords: () => records,
+          reviewEnginesList: async () => ({ items: [{ value: engineId, label: 'Fixture Agent' }] }),
+          executionRunStart,
+        });
+        const input = ReviewStartInputSchema.parse({ sessionId, scope: 'repository', instructions: 'Review the code.',
+          reviewers: [{ kind: 'engine', engineId }],
+        });
+        for (const priorState of ['running', 'completed', 'write refused'] as const) {
+          const refused = Promise.withResolvers<void>();
+          const serviceRequested = Promise.withResolvers<void>();
+          const native = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49214' });
+          vi.mocked(native.managedServices.supervise).mockImplementationOnce(async () => {
+            serviceRequested.resolve();
+            await refused.promise;
+            throw new PluginError({ code: 'plugin_managed_service_establishment_failed', failureCause });
+          });
+          fixture.nativeOpen.mockImplementationOnce(async () => {
+            const service = await createOpenCodeServerRuntimeAssembly({ ctx: native, directory: fixture.directory,
+              endpoint: { mode: 'managed-spawn' }, executionRunId: 'native-review',
+              request: { kind: 'create', runId: 'native-review', cwd: fixture.directory, input: { text: 'Review the code.' },
+                profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+            });
+            await service.dispose();
+            throw new Error('The review service should have been refused');
+          });
+          const start = await executor.execute('review.start', input, { surface: 'cli', authority: 'present_user',
+            defaultSessionId: sessionId, serverId: owner.serverId, runtimeAccountId: owner.accountId,
+          });
+          const receipt = readReviewStartActionResultV1(start, input);
+          expect(receipt, JSON.stringify(start)).toMatchObject({ kind: 'native', runs: [expect.anything()],
+            reviewRound: { reviewId: expect.any(String), roundOrdinal: 1 },
+          });
+          if (receipt.kind !== 'native' || !receipt.reviewRound || !receipt.runs[0]) throw new Error('Missing attached Review admission');
+          const { reviewRound } = receipt;
+          const { runId } = receipt.runs[0];
+          const reread = async () => (await openRecords().read(reviewRound.reviewId))?.rounds[0];
+          try {
+            await Promise.race([serviceRequested.promise, bridge.waitForTerminal(runId)]);
+            expect(bridge.getPublic(runId)).toMatchObject({ status: 'running' });
+            expect(await reread()).toMatchObject({ state: 'running' });
+            let prior: Awaited<ReturnType<typeof reread>>;
+            if (priorState === 'completed') {
+              await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: Date.now(), runs: [],
+                reviewerOutcomes: [{ key: (await reread())!.reviewerIds[0]!, outcome: 'completed',
+                  reviewOutcome: 'complete', materialization: { kind: 'complete' } }],
+              });
+              prior = await reread();
+              expect(prior).toMatchObject({ state: 'completed' });
+            }
+            if (priorState === 'write refused') refuseUpdatesFor = reviewRound.reviewId;
+            refused.resolve();
+            await bridge.waitForTerminal(runId);
+            expect(bridge.getPublic(runId)).toMatchObject({ status: 'failed',
+              error: { code: 'plugin_managed_service_establishment_failed', failureCause },
+            });
+            if (priorState === 'completed') expect(await reread()).toEqual(prior);
+            else if (priorState === 'write refused') {
+              expect(refusedUpdates).toContain(reviewRound.reviewId);
+              expect(await reread()).toMatchObject({ state: 'running' });
+            } else expect(await reread()).toMatchObject({ state: 'failed',
+              runs: [{ kind: 'execution', runId, sessionId, machineId: owner.machineId }],
+              reviewerOutcomes: [{ outcome: 'failed', runId, reason: {
+                errorCode: 'plugin_managed_service_establishment_failed', failureCause,
+              } }],
+            });
+          } finally {
+            refused.resolve();
+            await bridge.stop(runId);
+          }
+        }
+      });
     },
   });
 });

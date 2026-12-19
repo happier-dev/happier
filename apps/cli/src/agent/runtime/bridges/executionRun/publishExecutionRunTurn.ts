@@ -9,7 +9,7 @@ import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { materializeReviewFindings, readExecutionRunWorkflowReviewContext } from './materializeReviewFindings';
+import { materializeReviewFindings, readExecutionRunWorkflowReviewContext, readReviewFindingsMaterializationError } from './materializeReviewFindings';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import { ReviewPublicationEvidenceSchema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { ScmDiffSummaryResultErrorCodeSchema, ScmDiffSummaryPublicationReceiptSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
@@ -74,10 +74,13 @@ export async function publishExecutionRunTurn(args: Readonly<{
     ...reviewContext,
   });
   if (!current()) return false;
+  const materializationError = readReviewFindingsMaterializationError(projected.materialization);
   completion = { ...completion, toolResultOutput: projected.toolResult.output,
     toolResultMeta: projected.toolResult.meta, structuredMeta: projected.structuredMeta };
   if (!args.started && (completion.status === 'succeeded' || completion.status === 'failed')) {
-    await args.reviewComments?.settleRound({ ...run, status: completion.status, finishedAtMs: args.finishedAtMs,
+    await args.reviewComments?.settleRound({ ...run,
+      status: materializationError ? 'failed' : completion.status, finishedAtMs: args.finishedAtMs,
+      ...(materializationError ? { error: materializationError } : {}),
       summary: completion.summary, latestToolResult: completion.toolResultOutput,
       ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}) });
   }
@@ -85,7 +88,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
     const payload = ReviewFindingsV2Schema.safeParse(projected.structuredMeta.payload);
     const narration = readReviewNarration(completion.nextInput.intentInput);
     if (payload.success && narration) {
-      const failed = projected.materialization && projected.materialization.status !== 'materialized';
+      const failed = materializationError !== undefined;
       const receipts = ReviewPublicationEvidenceSchema.parse(payload.data);
       const provenance = { ...narration.provenance, reviewedRuns: narration.provenance.reviewedRuns.map((reviewed) =>
         reviewed.runId === run.runId && reviewed.callId === run.callId && reviewed.backendId === run.backendId
@@ -125,7 +128,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
   );
   const successfulCurrentPublication = !args.started
     && completion.structuredMeta !== undefined && !hasPublicationNotice
-    && (!projected.materialization || projected.materialization.status === 'materialized');
+    && !materializationError;
   const clearPreviousOperationError = successfulCurrentPublication && (latest.error?.code === 'execution_run_send_outcome_unknown'
     || (completion.status === 'succeeded' && completion.structuredMeta?.kind === EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary
       && !diagnostic && ScmDiffSummaryResultErrorCodeSchema.safeParse(latest.error?.code).success));
@@ -134,8 +137,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
     summary: completion.summary,
     latestToolResult: completion.toolResultOutput,
     ...(publicationRefusal.success ? { error: { code: publicationRefusal.data, message: completion.summary } } : {}),
-    ...(projected.materialization && projected.materialization.status !== 'materialized'
-      ? { error: { code: 'review_comment_materialization_failed', message: 'Review findings could not all be persisted' } } : {}),
+    ...(materializationError ? { error: materializationError } : {}),
     ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}),
     ...(completion.updatedIntentInput !== undefined ? { intentInput: completion.updatedIntentInput } :
       completion.nextInput ? { intentInput: completion.nextInput.intentInput } : {}),

@@ -463,7 +463,7 @@ describe('Artifact composed view reads', () => {
         }
     });
 
-    it('previews the accepted mixed Review New round roster and replays its Workflow once', async () => {
+    it('requires the addressed Profile consent on the retained Workflow New round', async () => {
         const reviewId = 'review-workflow-new-round';
         const nativeReads = installSessionActionRpcBoundary(request => {
             if (request.method.endsWith(RPC_METHODS.CAPABILITIES_DESCRIBE)) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
@@ -475,7 +475,9 @@ describe('Artifact composed view reads', () => {
             throw new Error(`A Workflow repeat must not replay its leaf RPC: ${request.method}`);
         });
         const runId = '11111111-1111-4111-8111-111111111111';
-        const selected = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review this repository.', reviewers: [
+        const profileId = 'plugin.review/paid';
+        const profileSourceCustody = { kind: 'development' as const, registeredRootId: 'selected-root' };
+        const selected = ReviewStartInputSchema.parse({ profileId, profileSourceCustody, scope: 'repository', instructions: 'Review this repository.', reviewers: [
             { kind: 'engine', engineId: 'codex' },
             { kind: 'session', session: { serverId: 'review-home', sessionId: 'existing-reviewer' } },
             { kind: 'person', principal: { kind: 'account', accountId: 'owner' }, required: false },
@@ -537,9 +539,16 @@ describe('Artifact composed view reads', () => {
             } });
         const inventoryHttp = await createExternalActionAccountHttpBoundary({ serverUrl: served.homes.owner!.serverUrl,
             serverIdentityId: 'srv_review_new_round_workflow', accountId: 'owner', machineId: 'review-machine',
-            actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none', execute() {
-                return ReviewEngineInventorySchema.parse({ items: [{ engineId: 'codex', value: 'codex', label: 'Codex',
-                    enabled: true, capabilities: { structuredNarration: false } }] });
+            actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none', execute(input) {
+                expect(input).toMatchObject({ profileSelections: [{ engineId: 'codex', profileId, profileSourceCustody }] });
+                const engine = { engineId: 'codex', value: 'codex', label: 'Codex',
+                    enabled: true, capabilities: { structuredNarration: false } };
+                return ReviewEngineInventorySchema.parse({ items: [engine], selectionItems: [
+                    { ...engine, profileId, profileSourceCustody: { kind: 'development', registeredRootId: 'stale-root' },
+                        enabled: false, available: false, unavailableCode: 'execution_run_profile_stale' },
+                    { ...engine, profileId, profileSourceCustody,
+                        costConsent: { optionKey: 'acceptCharge', title: 'Approve paid review' } },
+                ] });
             } });
         http = { handle: async (url, init) => await inventoryHttp.handle(url, init) ?? workflowHttp.handle(url, init) };
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
@@ -568,9 +577,12 @@ describe('Artifact composed view reads', () => {
             expect(text).toContain('reviewWalkthrough.detail.continuesSession');
             expect(text).toContain('reviewWalkthrough.detail.askedAgain');
             expect(text).toContain('reviewWalkthrough.detail.optional');
+            expect(confirmation.findByTestId('review-start-cost-consent')).not.toBeNull();
             if (!chrome.current) throw new Error('Expected confirmation footer');
             const footer = await renderScreen(<>{chrome.current.footer}</>);
             try {
+                expect(footer.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
+                await confirmation.pressByTestIdAsync('review-start-cost-consent');
                 await waitForHomeGovernance(async () => {
                     await footer.update(<>{chrome.current!.footer}</>);
                     expect(footer.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);

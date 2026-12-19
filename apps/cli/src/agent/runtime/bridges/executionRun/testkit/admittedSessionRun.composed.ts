@@ -239,7 +239,13 @@ afterEach(async () => {
   nativeOpen.mockReset();
   nativeConversationOpen.mockReset();
   restoreHttp?.(); restoreHttp = undefined;
-  if (socketHome) await new Promise<void>(resolve => socketHome!.close(() => resolve()));
+  if (socketHome) {
+    const socketsClosed = new Promise<void>(resolve => socketHome!.close(() => resolve()));
+    // Socket.IO also closes the underlying HTTP listener. Release HTTP clients
+    // owned by this fixture so keep-alive connections cannot strand teardown.
+    home?.server.closeAllConnections();
+    await socketsClosed;
+  }
   socketHome = undefined;
   await home?.close(); home = undefined;
   await daemon?.close(); daemon = undefined;
