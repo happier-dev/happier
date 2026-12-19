@@ -112,7 +112,7 @@ const USED_UP: VoiceSurfaceViewModel = {
 const speaking = resolveVoiceAttemptControl({ surfaceState: 'speaking', tone: 'active', status: 'connected', sessionId: 'voice-1',
   canStop: true, muted: false, capturing: true, startAdmitted: true, hasRecovery: false });
 const LOW: VoiceSurfaceViewModel = {
-  ...USED_UP, attemptControl: { ...USED_UP_ATTEMPT, ...speaking, quotaRecovery: null, statusWord: 'Speaking', statusLabel: 'Speaking',
+  ...USED_UP, attemptControl: { ...USED_UP_ATTEMPT, ...speaking, quotaRecovery: undefined, statusWord: 'Speaking', statusLabel: 'Speaking',
     micStateLabel: 'Microphone on', canDismissFailedAttempt: false },
   status: 'connected', isMicCaptureActive: true, hostedLeaseWarningMinutes: 4,
 };
