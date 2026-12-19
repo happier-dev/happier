@@ -87,13 +87,21 @@ async function settleWrite(dispatch: () => Promise<Dispatch>, confirm: (result: 
 }
 
 async function confirmIssue(input: EntryInput, fields: TriageTaskFieldsV1, context: LinearSourceContext,
-  options: Readonly<{ stateId?: string; addedLabels?: readonly string[]; removedLabels?: readonly string[] }> = {}): Promise<WriteConfirmation> {
+  options: Readonly<{ stateId?: string; addedLabels?: readonly string[]; removedLabels?: readonly string[]; viewerId?: string }> = {}): Promise<WriteConfirmation> {
   try {
-    const read = await readLinearIssue(input, context, true);
+    admitLinearInstance(input.instance, input.localRef);
+    context.signal.throwIfAborted();
+    const [readResult, labelsResult] = await Promise.allSettled([
+      readLinearIssue(input, context, true, options.viewerId),
+      fields.labelIds !== undefined ? collectLinearDetail(input, 'labels', context) : Promise.resolve(undefined),
+    ]);
+    if (readResult.status === 'rejected') throw readResult.reason;
+    const read = readResult.value;
     const observation = projectLinearIssue(read.issue, read.viewer);
     let matches = fieldsMatch(read.issue, fields) && (options.stateId === undefined || read.issue.state.id === options.stateId);
     if (fields.labelIds !== undefined) {
-      const labels = new Set((await collectLinearDetail(input, 'labels', context)).map((label) => label.id));
+      if (labelsResult.status === 'rejected') throw labelsResult.reason;
+      const labels = new Set(labelsResult.value!.map((label) => label.id));
       matches &&= (options.addedLabels ?? fields.labelIds).every((id) => labels.has(id))
         && (options.removedLabels ?? []).every((id) => !labels.has(id));
     }
@@ -134,13 +142,21 @@ export async function editLinearIssue(input: unknown, context: LinearSourceConte
   const refusal = refusedFields(parsed.fields, false);
   if (refusal) return { kind: 'refused', reason: refusal };
   try {
-    await readLinearIssue(parsed, context, true);
-    const before = parsed.fields.labelIds === undefined ? [] : (await collectLinearDetail(parsed, 'labels', context)).map((label) => label.id);
+    admitLinearInstance(parsed.instance, parsed.localRef);
+    context.signal.throwIfAborted();
+    const [preReadResult, labelsResult] = await Promise.allSettled([
+      readLinearIssue(parsed, context, true),
+      parsed.fields.labelIds === undefined ? Promise.resolve(undefined) : collectLinearDetail(parsed, 'labels', context),
+    ]);
+    if (preReadResult.status === 'rejected') throw preReadResult.reason;
+    if (labelsResult.status === 'rejected') throw labelsResult.reason;
+    const before = labelsResult.value === undefined ? [] : labelsResult.value.map((label) => label.id);
+    const beforeSet = new Set(before);
     const requested = new Set(parsed.fields.labelIds);
-    const addedLabels = [...requested].filter((id) => !before.includes(id));
+    const addedLabels = [...requested].filter((id) => !beforeSet.has(id));
     const removedLabels = before.filter((id) => !requested.has(id));
     return await updateIssue(parsed, { ...nativeFields(parsed.fields), ...(parsed.fields.labelIds === undefined ? {} : { addedLabelIds: addedLabels, removedLabelIds: removedLabels }) }, context,
-      () => confirmIssue(parsed, parsed.fields, context, { addedLabels: parsed.fields.labelIds, removedLabels }));
+      () => confirmIssue(parsed, parsed.fields, context, { addedLabels: parsed.fields.labelIds, removedLabels, viewerId: preReadResult.value.viewer }));
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }
 }
 
@@ -148,29 +164,43 @@ export async function transitionLinearIssue(input: unknown, context: LinearSourc
   const parsed = TriageTaskTransitionInputV1Schema.parse(input);
   if ((parsed.fieldValues?.length ?? 0) > 0) return { kind: 'refused', reason: 'linear/unsupportedField' };
   try {
-    const current = await readLinearIssue(parsed, context);
-    const states = await collectLinearDetail(parsed, 'transitions', context);
+    admitLinearInstance(parsed.instance, parsed.localRef);
+    context.signal.throwIfAborted();
+    const [currentResult, statesResult] = await Promise.allSettled([
+      readLinearIssue(parsed, context),
+      collectLinearDetail(parsed, 'transitions', context),
+    ]);
+    if (currentResult.status === 'rejected') throw currentResult.reason;
+    if (statesResult.status === 'rejected') throw statesResult.reason;
+    const current = currentResult.value;
+    const states = statesResult.value;
     if (!states.some((state) => state.id === parsed.transitionId)) return { kind: 'refused', reason: 'linear/transitionUnavailable' };
     if (current.issue.state.id === parsed.transitionId) return { kind: 'applied', observation: projectLinearIssue(current.issue, current.viewer) };
-    return await updateIssue(parsed, { stateId: parsed.transitionId }, context, () => confirmIssue(parsed, {}, context, { stateId: parsed.transitionId }));
+    return await updateIssue(parsed, { stateId: parsed.transitionId }, context, () => confirmIssue(parsed, {}, context, { stateId: parsed.transitionId, viewerId: current.viewer }));
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }
 }
 
 export async function commentLinearIssue(input: unknown, context: LinearSourceContext): Promise<LinearWriteResult> {
   const parsed = LinearCommentInputSchema.parse(input);
   try {
-    await readLinearIssue(parsed, context);
+    const preRead = await readLinearIssue(parsed, context);
     return await settleWrite(() => dispatchMutation(parsed.instance, 'LinearComment',
       'mutation LinearComment($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }',
       { input: { issueId: parsed.localRef.entryId, body: parsed.body } }, 'commentCreate', 'comment', context), async (result) => {
       if (result.kind !== 'accepted') return { kind: 'uncertain' };
       try {
         const { account } = admitLinearInstance(parsed.instance, parsed.localRef);
-        const data = await requestLinearGraphql({ context, account, operationName: 'LinearCommentRead',
-          query: 'query LinearCommentRead($id: String!) { comment(id: $id) { id body issue { id } } }', variables: { id: result.id } });
-        const comment = record(data.comment);
+        context.signal.throwIfAborted();
+        const [commentResult, issueResult] = await Promise.allSettled([
+          requestLinearGraphql({ context, account, operationName: 'LinearCommentRead',
+            query: 'query LinearCommentRead($id: String!) { comment(id: $id) { id body issue { id } } }', variables: { id: result.id } }),
+          confirmIssue(parsed, {}, context, { viewerId: preRead.viewer }),
+        ]);
+        if (commentResult.status === 'rejected') throw commentResult.reason;
+        const comment = record(commentResult.value.comment);
         if (comment.id !== result.id || comment.body !== parsed.body || record(comment.issue).id !== parsed.localRef.entryId) return { kind: 'uncertain' };
-        return confirmIssue(parsed, {}, context);
+        if (issueResult.status === 'rejected') throw issueResult.reason;
+        return issueResult.value;
       } catch (error) { return { kind: 'uncertain', failure: failureFrom(error, context.signal) }; }
     });
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }

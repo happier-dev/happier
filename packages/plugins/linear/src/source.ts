@@ -248,9 +248,14 @@ export async function scanLinearSource(input: unknown, context: LinearSourceCont
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }
 }
 
-export async function readLinearIssue(input: Readonly<{ instance: TriageConfiguredSourceInstanceV1; localRef: TriageSourceEntryLocalRefV1 }>, context: LinearSourceContext, includeDescription = false): Promise<Readonly<{ issue: LinearIssue; viewer: string }>> {
+export async function readLinearIssue(
+  input: Readonly<{ instance: TriageConfiguredSourceInstanceV1; localRef: TriageSourceEntryLocalRefV1 }>,
+  context: LinearSourceContext,
+  includeDescription = false,
+  knownViewerId?: string,
+): Promise<Readonly<{ issue: LinearIssue; viewer: string }>> {
   const { account, configuration } = admitLinearInstance(input.instance, input.localRef);
-  const viewer = await viewerId(context, account);
+  const viewer = knownViewerId !== undefined && knownViewerId.length > 0 ? knownViewerId : await viewerId(context, account);
   const data = await requestLinearGraphql({ context, account, operationName: 'LinearIssue', query: `query LinearIssue($id: String!, $viewerId: ID!) { issue(id: $id) { ${LINEAR_ISSUE_FIELDS} ${includeDescription ? 'description' : ''} } }`, variables: { id: input.localRef.entryId, viewerId: viewer } });
   if (data.issue === null) throw linearFailure('notFoundUnverified', 'unknown');
   const decoded = LinearIssueSchema.safeParse(data.issue);
