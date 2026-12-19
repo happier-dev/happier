@@ -178,6 +178,11 @@ export function readOwnJobScopeMemoryMeasurement(read = readFileSync) {
   } catch { return { peakBytes, events: null }; }
 }
 
+// Keep the last tenth of installed memory available for other host processes.
+export function hostMemoryMarginKiB(hostTotalMemoryKiB) {
+  return Math.ceil(hostTotalMemoryKiB / 10);
+}
+
 export function readLinuxHostAvailableMemoryKiB(memory = readFileSync('/proc/meminfo', 'utf8')) {
   return Number(/^MemAvailable:\s+(\d+)/m.exec(memory)?.[1]);
 }

@@ -14,7 +14,7 @@ import { readLinuxProcessPssKiB, readLinuxWorkerProcesses } from './service_memo
 import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceRequest, workspaceBuildResourcePaths } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
-import { createHostCpuObserver, createJobScopeCpuObserver, isInAdmissionJobsSlice, readLinuxAdmissionMemory, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessAdmissionJobScope, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { createHostCpuObserver, createJobScopeCpuObserver, hostMemoryMarginKiB, isInAdmissionJobsSlice, readLinuxAdmissionMemory, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessAdmissionJobScope, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
 // An already-loaded placement caller may still resolve the projection here.
@@ -139,7 +139,7 @@ const retainsCompilerMemoryFloor = item =>
 
 // External processes share this physical host. Neither queued-client credits
 // nor a larger jobs slice can spend the last tenth of installed memory.
-const hostMarginKiB = memory => Math.ceil((memory.hostTotalMemoryKiB ?? 0) / 10);
+const hostMarginKiB = memory => hostMemoryMarginKiB(memory.hostTotalMemoryKiB ?? 0);
 const hostRoomKiB = memory => (memory.hostAvailableMemoryKiB ?? Infinity) - hostMarginKiB(memory);
 
 // A process can own an active slot and request another. Its existing

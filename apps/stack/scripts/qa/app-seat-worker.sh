@@ -4,22 +4,15 @@ set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 seat_slice=happier-qa.slice
-seat_memory_high=$((24 * 1024 * 1024 * 1024))
-seat_memory_max=$((32 * 1024 * 1024 * 1024))
 
-seat_headroom() {
-  local cgroup current=0 high=$seat_memory_high max=$seat_memory_max
+seat_memory_current() {
+  local cgroup
   cgroup=$(systemctl --user show "$seat_slice" -p ControlGroup --value)
-  if [[ -z "$cgroup" && ${1-} == active ]]; then fail "$seat_slice has no active cgroup"; fi
-  if [[ -n "$cgroup" ]]; then
-    read -r current < "/sys/fs/cgroup$cgroup/memory.current"
-    read -r high < "/sys/fs/cgroup$cgroup/memory.high"
-    read -r max < "/sys/fs/cgroup$cgroup/memory.max"
-    [[ $max =~ ^[0-9]+$ && $max -le $seat_memory_max ]] || fail "$seat_slice has no effective seat memory cap"
-    if [[ $high == max || $high -gt $seat_memory_high ]]; then high=$seat_memory_high; fi
-    if (( max < high )); then high=$max; fi
+  if [[ -z "$cgroup" ]]; then
+    printf '0\n'
+  else
+    cat "/sys/fs/cgroup$cgroup/memory.current"
   fi
-  printf '%s\n' "$(( (high - current) / 1024 ))"
 }
 seat_unit() {
   local role=metro
@@ -34,19 +27,32 @@ require_owner() {
 }
 
 prepare_slice() {
-  local state=$1 dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" file tmp
+  local state=$1 memory_high=$2 memory_max=$3
+  local dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" file tmp cgroup current high max
   file="$dir/$seat_slice"
   mkdir -p "$dir"
   (
     flock 7
     if [[ ! -f "$file" ]]; then
       tmp=$(mktemp "$dir/.$seat_slice.XXXXXX")
-      printf '[Unit]\nDescription=Disposable Happier QA seats\n[Slice]\nMemoryHigh=%s\nMemoryMax=%s\n' "$seat_memory_high" "$seat_memory_max" > "$tmp"
+      printf '[Unit]\nDescription=Disposable Happier QA seats\n[Slice]\nMemoryHigh=%s\nMemoryMax=%s\n' "$memory_high" "$memory_max" > "$tmp"
       mv "$tmp" "$file"
       systemctl --user daemon-reload
     fi
     systemctl --user start "$seat_slice"
-    seat_headroom active >/dev/null
+    cgroup=$(systemctl --user show "$seat_slice" -p ControlGroup --value)
+    [[ -n "$cgroup" ]] || fail "$seat_slice has no active cgroup"
+    cgroup="/sys/fs/cgroup$cgroup"
+    read -r high < "$cgroup/memory.high"
+    read -r max < "$cgroup/memory.max"
+    if [[ $high != "$memory_high" || $max != "$memory_max" ]]; then
+      read -r current < "$cgroup/memory.current"
+      (( current < memory_high )) || fail "$seat_slice is already above the proposed memory throttle"
+      systemctl --user set-property "$seat_slice" "MemoryHigh=$memory_high" "MemoryMax=$memory_max"
+      read -r high < "$cgroup/memory.high"
+      read -r max < "$cgroup/memory.max"
+      [[ $high == "$memory_high" && $max == "$memory_max" ]] || fail "$seat_slice did not apply the proposed memory limits"
+    fi
   ) 7>"$state/slice.lock"
 }
 
@@ -54,7 +60,7 @@ prepare() {
   local state="$1/app-seats" owner=$2 mode=$3 label=$4 revision=$5 seat="$1/app-seats/$4"
   umask 077
   mkdir -p "$state"
-  prepare_slice "$state"
+  prepare_slice "$state" "$6" "$7"
   (
     flock 7
     if ! git -C "$state/source.git" rev-parse --is-bare-repository >/dev/null 2>&1; then
@@ -208,7 +214,6 @@ launch() {
 
   if [[ $reuse_label == - ]]; then reuse_label=; fi
   require_owner "$seat" "$owner"
-  prepare_slice "$target_home/app-seats"
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
   umask 077
   export PATH="$target_home/cache/pnpm-toolchain/bin:$PATH"
@@ -330,7 +335,7 @@ launch() {
 }
 
 case "$1" in
-  headroom) seat_headroom ;;
+  memory-current) seat_memory_current ;;
   prepare) shift; prepare "$@" ;;
   fetch-base) shift; fetch_base "$@" ;;
   start) shift; launch "$@" ;;

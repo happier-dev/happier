@@ -139,13 +139,13 @@ fi
 [[ $home_origin =~ ^https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ || ( $mode != app && $home_origin == self ) ]] || fail 'Pass the HTTP(S) peer origin without a path'
 
 selection=$(node "$placement" select "$target_override" "$reuse_label")
-IFS=$'\t' read -r target ssh_host ssh_config target_home dns <<< "$selection"
+IFS=$'\t' read -r target ssh_host ssh_config target_home dns memory_high memory_max <<< "$selection"
 printf 'Seat %s owned by %s on %s\n' "$label" "$owner" "$target" >&2
 if [[ $current_source == false ]]; then
   scratch=$(mktemp -d)
   trap 'rm -rf -- "$scratch"' EXIT
 fi
-base=$(remote prepare "$target_home" "$owner" "$mode" "$label" "$revision")
+base=$(remote prepare "$target_home" "$owner" "$mode" "$label" "$revision" "$memory_high" "$memory_max")
 if [[ $current_source == true ]]; then
   remote fetch-base "$target_home" "$revision"
 elif [[ -n "$base" ]]; then

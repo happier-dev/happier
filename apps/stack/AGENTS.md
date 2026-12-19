@@ -89,12 +89,13 @@ bash apps/stack/scripts/qa/app-seat.sh list --owner=<lane>
 bash apps/stack/scripts/qa/app-seat.sh stop --owner=<lane> <label>
 ```
 
-Placement chooses the eligible nl3 or nl1 worker with the most room for another
-seat, using both the host's available memory and the QA slice's remaining room
-below its soft throttle. A measured Metro seat uses about 4 GiB, so placement
-requires that much room. It checks nl4 only when neither worker is eligible. Use `--target=<target>` to
-pin a seat to a registered native Linux worker or to restrict listing and stopping
-to that worker. Use `start --only=home` for a standalone Home, with `--app=<origin>`
+Placement probes registered native Linux workers for user systemd, cgroup v2,
+and Tailscale Serve access. It requires about 4 GiB of room for one measured
+Metro seat. Room is the smaller of available host memory above the target's
+reserve and space below the calculated QA slice throttle. Placement prefers
+workers with load below one per CPU, then ranks by room. Use
+`--target=<target>` to pin a seat to an eligible worker or restrict listing and
+stopping to that worker. Use `start --only=home` for a standalone Home, with `--app=<origin>`
 when pairing it with an existing App. Use `start --only=app --home=<origin>` for a
 standalone App paired with an existing Home. Pass `--home-env=HAPPIER_FEATURE_NAME=VALUE`
 for each lane fixture setting. Paired beds start one Stack on one worker and use
@@ -110,9 +111,15 @@ alongside the result of the served-bundle check. For another Home on the same
 App revision, set `HAPPIER_QA_APP_REUSE_LABEL=<your-ready-seat>` to use that
 seat's checkout and installation. Each label owns its own service and route.
 
-The worker limits its disposable seat installers, Metro and Home server units
-together in `happier-qa.slice` with `MemoryHigh=24G` and `MemoryMax=32G`.
-List reports the lane's seats, HTTPS origins, and time since the most recent
+The worker limits disposable seat installers, Metro and Home server units
+together in `happier-qa.slice`. On dedicated workers its hard limit is physical
+memory left after the existing jobs limit (the hard cap, or the throttle on
+workers configured with a throttle only). On the controller host both jobs
+slices must have hard caps. The QA budget also leaves the broker's host margin
+and 84 GiB for controller sessions, based on the 65 GiB daemon and 18.1 GiB
+tmux cgroup peaks from the December 19 incident. The QA throttle is three
+quarters of the hard limit. Admission uses current cgroup memory, so a failed
+unit with no remaining charge consumes no seat room. List reports the lane's seats, HTTPS origins, and time since the most recent
 service journal entry or `unknown`. Stop finds the lane's label across the default
 workers and requires `--target` if a label is ambiguous or a worker is unreachable.
 Stop checks the recorded lane, removes the seat's own routes and units, and
