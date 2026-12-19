@@ -18,6 +18,8 @@ import { useVoiceSurfaceConversationState } from '@/components/voice/surface/use
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { setFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { getRegisteredVoiceVisualFeature, resetVoiceSessionStoreForTests, retireVoiceSessionAttempt, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import * as visualRegistration from '@/voice/visual/registerVoiceVisualFeature';
 
 const R115_CONVERSATION = 'r115-conversation';
 // RUN115 restart136: committed pairs captured in final115-brief/transcript-ids.json.
@@ -133,6 +135,85 @@ afterEach(async () => {
 });
 
 describe('VoiceGlance', () => {
+    describe('Global Voice hold', () => {
+        const previousSettings = storage.getState().localSettings;
+        afterEach(async () => {
+            await act(async () => {
+                resetVoiceSessionStoreForTests();
+                storage.setState({ localSettings: previousSettings });
+            });
+        });
+
+        it.each(['toggle', 'release', 'early-release', 'interrupt', 'end', 'unmount'] as const)('settles its held input on %s', async (outcome) => {
+            const snapshot = { adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true } as const;
+            storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+            setVoiceSessionSnapshot(snapshot);
+            const feature = await getRegisteredVoiceVisualFeature();
+            let accept!: (accepted: boolean) => void;
+            const ready = new Promise<boolean>(resolve => { accept = resolve; });
+            if (outcome !== 'early-release') accept(true);
+            const held = { ready, release: vi.fn(async () => {}), cancel: vi.fn(async () => { accept(false); }) };
+            const begin = vi.fn(() => held);
+            const end = vi.fn();
+            screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
+                ...attempt(), canHoldToTalk: true, beginHoldToTalk: begin, onToggle: end,
+            })} />);
+
+            if (!feature?.available) {
+                expect(screen.findByTestId('voice-glance-hold')).toBeNull();
+                expect(screen.findByTestId('voice-glance-transport-end')).not.toBeNull();
+                return;
+            }
+
+            expect(screen.findByTestId('voice-glance-hold')).not.toBeNull();
+            if (outcome === 'toggle') {
+                screen.pressByTestId('voice-glance-hold');
+                expect(end).toHaveBeenCalledOnce();
+                expect(begin).not.toHaveBeenCalled();
+                return;
+            }
+            await act(async () => screen!.findByTestId('voice-glance-hold')!.props.onLongPress());
+            if (outcome === 'release' || outcome === 'early-release') {
+                await act(async () => screen!.findByTestId('voice-glance-hold-gesture')!.props.onPointerUp());
+            } else if (outcome === 'interrupt') {
+                await act(async () => { screen!.pressByTestId('voice-glance-transport-interrupt'); });
+            } else if (outcome === 'end') {
+                await act(async () => retireVoiceSessionAttempt(snapshot.adapterId, snapshot.sessionId));
+            } else {
+                await screen.unmount();
+                screen = null;
+            }
+            expect(held.release).toHaveBeenCalledTimes(outcome === 'release' ? 1 : 0);
+            expect(held.cancel).toHaveBeenCalledTimes(outcome === 'release' ? 0 : 1);
+            expect(end).not.toHaveBeenCalled();
+        });
+
+        it('keeps End usable when the optional feature is unavailable', async () => {
+            storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+            const unavailable = vi.spyOn(visualRegistration, 'registerVoiceVisualFeature').mockResolvedValue({
+                available: false, reason: 'voice_visual_not_available', message: 'Voice visual assistance is not available in this build.',
+            });
+            try {
+                setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true });
+                const end = vi.fn();
+                screen = await renderScreen(<VoiceGlance presentation="sheet" model={surface({ ...attempt(), canHoldToTalk: true, onToggle: end })} />);
+                expect(screen.findByTestId('voice-glance-hold')).toBeNull();
+                screen.pressByTestId('voice-glance-transport-end');
+                expect(end).toHaveBeenCalledOnce();
+            } finally {
+                unavailable.mockRestore();
+            }
+        });
+
+        it('keeps the existing Glance controls when the device has Hold disabled', async () => {
+            storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: false } }));
+            setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true });
+            await getRegisteredVoiceVisualFeature();
+            screen = await renderScreen(<VoiceGlance presentation="sheet" model={surface({ ...attempt(), canHoldToTalk: true })} />);
+            expect(screen.findByTestId('voice-glance-hold')).toBeNull();
+            expect(screen.findByTestId('voice-glance-transport-end')).not.toBeNull();
+        });
+    });
     it.each(['companion', 'popover', 'sheet'] as const)('shows the latest committed R115 turns in owner order across %s lifetimes', async (presentation) => {
         const previousStorage = storage.getState();
         const previousBindings = voiceSessionBindingStore.getState();

@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { VoiceComposerPlanet } from '@/components/voice/composer/VoiceComposerPlanet';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
@@ -31,6 +32,8 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import { t } from '@/text';
 
 import { VoiceMark } from './VoiceMark';
+import { resolveVoiceMarkPose } from './resolveVoiceMarkPose';
+import { useVoiceGlanceHold } from './useVoiceGlanceHold';
 import { resolveVoicePresenceCaption } from './resolveVoicePresenceCaption';
 import { VoiceNeedsYouPrompts } from './VoiceNeedsYouPrompts';
 import { VoiceEndedPendingApproval } from './VoiceEndedPendingApproval';
@@ -180,6 +183,13 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
   const { model } = props;
   const voice = model.attemptControl;
   const sheet = props.presentation === 'sheet';
+  const hold = useVoiceGlanceHold(voice, model.onBargeIn);
+  const turn = React.useMemo(() => ({
+    canBargeIn: model.canBargeIn,
+    onBargeIn: hold.onBargeIn,
+    canCancelTurn: model.canCancelTurn,
+    onCancelTurn: model.onCancelTurn,
+  }), [hold.onBargeIn, model.canBargeIn, model.canCancelTurn, model.onCancelTurn]);
   const reading = resolveVoicePresenceReadAloud(voice, props.readAloud);
   const turns = React.useMemo(
     () =>
@@ -208,7 +218,19 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
   return (
     <View style={sheet ? styles.bodySheet : styles.body}>
       <View style={sheet ? styles.heroSheet : styles.hero}>
-        <VoiceMark voice={voice} size={sheet ? 64 : 44} />
+        {hold.beginHoldToTalk ? (
+          <VoiceComposerPlanet
+            testID={`${props.testID}-hold`}
+            markSize={sheet ? 64 : 44}
+            pose={resolveVoiceMarkPose(voice)}
+            markEvent={voice.markEvent}
+            muted={voice.live && voice.muted}
+            accessibilityLabel={voice.primaryActionLabel ?? t('voiceAssistant.endVoice')}
+            accessibilityHint={t('voicePresence.holdToTalkHint')}
+            onPress={voice.onToggle}
+            beginHoldToTalk={hold.beginHoldToTalk}
+          />
+        ) : <VoiceMark voice={voice} size={sheet ? 64 : 44} />}
         <View style={styles.heroText}>
           <VoiceGlanceStatusWord voice={voice} readAloud={reading?.readAloud ?? null} testID={props.testID} />
           {caption ? (
@@ -262,7 +284,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
         voice={voice}
         size={sheet ? 'sheet' : 'glance'}
         readAloud={reading?.readAloud}
-        turn={model}
+        turn={turn}
         dismissInHostMenu={props.presentation === 'companion'}
         narrow={props.presentation === 'companion'}
         testID={`${props.testID}-transport`}
