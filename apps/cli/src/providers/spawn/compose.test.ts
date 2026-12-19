@@ -40,6 +40,41 @@ import {
 } from './compose';
 
 describe('provider binding host materialization', () => {
+  it('retains the Grok unified Session store across Provider binding Stop and resume', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-grok-provider-resume-'));
+    const sourceHome = join(root, 'native-grok');
+    const databasePath = join('agent-host', 'sessions', 'native-session', 'session.sqlite');
+    const launch = () => composeProviderBindingMaterialization({
+      materialization: { v: 1, kind: 'configFile', nativeHome: true, env: [],
+        files: [{ relativePath: 'config.toml', utf8: '[auth]\npreferred_method = "api_key"\n' }] },
+      materializationBaseDir: join(root, 'materialized'), sessionId: 'retained-session',
+      nativeHome: { descriptor: { providerId: 'grok', ...GROK_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor },
+        sourceEnvironment: { HAPPIER_GROK_NATIVE_HOME: sourceHome }, homeDir: root },
+    });
+    try {
+      await mkdir(join(sourceHome, 'agent-host', 'sessions', 'native-session'), { recursive: true });
+      await writeFile(join(sourceHome, databasePath), 'older native state');
+      const started = await launch();
+      if (started.launchMaterialization.kind !== 'configFile') throw new Error('Expected Grok config files');
+      const firstHome = started.providerEnvironmentOverlay.find(entry => entry.name === 'GROK_HOME')?.value;
+      if (!firstHome) throw new Error('Expected selected Grok home');
+      // The vendor owns the database bytes. Here its write is the filesystem boundary.
+      await mkdir(join(firstHome, 'agent-host', 'sessions', 'native-session'), { recursive: true });
+      await writeFile(join(firstHome, databasePath), 'retained native state');
+      started.cleanup?.();
+      await expect(readFile(join(firstHome, databasePath), 'utf8')).resolves.toBe('retained native state');
+      await expect(stat(join(firstHome, 'config.toml'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const resumed = await launch();
+      try {
+        const resumedHome = resumed.providerEnvironmentOverlay.find(entry => entry.name === 'GROK_HOME')?.value;
+        if (!resumedHome) throw new Error('Expected selected Grok home on resume');
+        await expect(readFile(join(resumedHome, databasePath), 'utf8')).resolves.toBe('retained native state');
+        await expect(readFile(join(sourceHome, databasePath), 'utf8')).resolves.toBe('older native state');
+      } finally { resumed.cleanup?.(); }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('uses the broker-selected Grok config without applying Connected Account auth to it', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-grok-team-provider-home-'));
     const nativeHome = join(root, 'native-grok');

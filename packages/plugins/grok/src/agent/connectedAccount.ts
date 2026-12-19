@@ -66,7 +66,10 @@ export const GROK_CONNECTED_ACCOUNT_LAUNCH = {
       { path: 'skills', mode: 'linked_or_copied' },
       { path: 'plugins', mode: 'linked_or_copied' },
     ] },
-    state: { supported: true, modes: ['isolated', 'shared'], entries: [{ path: 'sessions', mode: 'linked', createIfMissing: 'directory' }],
+    state: { supported: true, modes: ['isolated', 'shared'], entries: [
+      { path: 'sessions', mode: 'linked', createIfMissing: 'directory' },
+      { path: 'agent-host/sessions', mode: 'linked', requiresRealDirectory: true },
+    ],
       sharedStatePrivacyRiskAcknowledgementRequired: true, symlinkUnavailableDegradePolicy: 'block_continuity' },
     authIsolation: { mode: 'materialized_home', secretEntries: ['auth.json'] },
     transforms: [{ entry: 'config.toml', kind: 'rewrite_toml', spec: {

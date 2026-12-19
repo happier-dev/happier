@@ -437,6 +437,10 @@ injected context markers. Committed root changes advance the linked transcript
 and preserve the existing `grokHome` source identity and legacy JSONL cursors.
 [Grok Build session management](https://docs.grok.com/build/features/sessions)
 
+For a Provider-bound Grok Session, Happier retains the unified store in the
+Session’s private native home across Stop and Resume. The host clears and
+rebuilds the Provider configuration for each launch.
+
 The admitted binding selects the advertised API-key method. Native Connected
 Account authentication keeps its selected subscription or API-key method.
 If the native CLI omits the selected method, the runtime returns
