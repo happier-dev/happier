@@ -1,3 +1,4 @@
+import { matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
@@ -143,7 +144,7 @@ export function createWidgetInputActionDepsV1(account: LazyActionAccountContext 
         return resolveWidgetViewerPurposeValuesV1({ instance: request.instance, descriptor, profile: state.profile,
             purposeBindings,
             resources: descriptor.resourceDeclarations ?? [], now: Date.now(), readAuthentication: service => descriptor.connectedAccountDescriptors?.find(candidate =>
-                candidate.pluginId === service.pluginId && candidate.id === service.localId && candidate.availability.state === 'available')?.authentication ?? null });
+                matchesQualifiedConnectedAccountDescriptorV1(candidate, service) && candidate.availability.state === 'available')?.authentication ?? null });
     };
     const readDescriptor = async (request: Request) => {
             account.assertCurrent();

@@ -27,6 +27,16 @@ import { io } from 'socket.io-client';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
+import { PLUGIN_MANIFEST as GITLAB_MANIFEST } from '@happier-dev/plugins-scm-gitlab/manifest';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowMutationV1Schema, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { resolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { buildPluginConnectedAccountAdmissionProjectionV2 } from '@/plugins/projection/registry/projection/v2';
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 
 vi.mock('socket.io-client', () => ({ io: vi.fn() }));
 
@@ -287,4 +297,118 @@ it('reads on demand, repairs through the real sign-in Action, and observes the a
     .toMatchObject({ ok: true, result: { session: { id: sessionId }, readiness: { status: 'unavailable', cause: 'invocation' } } });
   expect(calls.filter(method => method === 'capabilities.detect')).toHaveLength(2);
   expect(calls.filter(method => method === 'daemon.terminal.ensure')).toHaveLength(1);
+});
+
+it.each(['readiness', 'group-save'] as const)('uses the GitLab repository credential descriptor for %s', async mode => {
+  const manifest = normalizePluginManifestV2(GITLAB_MANIFEST);
+  const provider = manifest.contributes.scmHostingProviders.find(entry => entry.authService !== undefined);
+  if (!provider?.authService) throw new Error('GitLab needs a repository access credential declaration');
+  const { purpose, serviceRefs: [service] } = resolveScmHostingConnectedAccountPurposeV1(
+    { pluginId: manifest.id, localId: provider.id }, provider.authService,
+  );
+  if (!service) throw new Error('Expected the repository access credential descriptor identity');
+  const descriptor = manifest.contributes.connectedAccountDescriptors.find(entry => entry.id === service.localId);
+  if (!descriptor) throw new Error('Expected the repository access credential descriptor');
+
+  const pluginRootPath = '/plugins/gitlab';
+  const contributions = projectLoadedPluginContributes({ provenance: 'first_party', loadResult: {
+    diagnosticsByPluginId: {},
+    loadedPlugins: [{
+      pluginId: manifest.id, manifest, pluginRootPath, manifestPath: `${pluginRootPath}/happier.plugin.json`,
+      daemonEntryPath: `${pluginRootPath}/daemon.mjs`, devDaemonEntryPath: null,
+      sourceSpec: { kind: 'bundled', locator: '@happier-dev/plugins-scm-gitlab', resolvedVersion: manifest.version,
+        trustPolicy: 'local_trusted', installPolicy: 'link' },
+    }],
+  } });
+  const registry = createResolvedContributionRegistry({ ...contributions,
+    occurrenceIdsByPluginId: { [manifest.id]: createPluginRuntimeOccurrenceId(manifest.id) } });
+  const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+    projection: buildPluginConnectedAccountAdmissionProjectionV2({ registry, generation: 1 }) });
+  expect(Object.values(projection.projection.familiesById.connectedAccounts?.entriesById ?? {})).toContainEqual(
+    expect.objectContaining({ id: service.localId, serviceId: provider.id, pluginId: service.pluginId }),
+  );
+
+  const accountId = `repository-owner-${mode}`;
+  const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+  const serverHttpBaseUrl = `https://repository-${mode}.test`;
+  const serverId = 'home-a';
+  const sessionId = 'c123456789012345678901234';
+  const machineId = 'machine-1';
+  const account = { service, accountId: 'repository-access' };
+  const group = { service, groupId: 'repository-pool' };
+  const purposeRowPath = `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`;
+  const record: { key: 'purposes'; value: ConnectedPurposeCatalogV1 } = { key: 'purposes', value: { v: 1,
+    bindings: mode === 'readiness' ? [{ purpose, target: { kind: 'account', account } }] : [] } };
+  const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [{
+    ref: account, authenticationModeId: descriptor.authentication.defaultModeId, status: 'connected',
+    revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`, configurationReady: true,
+    configurationRevision: null, scopes: [],
+  }], connectedAccountGroupsV4: [QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: group,
+    incarnation: 'repository-pool-1', displayName: null,
+    policy: { v: 2, strategy: 'expiry_first', autoSwitch: true }, activeConnectedAccountId: account.accountId,
+    generation: 1, runtimeStateRevision: 1, state: { status: 'ready' }, createdAt: 1, updatedAt: 1,
+    members: [{ v: 1, connectedAccountId: account.accountId, enabled: true, priority: 1, state: {}, createdAt: 1, updatedAt: 1 }],
+  })] });
+  const row = createReadinessSessionFixture({ id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify({ machineId }),
+    effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+      capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
+  const readProjection = async (method: string, input: unknown) => {
+    expect(method).toBe(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+    expect(input).toMatchObject({ machineId, selection: 'connectedAccountAdmission' });
+    return projection;
+  };
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+    if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+    if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row } };
+    if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: true,
+      revokedAt: null, replacedByMachineId: null, kind: 'persistent', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    } } };
+    if (path === '/v1/account/profile') return { status: 200, data: profile };
+    if (path === purposeRowPath) return { status: 200, data: { status: 'present', revision: 1,
+      content: { t: 'plain', v: record } } };
+    throw new Error(`Unexpected repository access HTTP read ${path}`);
+  });
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
+    snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) }, isCurrent: async () => true });
+  const context = { surface: 'cli' as const, serverId, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+  const executor = createActionExecutor(createCliActionDeps({ credentials, token: credentials.token, mode: 'plain',
+    ctx: null, sessionId: '', serverId, serverHttpBaseUrl, savedSecretOperationContext: operationContext,
+    machineActionDirectTargetTransport: bindMachineRpcBoundary({ machineId, invoke: readProjection }) }));
+
+  if (mode === 'readiness') {
+    const result = await executor.execute('session.status.get', { sessionId, readiness: true, operation: 'credential',
+      credentialPurpose: purpose }, context);
+    expect(result, `The saved repository account is usable from CLI readiness: ${JSON.stringify(result)}`).toMatchObject({ ok: true, result: {
+      readiness: { credential: { kind: 'personal', purpose, usable: true, repair: null } },
+    } });
+    return;
+  }
+
+  const target = { kind: 'group' as const, ...group };
+  const previousPost = vi.mocked(axios.post).getMockImplementation();
+  const writes: ConnectedPurposeCatalogV1[] = [];
+  vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+    if (new URL(String(url)).pathname !== purposeRowPath) {
+      if (!previousPost) throw new Error('Expected the Home test transport');
+      return previousPost(url, body, config);
+    }
+    const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(body);
+    expect(mutation.expectedRevision).toBe(1);
+    if (mutation.content?.t !== 'plain' || mutation.content.v.key !== 'purposes') throw new Error('Expected the purpose row');
+    writes.push(mutation.content.v.value);
+    return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
+  });
+  const actionId = 'connectedServices.purposes.default.set';
+  const result = await executor.execute(actionId, { machineId, purpose, target }, {
+    ...context, presentUserConfirmation: { actionId },
+  });
+  expect(result, `The repository account group is admitted as a purpose target: ${JSON.stringify(result)}`)
+    .toMatchObject({ ok: true, result: { applied: true } });
+  expect(writes).toEqual([{ v: 1, bindings: [{ purpose, target }] }]);
 });

@@ -1,7 +1,7 @@
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
+import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { PluginConnectedAccountAuthenticationV2Schema, PluginConnectedAccountDescriptorContributionV2Schema, ConnectedAccountBillingUrlSchema,
   ConnectedAccountStatusConsentSchema,
   type PluginConnectedAccountDescriptorContributionV2 } from './pluginConnectedAccountAuthenticationV2.js';
@@ -50,6 +50,14 @@ export const ConnectedAccountUiProjectionEntryV1Schema = lazyZodSchema(() => z.s
 })));
 
 export type ConnectedAccountUiProjectionEntryV1 = z.infer<typeof ConnectedAccountUiProjectionEntryV1Schema>;
+
+/** Match the qualified declaration identity. The projected serviceId can be a hosting-provider alias. */
+export function matchesQualifiedConnectedAccountDescriptorV1(
+  descriptor: Pick<ConnectedAccountUiProjectionEntryV1, 'pluginId' | 'id'>,
+  service: PluginContributionIdentityV1,
+): boolean {
+  return descriptor.pluginId === service.pluginId && descriptor.id === service.localId;
+}
 
 /** Declaration presentation crosses into the read projection through this single projection owner. */
 export function projectConnectedAccountDescriptorV1(input: Readonly<{

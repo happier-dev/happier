@@ -1,4 +1,5 @@
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { MachineSetupObservationV1 } from '@happier-dev/protocol/machines/setup/machineSetupObservationV1';
 import type { MachineRecipeV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
@@ -48,7 +49,7 @@ export function readInstalledPluginSetupDeclarations(pluginId: string, projectio
         }
         for (const [key, service] of requiredServices) {
             const declared = Object.values(projection.familiesById.connectedAccounts?.entriesById ?? {})
-                .find(entry => entry.pluginId === service.pluginId && entry.serviceId === service.localId);
+                .find(entry => matchesQualifiedConnectedAccountDescriptorV1(entry, service));
             connections.push({ kind: 'connectedAccount', key, service, title: declared?.title ?? null });
         }
         for (const entry of Object.values(projection.familiesById.mcp?.entriesById ?? {})) {

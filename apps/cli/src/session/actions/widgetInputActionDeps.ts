@@ -1,3 +1,4 @@
+import { matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -80,7 +81,7 @@ export function createCliWidgetInputActionDepsV1(input: Readonly<{
         if (current.profile.id !== input.accountId) return null;
         return resolveWidgetViewerPurposeValuesV1({ ...current, instance: request.instance, descriptor,
             resources: descriptor.resourceDeclarations ?? [], now: Date.now(), readAuthentication: service => descriptor.connectedAccountDescriptors?.find(candidate =>
-                candidate.pluginId === service.pluginId && candidate.id === service.localId && candidate.availability.state === 'available')?.authentication ?? null });
+                matchesQualifiedConnectedAccountDescriptorV1(candidate, service) && candidate.availability.state === 'available')?.authentication ?? null });
     };
     const readContext = (request: Request): Readonly<Record<string, readonly JsonValue[]>> => {
         const area = request.context.widgetAreaContext;

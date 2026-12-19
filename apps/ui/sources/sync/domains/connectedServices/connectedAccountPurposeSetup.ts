@@ -1,3 +1,4 @@
+import { matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { QualifiedConnectedAccountPurposeV1Schema, type QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import { readDeclaredConnectedAccountPurposeV1, resolveConnectedAccountPurposeSelectedAccountV1, resolveConnectedAccountPurposeDefaultTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeSelectionV1';
 import type { AccountProfile } from '@happier-dev/protocol/account/profile';
@@ -136,8 +137,7 @@ export function resolveConnectedAccountPurposeSetupSelectedAccount(input: Readon
         bindings: { v: 1, bindings: [{ purpose: input.request.purpose, target: input.target }] },
         accounts: input.profile.connectedAccountsV4, groups: input.profile.connectedAccountGroupsV4, now: Date.now(),
         readAuthentication: service => runtime.connectedAccountProjection?.kind === 'ready'
-            ? runtime.connectedAccountProjection.descriptors.find(descriptor => descriptor.pluginId === service.pluginId
-                && descriptor.id === service.localId && descriptor.availability.state === 'available')?.authentication ?? null : null,
+            ? runtime.connectedAccountProjection.descriptors.find(descriptor => matchesQualifiedConnectedAccountDescriptorV1(descriptor, service) && descriptor.availability.state === 'available')?.authentication ?? null : null,
     });
 }
 
@@ -151,6 +151,6 @@ export function isConnectedAccountPurposeSetupTargetCurrent(input: Parameters<ty
             ? input.runtime.readAccountExecution?.(input.target.service.pluginId) : undefined,
         accounts: input.profile.connectedAccountsV4, groups: input.profile.connectedAccountGroupsV4, now: Date.now(),
         readAuthentication: service => descriptors?.kind === 'ready' ? descriptors.descriptors.find(entry =>
-            entry.pluginId === service.pluginId && entry.id === service.localId && entry.availability.state === 'available')?.authentication ?? null : null,
+            matchesQualifiedConnectedAccountDescriptorV1(entry, service) && entry.availability.state === 'available')?.authentication ?? null : null,
     }) !== null;
 }

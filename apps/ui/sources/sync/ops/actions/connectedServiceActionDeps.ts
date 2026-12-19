@@ -19,7 +19,7 @@ import { readAccountProviderDeclarations } from '@/providers/catalog/accountProv
 import { canExecuteConnectedServiceAction, getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { matchesQualifiedConnectedAccountDescriptorV1, projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { createUiConnectedAccountContent } from '@/sync/ops/connectedAccounts/connectedAccountContent';
 import { randomUUID } from '@/platform/randomUUID';
 import { publishMachineContributionRegistryProjectionRefresh } from '@/sync/ops/machineContributionRegistryProjectionRevision';
@@ -184,7 +184,7 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                             machineProvisionersById: projection.familiesById.machineProvisioners?.entriesById ?? {} };
                         const descriptors = entry.inputs.connectedAccountProjection;
                         readAuthentication = service => descriptors?.kind === 'ready'
-                            ? descriptors.descriptors.find(entry => entry.pluginId === service.pluginId && entry.id === service.localId
+                            ? descriptors.descriptors.find(entry => matchesQualifiedConnectedAccountDescriptorV1(entry, service)
                                 && entry.availability.state === 'available')?.authentication ?? null : null;
                     }
                     assertCurrent();

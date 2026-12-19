@@ -1,3 +1,4 @@
+import { matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import * as React from 'react';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -332,7 +333,7 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, is
             : boundProfile?.id === boundViewer?.accountId ? resolveWidgetViewerPurposeValuesV1({ instance: input.instance, descriptor: resolvedDescriptor,
             profile: boundProfile, purposeBindings: boundPurposeBindings, resources: boundResolutionResources, now,
             readAuthentication: service => boundConnectedAccountProjection?.kind === 'ready'
-                ? boundConnectedAccountProjection.descriptors.find(descriptor => descriptor.pluginId === service.pluginId && descriptor.id === service.localId
+                ? boundConnectedAccountProjection.descriptors.find(descriptor => matchesQualifiedConnectedAccountDescriptorV1(descriptor, service)
                     && descriptor.availability.state === 'available')?.authentication ?? null : null,
         }) : { values: {}, fields: [] };
         const resolved = resolveConfiguredWidgetInputs({ instance: input.instance, descriptor: resolvedDescriptor, providedContext,

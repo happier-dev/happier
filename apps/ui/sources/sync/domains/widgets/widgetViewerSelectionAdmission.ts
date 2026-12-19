@@ -1,6 +1,6 @@
 import { type ActionExecuteFailure} from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WidgetViewerProfileV1 } from '@happier-dev/protocol/widgets';
-import { type ConnectedAccountUiProjectionEntryV1} from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { matchesQualifiedConnectedAccountDescriptorV1, type ConnectedAccountUiProjectionEntryV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { type PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
 import { type PluginProjectedResourceV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { type QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -36,8 +36,7 @@ export function admitWidgetViewerSelectionMetadataV1(input: Readonly<{
         return failure('widgets_viewer_field_invalid');
     const current = resolveWidgetViewerPurposeValuesV1({ instance: input.instance, descriptor: input.descriptor, profile: input.profile,
         purposeBindings: input.purposeBindings ?? { v: 1, bindings: [] }, resources: input.resources ?? [], now: input.now,
-        readAuthentication: service => input.descriptor.connectedAccountDescriptors?.find(candidate => candidate.pluginId === service.pluginId
-            && candidate.id === service.localId && candidate.availability.state === 'available')?.authentication ?? null });
+        readAuthentication: service => input.descriptor.connectedAccountDescriptors?.find(candidate => matchesQualifiedConnectedAccountDescriptorV1(candidate, service) && candidate.availability.state === 'available')?.authentication ?? null });
     for (const [path, value] of Object.entries(input.values)) {
         const binding = input.instance.bindings[path];
         const field = input.descriptor.inputs?.fields.find(field => field.path === path);

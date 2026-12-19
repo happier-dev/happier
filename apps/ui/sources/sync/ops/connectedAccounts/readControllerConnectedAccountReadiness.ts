@@ -1,4 +1,5 @@
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
@@ -146,7 +147,7 @@ export async function readControllerConnectedAccountReadiness({
       projection, machineProvisionersById: projection.familiesById.machineProvisioners?.entriesById ?? {},
       accounts: profile?.connectedAccountsV4 ?? [], groups: profile?.connectedAccountGroupsV4 ?? [],
       now: Date.now(), teamResource: resource, readAuthentication: service => {
-        const matching = descriptors.filter(descriptor => descriptor.pluginId === service.pluginId && descriptor.id === service.localId);
+        const matching = descriptors.filter(descriptor => matchesQualifiedConnectedAccountDescriptorV1(descriptor, service));
         return matching.length === 1 ? matching[0]!.authentication : null;
       } });
 }
