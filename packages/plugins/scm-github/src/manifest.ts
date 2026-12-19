@@ -2606,7 +2606,6 @@ function createGithubPlugin(): GithubPlugin {
           defaultModeId: 'fine-grained-pat',
           modes: [{
             id: 'copilot-device',
-            browserReachability: 'unreachable',
             kind: 'oauthDeviceCode',
             title: 'Copilot device sign-in',
             outcomeReconciliation: 'none',
@@ -2617,7 +2616,6 @@ function createGithubPlugin(): GithubPlugin {
             ] },
           }, {
             id: 'copilot-token',
-            browserReachability: 'unreachable',
             kind: 'manual',
             title: 'Copilot-compatible GitHub token',
             outcomeReconciliation: 'none',
@@ -2628,7 +2626,6 @@ function createGithubPlugin(): GithubPlugin {
               schema: { type: 'string', minLength: 1 } }],
           }, {
             id: 'fine-grained-pat',
-            browserReachability: 'unreachable',
             kind: 'manual',
             setup: {
               url: 'https://github.com/settings/personal-access-tokens/new',

@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { recordPresentUserApprovalV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -10,6 +10,7 @@ import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plu
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
@@ -21,11 +22,26 @@ import { replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugi
 import { prepareUiManagedProvisionerAdmission } from '@/sync/ops/actions/managedProvisionerAction';
 import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUserConfirmation';
 import { readRuntimeFetchHost, resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { PLUGIN_MANIFEST as RAILWAY_MANIFEST } from '../../../../../../packages/plugins/machine-railway/src/manifest';
 import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/machine-vercel/src/manifest';
 
 installApprovalCommonModuleMocks();
 const { executeManagedMachineNativeAction } = await import('./managedMachineOrigination');
 const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+// Vercel itself supports browsers; the refusal case needs an explicitly ineligible declaration.
+const browserIneligibleManifest = PluginPortableReleaseManifestV1Schema.parse({ ...manifest,
+    contributes: { ...manifest.contributes, machineProvisioners: manifest.contributes.machineProvisioners.map(
+        provisioner => ({ ...provisioner, browserReachable: false })) } });
+const railwayManifest = PluginPortableReleaseManifestV1Schema.parse(RAILWAY_MANIFEST);
+// The real reader acquires the App package's immutable inventory once.
+afterAll(installBundledPluginUiDeclarationsForTests([
+    { packageName: '@happier-dev/plugins-machine-vercel', displayName: 'Vercel', declaration: browserIneligibleManifest },
+    { packageName: '@happier-dev/plugins-machine-railway', displayName: 'Railway', declaration: railwayManifest },
+].map(({ packageName, displayName, declaration }) => ({
+    pluginId: declaration.id, pluginVersion: declaration.version, packageName,
+    displayName, normalizedManifest: declaration, hasMachineProvisioners: true,
+    entriesById: projectPluginPortableUiDeclarationsV1(declaration, []),
+}))));
 
 describe('Account managed creation through the app Action executor', () => {
     it.each(['ordinary', 'reviewed', 'reviewed-e2ee', 'unwitnessed'] as const)('retires a controllerless resource through Account control admission (%s)', async mode => {
@@ -169,30 +185,31 @@ describe('Account managed creation through the app Action executor', () => {
         expect(reports).toEqual([{ homeId, managedId: machine.id, requestId: 'resize-reviewed',
             result: { kind: 'unsupported', dimension: 'diskBytes', code: 'resize_unsupported' } }]);
     });
-    it('refuses browser-ineligible compute before Home admission or provider allocation', async () => {
-        const serverUrl = 'https://browser-managed-account.test';
-        const homeId = 'srv_browser_managed_account';
+    it.each(['ineligible', 'railway'] as const)('uses browser reachability at foreground Home admission (%s)', async provider => {
+        const serverUrl = `https://browser-managed-account-${provider}.test`;
+        const homeId = `srv_browser_managed_account_${provider}`;
         const credentials = { token: createAccountTokenForTests('creator', { currentAccount: true }) };
         const browser = await installBrowserRuntimeForTests({ url: serverUrl });
         onTestFinished(() => browser.restore());
-        // Vercel itself supports browsers; this case needs an explicitly ineligible declaration.
-        const browserIneligibleManifest = PluginPortableReleaseManifestV1Schema.parse({ ...manifest,
-            contributes: { ...manifest.contributes, machineProvisioners: manifest.contributes.machineProvisioners.map(
-                provisioner => ({ ...provisioner, browserReachable: false })) } });
-        onTestFinished(installBundledPluginUiDeclarationsForTests([{
-            pluginId: manifest.id, pluginVersion: manifest.version, packageName: '@happier-dev/plugins-machine-vercel',
-            displayName: 'Vercel', normalizedManifest: browserIneligibleManifest, hasMachineProvisioners: true,
-            entriesById: projectPluginPortableUiDeclarationsV1(browserIneligibleManifest, []),
-        }]));
+        const declaration = provider === 'railway' ? railwayManifest : browserIneligibleManifest;
         const profile = await upsertAndActivateServer({ serverUrl });
         await setServerProfileIdentityForUrl(serverUrl, homeId);
         await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, credentials);
         const paths: string[] = [];
+        const admissions: unknown[] = [];
+        const features = createRootLayoutFeaturesResponse({
+            capabilities: { guestCli: { source: 'public-release', line: '0.2', channel: 'stable' } },
+        });
         // Home and vendor HTTP are the only effect boundary. The real app
         // admission, reviewed-child issuer and shared acquire driver stay live.
-        setRuntimeFetch(async url => {
+        setRuntimeFetch(async (url, init) => {
             const path = new URL(String(url)).pathname;
             paths.push(path);
+            if (path === '/v1/machines/managed/controller/admit') {
+                admissions.push(JSON.parse(String(init?.body)));
+                return Response.json({ code: 'request_conflict' }, { status: 409 });
+            }
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path.includes('/plugins/')) return Response.json({ intents: [], releases: [] });
             throw new Error(`Unexpected HTTP effect: ${path}`);
@@ -203,10 +220,11 @@ describe('Account managed creation through the app Action executor', () => {
         expect(await readRuntimeFetchHost(account.endpointUrl)).toBe('browser');
         replacePluginAccountAvailabilityProjection({ scope: account.accountLifetime.scope,
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
-        const provisioner = browserIneligibleManifest.contributes.machineProvisioners?.[0];
-        if (!provisioner) throw new Error('Vercel must publish its managed declaration');
-        const launch = { provider: { pluginId: manifest.id, localId: provisioner.id }, schemaVersion: 1, name: 'Guest',
-            choices: { image: 'vercel/sandbox/universal:latest', region: 'iad1', vcpus: 2, timeoutMs: 300000, snapshotExpirationMs: 0 } };
+        const provisioner = declaration.contributes.machineProvisioners?.[0];
+        if (!provisioner) throw new Error('Expected the managed declaration');
+        const launch = { provider: { pluginId: declaration.id, localId: provisioner.id }, schemaVersion: 1, name: 'Guest',
+            choices: provider === 'railway' ? { environmentId: 'environment-one' }
+                : { image: 'vercel/sandbox/universal:latest', region: 'iad1', vcpus: 2, timeoutMs: 300000, snapshotExpirationMs: 0 } };
         const retention = { kind: 'until-delete' as const };
         const input = ManagedAcquireInputV1Schema.parse({
             selection: { kind: 'one-off', homeId, launch, retention, wakeOnAcceptedMessage: false },
@@ -227,9 +245,14 @@ describe('Account managed creation through the app Action executor', () => {
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
         });
         const result = await executor.execute('machines.managed.acquire', input, context);
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: false,
-            errorCode: 'provider_unavailable' });
-        expect(paths.filter(path => path.endsWith('/admit'))).toEqual([]);
+        if (provider === 'railway') {
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'request_conflict' });
+            expect(admissions).toEqual([expect.objectContaining({ requestId: 'browser-managed-create',
+                input: expect.objectContaining({ selection: input.selection, enrollmentIdentity: input.enrollmentIdentity }) })]);
+        } else {
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'provider_unavailable' });
+            expect(admissions).toEqual([]);
+        }
         expect(paths.filter(path => path.includes('/sandboxes'))).toEqual([]);
     });
 });

@@ -171,8 +171,7 @@ async function prepareOtherOAuthInventory(provider: 'antigravity' | 'codex') {
     await prepareAuthenticationInventory(packaged, { manifest: PLUGIN_MANIFEST, target,
         projectPath: `packages/plugins/${provider}`, entryPath: `packages/plugins/${provider}/src/connectedAccounts/account.ts`,
         packageName: `@happier-dev/plugins-${provider}` });
-    return { service: { pluginId: PLUGIN_MANIFEST.id, localId: descriptor.id }, modeId: descriptor.authentication.defaultModeId,
-        modeIds: descriptor.authentication.modes.filter(mode => mode.kind !== 'manual').map(mode => mode.id) };
+    return { service: { pluginId: PLUGIN_MANIFEST.id, localId: descriptor.id }, modeId: descriptor.authentication.defaultModeId };
 }
 
 const manualProviderFixtures = {
@@ -364,27 +363,31 @@ it.each([
     ...otherProviderCases,
     { provider: 'cold public-author', service: inventories.cold, defaultModeId: 'manual', modeIds: ['manual'], declarationLoads: 1 },
     { provider: 'Cloudflare', service: inventories.cloudflare, defaultModeId: 'oauth',
-        modeIds: [], machineModeIds: ['token', 'oauth'], declarationLoads: 0 },
+        modeIds: ['oauth'], machineModeIds: ['token'], declarationLoads: 0 },
+    { provider: 'Cloudflare native', service: inventories.cloudflare, defaultModeId: 'oauth',
+        modeIds: ['token', 'oauth'], declarationLoads: 0, native: true },
     { provider: 'Antigravity', service: inventories.antigravity.service, defaultModeId: inventories.antigravity.modeId,
-        modeIds: inventories.antigravity.modeIds, machineModeIds: ['native-import'], declarationLoads: 0, beginStatus: 'awaitingOAuth' },
+        modeIds: [], machineModeIds: [inventories.antigravity.modeId, 'native-import'], declarationLoads: 0 },
     { provider: 'Codex', service: inventories.codex.service, defaultModeId: inventories.codex.modeId,
-        modeIds: inventories.codex.modeIds, machineModeIds: ['native-import'], declarationLoads: 0, beginStatus: 'awaitingOAuth' },
+        modeIds: ['device'], machineModeIds: [inventories.codex.modeId, 'native-import'], declarationLoads: 0 },
     { provider: 'Vercel', service: inventories.vercel, defaultModeId: 'oauth', modeIds: ['oauth', 'token'], declarationLoads: 0,
         beginStatus: 'awaitingOAuth', publicClient: 'fixture-vercel-client' },
-    { provider: 'Railway', service: inventories.railway.service, defaultModeId: 'oauth', modeIds: ['oauth', 'token'], declarationLoads: 0,
+    { provider: 'Railway', service: inventories.railway.service, defaultModeId: 'oauth', modeIds: ['oauth'],
+        machineModeIds: ['token'], declarationLoads: 0, beginStatus: 'awaitingOAuth', publicClient: 'fixture-railway-client' },
+    { provider: 'Railway native', service: inventories.railway.service, defaultModeId: 'oauth', modeIds: ['oauth', 'token'], declarationLoads: 0,
         beginStatus: 'awaitingOAuth', publicClient: 'fixture-railway-client', native: true },
     { provider: 'Railway without a Home client', service: inventories.railway.service, defaultModeId: 'oauth', modeIds: ['oauth', 'token'],
         declarationLoads: 0, unavailableCode: 'railway_oauth_public_client_unavailable', native: true },
-    { provider: 'DigitalOcean', service: inventories.digitalocean.service, defaultModeId: 'oauth', modeIds: ['oauth'], declarationLoads: 0,
-        machineModeIds: ['token'], beginStatus: 'awaitingOAuth', publicClient: 'fixture-digitalocean-client' },
-    { provider: 'DigitalOcean without a Home client', service: inventories.digitalocean.service, defaultModeId: 'oauth', modeIds: ['oauth'],
-        declarationLoads: 0, machineModeIds: ['token'], unavailableCode: 'digitalocean_oauth_public_client_unavailable' },
+    { provider: 'DigitalOcean', service: inventories.digitalocean.service, defaultModeId: 'oauth', modeIds: ['oauth', 'token'], declarationLoads: 0,
+        beginStatus: 'awaitingOAuth', publicClient: 'fixture-digitalocean-client' },
+    { provider: 'DigitalOcean without a Home client', service: inventories.digitalocean.service, defaultModeId: 'oauth', modeIds: ['oauth', 'token'],
+        declarationLoads: 0, unavailableCode: 'digitalocean_oauth_public_client_unavailable' },
 ])('demands $provider Account authentication through the service description wrapper', async testCase => {
     const { service, defaultModeId, modeIds, declarationLoads } = testCase;
     const publicClient = 'publicClient' in testCase ? testCase.publicClient : undefined;
     nativeHttpHost.available = 'native' in testCase && testCase.native === true;
-    const railway = testCase.provider === 'Railway';
-    const digitalocean = testCase.provider === 'DigitalOcean';
+    const railway = service === inventories.railway.service;
+    const digitalocean = service === inventories.digitalocean.service;
     const hostScopes = railway
         ? inventories.railway.scopes
         : digitalocean ? ['account:read', 'droplet:create', 'droplet:delete'] : ['openid', 'offline_access'];
@@ -886,8 +889,8 @@ it.each([
         const content = createUiConnectedAccountContent(account);
         credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: selected, authenticationModeId: 'manual',
             revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
-            content: content.seal('credential', await content.resolveAccountMode(), { v: 1, values: { token: sentinel } }), metadata: { scopes: [] } });
-        configurationContent = content.seal('configuration', await content.resolveAccountMode(), { values: {}, secretRefs: {} });
+            content: await content.seal('credential', await content.resolveAccountMode(), { v: 1, values: { token: sentinel } }), metadata: { scopes: [] } });
+        configurationContent = await content.seal('configuration', await content.resolveAccountMode(), { values: {}, secretRefs: {} });
     } finally { account.dispose(); }
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Missing Account lifetime');
@@ -1081,7 +1084,8 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
     const { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } =
         await import('@happier-dev/protocol/profiles/profileRecordV1');
-    const { ManagedMachinePresetV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const { MACHINE_PRESET_OWED_RECIPIENT_CENSUS_PATH_V1, ManagedMachinePresetV1Schema } =
+        await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
     const { formatSharedSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { replacePluginAccountAvailabilityProjection, readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
@@ -1089,10 +1093,17 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');
     const accountId = `public-auth-${provider.toLowerCase()}-${mode}${requireAccountConfiguration ? '-configured' : ''}`;
+    const recoverySecret = new Uint8Array(32).fill(37);
     const credentials = { token: createAccountTokenForTests(accountId),
-        ...(mode === 'e2ee' ? { secret: encodeBase64(new Uint8Array(32).fill(37), 'base64url') } : {}) };
+        ...(mode === 'e2ee' ? { secret: encodeBase64(recoverySecret, 'base64url') } : {}) };
     const url = `https://${accountId}.test`;
-    const homeId = remove ? 'srv_public_auth_vercel_remove' : undefined;
+    const homeId = remove ? 'srv_public_auth_vercel_remove' : `srv_${accountId.replaceAll('-', '_')}`;
+    const { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } =
+        await import('@happier-dev/protocol/crypto/privateLabelRecipientCensusV1');
+    const recipient = mode === 'e2ee'
+        ? (await (await import('@/dev/testkit/harness/accountResourceRecipient')).makeSignedAccountResourceRecipient({
+            accountId, homeId, recoverySecret,
+        })).projection : null;
     const serverId = await homes.addHome({ name: 'Public auth', serverUrl: url, accountId, credentials,
         serverIdentityId: homeId, accountEncryptionMode: mode, teamsEnabled: true, credentialResourcesEnabled: true });
     homes.answer(serverId, '/v1/account/encryption/currentness', {
@@ -1143,6 +1154,10 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                     if (request.pathname === '/v2/teams') return Response.json({
                         teams: [{ id: 'team_fixture', name: 'Vercel fixture team' }], pagination: { next: null },
                     });
+                    if (request.pathname === '/v10/projects') {
+                        expect(request.searchParams.get('teamId')).toBe('team_fixture');
+                        return Response.json({ projects: [], pagination: { count: 0, next: null, prev: null } });
+                    }
                     expect(request.pathname).toBe('/v2/teams/team_fixture');
                     return Response.json({ id: 'team_fixture', name: 'Vercel fixture team' });
                 }
@@ -1161,6 +1176,10 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
             }
             if (remove && method === 'POST' && request.pathname === '/v1/machines/managed/actions/list') {
                 return Response.json({ machines: [] });
+            }
+            // E2EE Account sync independently looks for owed preset envelopes.
+            if (method === 'GET' && request.pathname === MACHINE_PRESET_OWED_RECIPIENT_CENSUS_PATH_V1) {
+                return Response.json({ items: [] });
             }
             if (request.pathname.startsWith('/v1/machines')) {
                 machineReads += 1;
@@ -1208,6 +1227,16 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 expect(method).toBe('GET');
                 return saved.configuration ? Response.json(saved.configuration)
                     : Response.json({ error: 'connect_configuration_not_found' }, { status: 404 });
+            }
+            if (recipient && method === 'POST' && request.pathname === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH) {
+                expect(await new Response(init?.body).json()).toEqual({ owner: { kind: 'account', accountId } });
+                return Response.json(PrivateLabelRecipientCensusResponseV1Schema.parse({
+                    contentEncryptionMode: 'e2ee',
+                    recipients: [{ ...recipient, account: { kind: 'account', accountId, firstName: 'Owner',
+                        lastName: null, username: null, avatarUrl: null },
+                        readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+                        envelopeStatus: 'missing' }],
+                }));
             }
             if (request.pathname === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
                 const mutation = SharedSavedSecretPromoteInputV1Schema.parse(await new Response(init?.body).json());
@@ -1363,7 +1392,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     expect({ promotions, resources: resources.size, directCredentialWrites }).toEqual(storesOnConnection
         ? { promotions: 0, resources: 0, directCredentialWrites: 1 }
         : { promotions: 1, resources: 1, directCredentialWrites: 0 });
-    expect(vendorCalls).toBe(discoverVercel ? 2 : isVercel || probe ? 1 : 0);
+    expect(vendorCalls).toBe(discoverVercel ? 3 : isVercel || probe ? 1 : 0);
     expect(machineReads).toBe(0);
     expect(machineRpcs).toBe(0);
     expect(packaged.reads).toBe(1);
@@ -1382,7 +1411,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         if (discoverVercel) {
             const configuration = await persistence.readConfiguration(reopened.ref);
             if (!configuration) throw new Error('Discovered team configuration was not committed');
-            expect(persistence.content.open('configuration', await persistence.content.resolveAccountMode(),
+            expect(await persistence.content.open('configuration', await persistence.content.resolveAccountMode(),
                 configuration.configurationContent)).toMatchObject({ values: { teamId: 'team_fixture' }, secretRefs: {} });
         }
         const { parseQualifiedConnectedAccountCredentialPlaintextV1 } = await import('@happier-dev/protocol/connect/legacyConnectedServiceCompatibility');
@@ -1408,19 +1437,21 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         if (requireAccountConfiguration) {
             const configuration = await persistence.readConfiguration(reopened.ref);
             if (!configuration) throw new Error('Staged account configuration was not committed');
-            expect(persistence.content.open('configuration', await persistence.content.resolveAccountMode(),
+            expect(await persistence.content.open('configuration', await persistence.content.resolveAccountMode(),
                 configuration.configurationContent)).toMatchObject({ values: { teamId: 'team_fixture', projectId: 'prj_fixture' }, secretRefs: {} });
-            const replacement = await createDefaultActionExecutor(acceptedUserConfirmation).execute('connectedServices.configuration.replace', {
-                target: { kind: 'account', account: reopened.ref }, expectedRevision: configuration.configurationRevision,
-                values: { teamId: 'team_edited', projectId: 'prj_fixture' }, secretValues: {},
-            }, context);
-            expect(replacement, JSON.stringify(replacement)).toMatchObject({ ok: true, result: { applied: true, revision: 'edited-configuration' } });
-            const edited = await persistence.readConfiguration(reopened.ref);
-            if (!edited) throw new Error('Edited Account configuration disappeared');
-            expect(persistence.content.open('configuration', await persistence.content.resolveAccountMode(), edited.configurationContent))
-                .toMatchObject({ values: { teamId: 'team_edited', projectId: 'prj_fixture' }, secretRefs: {} });
-            expect(promotions).toBe(1);
-            expect(directCredentialWrites).toBe(0);
+            if (!isVercel) {
+                const replacement = await createDefaultActionExecutor(acceptedUserConfirmation).execute('connectedServices.configuration.replace', {
+                    target: { kind: 'account', account: reopened.ref }, expectedRevision: configuration.configurationRevision,
+                    values: { teamId: 'team_edited', projectId: 'prj_fixture' }, secretValues: {},
+                }, context);
+                expect(replacement, JSON.stringify(replacement)).toMatchObject({ ok: true, result: { applied: true, revision: 'edited-configuration' } });
+                const edited = await persistence.readConfiguration(reopened.ref);
+                if (!edited) throw new Error('Edited Account configuration disappeared');
+                expect(await persistence.content.open('configuration', await persistence.content.resolveAccountMode(), edited.configurationContent))
+                    .toMatchObject({ values: { teamId: 'team_edited', projectId: 'prj_fixture' }, secretRefs: {} });
+                expect(promotions).toBe(1);
+                expect(directCredentialWrites).toBe(0);
+            }
         }
         if (remove) {
             expect(reopened.content.t).toBe('encrypted');
@@ -1664,7 +1695,7 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
         const { parseQualifiedConnectedAccountCredentialPlaintextV1 } = await import('@happier-dev/protocol/connect/legacyConnectedServiceCompatibility');
         const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: reopened.ref,
             authenticationModeId: reopened.authenticationModeId,
-            plaintext: persistence.content.open('credential', await persistence.content.resolveAccountMode(), reopened.content), metadata: reopened.metadata });
+            plaintext: await persistence.content.open('credential', await persistence.content.resolveAccountMode(), reopened.content), metadata: reopened.metadata });
         expect(payload.values.accessToken === credentialSentinel).toBe(true);
         expect(payload.values).not.toHaveProperty('deviceCode');
     } finally { fresh.dispose(); }

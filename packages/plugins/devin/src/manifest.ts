@@ -102,7 +102,7 @@ export const DEVIN_PLUGIN = definePlugin({
           native: { systemTool: DEVIN_ACP_COMMAND.toolId },
           defaultModeId: 'browser-session',
           modes: [{
-            id: 'browser-session', browserReachability: 'unreachable', kind: 'oauthAuthorizationCode', title: 'Sign in with Devin',
+            id: 'browser-session', kind: 'oauthAuthorizationCode', title: 'Sign in with Devin',
             callbackUrl: 'https://app.happier.dev/oauth/mcp/callback',
             scopes: [], pkce: 'required', allowRawAuthorizationCode: true, outcomeReconciliation: 'none',
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
@@ -120,7 +120,9 @@ export const DEVIN_PLUGIN = definePlugin({
               { id: 'apiServerUrl', title: 'API server URL', secret: false, schema: { type: 'string', minLength: 1 } },
             ],
           }, {
-            id: DEVIN_PERSONAL_ACCESS_TOKEN_MODE, browserReachability: 'unreachable', kind: 'manual', title: 'Personal access token', outcomeReconciliation: 'none',
+            id: DEVIN_PERSONAL_ACCESS_TOKEN_MODE, kind: 'manual', title: 'Personal access token', outcomeReconciliation: 'none',
+            // Devin /v3/self returns HTTP 400 without allow-origin on browser preflight (2026-12-18 zero-Machine web QA).
+            browserReachability: 'unreachable',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
             credentialFieldKeys: { [DEVIN_PERSONAL_ACCESS_TOKEN_KEY]: DEVIN_PERSONAL_ACCESS_TOKEN_KEY },

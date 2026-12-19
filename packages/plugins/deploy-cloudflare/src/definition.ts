@@ -233,7 +233,6 @@ export const definition: Pick<DefinePluginInput<typeof actions>,
       authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [
         // No callbackUrl: the attempt uses the Home's Connected Account relay.
         { id: 'oauth', kind: 'oauthAuthorizationCode', title: 'Sign in with Cloudflare',
-          browserReachability: 'unreachable',
           clientConfiguration: { clientIdFieldId: 'clientId', scopesFieldId: 'registeredScopes' },
           postAuthenticationFieldIds: ['accountId'],
           setup: { url: 'https://dash.cloudflare.com/?to=/:account/oauth-clients',
@@ -242,8 +241,9 @@ export const definition: Pick<DefinePluginInput<typeof actions>,
             permissions: cloudflareClientPermissionGuide },
           pkce: 'required', outcomeReconciliation: 'none', configuration: oauthConfiguration },
         { id: 'token', kind: 'manual', title: 'API token', credentialOrigin: 'authentication', outcomeReconciliation: 'none',
-          credentialFieldKeys: { token: 'token' },
+          // Cloudflare token verification returns HTTP 400 without allow-origin on browser preflight (2026-12-18 zero-Machine web QA).
           browserReachability: 'unreachable',
+          credentialFieldKeys: { token: 'token' },
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 }, configuration: tokenConfiguration,
           setup: { url: 'https://dash.cloudflare.com/profile/api-tokens',
             checklist: ['Open [API tokens in Cloudflare]', 'Create a token with the permissions below for what you’ll use.', 'Copy it, then paste it below.'],

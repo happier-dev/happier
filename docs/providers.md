@@ -223,11 +223,11 @@ Antigravity, Devin and Cursor delivery remain pending their native-mode proofs.
 
 Portable authentication shares one plugin exchange and one authentication-attempt
 owner across the app, daemon and CLI. The UI authentication host chooses placement
-at attempt start. Expo and Tauri use their native HTTP host locally. On web the
-[Account authentication placement rule](./plugin-platform.md) sends credential
-exchange and verification through the selected online Machine owned by the
-person. The Machine must
-advertise `connectedAccountAuthentication` V1 in its existing operation-capability
+at attempt start. Expo and Tauri use their native HTTP host locally. The web
+App runs portable modes directly. For a mode with a documented browser refusal,
+the [Account authentication placement rule](./plugin-platform.md) uses the
+person's selected online Machine, which must advertise
+`connectedAccountAuthentication` V1 in its existing operation-capability
 record; its installed authentication runtime owns that advertisement. Package
 versions do not establish this support. Unsupported picker rows show the existing
 Machine update indication. If only unsupported Machines are online, setup asks
@@ -257,22 +257,19 @@ form returns profile titles and opaque selection values. The same authentication
 attempt reads the selected profile's credential when it continues. The profile
 source excludes groups and requires its own materialized credential file.
 
-Claude, Boat and Railway OAuth declare `unreachable`. For Claude, credential-free preflights
-on 2026-11-05 returned HTTP 403 and HTTP 400 without Access-Control-Allow-Origin
-for the required JSON POST. Boat's token response allowed a localhost origin
-and the browser blocked the exchange from the Happier web app. Railway's token
-endpoint allowed the test origin, but the GraphQL preflight for its required
-workspace and project reads allowed only the Railway origin.
-Codex device OAuth's HTTP 530 is inconclusive.
-Cloudflare's rejected unregistered preflight does not establish the behavior of
-its per-client registered origins or CORS-safelisted POST. Antigravity and Codex
-authorization-code OAuth allowed the tested origin in preflight. All four modes
-retain browser execution without a declaration; an unknown result introduces no
-new placement restriction. Positive preflight is not proof of a successful
-credential exchange. The evidence and limitations are in the
-`connect-uncertain-1105` audit lane under the amended “Portable sign-in placement”
-ruling. Established-credential refresh placement is unchanged and separate from
-this sign-in/reauth decision.
+Claude OAuth declares `unreachable`. Its credential-free preflights on
+2026-11-05 returned HTTP 403 and HTTP 400 without Access-Control-Allow-Origin
+for the required JSON POST. The same audit observed Boat's token response
+allowing a localhost origin and Railway's GraphQL preflight allowing the Railway
+origin. Those observations predate the current App-side Connect placement.
+Codex device OAuth's HTTP 530 and Cloudflare's rejected unregistered preflight
+were inconclusive. The Cloudflare preflight did not exercise a registered
+client's origin or a CORS-safelisted POST. Codex and Antigravity authorization-code
+OAuth passed the tested preflight and retain their existing placement while
+their actual callback journeys are measured. Passing preflight alone does not
+prove the credential exchange. See the `connect-uncertain-1105` audit lane under
+the amended “Portable sign-in placement” ruling. Established-credential refresh
+uses its own placement.
 
 Plugin failure diagnostics survive the shared attempt owner's non-reconcilable
 outcome response. Claude's known HTTP refusals and credential identity mismatches

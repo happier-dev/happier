@@ -300,7 +300,6 @@ export const BITBUCKET_PLUGIN = definePlugin({
           defaultModeId: 'manual',
           modes: [{
             id: 'manual',
-            browserReachability: 'unreachable',
             kind: 'manual',
             setup: {
               url: 'https://id.atlassian.com/manage-profile/security/api-tokens',

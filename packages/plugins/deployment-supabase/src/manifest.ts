@@ -28,7 +28,7 @@ export const plugin = definePlugin({
       authentication: { account: { artifactId: 'account-runtime', exportName: 'activateAccount' }, defaultModeId: 'oauth', modes: [
       // No callbackUrl: the attempt uses the Home's Connected Account relay. The
       // client fields are written by the runtime's own registration, never typed.
-      { id: 'oauth', kind: 'oauthAuthorizationCode', title: 'Sign in with Supabase', browserReachability: 'unreachable',
+      { id: 'oauth', kind: 'oauthAuthorizationCode', title: 'Sign in with Supabase',
         scopes: [...SUPABASE_OAUTH_SCOPES], pkce: 'required', outcomeReconciliation: 'none', postAuthenticationFieldIds: ['organizationSlug'],
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
           { id: 'organizationSlug', title: 'Organization slug', required: false, secret: false, schema: { type: 'string', minLength: 1 } },
@@ -37,6 +37,7 @@ export const plugin = definePlugin({
           { id: 'oauthClientSecret', title: 'OAuth client secret', required: false, secret: true, presentation: { hidden: true }, schema: { type: 'string', minLength: 1 } },
         ] } },
       { id: 'token', kind: 'manual', title: 'Personal access token', credentialOrigin: 'authentication', outcomeReconciliation: 'none',
+        // Supabase's organization lookup preflight omits allow-origin (2026-12-18 zero-Machine web QA).
         browserReachability: 'unreachable',
         setup: {
           url: 'https://supabase.com/dashboard/account/tokens',

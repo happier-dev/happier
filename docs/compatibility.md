@@ -15717,8 +15717,9 @@ Unreleased 0.3 Account authentication-mode declarations may carry the closed
 `browserReachability: 'unreachable'` field. Omission preserves browser execution;
 there is no separate reachable/unknown wire state. The existing UI authentication
 host consumes this declaration at sign-in, reauthentication and connection-test
-admission. Native HTTP stays local. On web the selected Machine owns outbound
-credential verification and addressed attempts. Established refresh retains
+admission. For a declared unreachable mode on web, the selected Machine owns
+outbound credential verification and addressed attempts. Native HTTP stays
+local. Established refresh retains
 its existing placement. Matching Protocol,
 SDK projections, bundled plugin declarations and UI refresh together; older
 strict readers reject the new declaration. This is a direct development-contract

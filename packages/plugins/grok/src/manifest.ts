@@ -71,12 +71,12 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             scopes: [...XAI_DEVICE_SCOPES],
             accessOnlyExport: XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
           }, {
-            id: 'api-key', browserReachability: 'unreachable', kind: 'manual', apiKey: true, title: 'xAI API key',
+            id: 'api-key', kind: 'manual', apiKey: true, title: 'xAI API key',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             credentialOrigin: 'authentication', outcomeReconciliation: 'none',
             fields: [{ id: 'apiKey', title: 'xAI API key', secret: true, schema: { type: 'string', minLength: 1 } }],
           }, {
-            id: 'native-import', browserReachability: 'unreachable', kind: 'manual', title: 'Import Grok login',
+            id: 'native-import', kind: 'manual', title: 'Import Grok login',
             // Only the access projection, whatever kind was recorded: an imported login may carry a refresh token.
             accessOnlyExport: XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
             credentialOrigin: 'native_import', outcomeReconciliation: 'none',

@@ -178,7 +178,6 @@ export const CODEX_PLUGIN = definePlugin({
           }, {
             id: 'device',
             accessOnlyExport: OPENAI_CODEX_ACCESS_ONLY_EXPORT,
-            browserReachability: 'unreachable',
             kind: 'oauthDeviceCode',
             scopes: [...OPENAI_CODEX_OAUTH_PROFILE.scopes],
             outcomeReconciliation: 'none',

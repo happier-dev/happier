@@ -27,7 +27,7 @@ export const MACHINE_PROVISIONER = {
   title: 'Railway', icon: 'cloud', resourceKind: 'railway-sandbox', schemaVersion: 1,
   enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Sandboxes in your Railway project',
   launchSchema: RailwayLaunchSchema.jsonSchema, resourceSchema: RailwayResourceSchema.jsonSchema,
-  resourceIdPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
+  resourceIdPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: true,
   billing: BILLING, retention,
   actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' },
   bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' },
@@ -54,13 +54,13 @@ export const PLUGIN = definePlugin({
     declaration: { title: 'Railway account', ui: { category: 'cloud-machines', shortName: 'Railway' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [{
         id: 'oauth', title: 'Sign in with Railway', kind: 'oauthAuthorizationCode', pkce: 'required', outcomeReconciliation: 'none',
-        browserReachability: 'unreachable',
         // Railway requires matching access levels. Project creation and project or volume deletion need admin.
         scopes: ['openid', 'email', 'profile', 'offline_access', 'workspace:admin', 'project:admin'],
         postAuthenticationFieldIds: railwayOAuthFields.map(field => field.id),
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [...railwayOAuthFields] },
       }, {
         id: 'token', title: 'Account API token', kind: 'manual', outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+        // Railway GraphQL token verification returns an allow-origin mismatch on browser preflight (2026-12-18 zero-Machine web QA).
         browserReachability: 'unreachable',
         setup: { url: 'https://railway.com/account/tokens', signupUrl: 'https://railway.com/', createKeyTitle: 'Open Railway account tokens',
           checklist: ['Open [Tokens in your Railway account settings] and create a token.', 'Choose the workspace you want to use, or select No workspace for a personal token. Copy the token and paste it here.'],

@@ -4333,13 +4333,12 @@ the one-shot runtime on settlement. Continuations carry only the attempt ID;
 the authentication host reads its addressed Home attempt to select the native
 Machine. The native RPC adapter does not infer that Machine from an omitted
 continuation operand or from the executing daemon's own identity.
-In 0.3 development, a mode that exchanges or verifies credentials with a
-third-party service in its portable Account runtime declares
-`browserReachability: 'unreachable'`. The authentication host uses the selected
-Machine for Connect, Reconnect and Test connection on web. A mode that stages
-credentials or configuration locally can run in the browser. Native apps use
-their native HTTP host. A provisioner's `browserReachable` separately describes
-its complete creation and bootstrap recipe.
+In 0.3 development, portable Account modes run in the App. Set
+`browserReachability: 'unreachable'` when a browser request or callback is
+blocked and record the observed refusal beside the mode. For these modes, the
+authentication host uses the selected Machine for Connect, Reconnect and Test
+connection on web. Native apps use their native HTTP host. A provisioner's
+`browserReachable` describes its complete creation and bootstrap recipe.
 Environment relay retains the exact resolved controller and original draft;
 an offline controller returns `machine_unavailable` with `role: 'controller'`
 without borrowing another Machine or Home.

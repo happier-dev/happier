@@ -132,7 +132,6 @@ export const GITLAB_PLUGIN = definePlugin({
           defaultModeId: GITLAB_PERSONAL_ACCESS_TOKEN_MODE_ID,
           modes: [{
             id: GITLAB_PERSONAL_ACCESS_TOKEN_MODE_ID,
-            browserReachability: 'unreachable',
             kind: 'manual',
             setup: {
               url: 'https://gitlab.com/-/user_settings/personal_access_tokens',
@@ -168,7 +167,6 @@ export const GITLAB_PLUGIN = definePlugin({
             },
           }, {
             id: GITLAB_SELF_HOSTED_PERSONAL_ACCESS_TOKEN_MODE_ID,
-            browserReachability: 'unreachable',
             kind: 'manual',
             setup: {
               url: 'https://docs.gitlab.com/user/profile/personal_access_tokens/',
