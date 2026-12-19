@@ -1,9 +1,10 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { getHappierTempRootForUid, isHappierTempRootForUid, readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
+import { visitLinuxProcessPathnames } from '../proc/process_pathnames.mjs';
 import { readSourceRevisionUploadCommandPaths } from './source_revision_upload_paths.mjs';
 
 // Approved historical sweep: legitimate builds run <=3h and watchers <=2h.
@@ -120,21 +121,10 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
       }
       if (bindingsOnly) continue;
       for (const path of readSourceRevisionUploadCommandPaths(readFileSync(join(processRoot, 'cmdline'), 'utf8').split('\0'))) addBinding(path);
-      for (const link of [join(processRoot, 'cwd'), ...readdirSync(join(processRoot, 'fd')).map(fd => join(processRoot, 'fd', fd))]) {
-        try {
-          const target = readlinkSync(link);
-          addPath(target);
-          if (!pathnamesOnly && target.startsWith('/')) identities.add(identity(statSync(link)));
-        } catch (error) {
-          // A descriptor may close during inspection. Missing cwd for a live
-          // userspace process is unknown, not proof that it owns no root.
-          if (error.code !== 'ENOENT' || link.endsWith('/cwd')) throw error;
-        }
-      }
-      for (const line of readFileSync(join(processRoot, 'maps'), 'utf8').split('\n')) {
-        const path = /^\S+(?:\s+\S+){4}\s+(\/.*)$/.exec(line)?.[1];
-        if (path) addPath(path.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))));
-      }
+      visitLinuxProcessPathnames(processRoot, (target, link) => {
+        addPath(target);
+        if (link && !pathnamesOnly && target.startsWith('/')) identities.add(identity(statSync(link)));
+      });
     } catch (error) {
       // Exiting tasks can retain /proc entries after losing their address
       // space/descriptors. ESRCH is an exited observation, not unreadable use.

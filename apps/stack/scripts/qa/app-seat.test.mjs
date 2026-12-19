@@ -1,7 +1,7 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -238,6 +238,80 @@ test('owned stop retires a disposable checkout after its last user and can keep 
   assert.equal(existsSync(join(mine, 'install.log')), true);
   assert.equal(existsSync(join(root, 'stack-state', 'retained.sqlite')), true);
   assert.equal(spawnSync(stop[0], stop.slice(1), opts).status, 0);
+});
+
+test('legacy retirement preserves worktrees with live units or pathname holders and removes a stopped, unused checkout', { skip: process.platform !== 'linux' }, t => {
+  const root = mkdtempSync(join(tmpdir(), 'app-seat-legacy-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  const proc = join(root, 'proc');
+  const pid = '12345';
+  const holder = join(proc, pid);
+  const seat = join(root, 'app-seats', 'legacy');
+  const repo = join(root, 'app-seats', 'source.git');
+  const checkout = join(seat, 'checkout');
+  const source = join(root, 'source');
+  for (const dir of [bin, seat, join(holder, 'fd')]) mkdirSync(dir, { recursive: true });
+  execFileSync('git', ['init', '--quiet', source]);
+  execFileSync('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'fixture']);
+  execFileSync('git', ['clone', '--quiet', '--bare', source, repo]);
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '--quiet', '--detach', checkout, 'HEAD']);
+  writeFileSync(join(seat, 'owner'), 'lane-a\napp\n');
+  writeFileSync(join(seat, 'stopped'), '');
+  writeFileSync(join(seat, 'install.log'), 'install evidence');
+  writeFileSync(join(holder, 'status'), 'State:\tS\nKthread:\t0\n');
+  writeFileSync(join(holder, 'cgroup'), '0::/user.slice/borrowed-metro.service\n');
+  const tracked = join(checkout, 'asset name');
+  writeFileSync(tracked, 'borrowed contents');
+  for (const [command, body] of Object.entries({
+    systemctl: [
+      'case "$2" in',
+      '  show) if [ "$3" = "$TEST_ACTIVE_UNIT" ]; then printf "MainPID=12345\\nControlPID=0\\nActiveState=active\\n";',
+      '    else printf "MainPID=0\\nControlPID=0\\nActiveState=inactive\\n"; fi;;',
+      '  *) exit 99;;',
+      'esac',
+    ].join('\n'),
+    sudo: 'shift 2; exec "$@" "$TEST_PROC_ROOT"',
+  })) writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+  const observer = new URL('../utils/proc/process_pathnames.mjs', import.meta.url);
+  const run = (activeUnit = '') => spawnSync('bash', [worker, 'stop', root, 'lane-a', 'legacy', '--retire-legacy'], {
+    env: { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_PROC_ROOT: proc, TEST_ACTIVE_UNIT: activeUnit,
+      HAPPIER_QA_CHECKOUT_PATHNAMES: existsSync(observer) ? readFileSync(observer, 'utf8') : '' },
+    encoding: 'utf8',
+  });
+  const refusal = result => {
+    assert.notEqual(result.status, 0, 'legacy retirement must refuse a live holder');
+    assert.match(result.stderr, /12345/);
+    assert.equal(existsSync(checkout), true);
+  };
+  for (const role of ['server', 'metro', 'install']) {
+    const unit = 'app-seat-legacy-' + role + '.service';
+    const active = run(unit);
+    refusal(active);
+    assert.ok(active.stderr.includes(unit));
+  }
+  for (const kind of ['cwd', 'open file', 'mapped file']) {
+    const cwd = join(holder, 'cwd');
+    const fd = join(holder, 'fd', '7');
+    symlinkSync(kind === 'cwd' ? checkout : source, cwd);
+    if (kind === 'open file') symlinkSync(tracked, fd);
+    writeFileSync(join(holder, 'maps'), kind === 'mapped file' ? '1-2 r--p 00000000 00:01 123 ' + tracked + '\n' : '');
+    const result = run();
+    refusal(result);
+    assert.match(result.stderr, /borrowed-metro\.service/);
+    rmSync(cwd);
+    if (kind === 'open file') rmSync(fd);
+  }
+  const unavailable = run();
+  refusal(unavailable);
+  assert.match(unavailable.stderr, /census unavailable/);
+  writeFileSync(join(holder, 'maps'), '1-2 r--p 00000000 00:01 123 ' + checkout + '-other/asset\n');
+  symlinkSync(source, join(holder, 'cwd'));
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(checkout), false);
+  assert.doesNotMatch(execFileSync('git', ['-C', repo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' }), /\/legacy\/checkout/);
+  assert.equal(readFileSync(join(seat, 'install.log'), 'utf8'), 'install evidence');
 });
 
 test('a failed seat install passes the worker store and retires its partial checkout', { skip: process.platform !== 'linux' }, t => {

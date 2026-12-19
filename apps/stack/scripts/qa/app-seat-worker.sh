@@ -104,12 +104,50 @@ list_seats() {
   done
 }
 
+retire_legacy_checkout() (
+  local state=$1 seat=$2 label=$3 checkout="$2/checkout" unit properties key value active main_pid control_pid
+  flock 8 || fail "Could not lock legacy seat $label"
+  [[ -f "$seat/stopped" && ! -e "$seat/checkout.lock" && ! -L "$seat/checkout.lock" ]] ||
+    fail "Seat $label must be stopped and have a legacy checkout"
+  [[ -d "$checkout" && ! -L "$checkout" ]] || fail "No legacy checkout for $label"
+  for unit in "$(seat_unit "$label" home)" "$(seat_unit "$label" app)" "app-seat-$label-install.service"; do
+    active= main_pid= control_pid=
+    properties=$(systemctl --user show "$unit" -p ActiveState -p MainPID -p ControlPID) ||
+      fail "Could not verify unit $unit"
+    while IFS='=' read -r key value; do
+      case "$key" in
+        ActiveState) active=$value ;;
+        MainPID) main_pid=$value ;;
+        ControlPID) control_pid=$value ;;
+      esac
+    done <<< "$properties"
+    if [[ ( $active != inactive && $active != failed ) || $main_pid != 0 || $control_pid != 0 ]]; then
+      local pid=$main_pid
+      if [[ -z "$pid" || $pid == 0 ]]; then pid=$control_pid; fi
+      if [[ -z "$pid" || $pid == 0 ]]; then pid=unavailable; fi
+      fail "Seat $label has a live or unverified unit $unit (PID $pid, state $active)"
+    fi
+  done
+  # A legacy borrower can lack the current checkout lock. Observe the host's
+  # pathnames with privilege, then remove the Git worktree as the seat user.
+  sudo -n -- "$(command -v node)" --input-type=module -e "${HAPPIER_QA_CHECKOUT_PATHNAMES:?Missing checkout pathname observer}
+    try { assertCheckoutPathnamesUnused(...process.argv.slice(1)); }
+    catch (error) { console.error(error.message); process.exitCode = 1; }
+  " -- "$checkout" || return "$?"
+  git -C "$state/source.git" worktree remove --force "$checkout" || return "$?"
+  printf 'Retired legacy checkout %s\n' "$label"
+) 8>>"$2/operation.lock"
+
 stop_seat() {
   local state="$1/app-seats" owner=$2 label=$3 mode unit port backend config first=true
   local keep_checkout=${4-}
   local seat="$state/$label" stack="app-seat-$label"
   local storage="$1/stack-state"
   require_owner "$seat" "$owner"
+  if [[ $keep_checkout == --retire-legacy ]]; then
+    retire_legacy_checkout "$state" "$seat" "$label"
+    return
+  fi
   mode=$(sed -n '2p' "$seat/owner")
   unit=$(seat_unit "$label" "$mode")
   (
@@ -232,6 +270,11 @@ launch() {
     exec {checkout_guard}>>"$checkout_lock"
     flock -s "$checkout_guard"
     checkout_command=(flock --shared --no-fork "$checkout_lock")
+  else
+    # Serialize legacy borrow startup with the donor's retirement census.
+    # The detached service holds its checkout by pathname once it starts.
+    exec {checkout_guard}>>"$checkout_seat/operation.lock"
+    flock -s "$checkout_guard"
   fi
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
   export PATH="$target_home/cache/pnpm-toolchain/bin:$PATH"
