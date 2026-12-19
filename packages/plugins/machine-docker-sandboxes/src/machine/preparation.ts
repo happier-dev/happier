@@ -58,12 +58,22 @@ export function createDockerSandboxesPreparation(exec: Pick<ExecService, 'run'>,
         failureCode = 'docker_sandbox_prepare_setup_failed';
         const directory = `/tmp/${builder.sandboxName}`;
         if (!isSuccessfulProcessResult(await native.exec(builder, ['mkdir', '-p', '--', directory], signal))) return unknown(operation, failureCode);
-        for (const file of input.cli.files) {
+        signal?.throwIfAborted();
+        const settledUploads = await Promise.allSettled(input.cli.files.map(async (file) => {
+          signal?.throwIfAborted();
           const guestPath = posix.join(directory, file.path);
-          if (!isSuccessfulProcessResult(await native.exec(builder, ['sh', '-eu', '-c',
+          return isSuccessfulProcessResult(await native.exec(builder, ['sh', '-eu', '-c',
             'mkdir -p -- "$1"; umask 077; cat > "$2"', 'happier-prepare-file', posix.dirname(guestPath), guestPath],
-            signal, Buffer.from(file.contentsBase64, 'base64')))) return unknown(operation, failureCode);
+            signal, Buffer.from(file.contentsBase64, 'base64')));
+        }));
+        for (const entry of settledUploads) {
+          if (entry.status === 'rejected') throw entry.reason;
+          if (!entry.value) {
+            signal?.throwIfAborted();
+            return unknown(operation, failureCode);
+          }
         }
+        signal?.throwIfAborted();
         // The canonical supplier's script expects its public payload files in
         // the working directory. No provider credential acquisition occurs here.
         const script = buildMachineProvisionerPreparationInstallScript({ cli: input.cli, stageDirectory: directory, setupScript: input.setupScript })

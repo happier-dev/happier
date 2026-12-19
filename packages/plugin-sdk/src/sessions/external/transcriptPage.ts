@@ -13,29 +13,72 @@ export async function fitAgentExternalSessionsTranscriptPage<T>(input: Readonly<
     sizeHint?: Readonly<{ emptyEnvelopeBytes: number; itemAt: (index: number) => unknown }>;
 }>): Promise<T | undefined> {
     let { start, end } = input;
-    const trim = () => {
-        if (input.direction === 'older') start += 1;
-        else end -= 1;
-    };
+    const older = input.direction === 'older';
 
     if (input.sizeHint && input.maxSerializedBytes !== undefined && end - start > 1) {
         const { itemAt, emptyEnvelopeBytes } = input.sizeHint;
-        const initialStart = start;
-        const sizes = Array.from({ length: end - start }, (_, index) =>
-            Buffer.byteLength(JSON.stringify(itemAt(initialStart + index))));
-        let estimatedBytes = emptyEnvelopeBytes + end - start - 1
-            + sizes.reduce((total, size) => total + size, 0);
-        while (end - start > 1 && estimatedBytes > input.maxSerializedBytes) {
-            const edge = input.direction === 'older' ? start : end - 1;
-            estimatedBytes -= sizes[edge - initialStart]! + 1;
-            trim();
+        const count = end - start;
+        const itemSize = (offset: number) =>
+            Buffer.byteLength(JSON.stringify(itemAt(older ? end - 1 - offset : start + offset)));
+        let estimatedBytes = emptyEnvelopeBytes + itemSize(0);
+        let kept = 1;
+        if (estimatedBytes <= input.maxSerializedBytes) {
+            while (kept < count) {
+                const nextBytes = estimatedBytes + 1 + itemSize(kept);
+                if (nextBytes > input.maxSerializedBytes) break;
+                estimatedBytes = nextBytes;
+                kept += 1;
+            }
         }
+        if (older) start = end - kept;
+        else end = start + kept;
     }
 
-    for (;;) {
-        const value = await input.build(start, end);
-        if (isAgentExternalSessionsResultWithinByteBudget({ ok: true, value }, input.maxSerializedBytes)) return value;
-        if (end - start <= 1) return undefined;
-        trim();
+    const initialValue = await input.build(start, end);
+    if (isAgentExternalSessionsResultWithinByteBudget({ ok: true, value: initialValue }, input.maxSerializedBytes)) {
+        return initialValue;
     }
+
+    const maxCount = end - start;
+    if (maxCount <= 1) return undefined;
+
+    const tryCount = async (count: number): Promise<Readonly<{ value: T }> | undefined> => {
+        const value = older
+            ? await input.build(end - count, end)
+            : await input.build(start, start + count);
+        return isAgentExternalSessionsResultWithinByteBudget({ ok: true, value }, input.maxSerializedBytes)
+            ? { value }
+            : undefined;
+    };
+
+    let low = 0;
+    let high = maxCount;
+    let best: Readonly<{ value: T }> | undefined;
+    if (input.sizeHint) {
+        let step = 1;
+        while (high > 1) {
+            const candidate = Math.max(1, high - step);
+            const fitted = await tryCount(candidate);
+            if (fitted !== undefined) {
+                low = candidate;
+                best = fitted;
+                break;
+            }
+            high = candidate;
+            step *= 2;
+        }
+        if (best === undefined) return undefined;
+    }
+
+    while (low + 1 < high) {
+        const mid = low + Math.floor((high - low) / 2);
+        const fitted = await tryCount(mid);
+        if (fitted !== undefined) {
+            low = mid;
+            best = fitted;
+        } else {
+            high = mid;
+        }
+    }
+    return best?.value;
 }

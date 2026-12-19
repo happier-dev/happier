@@ -97,8 +97,8 @@ export function createDaytonaPreparationClient(request: typeof fetch, signal?: A
     if (!parsed.success) throw new SnapshotError('daytona_snapshot_invalid_response');
     const access = parsed.data;
     if (access.organizationId !== organizationId) throw new SnapshotError('daytona_snapshot_identity_mismatch');
-    const hashes: string[] = [];
-    for (const file of files) {
+    signal?.throwIfAborted();
+    const settled = await Promise.allSettled(files.map(async (file) => {
       signal?.throwIfAborted();
       const context = createDaytonaContextFile(file);
       const url = new URL(access.storageUrl);
@@ -107,8 +107,14 @@ export function createDaytonaPreparationClient(request: typeof fetch, signal?: A
         headers: { 'content-type': 'application/x-tar' } });
       const response = await (options.storageFetch ?? fetch)(url, { method: 'PUT', signal, redirect: 'error', headers, body: context.bytes });
       if (!response.ok) throw new SnapshotError('daytona_snapshot_context_upload_unavailable', response.status);
-      hashes.push(context.hash);
+      return context.hash;
+    }));
+    const hashes: string[] = [];
+    for (const entry of settled) {
+      if (entry.status === 'rejected') throw entry.reason;
+      hashes.push(entry.value);
     }
+    signal?.throwIfAborted();
     return hashes;
   }
   async function build(input: { operationId: string; input: BuildInput }): Promise<BuildResult> {

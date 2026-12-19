@@ -60,8 +60,13 @@ function resolveCurrentLaunchableAgentCli(agentId: string, processEnv: NodeJS.Pr
     }
 }
 
-async function readVersionObservationIdentity(launch: AgentCliLaunchSpec, processEnv: NodeJS.ProcessEnv,
-    environment: ReadinessOptionsForHost['environment']) {
+type SortedEnvEntries = readonly [string, string | undefined][];
+
+async function readVersionObservationIdentity(
+    launch: AgentCliLaunchSpec,
+    sortedProcessEnv: SortedEnvEntries,
+    sortedEnvironment: SortedEnvEntries,
+) {
     try {
         const paths = [...new Set([launch.resolvedPath, launch.command, ...launch.args.filter(isAbsolute)])];
         const files = await Promise.all(paths.map(async path => {
@@ -70,7 +75,7 @@ async function readVersionObservationIdentity(launch: AgentCliLaunchSpec, proces
         }));
         // Retain no extra copy of credentials that may be present in either environment.
         return createHash('sha256').update(JSON.stringify([
-            launch, files, Object.entries(processEnv).sort(), Object.entries(environment ?? {}).sort(),
+            launch, files, sortedProcessEnv, sortedEnvironment,
         ])).digest('hex');
     } catch {
         // An unreadable executable cannot establish reusable version facts.
@@ -92,7 +97,7 @@ export function createPluginAgentCliReadinessService(
         ) {
             assertNotAborted(request.signal);
             const processEnv = params.processEnv ?? options?.processEnv ?? sessionProcessEnvironment();
-            const launchable: Array<Readonly<{ agentId: string; version?: string }>> = [];
+            const resolvedCandidates: Array<Readonly<{ agentId: string; launch: AgentCliLaunchSpec }>> = [];
             for (const agentId of uniqueCandidates(request.candidates)) {
                 assertNotAborted(request.signal);
                 const launch = resolveCurrentLaunchableAgentCli(agentId, processEnv);
@@ -103,32 +108,47 @@ export function createPluginAgentCliReadinessService(
                         message: 'Authorized Agent CLI version execution is unavailable',
                     });
                 }
+                resolvedCandidates.push({ agentId, launch });
+            }
+            if (resolvedCandidates.length === 0) {
+                assertNotAborted(request.signal);
+                return Object.freeze({ launchable: Object.freeze([]) });
+            }
+            if (request.includeVersion !== true || !options?.runVersionCommand) {
+                assertNotAborted(request.signal);
+                return Object.freeze({
+                    launchable: Object.freeze(resolvedCandidates.map(({ agentId }) => Object.freeze({ agentId }))),
+                });
+            }
+            const runVersionCommand = options.runVersionCommand;
+            const sortedProcessEnv = Object.entries(processEnv).sort();
+            const sortedEnvironment = Object.entries(options.environment ?? {}).sort();
+            const launchable = await Promise.all(resolvedCandidates.map(async ({ agentId, launch }) => {
+                assertNotAborted(request.signal);
+                const identity = await readVersionObservationIdentity(launch, sortedProcessEnv, sortedEnvironment);
+                assertNotAborted(request.signal);
                 let version: string | null = null;
-                if (request.includeVersion === true && options?.runVersionCommand) {
-                    const identity = await readVersionObservationIdentity(launch, processEnv, options.environment);
+                const previous = versions.get(agentId);
+                if (identity !== null && previous?.identity === identity) version = previous.version;
+                else {
+                    versions.delete(agentId);
+                    version = await probeResolvedAgentCliVersion({
+                        agentId,
+                        launch,
+                        runVersionCommand,
+                        env: processEnv,
+                        signal: request.signal,
+                    });
                     assertNotAborted(request.signal);
-                    const previous = versions.get(agentId);
-                    if (identity !== null && previous?.identity === identity) version = previous.version;
-                    else {
-                        versions.delete(agentId);
-                        version = await probeResolvedAgentCliVersion({
-                            agentId,
-                            launch,
-                            runVersionCommand: options.runVersionCommand,
-                            env: processEnv,
-                            signal: request.signal,
-                        });
-                        assertNotAborted(request.signal);
-                        const currentIdentity = version && identity !== null
-                            ? await readVersionObservationIdentity(launch, processEnv, options.environment) : null;
-                        assertNotAborted(request.signal);
-                        if (version && identity !== null && identity === currentIdentity) {
-                            versions.set(agentId, { identity, version });
-                        }
+                    const currentIdentity = version && identity !== null
+                        ? await readVersionObservationIdentity(launch, sortedProcessEnv, sortedEnvironment) : null;
+                    assertNotAborted(request.signal);
+                    if (version && identity !== null && identity === currentIdentity) {
+                        versions.set(agentId, { identity, version });
                     }
                 }
-                launchable.push(Object.freeze({ agentId, ...(version ? { version } : {}) }));
-            }
+                return Object.freeze({ agentId, ...(version ? { version } : {}) });
+            }));
             assertNotAborted(request.signal);
             return Object.freeze({ launchable: Object.freeze(launchable) });
         },
