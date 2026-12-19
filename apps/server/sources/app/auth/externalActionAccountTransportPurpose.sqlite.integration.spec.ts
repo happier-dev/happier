@@ -1,3 +1,8 @@
+import { createMachinePool } from '@/app/machines/pools/machinePoolService';
+import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
+import { selectMachinePoolCandidate, deriveLocalRepositoryMachineIdsForRepositoryV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
+import { MachinePoolResolveResultV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { normalizeUsageQuery, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -141,6 +146,101 @@ afterAll(async () => {
 });
 
 describe('signed Account Action transport purpose', () => {
+  it('carries Pool locality from a distinct admitted requester through selected rows and cold Home resolves', async () => {
+    process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED = '1';
+    const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const keys = tweetnacl.sign.keyPair();
+    const signer = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: signer.id,
+      principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+    const workers = await Promise.all(['cold', 'warm'].map(() => db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: requester.id, metadata: '{}' } })));
+    const homeId = await getOrCreateServerIdentityId();
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/locality' } as const;
+    const requestKey = 'requester-locality';
+    const members = workers.map(worker => ({ machineId: worker.id, priorityTier: 0, enabled: true }));
+    const baseline = selectMachinePoolCandidate({ purpose: 'session', members, requestKey,
+      availableMachineIds: new Set(workers.map(worker => worker.id)) });
+    if (!baseline) throw new Error('Expected tied workers');
+    const cold = baseline.machineId;
+    const warm = workers.find(worker => worker.id !== cold)!.id;
+    const io = { in: () => ({ fetchSockets: async () => workers.map(worker => ({
+      data: { clientType: 'machine-scoped', userId: requester.id, machineId: worker.id } })) }) };
+    const poolId = crypto.randomUUID();
+    expect(await createMachinePool({ accountId: requester.id, io, input: { poolId,
+      name: plainPrivateLabel('Requester Pool'), members } })).toMatchObject({ ok: true });
+    const writeRef = async (accountId: string, machineId: string, serverId = homeId, repo = repository) => {
+      const id = crypto.randomUUID();
+      const key = { kind: 'workspace-ref', serverId, id } as const;
+      expect(await mutateProjectAccountRows({ accountId, request: { topologyChange: true, expectedRefs: [], mutations: [
+        { key: { kind: 'relationship-graph' }, expectedRevision: 'absent', content: { t: 'plain', v: {
+          key: { kind: 'relationship-graph' }, value: { relationships: [] } } } },
+        { key, expectedRevision: 'absent', content: { t: 'plain', v: { key, value: {
+          id, serverId, machineId, rootPath: '/repo', repositoryIdentity: repo, createdAtMs: 1 } } } },
+      ] } })).toMatchObject({ status: 'updated' });
+    };
+    // Opposite observations make a custodian fallback choose the wrong exact Machine.
+    await writeRef(requester.id, warm);
+    await writeRef(custodian.id, cold);
+    const input = { poolId, requestKey, repository, purpose: 'session' as const };
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['machines.pools.resolve'] },
+      targets: { sessions: [], machines: [signer.id], environments: [] } };
+    const pat = await auth.createApiToken({ accountId: requester.id, tokenId: crypto.randomUUID(),
+      label: plainPrivateLabel('Scoped Pool'), grant });
+    const principal = await auth.verifyPat(pat.token);
+    if (!principal.ok) throw new Error('Expected scoped principal');
+    const root = await auth.mintExternalActionExecutionAuthorization({ accountId: requester.id, serverIdentityId: homeId,
+      principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+      actionId: 'machines.pools.resolve', machineId: signer.id, target: { kind: 'machine', machineId: signer.id },
+      requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43) }, { input });
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    enableAuthentication(app);
+    registerProjectAccountRowRoutes(app);
+    registerMachinePoolRoutes(app, { io });
+    const signed = (path: string, body: unknown) => app.inject({ method: 'POST', url: path, payload: body,
+      headers: { ...currentAccountStoredContentCompatibilityHeaders,
+        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+        [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'machines.pools.resolve',
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+          effectActionId: 'machines.pools.resolve', target: root.binding.target, installationId: signer.installationId!,
+          requestId: root.binding.requestId, method: 'POST', path, body, privateKey: keys.secretKey }) } });
+    try {
+      const selection = { serverId: homeId, kinds: ['workspace-ref'] };
+      const rows = await signed(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, selection);
+      expect(rows.statusCode, rows.body).toBe(200);
+      const observed = ProjectAccountRowListResponseV1Schema.parse(rows.json());
+      if (observed.status !== 'listed') throw new Error('Expected requester Project observation');
+      const localRepositoryMachineIds = deriveLocalRepositoryMachineIdsForRepositoryV1(observed.rows.flatMap(row =>
+        row.content?.t === 'plain' && 'rootPath' in row.content.v.value ? [row.content.v.value] : []), repository);
+      expect(localRepositoryMachineIds).toEqual([warm]);
+      for (const body of [input, { ...input, localRepositoryMachineIds }]) {
+        const resolved = await signed('/v1/machines/pools/resolve', body);
+        expect(resolved.statusCode, resolved.body).toBe(200);
+        expect(MachinePoolResolveResultV1Schema.parse(resolved.json())).toEqual({
+          kind: 'resolved', poolId, machineId: warm, priorityTier: 0, repositoryLocality: 'matched' });
+      }
+      // Supplied replay observations, including an explicit empty census, remain authoritative hints.
+      const replay = await signed('/v1/machines/pools/resolve', { ...input, localRepositoryMachineIds: [] });
+      expect(replay.statusCode, replay.body).toBe(200);
+      expect(replay.json()).toMatchObject({ machineId: cold, repositoryLocality: 'none' });
+      for (const selection of [{}, { serverId: 'foreign-home', kinds: ['workspace-ref'] },
+        { serverId: homeId, kinds: ['relationship-graph'] }, { serverId: homeId, kinds: ['workspace-ref'], includeAuthoringSession: true }]) {
+        expect((await signed(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, selection)).statusCode).toBe(401);
+      }
+      const outsider = await app.inject({ method: 'POST', url: '/v1/machines/pools/resolve', payload: input,
+        headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${await auth.createToken(custodian.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` } });
+      expect(outsider.statusCode, outsider.body).toBe(404);
+    } finally { await app.close(); delete process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED; }
+  });
+
   it.each(['machines.pools.create', 'machines.pools.update'] as const)(
     'lets %s prepare an authored private label with the requester Account', async actionId => {
       const account = await db.account.create({ data: { encryptionMode: 'plain' } });

@@ -17,6 +17,9 @@ import {
     type MachineDaemonPresenceInventory,
     type MachineDaemonPresenceSocketServer,
 } from "../machineDaemonPresence";
+import { listProjectAccountRowsInTx } from '@/app/projects/projectAccountRowService';
+import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
+import { deriveLocalRepositoryMachineIdsForRepositoryV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
 import { selectMachinePoolCandidate } from "@happier-dev/protocol/machines/pools";
 import { acquireTeamCredentialBrokerPoolAdmissionInTx, clearTeamCredentialBrokerPoolReferencesInTx, readTeamCredentialBrokerPoolReferenceSummaryInTx } from "@/app/teams/credentials/resourceBrokerPoolLifecycle";
 import { acquireMachinePoolMutationFenceInTx } from "./machinePoolMutationFence";
@@ -688,8 +691,20 @@ export async function resolveMachinePool(params: Readonly<{
     if (stored.availableMachineIds.size === 0) {
         return { ok: true, value: { kind: "unavailable", poolId: stored.poolId, reason: "no_available_machine" } };
     }
-    const localRepositoryMachineIds = params.input.localRepositoryMachineIds === undefined ? undefined
-        : new Set(params.input.localRepositoryMachineIds.filter(machineId => stored.availableMachineIds.has(machineId)));
+    let locality = params.input.localRepositoryMachineIds;
+    if (locality === undefined && params.input.repository) {
+        const serverId = await initializeServerIdentityCache();
+        const observation = await inReadSnapshot(tx => listProjectAccountRowsInTx(tx, {
+            accountId: params.accountId, serverId, kinds: ['workspace-ref'],
+        }));
+        // Home can consume plain requester rows only. E2EE locality is carried by the Account host.
+        if (observation.status === 'listed' && !observation.rows.some(row => row.content?.t === 'encrypted')) {
+            locality = deriveLocalRepositoryMachineIdsForRepositoryV1(observation.rows.flatMap(row =>
+                row.content?.t === 'plain' && 'rootPath' in row.content.v.value ? [row.content.v.value] : []), params.input.repository);
+        }
+    }
+    const localRepositoryMachineIds = locality === undefined ? undefined
+        : new Set(locality.filter(machineId => stored.availableMachineIds.has(machineId)));
     const selected = selectMachinePoolCandidate({
         purpose: "session",
         members: stored.members,

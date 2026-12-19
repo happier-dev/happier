@@ -15,7 +15,7 @@ import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/reboot
 import { isManagedReferenceCensusActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineDeploymentReferencesInputV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
-import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_LIST_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
+import { MACHINE_POOL_RESOLVE_ACTION_ID_V1, MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_LIST_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { isSessionSpawnHomeDefaultsReadEffectV1 } from '@happier-dev/protocol/actions/actionIds';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
@@ -3750,6 +3750,13 @@ function isProjectAccountMetadataHttpPurpose(verified: VerifiedExternalActionExe
     proof: ExternalActionExecutionRequestProof): boolean {
     if (verified.effectActionId !== verified.binding.actionId) return false;
     const actionId = verified.binding.actionId;
+    if (actionId === MACHINE_POOL_RESOLVE_ACTION_ID_V1) {
+        const selection = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
+        return proof.method.toUpperCase() === 'POST' && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+            && selection.success && selection.data.serverId === verified.binding.serverIdentityId
+            && selection.data.kinds?.length === 1 && selection.data.kinds[0] === 'workspace-ref'
+            && selection.data.includeAuthoringSession === undefined;
+    }
     // This read has exact signed selectors; its purpose owner below must bind
     // those operands before the Account row-family transport can admit it.
     if (actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) return false;
