@@ -3348,11 +3348,14 @@
 | `./providers` | `SessionModelSelectionV1Schema` | value | any |
 | `./providers` | `areProviderContributionKeysEqualV1` | value | any |
 | `./providers` | `buildProviderReasoningModelOptions` | value | any |
+| `./providers` | `buildProviderThinkingControlBody` | value | any |
 | `./providers` | `containsProviderRegisteredSensitiveValue` | value | any |
 | `./providers` | `createProviderErrorV1` | value | any |
 | `./providers` | `formatProviderReasoningEffortLevelLabel` | value | any |
+| `./providers` | `formatProviderRequestRoutingV1` | value | any |
 | `./providers` | `formatReasoningEffortTierLabel` | value | any |
 | `./providers` | `isOpenAIResponsesBearerDestinationV1` | value | any |
+| `./providers` | `isProviderThinkingSwitchValue` | value | any |
 | `./providers` | `normalizeProviderCredentialHeaderName` | value | any |
 | `./providers` | `projectAnthropicNativeBasePath` | value | any |
 | `./providers` | `providerCatalogFields` | value | any |

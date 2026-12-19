@@ -51,6 +51,8 @@ export type ScmRepositoryActionInputById = {
     };
     readonly "scm.hostingRepository.resolveAddress": {
         address: string;
+    } & {
+        clientId?: string | undefined;
     };
     readonly "scm.hostingRepository.get": {
         selector: ActionDtoShape_5f146c228340154b;
