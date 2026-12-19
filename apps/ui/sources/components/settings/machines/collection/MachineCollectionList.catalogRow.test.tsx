@@ -128,8 +128,8 @@ it('heads the machines with their own group alone', async () => {
 });
 
 // Owner 2026-11-15 (B2, ade8e626) and owner bar 11-16: rows follow their content and draw no unlabelled sparklines.
-// Only a machine that needs attention has a second line (its word and value); a calm or silent one keeps one line.
-it('keeps a second line only for an online machine that needs attention', async () => {
+// The rail keeps machine identity and presence on one line. The overview and popover carry resource attention.
+it('keeps a reporting Machine on one rail line while presence updates still arrive', async () => {
     await home.reset();
     const profileId = await home.addHome({
         name: 'Studio Home', serverUrl: 'https://studio.example',
@@ -168,8 +168,9 @@ it('keeps a second line only for an online machine that needs attention', async 
     const screen = await renderScreen(<React.Profiler id="rail" onRender={commits}><MachineCollectionRail /></React.Profiler>);
     await waitForHomeGovernance(() => {
         expect(screen.getTextContent()).toContain('silent-machine');
-        expect(screen.findByTestId(`settings.machines.row.${profileId}.reporting-machine.summary`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('reporting-machine');
     });
+    expect(screen.findByTestId(`settings.machines.row.${profileId}.reporting-machine.summary`)).toBeNull();
     expect(screen.findByTestId(`settings.machines.row.${profileId}.silent-machine.summary`)).toBeNull();
     expect(screen.findByTestId(`settings.machines.row.${profileId}.calm-machine.summary`)).toBeNull();
     const silentRow = screen.tree.findAll(node => typeof node.type !== 'string'

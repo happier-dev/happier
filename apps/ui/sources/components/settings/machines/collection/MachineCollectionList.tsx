@@ -61,8 +61,7 @@ import { ManagedMachineReadApprovalNotice } from '../managed/ManagedMachineReadA
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { useMachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
-import { MachineEnrollmentRecoveryLine, MachineListRowSummaryContent, useMachinePublishedHeadlineReason } from '@/components/machines/summary/MachineListRowSummary';
-import { MachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
+import { MachineEnrollmentRecoveryLine } from '@/components/machines/summary/MachineListRowSummary';
 import { useThisComputerServiceSummary } from '../localControl/useThisComputerServiceSummary';
 
 /** The collection offers a search field only once it no longer fits at a glance (the one list threshold). */
@@ -192,19 +191,13 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
     const row = props.row;
     const thisComputerMachineId = useThisComputerMachineId();
     const isThisComputer = (row.kind === 'machine' ? row.machineId : row.enrolledMachineId) === thisComputerMachineId;
-    const summaryRef = React.useRef<View>(null);
-    const quietWord = row.reason ?? row.presenceWord ?? row.ownership;
     // The rail's one word: a native word (Asleep) as the presence owner says it; a machine that is simply offline
     // says Offline, its last-seen time staying in the accessible name and on its page.
     const railWord = row.reason ?? (row.kind === 'managed' || row.presenceSource?.managedPresence ? row.presenceWord
         : row.fleetPresence?.online === false ? t('machineDetailPage.offline') : row.presenceWord) ?? row.ownership;
-    // Show required enrollment recovery independently of live resources and presence.
-    const headline = useMachinePublishedHeadlineReason(row.serverId, row.kind === 'machine' && row.online ? row.machineId : '');
-    const liveSummary = !row.enrollmentRecovery && row.kind === 'machine' && row.online && headline !== null;
     return <WorkspaceDestinationRow href={props.href} entityTitle={row.title}>{actions => (
         rail ? (
-            // One line (lab m-defaults rail): the name, then its one word at the row's end. A machine whose live summary
-            // is shown keeps that summary on the line beneath; the host and platform stay in the accessible name.
+            // The rail shows identity and presence. Readings are in the Machines popover.
             <Item
                 rowRole="catalogRow"
                 key={machineCollectionRowKey(row)}
@@ -213,23 +206,8 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
                 titleQualifier={row.titleParts.hint}
                 // One line with or without a qualifier: a wrapping name ("Docker container") drew under its end word.
                 titleLines={1}
-                detail={liveSummary ? undefined : railWord ?? undefined}
-                subtitle={row.enrollmentRecovery ? <MachineEnrollmentRecoveryLine /> : liveSummary ? (
-                    <MachineResourceLiveDemand
-                        machineKeys={[{ serverId: row.serverId, machineId: row.machineId }]}
-                        detail="summary" enabled viewportRef={summaryRef}>
-                    {measure => <View ref={summaryRef} collapsable={false} onLayout={measure} style={railRowStyles.line}>
-                        <MachineListRowSummaryContent
-                            publishedHeadline={headline}
-                            testID={`settings.machines.row.${row.serverId}.${row.machineId}.summary`}
-                            serverId={row.serverId}
-                            machineId={row.machineId}
-                            online={row.online}
-                            quietWord={quietWord}
-                        />
-                    </View>}
-                    </MachineResourceLiveDemand>
-                ) : undefined}
+                detail={railWord ?? undefined}
+                subtitle={row.enrollmentRecovery ? <MachineEnrollmentRecoveryLine /> : undefined}
                 accessibilityLabel={[row.title, statusLine(row, true),
                     row.enrollmentRecovery ? t('machineDetailPage.recovery.enrollmentRequired') : null].filter(Boolean).join(', ')}
                 icon={(
@@ -860,10 +838,6 @@ export const MachineCollectionRail = React.memo(function MachineCollectionRail()
     const addOptions = useMachineAddOptions(viewModel.visibleMachineGroups, poolProjections);
     return <MachineCollectionList variant="rail" viewModel={viewModel} addOptions={addOptions} poolProjections={poolProjections} />;
 });
-
-const railRowStyles = StyleSheet.create((theme) => ({
-    line: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
-}));
 
 const stylesheet = StyleSheet.create(() => ({
 }));
