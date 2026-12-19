@@ -2483,6 +2483,27 @@ The check adds the 8.6 GB emergency reserve to the stated write budget. Exit 75
 means that filesystem has less space than the launch actually needs. Worker
 admission checks the worker filesystem independently.
 
+For a native Windows CLI source check, configure a `platform: windows` dev
+target with an SSH alias, an `sshConfigFile`, and a writable absolute `repoDir`
+for temporary checkouts. Point `HAPPIER_EXEC_CONFIG_PATH` at that execution
+configuration. The Windows host needs Git for Windows and Node on PATH. The
+runner prepares the tree’s locked dependencies on that host and runs the
+command from `apps/cli` with a fresh Happier home.
+
+```bash
+node scripts/testing/runExactTree.mjs --foreground --base "$revision" \
+  --component apps/cli --windows-target windows1-host -- \
+  node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs src/index.ts --version
+```
+
+This explicit development route accepts one selected commit or tree and optional
+`--patch` inputs. Git materializes symlink entries as files containing their
+link targets, so Windows developer mode is unnecessary. Use a raw Windows
+command after `--`. The
+`[exact-tree] windows-result` record identifies the target, tree, terminal phase
+and exit code. The runner reports cleanup failures separately and prints the
+scratch path if it cannot confirm remote completion.
+
 On Linux, eligible focused exact invocations wait in the coordinating
 checkout's controller by default. `HAPPIER_COMMIT_TYPECHECK_WORKERS`
 restricts the eligible workers. Once selected, the scoped route reports

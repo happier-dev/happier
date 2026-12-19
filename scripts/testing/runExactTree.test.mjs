@@ -65,6 +65,17 @@ function fixture(t, { component = 'component', setupSource, changeLayout = true 
 
 const command = ['--', 'node', '-e', 'process.exitCode = 0'];
 
+test('an explicit Windows run keeps the selected CLI tree and refuses paired Linux-only work', t => {
+  const component = 'apps/cli';
+  const { repo, base, baseTree } = fixture(t, { component });
+  const selection = ['--component', component, '--base', base, '--windows-target', 'windows1-host'];
+  const request = prepareExactTreeInput(repo, [...selection, ...command]);
+  assert.equal(request.windowsTarget, 'windows1-host');
+  assert.equal(request.green, baseTree);
+  assert.throws(() => prepareExactTreeInput(repo, [...selection, '--red', ...command]),
+    { code: 'exact-tree-invalid-windows-request' });
+});
+
 test('named CLI exact phases separate proven host preparation from legacy Vitest memory history', async t => {
   const component = 'apps/cli';
   const candidate = 'src/focused.test.ts';

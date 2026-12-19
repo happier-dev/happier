@@ -18,6 +18,7 @@ const toolingRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const options = {
   base: { type: 'string' },
   component: { type: 'string' },
+  'windows-target': { type: 'string' },
   class: { type: 'string' },
   'required-tools': { type: 'string', multiple: true, default: [] },
   'queue-first': { type: 'boolean' },
@@ -119,7 +120,7 @@ export function exactTreeLayoutChanged(status) {
 
 export function prepareExactTreeInput(cwd, argv) {
   const separator = argv.indexOf('--');
-  const { values } = parseArgs({ options, args: separator < 0 ? argv : argv.slice(0, separator) });
+  const { values, tokens } = parseArgs({ options, tokens: true, args: separator < 0 ? argv : argv.slice(0, separator) });
   const command = separator < 0 ? [] : argv.slice(separator + 1);
   const declaredTools = values['required-tools'].flatMap(parseRequiredToolsDeclaration);
   const tests = values.test;
@@ -129,6 +130,12 @@ export function prepareExactTreeInput(cwd, argv) {
   const component = values.component;
   if (component !== '.' && !relativePath(component)) {
     throw Object.assign(new Error('Provide --component as a repository-relative directory'), { code: 'exact-tree-invalid-component' });
+  }
+  const windowsTarget = values['windows-target'];
+  if (windowsTarget !== undefined && (!windowsTarget || component !== 'apps/cli' || !command.length
+    || tokens.some(token => !['base', 'component', 'patch', 'windows-target'].includes(token.name)))) {
+    throw Object.assign(new Error('Windows exact execution takes one apps/cli tree and a raw command after --'),
+      { code: 'exact-tree-invalid-windows-request' });
   }
   const measureCliCompilerMemory = values['measure-cli-compiler-memory'];
   if (measureCliCompilerMemory && (component !== 'apps/cli' || values.class !== 'compilation-cli'
@@ -193,6 +200,7 @@ export function prepareExactTreeInput(cwd, argv) {
       }
     }
   }
+  if (windowsTarget) return { repo, base, green, component, windowsTarget, command };
   const preparationComponent = component.startsWith('apps/') ? component.split('/').slice(0, 2).join('/') : component;
   const placement = resolveExactTreeRunnerPlacement(command, { repoRoot: repo, cwd: component, env, resourceClass: values.class });
   let uiPairLayoutChanged;

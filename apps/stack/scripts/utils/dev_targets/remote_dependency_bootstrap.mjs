@@ -50,6 +50,7 @@ async function installInitialDependencies({ repoDir, env, signal, stdio = 'inher
     env: installEnv,
     signal,
     ownedProcessGroup: Boolean(signal),
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     stdio,
     captureFailureDiagnostic: true,
   });
@@ -62,7 +63,9 @@ async function prepareInitialUiOutputs({ repoDir, env, force, signal, stdio = 'i
   const runPnpm = async (args, { env, signal, cwd = repoDir }) => {
     const invocation = resolvePnpmStoreInvocation(resolvePnpmCommandInvocation(args, { preferPath: true }), { pnpmArgs: args });
     await run(invocation.command, invocation.args, {
-      cwd, env, signal, ownedProcessGroup: Boolean(signal), stdio, captureFailureDiagnostic: true,
+      cwd, env, signal, ownedProcessGroup: Boolean(signal),
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      stdio, captureFailureDiagnostic: true,
     });
   };
   await ensureUiPostinstallOutputs(join(repoDir, 'apps', 'ui'), repoDir, {

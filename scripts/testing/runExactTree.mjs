@@ -406,6 +406,14 @@ async function main(argv, signal) {
     arrivedAt = admissionArrival(process.env);
   }
   const { repo, ...request } = await prepareExactTreeRequest(process.cwd(), argv);
+  if (request.windowsTarget) {
+    const { runExactWindowsTree } = await import('./lib/exactTreeWindows.mjs');
+    const { detail, ...result } = await runExactWindowsTree({ repo, ...request }, { signal });
+    if (detail) console.error(`[exact-tree] ${detail}`);
+    console.log(`[exact-tree] windows-result ${JSON.stringify(result)}`);
+    process.exitCode = result.code;
+    return;
+  }
   const { prepareExactTreeSubmission, runExactTreeValidation } = await import('../workspaces/commitPackageTypecheck.mjs');
   if (replaceExactClient && FOCUSED_TEST_ADMISSION_CLASSES.includes(request.resourceClass)) {
     const { reportExactResult } = await import('./lib/exactTreeSubmit.mjs');
@@ -456,6 +464,8 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) {
       console.log('Usage: node scripts/testing/runExactTree.mjs --base <revision> --component <path> '
         + '[--red | --red-patch <patch>] [--patch <patch>] [--class <class>] '
         + '(--test <file>... | -- <command> [args...])');
+      console.log('       node scripts/testing/runExactTree.mjs --base <revision> --component apps/cli '
+        + '--windows-target <name> [--patch <patch>] -- <command> [args...]');
     } else if (!foreground && !agentService && shouldSubmitExactTreeService(argv[0])) {
       await submitExactTreeService(entry, argv, stop.signal);
     } else {

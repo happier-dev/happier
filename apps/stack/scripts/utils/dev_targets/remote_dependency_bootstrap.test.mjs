@@ -43,6 +43,28 @@ import {
   bootstrapRemoteDependencies as bootstrapDependencies,
 } from './remote_dependency_bootstrap.mjs';
 
+test('native Windows frozen bootstrap passes install arguments to the pnpm shim', {
+  skip: process.platform !== 'win32' && 'requires the native Windows command interpreter',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-windows-bootstrap-' });
+  const bin = fixture.path('bin');
+  const trace = fixture.path('install-args');
+  await mkdir(bin);
+  await writeFile(fixture.path('package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.28.0' }));
+  await writeFile(fixture.path('pnpm-workspace.yaml'), 'packages: []\n');
+  await writeFile(fixture.path('pnpm-lock.yaml'), '# fixture\n');
+  await writeFile(join(bin, 'pnpm.cmd'), [
+    '@echo off', 'if not "%~1"=="install" exit /b 0',
+    '> "%HAPPIER_TEST_PNPM_TRACE%" echo %~1 %~2 %~3 %~4', 'exit /b 19', '',
+  ].join('\r\n'));
+  const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+    HAPPIER_TEST_PNPM_TRACE: trace, HAPPIER_STACK_PM_CACHE_BASE_DIR: fixture.path('cache'),
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '' };
+  await assert.rejects(bootstrapDependencies({ repoDir: fixture.root, env,
+    executionPlacement: 'remote', validationKind: 'source-test' }), { code: 'HAPPIER_DEPENDENCY_REFRESH_FAILED' });
+  assert.equal((await readFile(trace, 'utf8')).trim(), 'install --prod=false --ignore-scripts --frozen-lockfile');
+});
+
 test('local artifact capture consumes a fresh non-stack installation without adopting or refreshing it', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-artifact-capture-' });
   const source = fixture.path('installed');
