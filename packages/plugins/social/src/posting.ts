@@ -105,23 +105,27 @@ async function publishToAccount(
 }
 
 export async function publishCompose(input: PublishComposeInput, context: PluginInvocationContext) {
+    context.signal.throwIfAborted();
     const { targets: requested, ...metadata } = input;
-    const targets = [];
-    for (const [index, target] of requested.entries()) {
+    // Each target owns an independent account, receipt row, and `${invocationId}:${index}` idempotency key.
+    const settled = await Promise.allSettled(requested.map(async (target, index) => {
         context.signal.throwIfAborted();
         const account = 'account' in target ? target.account : target.contributedAccount;
-        try {
-            const key = context.invocationId === undefined ? undefined : `${context.invocationId}:${index}`;
-            const outcome = await publishToAccount({ ...metadata, parts: target.parts,
-                ...(target.contentHash === undefined ? {} : { contentHash: target.contentHash }) }, exactComposeAccount(target), context, key);
-            targets.push({ account, outcome });
-        } catch (error) {
-            context.signal.throwIfAborted();
-            const cause = isPluginError(error) ? { code: error.code,
-                ...(error.details === undefined ? {} : { details: error.details }) } : { code: 'action_failed' };
-            targets.push({ account, outcome: { status: 'failed' as const, cause } });
-        }
-    }
+        const key = context.invocationId === undefined ? undefined : `${context.invocationId}:${index}`;
+        const outcome = await publishToAccount({ ...metadata, parts: target.parts,
+            ...(target.contentHash === undefined ? {} : { contentHash: target.contentHash }) }, exactComposeAccount(target), context, key);
+        return { account, outcome };
+    }));
+    context.signal.throwIfAborted();
+    const targets = settled.map((result, index) => {
+        if (result.status === 'fulfilled') return result.value;
+        const target = requested[index]!;
+        const account = 'account' in target ? target.account : target.contributedAccount;
+        const error = result.reason;
+        const cause = isPluginError(error) ? { code: error.code,
+            ...(error.details === undefined ? {} : { details: error.details }) } : { code: 'action_failed' };
+        return { account, outcome: { status: 'failed' as const, cause } };
+    });
     return { targets };
 }
 

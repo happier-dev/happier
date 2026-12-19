@@ -599,18 +599,21 @@ async function fireTarget(request: ReturnType<typeof singleFireInput.parse>, con
 
 export async function fire(request: ReturnType<typeof fireInput.parse>, context: PluginInvocationContext) {
     if (!('targets' in request)) return fireTarget(request, context);
-    const targets = [];
-    for (const target of request.targets) {
+    context.signal.throwIfAborted();
+    const accounts = request.targets.map(exactComposeAccount);
+    // Each target owns an independent saved row, CAS claim, and per-row idempotency key.
+    const settled = await Promise.allSettled(request.targets.map(async (target, index) => {
         context.signal.throwIfAborted();
-        const account = exactComposeAccount(target);
-        try {
-            const outcome = await fireTarget(target, context, account);
-            targets.push({ account, scheduledPostId: target.scheduledPostId, outcome });
-        } catch (error) {
-            context.signal.throwIfAborted();
-            targets.push({ account, scheduledPostId: target.scheduledPostId, outcome: scheduleTargetFailure(error) });
-        }
-    }
+        const account = accounts[index]!;
+        const outcome = await fireTarget(target, context, account);
+        return { account, scheduledPostId: target.scheduledPostId, outcome };
+    }));
+    context.signal.throwIfAborted();
+    const targets = settled.map((result, index) => {
+        if (result.status === 'fulfilled') return result.value;
+        const target = request.targets[index]!;
+        return { account: accounts[index]!, scheduledPostId: target.scheduledPostId, outcome: scheduleTargetFailure(result.reason) };
+    });
     return { targets };
 }
 
