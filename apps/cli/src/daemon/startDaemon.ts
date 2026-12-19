@@ -5033,15 +5033,16 @@ export async function startDaemon(
                     return await runObservedWorkflowSessionStartup(request, { serverId: stamp.serverId, machineId: input.machineId,
                       machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
                       readMachineMetadataSnapshot: () => client.getMachineMetadataSnapshot(),
-                      acquireSessionIsolationSandbox: managedMachinePolicyAdapter.acquireSessionIsolationSandbox,
+                      managedMachineAction: managedMachinePolicyAdapter,
                       ...(installation ? { sessionCreationInstallation: installation } : {}),
                       observeExecution: observed => client.observeActionExecution(observed),
+                      runActionOperation: input.runActionOperation,
                       rpcContext: prepared ? { requesterSessionBootstrap: prepared.admitted } : {},
                       transport: operation => ({
                         spawn: async (spawnRequest, options) => {
                           if (!prepared || !await current()) throw new Error('project_requester_credentials_unavailable');
                           return await handler(spawnRequest, { ...options, signal: operation.signal,
-                            requesterSessionBootstrap: prepared.admitted, localActionContext: operation });
+                            requesterSessionBootstrap: prepared.admitted, localActionContext: { ...options?.localActionContext, ...operation } });
                         },
                         resolveSpawnSessionByNonce: async (spawnNonce, options) => normalizeSpawnSessionNonceResolution(
                           await input.machineActionDirectTargetTransport.invoke(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE,

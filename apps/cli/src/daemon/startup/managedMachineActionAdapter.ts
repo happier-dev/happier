@@ -28,7 +28,7 @@ import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObs
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ManagedMachineOperationSettlementContext } from '@/machines/managed/managedIntentReconciler';
 
-import { prepareInstalledWorkflowActionAuthorization } from '@/api/installedWorkflowActionAuthorization';
+import { prepareInstalledWorkflowActionAuthorizationWithEnvelope } from '@/api/installedWorkflowActionAuthorization';
 import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import type { StoredCredentials } from '@/persistence';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -241,12 +241,13 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
             }
             const target = { kind: 'machine' as const, machineId: params.machineId };
-            const authorization = await prepareInstalledWorkflowActionAuthorization({ actionId, input, context: { ...context, ...(signal ? { signal } : {}) }, target,
+            const issued = await prepareInstalledWorkflowActionAuthorizationWithEnvelope({ actionId, input, context: { ...context, ...(signal ? { signal } : {}) }, target,
                 machineId: params.machineId, credentials: params.credentials, serverId: params.serverId, serverIdentityId: origin.serverIdentityId,
                 serverHttpBaseUrl: params.serverBaseUrl, installationId: installation.installationId, privateKey: installation.privateKey,
             });
-            if (!authorization) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
-            context = { ...context, externalActionExecutionAuthorization: authorization, externalActionTarget: target };
+            if (!issued) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+            context = { ...context, externalActionExecutionAuthorization: issued.authorization,
+                originalActionEnvelope: issued.envelope, externalActionTarget: target };
         }
         const agentStart = actionId === 'machines.managed.acquire' ? ManagedAcquireInputV1Schema.parse(input).agentStart : undefined;
         const isolation = (context as ManagedCreationAcquisitionContext)[managedCreationAcquisition];

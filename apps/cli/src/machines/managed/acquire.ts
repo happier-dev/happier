@@ -840,7 +840,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
         const readTargetCurrent = input.readTargetCurrent;
         if (!readTargetCurrent) throw new ManagedMachineControllerError('admission_unavailable');
         const target: ManagedTargetRequesterV1 = { requesterAccountId: request.requesterAccountId,
-            ...(session ? { committedSessionId: request.committedSessionId } : { includePresetContent: true }),
+            ...(session ? { committedSessionId: request.committedSessionId } : {}), includePresetContent: true,
             ...(probe ? { repositoryPresence: true } : {}) };
         const readCurrent = (signal: AbortSignal) => readTargetCurrent(request.managedId, target, signal);
         const revoked = new AbortController();
@@ -860,10 +860,9 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 revoked.abort();
                 throw new ManagedMachineControllerError('managed_target_access_unavailable');
             }
-            if (!session && isManagedOpaquePresetMachineV1(current.machine)) {
-                return (await normalizeManagedPresetCarrier(current, hydrator, signal)).machine;
-            }
-            return await openPolicyMachine(current.machine, { ...options, signal }, 'machines.managed.inspect', hydrator, request.committedSessionId);
+            // The installed controller's target admission supplies the private preset
+            // for Session and workspace consumers through the same census owner.
+            return (await normalizeManagedPresetCarrier(current, hydrator, signal)).machine;
         };
         const initialTarget = await readCurrent(finiteSignal);
         let current = await admit(initialTarget, finiteSignal);

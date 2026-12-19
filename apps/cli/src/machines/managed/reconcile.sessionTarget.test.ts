@@ -2095,9 +2095,7 @@ describe('Session placement on a managed target (driver)', () => {
             serverIdentityId: homeId, actionId: 'session.spawn_new', requestId: 'creation', machineId: admittedTarget.machineId,
             installationId: machine.controller!.installationId, target: admittedTarget, requestEnvelopeDigest: 'a'.repeat(43),
         } });
-        let contexts = 0;
-        let contextRequest: { body: unknown; signature: string } | undefined;
-        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, wire, config) => {
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, wire) => {
             if (String(url).endsWith('/machines/setup/report')) {
                 const report = (decodeExternalActionHttpBodyV1(wire)?.body ?? wire) as {
                     state: 'running' | 'succeeded' | 'failed'; presetContent: { content: typeof content };
@@ -2107,13 +2105,9 @@ describe('Session placement on a managed target (driver)', () => {
                 return { status: 200, data: { machine: row } };
             }
             expect(String(url)).toBe('https://home.example/v1/machines/managed/controller/context');
-            // The scoped Project target admission is the only authority the
-            // daemon has here. Its ambient token cannot open a bound context.
-            if (requiredSetup === 'project') return { status: 403, data: { code: 'permission_denied' } };
-            const body = decodeExternalActionHttpBodyV1(wire)?.body ?? wire;
-            contextRequest = { body, signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) };
-            contexts++;
-            return { status: 200, data: { machine: row, presetContent: { content, recipients: [] }, requestId: 'creation' } };
+            // Target admission already supplies private preset content.
+            // An ambient bearer cannot open this separate signed Action edge.
+            return { status: 403, data: { code: 'permission_denied' } };
         });
         try {
             const driver = createManagedMachineAcquisitionDriver({ ...h.input, token, credentials: { token, encryption: null },
@@ -2137,14 +2131,7 @@ describe('Session placement on a managed target (driver)', () => {
                 lifetime: new AbortController().signal, holder,
                 operation: { actionRequestId: 'startup-operation', signal: new AbortController().signal,
                     externalActionExecutionAuthorization: authorization, externalActionTarget: admittedTarget,
-                    operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } } }).then(target => {
-                expect(contextRequest?.body).toMatchObject({ managedId: row.id, sessionId: 'committed-session' });
-                expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, target: admittedTarget,
-                    installationId: machine.controller!.installationId, requestId: 'creation', effectActionId: 'session.spawn_new',
-                    method: 'POST', path: '/v1/machines/managed/controller/context', body: contextRequest?.body,
-                    signature: contextRequest?.signature ?? '', publicKey: keys.publicKey })).toBe(true);
-                return target;
-            });
+                    operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } } });
             if (requiredSetup === true || requiredSetup === 'deferred') {
                 await expect(opening).resolves.toMatchObject({ id: `managed:${row.id}` });
                 expect(row).toHaveProperty('machineSetup.state', 'succeeded');
@@ -2158,12 +2145,13 @@ describe('Session placement on a managed target (driver)', () => {
                 }
                 return;
             }
+            await expect(opening).resolves.toMatchObject({ id: `managed:${row.id}` });
             const target = await opening;
             expect(target.platform.os).toBe('linux');
             expect(h.calls).toContain('exec');
             await target.exec('true', new AbortController().signal);
             await target.putFile('/g/config', new Uint8Array([1]), new AbortController().signal);
-            expect(contexts).toBe(1);
+            expect(post).not.toHaveBeenCalled();
             expect(row).not.toHaveProperty('launch');
             expect(row).not.toHaveProperty('resource');
         } finally { post.mockRestore(); }

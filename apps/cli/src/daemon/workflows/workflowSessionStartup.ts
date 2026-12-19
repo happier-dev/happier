@@ -4,6 +4,7 @@ import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/ac
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { ActionOperationRpcContext } from '@/daemon/actionOperations/actionOperationRpcHandlers';
+import type { createDaemonManagedMachineActionAdapter } from '@/daemon/startup/managedMachineActionAdapter';
 import type { DirectSpawnedSessionTransport } from '@/session/services/createSpawnedSession';
 import { sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import type { WorkflowSessionStartup } from './sessionStepExecutor';
@@ -57,7 +58,8 @@ type CachedHarnessEntry = Readonly<{
   machineId: string;
   machineActionDirectTargetTransport: WorkflowSessionStartupHost['machineActionDirectTargetTransport'];
   machineAdmissionTransport: Parameters<WorkflowSessionStartup>[0]['request']['machineAdmissionTransport'];
-  acquireSessionIsolationSandbox: WorkflowSessionStartupHost['acquireSessionIsolationSandbox'];
+  managedMachineAction: WorkflowSessionStartupHost['managedMachineAction'];
+  runActionOperation: WorkflowSessionStartupHost['runActionOperation'];
   sessionCreationInstallationId: string | undefined;
   sessionCreationInstallationPrivateKey: NonNullable<WorkflowSessionStartupHost['sessionCreationInstallation']>['privateKey'] | undefined;
   useScopedAccountSettings: boolean;
@@ -598,11 +600,13 @@ function buildWorkflowStartupHarness(params: Readonly<{
       scopeKey: resolveAccountSettingsScopeKey(params.credentials), allowEnvironmentOverride: false,
     }),
     machineAdmissionTransport: params.machineAdmissionTransport,
-    acquireSessionIsolationSandbox: params.host.acquireSessionIsolationSandbox,
+    acquireSessionIsolationSandbox: params.host.managedMachineAction?.acquireSessionIsolationSandbox,
     sessionSpawnBirthContext,
     sessionSpawnDirectTargetTransport,
   }, {
     hostActionApprovalLifetime,
+    ...(params.host.runActionOperation ? { runActionOperation: params.host.runActionOperation } : {}),
+    ...(params.host.managedMachineAction ? { managedMachineAction: params.host.managedMachineAction } : {}),
   });
   return { invocationStorage, executor };
 }
@@ -636,10 +640,11 @@ export type WorkflowSessionStartupHost = Readonly<{
   serverId: string;
   machineId: string;
   observeExecution: HostActionOperationRuntime['observeExecution'];
+  runActionOperation?: ActionExecutorDeps['runActionOperation'];
   rpcContext: ActionOperationRpcContext;
   machineActionDirectTargetTransport?: MachineActionDirectTargetTransport;
   readMachineMetadataSnapshot?: NonNullable<CliActionDepsParams['sessionSpawnDirectTargetTransport']>['readMachineMetadataSnapshot'];
-  acquireSessionIsolationSandbox?: CliActionDepsParams['acquireSessionIsolationSandbox'];
+  managedMachineAction?: ReturnType<typeof createDaemonManagedMachineActionAdapter>;
   sessionCreationInstallation?: Pick<CurrentMachineInstallation['identity'], 'installationId' | 'privateKey'>;
   transport(operation: Parameters<Parameters<HostActionOperationRuntime['observeExecution']>[0]['execute']>[0]): DirectSpawnedSessionTransport;
   observeOperation(operation: ActionCompletionOperation, options: Readonly<{
@@ -848,7 +853,8 @@ export async function runObservedWorkflowSessionStartup(
               && entry.machineId === host.machineId
               && entry.machineActionDirectTargetTransport === host.machineActionDirectTargetTransport
               && entry.machineAdmissionTransport === input.request.machineAdmissionTransport
-              && entry.acquireSessionIsolationSandbox === host.acquireSessionIsolationSandbox
+              && entry.managedMachineAction === host.managedMachineAction
+              && entry.runActionOperation === host.runActionOperation
               && entry.sessionCreationInstallationId === host.sessionCreationInstallation?.installationId
               && entry.sessionCreationInstallationPrivateKey === host.sessionCreationInstallation?.privateKey
               && entry.useScopedAccountSettings === useScopedAccountSettings);
@@ -873,7 +879,8 @@ export async function runObservedWorkflowSessionStartup(
                 machineId: host.machineId,
                 machineActionDirectTargetTransport: host.machineActionDirectTargetTransport,
                 machineAdmissionTransport: input.request.machineAdmissionTransport,
-                acquireSessionIsolationSandbox: host.acquireSessionIsolationSandbox,
+                managedMachineAction: host.managedMachineAction,
+                runActionOperation: host.runActionOperation,
                 sessionCreationInstallationId: host.sessionCreationInstallation?.installationId,
                 sessionCreationInstallationPrivateKey: host.sessionCreationInstallation?.privateKey,
                 useScopedAccountSettings,
