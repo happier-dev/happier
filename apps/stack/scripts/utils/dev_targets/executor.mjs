@@ -316,9 +316,11 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
   });
   return {
     completion,
-    get ioFullPressureAvg10() {
+    get ioSample() {
+      if (!capacityWatchId || ioPressure === undefined) return undefined;
+      const ageMs = performance.now() - ioObservedAt;
       // Ignore a sample older than the kernel's ten-second averaging window.
-      return capacityWatchId && performance.now() - ioObservedAt < 10_000 ? ioPressure : undefined;
+      return { ageMs: Math.floor(ageMs), pressure: ageMs < 10_000 ? ioPressure : undefined };
     },
     dropCapacityHead({ watchId, capacityHeadId }) {
       if (watchId === capacityWatchId && !endCode && !scopeSignal.aborted && child?.stdin.writable) {

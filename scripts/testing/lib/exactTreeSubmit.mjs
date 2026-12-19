@@ -38,10 +38,15 @@ export async function runExactSubmission(submission, { signal, counts }) {
     result = await runScheduledExactPhase({ repo: selection.repo, signal,
       request: { id, phase, arrivedAt, queueFirst: request.queueFirst, workers: selection.workers, admission: phaseRequests[phase] },
       onPending: () => console.error(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} pending`),
-      onGrant: ({ worker, slotId, admittedAt, ioPreferredOver }) => {
+      onGrant: ({ worker, slotId, admittedAt, ioPreferredOver, ioDecision }) => {
         // The configured pool is not a claim that every broker could grant.
         const pool = selection.workers.map(candidate => candidate.name).join(',');
-        const preference = ioPreferredOver ? ` ioPreferredOver=${ioPreferredOver}` : '';
+        const samples = ioDecision?.samples.map(({ name, pressure, ageMs, position }) => {
+          const reading = ageMs === undefined ? 'missing' : `${pressure ?? 'expired'}:${ageMs}`;
+          return `${name}:${reading}:${position}`;
+        });
+        const preference = (ioPreferredOver ? ` ioPreferredOver=${ioPreferredOver}` : '')
+          + (ioDecision ? ` ioDecision=${ioDecision.reason} ioSamples=${samples.join(',')}` : '');
         console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} worker=${worker} phaseRequestedAt=${phaseRequestedAt} grantedObservedAt=${Date.now()} submittedAt=${submittedAt} slotId=${slotId} admittedAt=${admittedAt} workerPool=${pool}${preference}`);
       },
       onOutput: counts && observePhaseCount(phase, count => { counts[phase] = count; }),

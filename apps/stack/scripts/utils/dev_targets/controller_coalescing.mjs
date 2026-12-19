@@ -283,7 +283,7 @@ function createExactPendingQueue(onIdle) {
             else dropCapacityHead(call);
             attempt.granted = true;
             attempt.capacityEvents = undefined;
-            publish({ state: 'granted', facts, ioPreferredOver: attempt.ioPreferredOver });
+            publish({ state: 'granted', facts, ioPreferredOver: attempt.ioPreferredOver, ioDecision: attempt.ioDecision });
             releaseSelection(worker, attempt);
             for (const candidate of call.workers.keys()) wake(candidate);
           },
@@ -351,16 +351,29 @@ function createExactPendingQueue(onIdle) {
     return next;
   }
 
-  function preferLowerIoPressure(worker, call) {
+  function preferLowerIoPressure(worker, call, attempt) {
     let preferred = worker;
-    let pressure = worker.session.ioFullPressureAvg10;
-    if (call.capacityHead || pressure === undefined) return worker;
+    const first = worker.session.ioSample;
+    const samples = [{ name: worker.endpoint.name, ...first, position: 'front' }];
+    attempt.ioDecision = { reason: call.capacityHead ? 'protected-head' : 'no-comparison', samples };
+    if (call.capacityHead) {
+      const { worker: holder, session } = call.capacityHead;
+      if (holder !== worker) samples.push({ name: holder.endpoint.name, ...session.ioSample, position: 'protected' });
+      return worker;
+    }
+    let pressure = first?.pressure;
     for (const candidate of call.workers.keys()) {
       if (candidate === worker || !selectable(candidate)) continue;
-      const observed = candidate.session.ioFullPressureAvg10;
+      const peer = { name: candidate.endpoint.name, ...candidate.session.ioSample, position: 'unchecked' };
+      samples.push(peer);
+      const observed = peer.pressure;
+      if (pressure === undefined || observed === undefined || observed >= pressure) continue;
       // Both workers must be able to select this request without passing
       // work already ahead of it. The broker still decides admission.
-      if (observed === undefined || observed >= pressure || nextCall(candidate) !== call) continue;
+      const next = nextCall(candidate) === call;
+      peer.position = next ? 'front' : 'not-next';
+      if (!next) continue;
+      attempt.ioDecision.reason = 'lower-pressure';
       preferred = candidate;
       pressure = observed;
     }
@@ -377,8 +390,8 @@ function createExactPendingQueue(onIdle) {
       // Keep one unfinished offer per request. Other runnable requests may
       // use this worker while a compatible peer is deciding an older offer.
       if (!next) return;
-      const selected = preferLowerIoPressure(worker, next);
       const attempt = { id: randomUUID(), accepted: Promise.withResolvers(), stop: new AbortController() };
+      const selected = preferLowerIoPressure(worker, next, attempt);
       if (selected !== worker) attempt.ioPreferredOver = worker.endpoint.name;
       selected.selecting = attempt;
       next.attempt = attempt;
@@ -677,7 +690,8 @@ export async function runScheduledExactPhase({ repo, request, signal, preparePay
         if (event.state === 'granted' && !attempt.grant) {
           const { slotId, admittedAt } = event.facts;
           attempt.grant = { attemptId: attempt.id, worker: attempt.worker, slotId, admittedAt };
-          onGrant?.({ ...attempt.grant, ioPreferredOver: event.ioPreferredOver });
+          onGrant?.({ ...attempt.grant, ...(event.ioPreferredOver && { ioPreferredOver: event.ioPreferredOver }),
+            ...(event.ioDecision && { ioDecision: event.ioDecision }) });
           continue;
         }
         if (event.state !== 'transfer' || !attempt.grant || attempt.transferRequested) {

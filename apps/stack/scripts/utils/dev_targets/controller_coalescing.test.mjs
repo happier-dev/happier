@@ -1087,6 +1087,7 @@ ${diagnostics.join('\n')}`);
       const grant = client.output.join('').split('\n').find(line => line.includes('grantedObservedAt='));
       assert.deepEqual(grant?.match(/workerPool=(\S+)/u)?.[1].split(',').sort(), client.eligible.split(' ').sort());
       assert.equal(grant?.match(/ioPreferredOver=(\S+)/u)?.[1], preferredOver);
+      return grant;
     };
     const assertPlacement = async (id, name) => {
       const trace = await readWire();
@@ -1101,17 +1102,21 @@ ${diagnostics.join('\n')}`);
     // new submitter arrives. With no lower comparable sample, nl3 comes first.
     const busy = await start(-21, 'nl3');
     const idle = await start(-20, 'nl1');
-    await finish(await start(-19, 'nl3 nl1'));
+    const missing = await finish(await start(-19, 'nl3 nl1'));
+    assert.match(missing, /ioDecision=no-comparison ioSamples=nl3:53\.48:0:front,nl1:missing:unchecked/);
     await assertPlacement(-19, 'nl3');
 
     await writeFile(idleIoSample, 'some avg10=2.24 avg60=1.89 avg300=0.27 total=340000\nfull avg10=1.25 avg60=0.98 avg300=0.21 total=220000\n');
     // Refresh the low-stall carrier through its next real grant and settlement.
+    await writeFile(ioClock, '5000');
     await finish(await start(-18, 'nl1'));
-    await finish(await start(-17, 'nl3 nl1'), 'nl3');
+    const swapped = await finish(await start(-17, 'nl3 nl1'), 'nl3');
+    assert.match(swapped, /ioDecision=lower-pressure ioSamples=nl3:53\.48:5000:front,nl1:1\.25:0:front/);
     await assertPlacement(-17, 'nl1');
 
     await writeFile(ioClock, '10001');
-    await finish(await start(-16, 'nl3 nl1'));
+    const expired = await finish(await start(-16, 'nl3 nl1'));
+    assert.match(expired, /ioDecision=no-comparison ioSamples=nl3:expired:10001:front,nl1:1\.25:5001:unchecked/);
     await assertPlacement(-16, 'nl3');
 
     assert.equal(busy.child.exitCode, null, 'the original high-stall grant stays active');

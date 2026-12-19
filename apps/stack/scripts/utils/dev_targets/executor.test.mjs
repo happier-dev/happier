@@ -119,7 +119,7 @@ createInterface({input: process.stdin}).on('line', line => {
     EXACT_NODE: process.execPath, EXACT_PEER: peer, HAPPIER_STACK_RETAINED_QA_CUTS: '[]' },
   signal: AbortSignal.any([stop.signal, t.signal]),
   onCapacity(change) {
-    if (change.kind === 'baseline') pressures.push(scope.ioFullPressureAvg10);
+    if (change.kind === 'baseline') pressures.push(scope.ioSample?.pressure);
     timeline.push(change);
     if (change.capacityWatchId === 'test-watch-B') interruptedOffer = scope.attempt({
       attemptId: 'interrupted-offer', admission, arrivedAt, signal: t.signal,
