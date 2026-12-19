@@ -18,6 +18,10 @@ export function processFactToCensusRow(fact: ProcessCommandFact): ProcessCensusR
         commandLine: fact.command, cwd: fact.cwd, memory: null, cpuTimeUs: null };
 }
 
+function redactedCommand(fact: ProcessCommandFact | undefined): string {
+    return redactProcessCommand(fact?.censusRow?.argv ?? fact?.command ?? 'unknown').trim() || 'unknown';
+}
+
 /** One current scan's label projection shares its census index; it never decides ownership. */
 export function createProcessLineageProjector(processes: ReadonlyMap<number, ProcessCommandFact>) {
     const index = indexCensus([...processes.values()].map(processFactToCensusRow));
@@ -27,10 +31,16 @@ export function createProcessLineageProjector(processes: ReadonlyMap<number, Pro
         const listener = processes.get(listenerPid);
         let best = listener;
         for (const fact of facts) if (!best || commandScore(fact.command) > commandScore(best.command)) best = fact;
-        return { pid: listenerPid, ...(listener?.ppid ? { ppid: listener.ppid } : {}),
-            ...(listener?.processStartTimeMs !== undefined ? { processStartTimeMs: listener.processStartTimeMs } : {}),
-            lineagePids: facts.length ? facts.map(item => item.pid) : [listenerPid],
-            command: redactProcessCommand(best?.censusRow?.argv ?? best?.command ?? 'unknown').trim() || 'unknown',
-            ...(best?.cwd ? { cwd: best.cwd } : {}), redacted: true as const };
+        const command = redactedCommand(best);
+        return {
+            listenerCommand: listener && (listener === best ? command : redactedCommand(listener)),
+            presentation: {
+                pid: listenerPid, ...(listener?.ppid ? { ppid: listener.ppid } : {}),
+                ...(listener?.processStartTimeMs !== undefined ? { processStartTimeMs: listener.processStartTimeMs } : {}),
+                lineagePids: facts.length ? facts.map(item => item.pid) : [listenerPid],
+                command,
+                ...(best?.cwd ? { cwd: best.cwd } : {}), redacted: true as const,
+            },
+        };
     };
 }

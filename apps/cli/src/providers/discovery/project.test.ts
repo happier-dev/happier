@@ -7,6 +7,7 @@ import { ProviderContributionV1Schema } from '@happier-dev/protocol';
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import { normalizeLocalServiceScan, type NormalizedLocalServiceInventorySnapshot } from '@/daemon/local/services/inventory/scanner';
+import { projectLocalServiceInventorySnapshotV1 } from '@/daemon/local/services/inventory/wire';
 import { projectProviderDiscoveryCandidates } from './project';
 
 const contributionKey = 'happier.provider.ollama/ollama';
@@ -81,6 +82,7 @@ function snapshot(input: Readonly<{
       state: 'listening',
       source: 'detected',
       ...(attributed ? {
+        listenerCommand: input.command ?? '/usr/local/bin/ollama serve',
         provenance: {
           process: {
             pid: 42, lineagePids: [42], command: input.command ?? '/usr/local/bin/ollama serve', redacted: true,
@@ -245,6 +247,29 @@ describe('projectProviderDiscoveryCandidates', () => {
       evidence: { kind: 'attributed_listener' },
       ownership: 'adopted',
       connection: { status: 'enable_default' },
+    }]);
+  });
+
+  it('uses the socket owner for Provider discovery when inventory displays a launcher', async () => {
+    const observed = normalizeLocalServiceScan({
+      machineId: 'machine-a', now: 100, previous: null, workspaces: [],
+      listeners: [
+        { pid: 42, address: '127.0.0.1', port: 11434, protocol: 'tcp' },
+        { pid: 43, address: '127.0.0.1', port: 22434, protocol: 'tcp' },
+      ],
+      processes: new Map([
+        [42, { pid: 42, ppid: 41, command: '/usr/local/bin/ollama serve' }],
+        [43, { pid: 43, ppid: 41, command: '/usr/local/bin/other-service' }],
+        [41, { pid: 41, command: 'node launcher.mjs' }],
+      ]),
+    });
+    const published = projectLocalServiceInventorySnapshotV1(observed);
+    expect(published.entries.map(entry => entry.provenance?.process?.command)).toEqual([
+      'node launcher.mjs', 'node launcher.mjs',
+    ]);
+    expect(published.entries.every(entry => !Object.hasOwn(entry, 'listenerCommand'))).toBe(true);
+    expect(await projectProviderDiscoveryCandidates({ snapshot: observed, registry })).toMatchObject([{
+      evidence: { kind: 'attributed_listener' }, normalizedEndpointUrl: 'http://127.0.0.1:11434/',
     }]);
   });
 

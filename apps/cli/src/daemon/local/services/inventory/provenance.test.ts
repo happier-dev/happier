@@ -106,7 +106,7 @@ describe('createProcessLineageProjector', () => {
                 [400, { pid: 400, ppid: 300, command: 'node /tmp/vite/bin/vite.js', cwd: '/repo/app/node_modules/vite' }],
                 [300, { pid: 300, ppid: 200, command: 'npm run dev -- --token secret-token', cwd: '/repo/app' }],
                 [200, { pid: 200, ppid: 1, command: 'zsh', cwd: '/repo/app' }],
-            ]))(400);
+            ]))(400).presentation;
 
         expect(result.command).toBe('npm run dev -- --token [REDACTED]');
         expect(result.pid).toBe(400);
@@ -127,7 +127,7 @@ describe('createProcessLineageProjector', () => {
                 [300, { pid: 300, ppid: 200, command: 'zsh', cwd: '/repo/app' }],
                 [200, { pid: 200, ppid: 1, command: 'codex app-server --listen stdio://', cwd: '/repo/app' }],
                 [1, { pid: 1, command: '/sbin/launchd' }],
-            ]))(62376);
+            ]))(62376).presentation;
 
         expect(result.command).toBe('python3 -m http.server 62376 --bind 127.0.0.1');
         expect(result.cwd).toBe('/repo/app');
@@ -137,7 +137,7 @@ describe('createProcessLineageProjector', () => {
         const result = createProcessLineageProjector(new Map([
                 [10, { pid: 10, ppid: 11, command: 'node server.js', cwd: '/repo' }],
                 [11, { pid: 11, ppid: 10, command: 'npm run dev', cwd: '/repo' }],
-            ]))(10);
+            ]))(10).presentation;
 
         expect(result.command).toBe('npm run dev');
     });

@@ -10,11 +10,12 @@ import type {
 import { materialEntry } from './registry';
 import type { NormalizedLocalServiceInventoryEntry, NormalizedLocalServiceInventorySnapshot } from './scanner';
 
-function projectEntry({ establishedConnections: _internalConnectionFact, ...entry }: NormalizedLocalServiceInventoryEntry) {
+function projectEntry({ establishedConnections: _internalConnectionFact, listenerCommand: _listenerCommand,
+    ...entry }: NormalizedLocalServiceInventoryEntry) {
     return entry;
 }
 
-/** The guard's connection observations stay private on every Inventory V1 egress. */
+/** Local guard and Provider discovery observations stay private on every Inventory V1 egress. */
 export function projectLocalServiceInventorySnapshotV1(
     snapshot: NormalizedLocalServiceInventorySnapshot,
 ): LocalServiceInventorySnapshotV1 {
@@ -41,7 +42,7 @@ export function projectLocalServiceInventorySnapshotDeltaV1(
     const removedIds = base.entries.filter(entry => !nextIds.has(entry.id)).map(entry => entry.id);
     const upserts = next.entries.filter((entry) => {
         const held = baseById.get(entry.id);
-        return !held || !isDeepStrictEqual(materialEntry(held), materialEntry(entry));
+        return !held || !isDeepStrictEqual(materialEntry(projectEntry(held)), materialEntry(projectEntry(entry)));
     });
     // The caller derives held order minus removals plus new ids appended; send order only when that differs.
     const derivedOrder = [...base.entries.map(entry => entry.id).filter(id => nextIds.has(id)),
