@@ -65,7 +65,7 @@ vi.mock('react-native-mmkv', () => {
         }
 
         getAllKeys() {
-            return Array.from(store.keys(), (key) => `mmkv.default\\${key}`);
+            return Array.from(store.keys());
         }
     }
 
