@@ -8,7 +8,7 @@ usage() {
     "       $0 [app|home] [--target=NAME] [--owner=LANE] LABEL FULL_COMMIT PEER_ORIGIN" \
     "       home also accepts --with-ui, --home-env=HAPPIER_FEATURE_NAME=VALUE, and peer origin self" \
     "       $0 list --owner=LANE [--target=NAME]" \
-    "       $0 stop --owner=LANE [--target=NAME] LABEL" \
+    "       $0 stop --owner=LANE [--target=NAME] [--keep-checkout] LABEL" \
     "       $0 placement [--target=NAME]"
 }
 valid_label() { [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#1} -le 40 ]]; }
@@ -24,7 +24,7 @@ esac
 args=()
 home_ui=false
 home_env=()
-only=both home_peer= app_peer=
+only=both home_peer= app_peer= keep_checkout=false
 while (($#)); do
   case "$1" in
     --target=*) target_override=${1#*=} ;;
@@ -34,6 +34,7 @@ while (($#)); do
     --only=home|--only=app) [[ $mode == start ]] || fail 'Use --only with start'; only=${1#*=} ;;
     --home=*) [[ $mode == start ]] || fail 'Use --home with start'; home_peer=${1#*=} ;;
     --app=*) [[ $mode == start ]] || fail 'Use --app with start'; app_peer=${1#*=} ;;
+    --keep-checkout) [[ $mode == stop ]] || fail 'Use --keep-checkout with stop'; keep_checkout=true ;;
     --with-ui) [[ $mode == home ]] || fail 'Only Home seats have --with-ui'; home_ui=true ;;
     --home-env=*)
       [[ ( $mode == home || $mode == start ) && ${1#*=} =~ ^HAPPIER_FEATURE_[A-Z0-9_]+=[a-zA-Z0-9_-]+$ ]] || fail 'Use --home-env=HAPPIER_FEATURE_NAME=VALUE'
@@ -90,6 +91,7 @@ if [[ $mode == list || $mode == stop ]]; then
     [[ -n "$found" ]] || fail "No seat $1 owned by $owner"
     targets=$found
   fi
+  if [[ $keep_checkout == true ]]; then set -- "$@" --keep-checkout; fi
   code=0
   while IFS=$'\t' read -r target ssh_host ssh_config target_home; do
     if output=$(remote "$mode" "$target_home" "$owner" "$@"); then

@@ -92,7 +92,10 @@ bash apps/stack/scripts/qa/app-seat.sh stop --owner=<lane> <label>
 Placement probes registered native Linux workers for user systemd, cgroup v2,
 and Tailscale Serve access. It requires about 4 GiB of room for one measured
 Metro seat. Room is the smaller of available host memory above the target's
-reserve and space below the calculated QA slice throttle. Placement prefers
+reserve and space below the calculated QA slice throttle. The worker disk
+budget checks the target's configured disk floor for the seat's write
+filesystems before selection. If every worker refuses, the launcher exits
+with the reasons. It does not queue a seat request. Placement prefers
 workers with load below one per CPU, then ranks by room. Use
 `--target=<target>` to pin a seat to an eligible worker or restrict listing and
 stopping to that worker. Use `start --only=home` for a standalone Home, with `--app=<origin>`
@@ -123,7 +126,11 @@ unit with no remaining charge consumes no seat room. List reports the lane's sea
 service journal entry or `unknown`. Stop finds the lane's label across the default
 workers and requires `--target` if a label is ambiguous or a worker is unreachable.
 Stop checks the recorded lane, removes the seat's own routes and units, and
-releases its Home port reservation. It retains the checkout and install log for diagnosis. On the returned target,
+releases its Home port reservation. It removes the disposable Git worktree
+and keeps its install log and Stack storage. Use `stop --keep-checkout` if you
+plan to reuse the installation. If another unit or launch is still using the
+checkout, retry the same stop when it exits. Checkouts created before lifecycle
+locking need separate owner verification before removal. On the returned target,
 use `journalctl --user -u app-seat-<label>-metro.service -n 100 --no-pager` for App
 or the corresponding `app-seat-<label>-server.service` for Home. Existing seats
 launched before owner metadata was recorded still need their lane to verify

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 const launcher = new URL('./app-seat.sh', import.meta.url).pathname;
+const worker = new URL('./app-seat-worker.sh', import.meta.url).pathname;
 
 test('App seat placement prefers a roomy worker and preserves explicit targeting', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-placement-'));
@@ -15,8 +16,14 @@ test('App seat placement prefers a roomy worker and preserves explicit targeting
   const bin = join(root, 'bin');
   mkdirSync(bin);
   for (const [command, body] of Object.entries({
-    ssh: `for arg; do case "$arg" in nl1|nl3|nl4|extra) host=$arg;; esac; done
+    ssh: `for arg; do case "$arg" in nl1|nl3|nl4|extra) host=$arg;; esac; command=$arg; done
 if [ "\${TEST_FALLBACK:-}" = yes ] && [ "$host" != nl4 ]; then exit 1; fi
+export TEST_HOST=$host
+while IFS= read -r line; do
+  case "$line" in *worker_disk_budget.mjs*) bash -c "$line" || exit $?;; esac
+done <<EOF
+$command
+EOF
 case "$host" in
   nl1) printf 'linux\n134217728\n83886080\nnl1.test\n'; jobs=103079215104; load=.3;;
   nl3) printf 'linux\n268435456\n125829120\nnl3.test\n'; jobs=206158430208; load=.2;;
@@ -32,15 +39,27 @@ case "\${TEST_SEAT_PRESSURE:-none}:$host" in
   *) echo 8589934592;;
 esac
 printf 'MemoryHigh=%s\nMemoryMax=infinity\n%s-worker.test\n%s\n' "$jobs" "$host" "$load"`,
+    df: `free=30000000
+if [ "\${TEST_DISK_PRESSURE:-}" = yes ]; then
+  case "$TEST_HOST" in nl1) free=19531250;; nl3) free=19531249;; esac
+fi
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 40000000 0 %s 0%% /\n' "$free"`,
   })) writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
   const config = join(root, 'dev-targets.json');
   writeFileSync(config, JSON.stringify({ version: 3, targets: ['nl1', 'nl3', 'nl4', 'extra'].map(name => ({
-    name, platform: 'posix', ssh: name, repoDir: '/mirror', cliHomeDir: '/worker/' + name,
+    name, platform: 'posix', ssh: name, repoDir: new URL('../../../../', import.meta.url).pathname,
+    cliHomeDir: join(root, name), hostDiskFloorBytes: 20_000_000_000,
   })) }));
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config };
   const flow = (...args) => spawnSync('bash', [launcher, 'placement', ...args], { cwd: root, env, encoding: 'utf8' });
   assert.equal(flow().stdout.trim(), 'nl3');
   assert.equal(flow('--target=nl1').stdout.trim(), 'nl1');
+  env.TEST_DISK_PRESSURE = 'yes';
+  assert.equal(flow().stdout.trim(), 'nl1');
+  const pinned = flow('--target=nl3');
+  assert.notEqual(pinned.status, 0);
+  assert.match(pinned.stderr, /HSTACK_WORKER_DISK_REFUSED .*freeBytes=19999998976 floorBytes=20000000000/);
+  delete env.TEST_DISK_PRESSURE;
   env.TEST_SEAT_PRESSURE = 'nl3';
   assert.equal(flow().stdout.trim(), 'nl1');
   env.TEST_SEAT_PRESSURE = 'all';
@@ -173,6 +192,48 @@ test('stopping an owned pair releases both ingress routes and the Stack port whi
   assert.equal(existsSync(pin), false);
   assert.equal(existsSync(reservation), false);
   assert.equal(existsSync(scripts), true);
+});
+
+test('owned stop retires a disposable checkout after its last user and can keep it for reuse', t => {
+  const root = mkdtempSync(join(tmpdir(), 'app-seat-retire-checkout-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  const source = join(root, 'source');
+  const state = join(root, 'app-seats');
+  const mine = join(state, 'mine');
+  const theirs = join(state, 'theirs');
+  const repo = join(state, 'source.git');
+  const checkout = join(mine, 'checkout');
+  for (const dir of [bin, mine, theirs, join(root, 'stack-state')]) mkdirSync(dir, { recursive: true });
+  execFileSync('git', ['init', '--quiet', source]);
+  execFileSync('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '--allow-empty', '-m', 'fixture']);
+  execFileSync('git', ['clone', '--quiet', '--bare', source, repo]);
+  for (const seat of [mine, theirs]) {
+    execFileSync('git', ['-C', repo, 'worktree', 'add', '--quiet', '--detach', join(seat, 'checkout'), 'HEAD']);
+  }
+  writeFileSync(join(mine, 'owner'), 'lane-a\napp\n');
+  writeFileSync(join(theirs, 'owner'), 'lane-b\napp\n');
+  writeFileSync(join(mine, 'checkout.lock'), '');
+  writeFileSync(join(mine, 'install.log'), 'install evidence');
+  writeFileSync(join(checkout, 'install-output'), 'disposable');
+  writeFileSync(join(root, 'stack-state', 'retained.sqlite'), 'retained Home state');
+  writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 3\n', { mode: 0o755 });
+  const opts = { env: { ...process.env, PATH: bin + ':' + process.env.PATH }, encoding: 'utf8' };
+  const stop = ['bash', worker, 'stop', root, 'lane-a', 'mine'];
+  let result = spawnSync(stop[0], [...stop.slice(1), '--keep-checkout'], opts);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(checkout), true);
+  result = spawnSync('flock', ['-s', join(mine, 'checkout.lock'), ...stop], opts);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /checkout is in use/);
+  assert.equal(existsSync(checkout), true);
+  result = spawnSync(stop[0], stop.slice(1), opts);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(checkout), false);
+  assert.equal(existsSync(join(theirs, 'checkout')), true);
+  assert.equal(existsSync(join(mine, 'install.log')), true);
+  assert.equal(existsSync(join(root, 'stack-state', 'retained.sqlite')), true);
+  assert.equal(spawnSync(stop[0], stop.slice(1), opts).status, 0);
 });
 
 test('one command starts a paired bed from current origin and finds it again by lane and label', t => {

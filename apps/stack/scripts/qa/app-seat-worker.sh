@@ -109,6 +109,7 @@ list_seats() {
 
 stop_seat() {
   local state="$1/app-seats" owner=$2 label=$3 mode unit port backend config first=true
+  local keep_checkout=${4-}
   local seat="$state/$label" stack="app-seat-$label"
   local storage="$1/stack-state"
   require_owner "$seat" "$owner"
@@ -135,7 +136,7 @@ stop_seat() {
       ' "$config" "$port" "$backend"; then
         sudo -n tailscale serve --bg "--https=$port" off >&2
       fi
-      if [[ $first == true && $mode != app && -d "$storage/$stack" ]]; then
+      if [[ $first == true && $mode != app && -d "$storage/$stack" && -d "$seat/checkout" ]]; then
         cd "$seat/checkout"
         export HAPPIER_STACK_STORAGE_DIR="$storage"
         node apps/stack/scripts/repo_local.mjs stack env "$stack" unset HAPPIER_STACK_SERVER_PORT >&2
@@ -149,6 +150,15 @@ stop_seat() {
     ) 9>"$state/port-$port.lock"
       first=false
     done < "$seat/ports"
+  fi
+  # Older checkouts may have borrowers that do not take a checkout lock.
+  if [[ $keep_checkout != --keep-checkout && -f "$seat/checkout.lock" ]]; then (
+    if ! flock -n 7; then
+      printf 'Seat %s checkout is in use. Retry stop after its user exits.\n' "$label" >&2
+    elif [[ -d "$seat/checkout" ]] && ! git -C "$state/source.git" worktree remove --force "$seat/checkout"; then
+      printf 'Seat %s checkout could not be retired. Retry stop.\n' "$label" >&2
+    fi
+  ) 7<"$seat/checkout.lock"
   fi
   printf 'Stopped %s\n' "$label"
 }
@@ -205,7 +215,7 @@ launch() {
   local target_home=$1 owner=$2 mode=$3 label=$4 revision=$5 peer_origin=$6 reuse_label=$7 home_wait=$8 dns=$9
   local home_ui=${10}
   shift 10
-  local seat="$target_home/app-seats/$label" checkout="$target_home/app-seats/$label/checkout"
+  local seat="$target_home/app-seats/$label" checkout_seat checkout_lock checkout_guard
   local repo="$target_home/app-seats/source.git" stack="app-seat-$label"
   local unit
   unit=$(seat_unit "$label" "$mode")
@@ -214,8 +224,19 @@ launch() {
 
   if [[ $reuse_label == - ]]; then reuse_label=; fi
   require_owner "$seat" "$owner"
-  [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
   umask 077
+  checkout_seat="$target_home/app-seats/${reuse_label:-$label}"
+  local checkout="$checkout_seat/checkout"
+  checkout_lock="$checkout_seat/checkout.lock"
+  # The launch process protects the worktree until systemd has taken over.
+  # A reused checkout shares the donor's lock for the bound unit's lifetime.
+  local -a checkout_command=()
+  if [[ -z "$reuse_label" || -f "$checkout_lock" ]]; then
+    exec {checkout_guard}>>"$checkout_lock"
+    flock -s "$checkout_guard"
+    checkout_command=(flock --shared --no-fork "$checkout_lock")
+  fi
+  [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
   export PATH="$target_home/cache/pnpm-toolchain/bin:$PATH"
   export HAPPIER_STACK_STORAGE_DIR="$target_home/stack-state"
   if [[ -f "$seat/source.bundle" ]]; then
@@ -223,7 +244,6 @@ launch() {
     rm "$seat/source.bundle"
   fi
   if [[ -n "$reuse_label" ]]; then
-    checkout="$target_home/app-seats/$reuse_label/checkout"
     [[ -d "$checkout/node_modules/.pnpm" && $(git -C "$checkout" rev-parse HEAD) == "$revision" ]] ||
       fail "Seat $reuse_label has no installed checkout at $revision"
     warning="reused $reuse_label (see $target_home/app-seats/$reuse_label/install.log)"
@@ -317,7 +337,7 @@ launch() {
   fi
   systemd-run --user --slice="$seat_slice" --unit="$unit" -p KillMode=control-group -p "WorkingDirectory=$checkout" \
     --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="HAPPIER_STACK_STORAGE_DIR=$HAPPIER_STACK_STORAGE_DIR" \
-    "$(command -v node)" "$hstack" stack dev "$stack" "${service_args[@]}" \
+    "${checkout_command[@]}" "$(command -v node)" "$hstack" stack dev "$stack" "${service_args[@]}" \
     --no-daemon --no-dev-targets --no-browser --no-watch >&2
   flock -u 8
   if [[ $mode == both ]]; then

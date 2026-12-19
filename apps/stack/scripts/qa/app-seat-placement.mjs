@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname } from 'node:path';
+import { dirname, posix } from 'node:path';
 import { promisify } from 'node:util';
 import { loadDevTargetExecutionConfig } from '../utils/dev_targets/config.mjs';
 import { resolveDevTargetSshConfigFile } from '../utils/dev_targets/mutagen_runtime.mjs';
@@ -29,6 +29,14 @@ function transport(target) {
 function fields(target) {
   const sshConfig = resolveDevTargetSshConfigFile(target, { stackBaseDir: dirname(path) });
   return [target.name, target.ssh, sshConfig || '-', target.cliHomeDir];
+}
+
+function diskCheck(target) {
+  const owner = posix.join(target.executorRepoDir ?? target.repoDir, 'apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs');
+  const args = ['node', owner, '--check', '--class=runtime-build',
+    `--repo=${posix.join(target.cliHomeDir, 'app-seats')}`, `--cache=${posix.join(target.cliHomeDir, 'cache')}`];
+  if (target.hostDiskFloorBytes !== undefined) args.push(`--minimum-free-bytes=${target.hostDiskFloorBytes}`);
+  return `${args.map(quote).join(' ')} >/dev/null`;
 }
 
 const jobsLimitsCommand = ['--user', 'show', 'happier-jobs.slice', '-p', 'MemoryHigh', '-p', 'MemoryMax'];
@@ -72,6 +80,7 @@ async function probe(target) {
       'test -f /sys/fs/cgroup/cgroup.controllers || { echo "QA seats require cgroup v2" >&2; exit 1; }',
       'sudo -n tailscale serve status >/dev/null',
       ...(reuse && reuse !== '-' ? [`test -d ${quote(target.cliHomeDir + '/app-seats/' + reuse + '/checkout')}`] : []),
+      diskCheck(target),
       `sudo -n tailscale status --json | node -e 'let s="";process.stdin.on("data",v=>s+=v).on("end",()=>console.log(JSON.parse(s).Self.DNSName))'`,
       `bash -c ${quote(worker)} app-seat memory-current`,
       `systemctl ${jobsLimitsCommand.join(' ')}`,
