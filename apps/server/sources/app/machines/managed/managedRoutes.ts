@@ -24,7 +24,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 import { admitManagedAcquire } from "./managedAcquire";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
-import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, resolveManagedRowDeclarationInTx, type ManagedPairingBinding } from "./managedRows";
+import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding } from "./managedRows";
 import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, bindPresetAcquiredMachineToWebhookDeliveryInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
@@ -55,7 +55,7 @@ import { completeTerminalAuthRequestInTx, terminalAuthCompletionFailure } from '
 import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from './restrictedControllerEnrollment';
+import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx, readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
 import { listPendingManagedMachineSignInOccurrences, reportManagedMachineSignInOccurrence } from './managedSignInOccurrence';
 
 type ControllerProof = Pick<FastifyRequest, "userId" | "externalActionExecutionAuthorized" | "externalActionExecutionMachineId" | "externalActionEffectActionId" | "externalActionExecutionRequestId" | "externalActionExecutionCustodianAccountId">;
@@ -859,10 +859,8 @@ export function registerManagedMachineRoutes(app: Fastify): void {
                         accountId: request.userId, tokenEpoch: request.authTokenEpoch, signInId: approvingSignInId,
                         terminal: request.authTerminalCredential, legacySignIn: request.authLegacySignIn,
                     })) throw new ManagedMachineError('permission_denied');
-                const declaration = await resolveManagedRowDeclarationInTx(tx, row);
-                // Cloud Full pairing belongs to ordinary present-user approval, never
-                // controller custody. Opaque presets cannot establish local billing.
-                if (!declaration || declaration.billing.location === 'cloud') {
+                const access = await readManagedEnrollmentAccessInTx(tx, row);
+                if (!access.controllerPairingAllowed) {
                     throw new ManagedPairingApprovalError({ status: 'present_user_required' });
                 }
                 await acquireAccountSessionOwnerMetadataFenceInTx(tx, row.custodianAccountId, 'content');

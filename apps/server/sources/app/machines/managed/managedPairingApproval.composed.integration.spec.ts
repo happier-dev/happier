@@ -49,7 +49,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    async function fixture(cloud = false, rootAuthKind: 'terminal' | 'account' = 'terminal') {
+    async function fixture(cloud = false, rootAuthKind: 'terminal' | 'account' = 'terminal', guestProcess = false) {
         const account = await db.account.create({ data: { encryptionMode: 'plain',
             ...(cloud ? { cloudMachineDefaultAccess: 'restricted' } : {}) } });
         const hostToken = await auth.createToken(account.id, undefined,
@@ -82,7 +82,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         const declaration = createReleaseLessDeclarationV1(manifest);
         await db.accountPluginIntent.create({ data: { accountId: account.id, pluginId: manifest.id, enabled: true, writableCollections: [], releaseLessDeclaration: declaration } });
         await db.pluginMachineMaterialization.create({ data: { accountId: account.id, serverIdentityId: homeId, machineId: controller.machineId, materializationId: controller.installationId, pluginId: manifest.id, version: manifest.version, sourceClass: "bundledFirstParty", portableRelease: false, archiveDigestSha256: declaration.manifestDigestSha256, uiArtifacts: [], enabled: true, trustState: "trusted", observedAt: new Date() } });
-        const input = { enrollmentIdentity: { kind: 'existingUser', role: 'adopted' }, selection: {
+        const input = { enrollmentIdentity: guestProcess ? { kind: 'guestProcess', role: 'sandbox' } : { kind: 'existingUser', role: 'adopted' }, selection: {
             kind: 'one-off', homeId, controller, launch: { provider: { pluginId: manifest.id, localId: 'compute' },
                 schemaVersion: 1, name: 'Guest', choices: { image: 'linux' } },
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
@@ -466,9 +466,10 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         expect(await db.machine.findUniqueOrThrow({ where: { id: guest.machineId } })).toMatchObject({ signInId: request.id });
     });
 
-    it('refuses Full pairing when an opaque preset hides cloud billing under the Restricted default', async () => {
+    it.each(['full', 'restricted'] as const)('saved opaque preset pairing honours %s custody without a present user', async accessClass => {
         const f = await fixture(true);
         const guest = await f.guest();
+        await db.account.update({ where: { id: f.account.id }, data: { cloudMachineDefaultAccess: accessClass } });
         const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [], content: {
             t: 'plain', v: { v: 1, name: 'Guest', launch: f.launch,
                 nativeResult: { kind: 'bound', resource: f.correlation.resource } },
@@ -484,6 +485,22 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             publicKey: guest.publicKey, machineId: guest.machineId, installationId: guest.installationId,
             response: guest.response, responseKind: guest.responseKind,
         } });
+        if (accessClass === 'restricted') {
+            expect(denied.statusCode, denied.body).toBe(403);
+            expect(denied.json()).toEqual({ error: 'present_user_required' });
+            await f.pending(guest);
+        } else {
+            expect(denied.statusCode, denied.body).toBe(200);
+            expect(TerminalApprovalSuccessSchema.parse(denied.json())).toEqual({ success: true });
+            await claimToken(f, guest);
+        }
+    });
+
+    it('keeps Restricted local guest-process custody out of Full controller pairing', async () => {
+        const f = await fixture(false, 'terminal', true);
+        await db.account.update({ where: { id: f.account.id }, data: { cloudMachineDefaultAccess: 'restricted' } });
+        const guest = await f.guest();
+        const denied = await f.approve(guest);
         expect(denied.statusCode, denied.body).toBe(403);
         expect(denied.json()).toEqual({ error: 'present_user_required' });
         await f.pending(guest);

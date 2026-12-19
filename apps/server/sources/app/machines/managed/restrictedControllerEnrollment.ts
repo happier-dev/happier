@@ -12,11 +12,23 @@ import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { hasFullControllerInTx, readArmedWorkflowStartForRunInTx, readCurrentHostedArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Tx } from '@/storage/inTx';
-import { ManagedMachineError, readManagedEnrollmentAccountId, sameManagedInput, type StoredManagedMachine } from './managedRows';
+import { ManagedMachineError, readManagedEnrollmentAccountId, readManagedAdmissionState, resolveManagedRowDeclarationInTx, sameManagedInput, type StoredManagedMachine } from './managedRows';
+import { isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { readPrivateProvisionBrokerReceiptInTx } from './readPrivateProvisionBrokerReceipt';
 
 type Issue = Extract<z.infer<typeof ManagedRestrictedEnrollmentActionV1Schema>['restrictedEnrollment'], { kind: 'issue' }>;
 type InstallationBinding = Issue['installationBinding'];
+
+/** Resolve enrollment custody once for both controller preparation and pairing. */
+export async function readManagedEnrollmentAccessInTx(tx: Tx, row: StoredManagedMachine) {
+    const declaration = await resolveManagedRowDeclarationInTx(tx, row);
+    const identity = readManagedAdmissionState(row.admittedInput).computeInput?.enrollmentIdentity;
+    if (declaration?.billing.location === 'local' && identity?.kind !== 'guestProcess') return { accessClass: 'full' as const, controllerPairingAllowed: true };
+    const account = await tx.account.findUniqueOrThrow({ where: { id: row.custodianAccountId }, select: { cloudMachineDefaultAccess: true } });
+    const accessClass = account.cloudMachineDefaultAccess === 'full' ? 'full' as const : 'restricted' as const;
+    // The admitted preset is opaque to Home; absence of its declaration is not a present-user requirement.
+    return { accessClass, controllerPairingAllowed: isStoredOpaquePresetMachine(row) && accessClass === 'full' };
+}
 
 /** This private lookup follows the already authenticated and validated controller enrollment origin. */
 export async function readRestrictedControllerEnrollmentInTx(tx: Tx, row: StoredManagedMachine, requestId: string,
@@ -32,8 +44,8 @@ export async function readRestrictedControllerEnrollmentInTx(tx: Tx, row: Stored
     });
     if (current.status === 'automation_rearm_required') throw new ManagedMachineError(current.status);
 
-    const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { cloudMachineDefaultAccess: true } });
-    if (account.cloudMachineDefaultAccess === 'full') return { kind: 'full' as const };
+    const access = await readManagedEnrollmentAccessInTx(tx, row);
+    if (access.accessClass === 'full') return { kind: 'full' as const };
     const accountBinding = await readCurrentAccountPqBindingInTx(tx, accountId);
     if (current.status === 'no_run') {
         if (!accountBinding || !await hasFullControllerInTx(tx, accountId, controller.machineId, controller.installationId)) {

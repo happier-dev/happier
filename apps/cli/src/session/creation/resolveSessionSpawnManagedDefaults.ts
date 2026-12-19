@@ -79,8 +79,9 @@ export function resolveSessionSpawnIsolation(
       && context.interactivePresentation !== 'unavailable'
       && context.presentUserApproval?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
       && Boolean(context.presentUserApproval.inputDigest);
+    const refusal = !interactive || run || bot ? 'present_user_required' : 'permission_denied';
     if (!manage || !interactive || run || bot) throw createActionExecuteFailureError({ ok: false,
-      errorCode: 'permission_denied', error: 'permission_denied',
+      errorCode: refusal, error: refusal,
       details: { reason: 'machine_isolation_override_requires_interactive_manage' }, effectAttempted: false });
   }
   const selection = selectMachineIsolationWorkChoiceV1(policy, { workKind,
