@@ -5,7 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
-import { useOpenApprovalArtifactBodyDemand, useServerScopedMachineLabel, useSession } from '@/sync/domains/state/storage';
+import { useOpenApprovalArtifactBodyDemand, useServerScopedMachineLabel, useSessionSelector } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
@@ -148,17 +148,20 @@ export const ApprovalInboxCard = React.memo(
       return address ? [address] : NO_SESSION_ADDRESSES;
     }, [serverId, sessionId]);
     useSessionContentDemand(requesterSessions, { tag: 'inbox.hydrateApprovalRequester', hydrate: 'unsettled' });
-    const legacySession = useSession(serverId ? '' : sessionId);
+    const legacySessionTitle = useSessionSelector(
+      serverId ? '' : sessionId,
+      undefined,
+      (candidate) => (candidate ? readApprovalSessionName(candidate, null, props.nowMs) : null),
+    );
     // The same exact-Home reading as the approval's title and page: its `resolving` state is the one source
     // of "the Home's list has not answered yet".
     const scopedReading = useApprovalSessionReading(
       serverId || null,
       sessionId,
     );
-    const session = serverId ? scopedReading.session : legacySession;
     const nowMs = React.useMemo(
       () => props.nowMs ?? Date.now(),
-      [props.nowMs, session],
+      [props.nowMs, scopedReading.session],
     );
     const parsedApproval = React.useMemo(
       () =>
@@ -193,7 +196,9 @@ export const ApprovalInboxCard = React.memo(
       serverId || null,
     );
 
-    const sessionTitle = session ? readApprovalSessionName(session, serverId || null, nowMs) : null;
+    const sessionTitle = serverId
+      ? (scopedReading.session ? readApprovalSessionName(scopedReading.session, serverId, nowMs) : null)
+      : legacySessionTitle;
     // What tells this request from its siblings, on one line like every other Inbox row: where it comes
     // from, the Action's name when the title does not already say it, the session that asked (by name,
     // or by where it lives when this device does not have it; never its id, its Home's address or its folder path),

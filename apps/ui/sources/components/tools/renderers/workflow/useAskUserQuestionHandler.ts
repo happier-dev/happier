@@ -33,7 +33,8 @@ export function useAskUserQuestionAnsweredByLabel(answeredBy: SessionQuestionHan
       ? { sessionId: answeredBy.sessionId, name: getSessionName(session, serverId ?? undefined) } : undefined });
 }
 
-const EMPTY_IDS: readonly string[] = [];
+const EMPTY_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_STORAGE_SCOPE = Object.freeze({ sessions: EMPTY_IDS, sessionListRowsByServerId: EMPTY_IDS });
 
 /**
  * The question's manager as a name + reachability, using scoped row-local subscriptions.
@@ -47,28 +48,37 @@ export function useAskUserQuestionHandler(
 ): AskUserQuestionHandler | null {
   const explainUnavailableManager = handler?.kind === 'person' && source?.questionV1.lasting === false;
   const active = Boolean(serverId && (handler?.kind === 'session' || explainUnavailableManager));
-  const handlerSessionIdProp = handler?.kind === 'session' ? handler.sessionId : null;
+  const handlerSessionIdProp = handler?.kind === 'session' ? handler.sessionId.trim() || null : null;
+  const sourceSessionId = explainUnavailableManager ? source?.sessionId.trim() || null : null;
   useServerProfilesGeneration(active);
   const resolveScopeId = captureServerProfileScopeResolver();
   const activeServerId = useActiveServerSnapshot(active).serverId;
-  const storageScope = React.useMemo(() => {
-    if (!active || !serverId) return { sessions: EMPTY_IDS, sessionListRowsByServerId: EMPTY_IDS };
-    const homeKeys = resolveSessionListHomeSubscriptionKeys(serverId);
-    return handlerSessionIdProp
-      ? { sessions: [handlerSessionIdProp], sessionListRowsByServerId: homeKeys }
-      : { sessions: true as const, sessionListRowsByServerId: homeKeys };
-  }, [active, handlerSessionIdProp, serverId]);
-  const manager = useStorage(useShallow((state) => {
-    if (!active || !serverId) return null;
-    const sourceRow = explainUnavailableManager
-      ? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, source.sessionId, resolveScopeId) : null;
-    const sourceFull = explainUnavailableManager
-      ? selectHomeQualifiedSession(state, source.sessionId, serverId, activeServerId) : null;
+  const homeKeys = React.useMemo(() => (
+    active && serverId ? resolveSessionListHomeSubscriptionKeys(serverId, resolveScopeId) : EMPTY_IDS
+  ), [active, resolveScopeId, serverId]);
+  const sourceScope = React.useMemo(() => (
+    explainUnavailableManager && serverId && sourceSessionId
+      ? { sessions: [sourceSessionId], sessionListRowsByServerId: homeKeys }
+      : EMPTY_STORAGE_SCOPE
+  ), [explainUnavailableManager, homeKeys, serverId, sourceSessionId]);
+  const resolvedManagerSessionId = useStorage((state) => {
+    if (!explainUnavailableManager || !serverId || !sourceSessionId) return null;
+    const sourceRow = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sourceSessionId, resolveScopeId);
+    const sourceFull = selectHomeQualifiedSession(state, sourceSessionId, serverId, activeServerId);
     const sourceSession = sourceRow ? createSessionListPresentationSource(sourceRow, {
       serverId, baseSession: sourceFull ?? undefined,
     }).relations : sourceFull;
-    const handlerSessionId = handler?.kind === 'session' ? handler.sessionId : readSessionManagerSessionIdV1(sourceSession);
-    if (!handlerSessionId) return null;
+    const managerId = readSessionManagerSessionIdV1(sourceSession);
+    return managerId ? managerId.trim() || null : null;
+  }, sourceScope);
+  const handlerSessionId = handlerSessionIdProp ?? resolvedManagerSessionId;
+  const managerScope = React.useMemo(() => (
+    active && serverId && handlerSessionId
+      ? { sessions: [handlerSessionId], sessionListRowsByServerId: homeKeys }
+      : EMPTY_STORAGE_SCOPE
+  ), [active, handlerSessionId, homeKeys, serverId]);
+  const manager = useStorage(useShallow((state) => {
+    if (!active || !serverId || !handlerSessionId) return null;
     const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, handlerSessionId, resolveScopeId);
     const held = selectHomeQualifiedSession(state, handlerSessionId, serverId, activeServerId);
     const admitted = row ? createSessionListPresentationSource(row, { serverId, baseSession: held ?? undefined }).baseSession : held;
@@ -86,7 +96,7 @@ export function useAskUserQuestionHandler(
       name: session ? getSessionName(session, serverId) : null, availability,
       show: Boolean(session && (handling || recipient)
         && (!explainUnavailableManager || (handling?.answersWorkerQuestions && availability !== 'online'))) };
-  }), storageScope);
+  }), managerScope);
   // This is metadata demand, not a visible transcript or live-content subscription.
   useHydrateSession(manager?.needsFull ? manager.sessionId : '', 'question-card.manager', {
     ...(serverId ? { serverId } : {}), hydrateMessages: false, includeTurnsProjection: false,

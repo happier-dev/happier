@@ -23,7 +23,7 @@ import { StepTransitionFrame } from '@/components/ui/motion';
 import { SelectionListBackChip } from '@/components/ui/selectionList/SelectionListBackChip';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useAllSessions, useAutomations, useActiveMachineFacts, useSessionRowFacts } from '@/sync/store/hooks';
+import { useAutomations, useActiveMachineFacts, useSessionRowFacts } from '@/sync/store/hooks';
 import { formatAutomationTriggerLabel } from '@/components/automations/list/automationListFormatting';
 import { useAutomationDefinitionPagination } from '@/components/automations/list/useAutomationDefinitionPagination';
 import { t, usePreferredLanguage } from '@/text';
@@ -699,42 +699,10 @@ export const ApiTokenGrantAutomationsPicker = React.memo(function ApiTokenGrantA
 });
 
 export const ApiTokenGrantTargetsPicker = React.memo(function ApiTokenGrantTargetsPicker(props: GrantPartProps) {
-    const { theme } = useUnistyles();
-    const styles = stylesheet;
-    const machines = useActiveMachineFacts();
-    const scope = useActiveServerAccountScope();
-    const presenceNowMs = useMachinePresenceNowMs(machines);
-    useMachineReachabilityRevision(scope != null, scope ?? undefined);
-    const sessions = useAllSessions();
-    const [query, setQuery] = React.useState('');
     const targets = props.value.targets;
-    const isSessionVisible = useSessionRecordingVisibility(targets !== null);
-    const normalized = query.trim().toLowerCase();
-    // The shared machine identity: same-named computers are told apart by host or id, and each row
-    // carries the same presence line as every other machine list, so a retired one reads as offline.
-    const machineNames = React.useMemo(() => resolveMachineDisplayNames(machines), [machines]);
-    const sessionRows = React.useMemo(() => {
-        const selected = new Set(targets?.sessions);
-        return sessions.flatMap((session) => {
-            const visible = isSessionVisible({ sessionId: session.id, serverId: scope?.serverId });
-            if (!visible && !selected.has(session.id)) return [];
-            return [{
-                id: session.id,
-                title: visible ? getSessionName(session) : t('settings.session'),
-                machineName: visible && session.metadata?.machineId ? machineNames.get(session.metadata.machineId) ?? null : null,
-            }];
-        });
-    }, [isSessionVisible, machineNames, scope?.serverId, sessions, targets?.sessions]);
-    const visibleSessions = normalized.length === 0
-        ? sessionRows
-        : sessionRows.filter((row) => `${row.title} ${row.machineName ?? ''}`.toLowerCase().includes(normalized));
     // Environments are granted where a deployment is set up, not chosen from a list here; the ones this
     // grant named when the picker opened stay listed so they can be kept, removed or put back.
     const [openedEnvironments] = React.useState(() => targets?.environments ?? []);
-    const environmentIds = React.useMemo(
-        () => [...new Set([...openedEnvironments, ...(targets?.environments ?? [])])],
-        [openedEnvironments, targets?.environments],
-    );
     const chosen = targets ? targets.sessions.length + targets.machines.length + (targets.environments?.length ?? 0) : 0;
 
     return (
@@ -749,66 +717,123 @@ export const ApiTokenGrantTargetsPicker = React.memo(function ApiTokenGrantTarge
                 onChange={(all) => props.onChange(setApiTokenGrantAllTargets(props.value, all))}
             />
             {targets ? (
-                <>
-                    {environmentIds.length > 0 ? (
-                        <ItemGroup title={t('settingsApiTokens.grant.targets.environments')} description={t('settingsApiTokens.grant.targets.environmentsDescription')}>
-                            {environmentIds.map((environmentId) => (
-                                <ApiTokenGrantEnvironmentRow
-                                    key={environmentId}
-                                    environmentId={environmentId}
-                                    checked={targets.environments?.includes(environmentId) ?? false}
-                                    disabled={props.disabled}
-                                    onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'environment', environmentId }))}
-                                />
-                            ))}
-                        </ItemGroup>
-                    ) : null}
-                    <ItemGroup title={t('settingsApiTokens.grant.targets.computers')} description={t('settingsApiTokens.grant.targets.computersDescription')}>
-                        {machines.length === 0 ? (
-                            <Item title={t('settingsApiTokens.grant.targets.noComputers')} mode="info" showChevron={false} />
-                        ) : machines.map((machine) => (
-                            <CheckRow
-                                key={machine.id}
-                                testID={`api-token-grant-machine:${machine.id}`}
-                                title={machineNames.get(machine.id) ?? machine.id}
-                                subtitle={describeMachinePresenceLine(machine, presenceNowMs, undefined, scope).label}
-                                icon={<Icon name="desktop" size={20} color={theme.colors.text.secondary} />}
-                                checked={targets.machines.includes(machine.id)}
-                                disabled={props.disabled}
-                                onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'machine', machineId: machine.id }))}
-                            />
-                        ))}
-                    </ItemGroup>
-                    <ItemGroup title={t('settingsApiTokens.grant.targets.sessions')}>
-                        {sessionRows.length > 0 ? (
-                            <View style={{ paddingHorizontal: theme.space.s12, paddingTop: theme.space.s12 }}>
-                                <CompactSearchField
-                                    testID="api-token-grant-sessions-search"
-                                    value={query}
-                                    onChangeText={setQuery}
-                                    placeholder={t('settingsApiTokens.grant.targets.searchSessions')}
-                                    style={styles.search}
-                                />
-                            </View>
-                        ) : null}
-                        {sessionRows.length === 0 ? (
-                            <Item title={t('settingsApiTokens.grant.targets.noSessions')} mode="info" showChevron={false} />
-                        ) : visibleSessions.length === 0 ? (
-                            <Item title={t('settingsApiTokens.grant.targets.noSessionMatches', { query: query.trim() })} mode="info" showChevron={false} />
-                        ) : visibleSessions.map((row) => (
-                            <CheckRow
-                                key={row.id}
-                                testID={`api-token-grant-session:${row.id}`}
-                                title={row.title}
-                                subtitle={row.machineName}
-                                checked={targets.sessions.includes(row.id)}
-                                disabled={props.disabled}
-                                onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'session', sessionId: row.id }))}
-                            />
-                        ))}
-                    </ItemGroup>
-                </>
+                <ApiTokenGrantSelectedTargets
+                    value={props.value}
+                    targets={targets}
+                    openedEnvironments={openedEnvironments}
+                    disabled={props.disabled}
+                    onChange={props.onChange}
+                />
             ) : null}
+        </>
+    );
+});
+
+const projectApiTokenTargetSessionFact = (session: Session) => (
+    [session.id, getSessionName(session), session.metadata?.machineId ?? null] as const
+);
+
+/** Mounted only while restricting to specific targets, so "All" never subscribes to machines or sessions. */
+const ApiTokenGrantSelectedTargets = React.memo(function ApiTokenGrantSelectedTargets(props: Readonly<{
+    value: ApiTokenGrantV1;
+    targets: NonNullable<ApiTokenGrantV1['targets']>;
+    openedEnvironments: readonly string[];
+    disabled?: boolean;
+    onChange: GrantPartProps['onChange'];
+}>) {
+    const { theme } = useUnistyles();
+    const styles = stylesheet;
+    const { targets } = props;
+    const machines = useActiveMachineFacts();
+    const scope = useActiveServerAccountScope();
+    const presenceNowMs = useMachinePresenceNowMs(machines);
+    useMachineReachabilityRevision(scope != null, scope ?? undefined);
+    const sessionFacts = useSessionRowFacts(projectApiTokenTargetSessionFact, true);
+    const [query, setQuery] = React.useState('');
+    const isSessionVisible = useSessionRecordingVisibility(true);
+    const normalized = query.trim().toLowerCase();
+    // The shared machine identity: same-named computers are told apart by host or id, and each row
+    // carries the same presence line as every other machine list, so a retired one reads as offline.
+    const machineNames = React.useMemo(() => resolveMachineDisplayNames(machines), [machines]);
+    const sessionRows = React.useMemo(() => {
+        const selected = new Set(targets.sessions);
+        return sessionFacts.flatMap(([id, name, machineId]) => {
+            const visible = isSessionVisible({ sessionId: id, serverId: scope?.serverId });
+            if (!visible && !selected.has(id)) return [];
+            return [{
+                id,
+                title: visible ? name : t('settings.session'),
+                machineName: visible && machineId ? machineNames.get(machineId) ?? null : null,
+            }];
+        });
+    }, [isSessionVisible, machineNames, scope?.serverId, sessionFacts, targets.sessions]);
+    const visibleSessions = normalized.length === 0
+        ? sessionRows
+        : sessionRows.filter((row) => `${row.title} ${row.machineName ?? ''}`.toLowerCase().includes(normalized));
+    const environmentIds = React.useMemo(
+        () => [...new Set([...props.openedEnvironments, ...(targets.environments ?? [])])],
+        [props.openedEnvironments, targets.environments],
+    );
+
+    return (
+        <>
+            {environmentIds.length > 0 ? (
+                <ItemGroup title={t('settingsApiTokens.grant.targets.environments')} description={t('settingsApiTokens.grant.targets.environmentsDescription')}>
+                    {environmentIds.map((environmentId) => (
+                        <ApiTokenGrantEnvironmentRow
+                            key={environmentId}
+                            environmentId={environmentId}
+                            checked={targets.environments?.includes(environmentId) ?? false}
+                            disabled={props.disabled}
+                            onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'environment', environmentId }))}
+                        />
+                    ))}
+                </ItemGroup>
+            ) : null}
+            <ItemGroup title={t('settingsApiTokens.grant.targets.computers')} description={t('settingsApiTokens.grant.targets.computersDescription')}>
+                {machines.length === 0 ? (
+                    <Item title={t('settingsApiTokens.grant.targets.noComputers')} mode="info" showChevron={false} />
+                ) : machines.map((machine) => (
+                    <CheckRow
+                        key={machine.id}
+                        testID={`api-token-grant-machine:${machine.id}`}
+                        title={machineNames.get(machine.id) ?? machine.id}
+                        subtitle={describeMachinePresenceLine(machine, presenceNowMs, undefined, scope).label}
+                        icon={<Icon name="desktop" size={20} color={theme.colors.text.secondary} />}
+                        checked={targets.machines.includes(machine.id)}
+                        disabled={props.disabled}
+                        onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'machine', machineId: machine.id }))}
+                    />
+                ))}
+            </ItemGroup>
+            <ItemGroup title={t('settingsApiTokens.grant.targets.sessions')}>
+                {sessionRows.length > 0 ? (
+                    <View style={{ paddingHorizontal: theme.space.s12, paddingTop: theme.space.s12 }}>
+                        <CompactSearchField
+                            testID="api-token-grant-sessions-search"
+                            value={query}
+                            onChangeText={setQuery}
+                            placeholder={t('settingsApiTokens.grant.targets.searchSessions')}
+                            style={styles.search}
+                        />
+                    </View>
+                ) : null}
+                {sessionRows.length === 0 ? (
+                    <Item title={t('settingsApiTokens.grant.targets.noSessions')} mode="info" showChevron={false} />
+                ) : visibleSessions.length === 0 ? (
+                    <Item title={t('settingsApiTokens.grant.targets.noSessionMatches', { query: query.trim() })} mode="info" showChevron={false} />
+                ) : visibleSessions.map((row) => (
+                    <CheckRow
+                        key={row.id}
+                        testID={`api-token-grant-session:${row.id}`}
+                        title={row.title}
+                        subtitle={row.machineName}
+                        checked={targets.sessions.includes(row.id)}
+                        disabled={props.disabled}
+                        onToggle={() => props.onChange(toggleApiTokenGrantTarget(props.value, { kind: 'session', sessionId: row.id }))}
+                    />
+                ))}
+            </ItemGroup>
         </>
     );
 });

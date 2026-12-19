@@ -2,6 +2,8 @@ import * as React from 'react';
 import type { CliUpdateFacts } from '@happier-dev/protocol/machines/cliUpdateFacts';
 
 import { getStorage } from '@/sync/domains/state/storage';
+import { subscribeStoragePaths } from '@/sync/domains/state/storageSubscriptions';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveServerScopedMachines, resolveServerScopedMachineInventory, resolveServerScopedMachineInventoryKeys, selectMachineInventoryRowsById } from '@/sync/domains/machines/resolveServerScopedMachines';
@@ -609,6 +611,67 @@ function samePresenceInputs(left: readonly unknown[], right: readonly unknown[])
     return left === right || (left.length === right.length && left.every((value, index) => value === right[index]));
 }
 
+function buildMachinePresenceSubscriptionPaths(
+    state: PresenceState,
+    targets: readonly MachinePresenceTarget[],
+    activeServerId: string,
+): readonly (readonly PropertyKey[])[] {
+    const resolveScopeId = captureServerProfileScopeResolver();
+    const paths: PropertyKey[][] = [];
+    const seen = new Set<string>();
+    const addPath = (path: PropertyKey[]) => {
+        const key = path.join('\0');
+        if (seen.has(key)) return;
+        seen.add(key);
+        paths.push(path);
+    };
+    for (const target of targets) {
+        if (target.machineIds?.length === 0) continue;
+        const targetServerId = target.serverId?.trim() || activeServerId;
+        const observesActiveFallback = !targetServerId
+            || (activeServerId.length > 0 && areServerProfileIdentifiersEquivalent(targetServerId, activeServerId, resolveScopeId));
+        const homeKeys = new Set<string>();
+        if (targetServerId) {
+            for (const key of resolveSessionListHomeSubscriptionKeys(targetServerId, resolveScopeId)) {
+                if (key) homeKeys.add(key);
+            }
+            for (const key of resolveServerScopedMachineInventoryKeys({
+                serverId: targetServerId,
+                machineListByServerId: state.machineListByServerId,
+            }, resolveScopeId)) {
+                if (key) homeKeys.add(key);
+            }
+        }
+        if (target.machineIds) {
+            for (const machineId of target.machineIds) {
+                if (observesActiveFallback) {
+                    addPath(['state', 'machines', machineId]);
+                    addPath(['state', 'machinePresenceById', machineId]);
+                }
+                for (const homeKey of homeKeys) {
+                    addPath(['state', 'machineRecordsByServerId', homeKey, machineId]);
+                    addPath(['state', 'machinePresenceByServerId', homeKey, machineId]);
+                }
+            }
+            for (const homeKey of homeKeys) {
+                addPath(['state', 'machineListStatusByServerId', homeKey]);
+            }
+        } else {
+            if (observesActiveFallback) {
+                addPath(['state', 'machines']);
+                addPath(['state', 'machinePresenceById']);
+            }
+            for (const homeKey of homeKeys) {
+                addPath(['state', 'machineListByServerId', homeKey]);
+                addPath(['state', 'machineRecordsByServerId', homeKey]);
+                addPath(['state', 'machineListStatusByServerId', homeKey]);
+                addPath(['state', 'machinePresenceByServerId', homeKey]);
+            }
+        }
+    }
+    return paths;
+}
+
 /** One pushed presence source for React and imperative mounted Resource owners. */
 export function createMachinePresenceSnapshotSource<T, Row extends PresenceMachine, Inputs extends readonly unknown[]>(
     readMachines: () => readonly (Row | null)[],
@@ -746,7 +809,7 @@ export function createMachinePresenceSnapshotSource<T, Row extends PresenceMachi
         };
         const readInventoryRow = rowSelection?.fromInventory;
         const selectAttachedRows = rowSelection?.selectAttachedRows;
-        const stopStore = store.subscribe((state, previousState) => {
+        const onStoreChange = (state: PresenceState, previousState: PresenceState) => {
             const receipt = (readInventoryRow || selectAttachedRows) && readMachineInventoryReplacement(state.machineRecordsByServerId, previousState.machineRecordsByServerId);
             if (receipt) {
                 const { serverId, machineIds } = receipt;
@@ -794,8 +857,12 @@ export function createMachinePresenceSnapshotSource<T, Row extends PresenceMachi
             if (samePresenceInputs(inputs, next)) return;
             inputs = next;
             reconcileActivity();
-        }, { machines: true, machineListByServerId: true, machineRecordsByServerId: true, machineListStatusByServerId: true,
-            machinePresenceByServerId: true, machinePresenceById: true });
+        };
+        const bindStore = () => subscribeStoragePaths(
+            buildMachinePresenceSubscriptionPaths(store.getState(), observedTargets, activeServerId),
+            event => { if (event.kind === 'state') onStoreChange(event.state, event.previous); },
+        );
+        let stopStore = bindStore();
         const stopRequests = subscribeMachineRequestReachability(change => {
             if (change && !observedTargets.some((target, index) => target.machineIds?.length !== 0
                 && areServerProfileIdentifiersEquivalent(target.serverId?.trim() || activeServerId, change.scope.serverId)
@@ -822,6 +889,8 @@ export function createMachinePresenceSnapshotSource<T, Row extends PresenceMachi
         const stopClock = sessionListRuntimeClock.subscribeWake(token, () => refresh(true, true));
         const rebind = () => {
             activeServerId = getActiveServerSnapshot().serverId;
+            stopStore();
+            stopStore = bindStore();
             readInputs = createPresenceInputReader(observedTargets, activeServerId);
             inputs = readInputs.read(store.getState());
             reconcileActivity();

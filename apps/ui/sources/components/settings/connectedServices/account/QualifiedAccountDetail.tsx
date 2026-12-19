@@ -6,9 +6,7 @@ import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-d
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
-import { useMachine, useMachineDisplayById } from '@/sync/store/hooks';
-import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
-import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 
 import { useAgentDefaultChoices } from '../defaults/useAgentDefaultChoices';
 import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionApprovalNotice';
@@ -17,23 +15,6 @@ import { QualifiedAccountDetailView, type QualifiedAccountDetailViewProps } from
 import { QualifiedAccountProviderUsage } from './QualifiedAccountProviderUsage';
 import { ConnectedAccountUsageReadsRows } from '../consent/ConnectedAccountUsageReadsRows';
 import { projectConnectedAccountSubscriptionFacts, resolveConnectedAccountAccessMode } from '../model/resolveConnectedAccountAccessMode';
-
-/**
- * The name this Home gives the Machine an account last signed in on, or null when the Machine is not
- * one of this Home's (the row then says when it signed in, not where).
- */
-function useAuthenticationMachineName(provenance: QualifiedAccountDetailViewProps['authenticationProvenance']): string | null {
-    const machineId = provenance?.machine.machineId ?? null;
-    const machine = useMachine(machineId ?? '', machineId !== null);
-    const display = useMachineDisplayById(React.useCallback(
-        (displays: Record<string, MachineDisplayRenderable>) => (machineId ? displays[machineId] ?? null : null),
-        [machineId],
-    ));
-    if (!machine) return null;
-    // A locked body never discloses an older held name.
-    const named = machine.availability?.kind === 'locked' ? machine : display ?? machine;
-    return getSettledMachineDisplayName(named);
-}
 
 /**
  * The live account detail (lab `csvc` D1/D2): the presentational view with its identity through the one
@@ -63,7 +44,10 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
     );
     const agentDefaults = useAgentDefaultChoices(target);
     const signedOut = isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(props.status));
-    const authenticationMachineName = useAuthenticationMachineName(props.authenticationProvenance);
+    const authenticationMachineName = useServerScopedMachineLabel(
+        props.serverId,
+        props.authenticationProvenance?.machine.machineId,
+    );
     return (
         <>
         <ConnectedAccountActionApprovalNotice execution={agentDefaults.execution} testID="connected-account-default-approval-pending" />

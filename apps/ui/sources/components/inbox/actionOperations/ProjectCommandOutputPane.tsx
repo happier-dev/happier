@@ -10,6 +10,7 @@ import { Modal } from '@/modal';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useServerScopedMachine, useWorkspaceRefs } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
@@ -22,6 +23,10 @@ import { describeActionOperationStatusLabel, resolveActionOperationStatus } from
  * (plan 21 §8). Closing this view only unsubscribes; it never ensures, restarts or closes the process.
  * Shared by the Scripts row disclosure and the operation detail, so there is one output view.
  */
+function selectMachineDisplayName(machine: Machine | null): string | null {
+  return getMachineDisplayName(machine);
+}
+
 export const ProjectCommandOutputPane = React.memo(
   function ProjectCommandOutputPane(
     props: Readonly<{
@@ -72,9 +77,10 @@ export const ProjectCommandOutputPane = React.memo(
       () => (operationAttachment && props.terminalId ? { ...operationAttachment, terminalId: props.terminalId } : operationAttachment),
       [operationAttachment, props.terminalId],
     );
-    const machine = useServerScopedMachine(
+    const resolvedMachineName = useServerScopedMachine(
       attachment?.serverId ?? null,
       attachment?.machineId ?? '',
+      selectMachineDisplayName,
     );
     const workspaceRefs = useWorkspaceRefs();
     const workspace = React.useMemo(
@@ -102,9 +108,7 @@ export const ProjectCommandOutputPane = React.memo(
         />
       );
     }
-    const machineName = machine
-      ? getMachineDisplayName(machine)
-      : attachment.machineId;
+    const machineName = resolvedMachineName ?? attachment.machineId;
     const outputOperationId = (attachment.kind === 'machineSetup' ? attachment.operationId : undefined)
       ?? props.operation.snapshot.operationId;
     // The host's bottom terminal already shows this PTY; the page keeps one surface for it.

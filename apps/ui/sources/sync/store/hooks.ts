@@ -1653,6 +1653,7 @@ export function useSessionOrganizationSnapshotVersions(serverId: string | null |
 }
 
 const EMPTY_MACHINE_DISPLAY_BY_ID: Record<string, MachineDisplayRenderable> = {};
+const EMPTY_MACHINE_DISPLAYS_BY_SERVER_ID: Readonly<Record<string, Record<string, MachineDisplayRenderable>>> = Object.freeze({});
 const EMPTY_MACHINE_DISPLAY_NAMES: Readonly<Record<string, string>> = Object.freeze({});
 const MACHINE_DISPLAY_SCOPE: StorageSubscriptionScope = Object.freeze({ machineDisplayById: true });
 const MACHINE_INVENTORY_SCOPE: StorageSubscriptionScope = Object.freeze({
@@ -1671,6 +1672,10 @@ const HIDDEN_MACHINE_INVENTORY_SCOPE: StorageSubscriptionScope = Object.freeze({
 });
 const MACHINES_ONLY_SCOPE: StorageSubscriptionScope = Object.freeze({ machines: true });
 const MACHINE_LIST_BY_SERVER_SCOPE: StorageSubscriptionScope = Object.freeze({ machineListByServerId: true });
+const MACHINE_LIST_BY_SERVER_PRESENTED_SCOPE: StorageSubscriptionScope = Object.freeze({
+  machineListByServerId: true,
+  profileScope: true,
+});
 const EMPTY_SERVER_SCOPED_MACHINE_TARGETS: readonly ServerScopedMachineRecordTarget[] = Object.freeze([]);
 const readEmptyMachineDisplayNames = (): Readonly<Record<string, string>> => EMPTY_MACHINE_DISPLAY_NAMES;
 
@@ -1696,6 +1701,24 @@ export function useMachineDisplayById<T>(
  */
 export function useMachineDisplaysByServerId(serverIds: readonly string[], options?: Readonly<{ machineIds?: readonly string[] }>): Readonly<Record<string, Record<string, MachineDisplayRenderable>>> {
   const onlyKey = options?.machineIds ? [...new Set(options.machineIds)].sort().join('\n') : null;
+  const serverIdsCount = serverIds.length;
+  const serverIdsKey = serverIdsCount > 0 ? serverIds.join('\u0000') : '';
+  const profilesGeneration = useServerProfilesGeneration(serverIdsCount > 0);
+  const homeKeys = React.useMemo<readonly string[]>(() => {
+    if (serverIdsCount === 0) return emptyArray as readonly string[];
+    const keys = new Set<string>();
+    for (const serverId of serverIdsKey.split('\u0000')) {
+      for (const key of resolveSessionListHomeSubscriptionKeys(serverId)) {
+        keys.add(key);
+      }
+    }
+    return keys.size > 0 ? [...keys] : emptyArray as readonly string[];
+  }, [profilesGeneration, serverIdsCount, serverIdsKey]);
+  const hasHomeKeys = homeKeys.length > 0;
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => (hasHomeKeys ? { profileScope: true, machineListByServerId: homeKeys } : EMPTY_STORAGE_SCOPE),
+    [hasHomeKeys, homeKeys],
+  );
   const select = React.useMemo(() => {
     const only = onlyKey === null ? null : new Set(onlyKey ? onlyKey.split('\n') : []);
     const heldByServer = new Map<string, Readonly<{
@@ -1703,6 +1726,12 @@ export function useMachineDisplaysByServerId(serverIds: readonly string[], optio
       displays: Record<string, MachineDisplayRenderable>;
     }>>();
     return (state: StorageState) => {
+      if (serverIds.length === 0) return EMPTY_MACHINE_DISPLAYS_BY_SERVER_ID;
+      if (!hasHomeKeys) {
+        const next: Record<string, Record<string, MachineDisplayRenderable>> = {};
+        for (const serverId of serverIds) next[serverId] = EMPTY_MACHINE_DISPLAY_BY_ID;
+        return next;
+      }
       const next: Record<string, Record<string, MachineDisplayRenderable>> = {};
       for (const serverId of serverIds) {
         const machines = readMachineListForServer(state, serverId);
@@ -1727,8 +1756,8 @@ export function useMachineDisplaysByServerId(serverIds: readonly string[], optio
       }
       return next;
     };
-  }, [serverIds, onlyKey]);
-  return usePresentedMachineInventory(select, true);
+  }, [hasHomeKeys, serverIds, onlyKey]);
+  return usePresentedMachineInventory(select, true, undefined, scope);
 }
 
 /** The display names of an already-bounded machine set, read once from a store snapshot. */
@@ -2879,15 +2908,39 @@ function usePresentedMachineInventory<T>(
   reconcile?: (previous: T | undefined, next: T, state: StorageState) => T,
   scope?: StorageSubscriptionScope,
 ): T {
-  const selector = React.useMemo(() => createPresentedMachineInventorySelector(select, presented, reconcile), [presented, select, reconcile]);
-  return useStorage(useShallow(selector), presented ? scope : (scope === EMPTY_STORAGE_SCOPE ? EMPTY_STORAGE_SCOPE : HIDDEN_MACHINE_INVENTORY_SCOPE));
+  const disabled = scope === EMPTY_STORAGE_SCOPE;
+  const selector = React.useMemo(
+    () => (disabled ? select : createPresentedMachineInventorySelector(select, presented, reconcile)),
+    [disabled, presented, select, reconcile],
+  );
+  return useStorage(
+    useShallow(selector),
+    disabled ? EMPTY_STORAGE_SCOPE : (presented ? scope : HIDDEN_MACHINE_INVENTORY_SCOPE),
+  );
+}
+
+function useActiveHomeMachineInventoryScope(enabled: boolean): StorageSubscriptionScope {
+  const activeServerId = normalizeTrimmedString(useActiveServerSnapshot(enabled).serverId);
+  const profilesGeneration = useServerProfilesGeneration(enabled && activeServerId.length > 0);
+  return React.useMemo<StorageSubscriptionScope>(() => {
+    if (!enabled) return EMPTY_STORAGE_SCOPE;
+    if (!activeServerId) return MACHINE_INVENTORY_SCOPE;
+    const homeKeys = resolveSessionListHomeSubscriptionKeys(activeServerId);
+    return {
+      machines: true,
+      machineListByServerId: homeKeys,
+      machineListStatusByServerId: homeKeys,
+      profileScope: true,
+    };
+  }, [activeServerId, enabled, profilesGeneration]);
 }
 
 export function useLaunchSelectionMachines(presented = true, enabled = true): Machine[] {
+  const scope = useActiveHomeMachineInventoryScope(enabled);
   const owner = machineInventoryPresentation(getStorage());
   const select = React.useCallback((state: StorageState) => enabled
     ? owner.active(state, 'launch') : emptyArray as Machine[], [enabled, owner]);
-  return usePresentedMachineInventory(select, presented || !enabled);
+  return usePresentedMachineInventory(select, presented || !enabled, undefined, scope);
 }
 
 function createLaunchSelectionReconciler() {
@@ -2946,7 +2999,12 @@ export function useMachineListByServerId(presented = true, purpose: 'facts' | 'l
   const owner = machineInventoryPresentation(getStorage());
   const select = React.useCallback((state: StorageState) => enabled
     ? owner.lists(state, purpose) : EMPTY_MACHINE_LIST_BY_SERVER_ID, [enabled, owner, purpose]);
-  return usePresentedMachineInventory(select, presented || !enabled);
+  return usePresentedMachineInventory(
+    select,
+    presented || !enabled,
+    undefined,
+    enabled ? MACHINE_LIST_BY_SERVER_PRESENTED_SCOPE : EMPTY_STORAGE_SCOPE,
+  );
 }
 
 /**
@@ -2970,17 +3028,29 @@ export function useManagedControllerCandidateIds(serverId: string): ReadonlySet<
 
 /** One Home's visible list, with the facts semantics and presentation hold of `useMachineListByServerId`. */
 export function useMachineListForServer(serverId: string, enabled = true, presented = true, purpose: MachineInventoryPresentationPurpose = 'facts'): Machine[] | null {
+  const hasServerId = enabled && normalizeTrimmedString(serverId).length > 0;
+  const profilesGeneration = useServerProfilesGeneration(hasServerId);
+  const homeKeys = React.useMemo(
+    () => (hasServerId ? resolveSessionListHomeSubscriptionKeys(serverId) : emptyArray as readonly string[]),
+    [hasServerId, profilesGeneration, serverId],
+  );
+  const active = hasServerId && homeKeys.length > 0;
+  const scope = React.useMemo<StorageSubscriptionScope>(
+    () => (active ? { profileScope: true, machineListByServerId: homeKeys } : EMPTY_STORAGE_SCOPE),
+    [active, homeKeys],
+  );
   const owner = machineInventoryPresentation(getStorage());
-  const select = React.useCallback((state: StorageState) => enabled ? owner.home(state, serverId, purpose) : null, [enabled, owner, purpose, serverId]);
-  return usePresentedMachineInventory(select, presented || !enabled);
+  const select = React.useCallback((state: StorageState) => (active ? owner.home(state, serverId, purpose) : null), [active, owner, purpose, serverId]);
+  return usePresentedMachineInventory(select, presented || !active, undefined, scope);
 }
 
 /** `presented: false` holds the last presented facts while a retained surface is hidden (see `usePresentedMachineInventory`). */
 export function useActiveMachineFacts(enabled = true, presented = true): Machine[] {
+  const scope = useActiveHomeMachineInventoryScope(enabled);
   const owner = machineInventoryPresentation(getStorage());
   const select = React.useCallback((state: StorageState) => enabled
     ? owner.active(state, 'facts') : emptyArray as Machine[], [enabled, owner]);
-  return usePresentedMachineInventory(select, presented || !enabled);
+  return usePresentedMachineInventory(select, presented || !enabled, undefined, scope);
 }
 
 /** Active Home inventory held stable until inputs to Machine display naming change. */
@@ -3009,6 +3079,13 @@ export function useMachineListForServerSelection<T>(serverId: string | null, sel
 ): T {
   const store = getStorage();
   const owner = machineInventoryPresentation(store);
+  const hasHomeSubscription = serverId !== null && !demand && normalizeTrimmedString(serverId).length > 0;
+  const profilesGeneration = useServerProfilesGeneration(hasHomeSubscription);
+  const homeScope = React.useMemo<StorageSubscriptionScope | null>(() => {
+    if (!hasHomeSubscription || serverId === null) return null;
+    const homeKeys = resolveSessionListHomeSubscriptionKeys(serverId);
+    return homeKeys.length > 0 ? { machineListByServerId: homeKeys } : null;
+  }, [hasHomeSubscription, profilesGeneration, serverId]);
   const selector = React.useMemo(() => {
     let last: { list: Machine[] | null; value: T } | null = null;
     return (state: StorageState, refresh = false): T => {
@@ -3026,13 +3103,13 @@ export function useMachineListForServerSelection<T>(serverId: string | null, sel
   const getSnapshot = React.useCallback(() => selector(store.getState()), [selector, store]);
   const subscribe = React.useCallback((listener: () => void) => {
     if (serverId === null) return () => {};
-    if (!demand) return store.subscribe(listener, { machineListByServerId: true });
+    if (!demand) return homeScope ? store.subscribe(listener, homeScope) : () => {};
     const refresh = () => { selector(store.getState(), true); listener(); };
     const stop = subscribeMachineFields(store, { ...demand, serverId }, refresh);
     // Observe any relevant change between the first render and installing the subscription.
     refresh();
     return stop;
-  }, [demand, selector, serverId, store]);
+  }, [demand, homeScope, selector, serverId, store]);
   return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
@@ -3117,7 +3194,28 @@ export function useMachineListStatusForServer(serverId: string): 'idle' | 'loadi
   });
 }
 
-const EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID: Record<string, MachinePoolViewV1[] | null> = {};
+const EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID: Record<string, MachinePoolViewV1[] | null> = Object.freeze({});
+const EMPTY_MACHINE_POOL_LIST_STATUS_BY_SERVER_ID: Record<string, 'idle' | 'loading' | 'signedOut' | 'error'> = Object.freeze({});
+const EMPTY_MACHINE_POOL_ACCOUNT_ID_BY_SERVER_ID: Record<string, string> = Object.freeze({});
+
+export type MachinePoolStateForServers = Readonly<{
+  listByServerId: Readonly<Record<string, MachinePoolViewV1[] | null>>;
+  statusByServerId: Readonly<Record<string, 'idle' | 'loading' | 'signedOut' | 'error'>>;
+  accountIdByServerId: Readonly<Record<string, string>>;
+}>;
+
+const EMPTY_MACHINE_POOL_STATE_FOR_SERVERS: MachinePoolStateForServers = Object.freeze({
+  listByServerId: EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID,
+  statusByServerId: EMPTY_MACHINE_POOL_LIST_STATUS_BY_SERVER_ID,
+  accountIdByServerId: EMPTY_MACHINE_POOL_ACCOUNT_ID_BY_SERVER_ID,
+});
+
+function areMachinePoolStatesEqual(left: MachinePoolStateForServers, right: MachinePoolStateForServers): boolean {
+  return left === right
+    || (shallow(left.listByServerId, right.listByServerId)
+      && shallow(left.statusByServerId, right.statusByServerId)
+      && shallow(left.accountIdByServerId, right.accountIdByServerId));
+}
 
 export function useMachinePoolListByServerId(): Record<string, MachinePoolViewV1[] | null> {
   return useStorage((state) => state.machinePoolListByServerId ?? EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID);
@@ -3131,11 +3229,59 @@ export function useMachinePoolListForServer(serverId: string): MachinePoolViewV1
 }
 
 export function useMachinePoolListStatusByServerId(): Record<string, 'idle' | 'loading' | 'signedOut' | 'error'> {
-  return useStorage((state) => state.machinePoolListStatusByServerId ?? {});
+  return useStorage((state) => state.machinePoolListStatusByServerId ?? EMPTY_MACHINE_POOL_LIST_STATUS_BY_SERVER_ID);
 }
 
 export function useMachinePoolAccountIdByServerId(): Record<string, string> {
-  return useStorage((state) => state.machinePoolAccountIdByServerId ?? {});
+  return useStorage((state) => state.machinePoolAccountIdByServerId ?? EMPTY_MACHINE_POOL_ACCOUNT_ID_BY_SERVER_ID);
+}
+
+export function useMachinePoolStateForServers(serverIds: readonly string[]): MachinePoolStateForServers {
+  let uniqueServerIdsKey = '';
+  if (serverIds.length === 1) {
+    uniqueServerIdsKey = serverIds[0] ?? '';
+  } else if (serverIds.length > 1) {
+    const seen = new Set<string>();
+    for (const serverId of serverIds) {
+      if (serverId) seen.add(serverId);
+    }
+    if (seen.size > 0) uniqueServerIdsKey = [...seen].join('\u0000');
+  }
+  const uniqueServerIds = React.useMemo<readonly string[]>(
+    () => (uniqueServerIdsKey.length > 0 ? uniqueServerIdsKey.split('\u0000') : emptyArray as readonly string[]),
+    [uniqueServerIdsKey],
+  );
+  const scope = React.useMemo<StorageSubscriptionScope>(() => (
+    uniqueServerIds.length > 0
+      ? {
+          machinePoolListByServerId: uniqueServerIds,
+          machinePoolListStatusByServerId: uniqueServerIds,
+          machinePoolAccountIdByServerId: uniqueServerIds,
+        }
+      : EMPTY_STORAGE_SCOPE
+  ), [uniqueServerIds]);
+  const select = React.useCallback((state: StorageState): MachinePoolStateForServers => {
+    if (uniqueServerIds.length === 0) return EMPTY_MACHINE_POOL_STATE_FOR_SERVERS;
+    const lists = state.machinePoolListByServerId ?? EMPTY_MACHINE_POOL_LIST_BY_SERVER_ID;
+    const statuses = state.machinePoolListStatusByServerId ?? EMPTY_MACHINE_POOL_LIST_STATUS_BY_SERVER_ID;
+    const accounts = state.machinePoolAccountIdByServerId ?? EMPTY_MACHINE_POOL_ACCOUNT_ID_BY_SERVER_ID;
+    const listByServerId: Record<string, MachinePoolViewV1[] | null> = {};
+    const statusByServerId: Record<string, 'idle' | 'loading' | 'signedOut' | 'error'> = {};
+    const accountIdByServerId: Record<string, string> = {};
+    for (const serverId of uniqueServerIds) {
+      if (Object.prototype.hasOwnProperty.call(lists, serverId)) {
+        listByServerId[serverId] = lists[serverId]!;
+      }
+      if (Object.prototype.hasOwnProperty.call(statuses, serverId)) {
+        statusByServerId[serverId] = statuses[serverId]!;
+      }
+      if (Object.prototype.hasOwnProperty.call(accounts, serverId)) {
+        accountIdByServerId[serverId] = accounts[serverId]!;
+      }
+    }
+    return { listByServerId, statusByServerId, accountIdByServerId };
+  }, [uniqueServerIds]);
+  return useStorage(select, scope, areMachinePoolStatesEqual);
 }
 
 const noopMachineSubscribe = () => () => {};

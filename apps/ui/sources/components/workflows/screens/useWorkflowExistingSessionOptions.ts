@@ -21,12 +21,20 @@ function admitsSessionOption(purpose: WorkflowSessionOptionPurpose, session: Ses
 import { getStorage, useSetting } from '@/sync/domains/state/storage';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { WorkflowExistingSessionOption } from '@/sync/domains/workflows/workflowAuthoring';
-import { resolveDisplayMachineIdForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import {
+    areSessionMachineTargetInputsEqual,
+    resolveDisplayMachineIdForSessionFromState,
+    resolveSessionMachinesForServerId,
+} from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import type { StorageState } from '@/sync/store/types';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { machineCollectionValues, type MachineCollection } from '@/sync/domains/machines/identity/machineCollection';
+import { hasSameMachineDisplayNameSource, isMachineDisplayNamePending } from '@/utils/sessions/machineDisplayNames';
 import { formatSessionWorkContext, getSessionName, getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ensureSessionMetadataInventoryForServerAccountScope } from '@/sync/domains/session/fetchSessionMetadataInventoryForServerAccountScope';
-import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowsForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -34,7 +42,7 @@ import { createOperationAccountCurrentnessSource } from '@/sync/runtime/orchestr
 import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { serverFetch } from '@/sync/http/client';
 import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getActiveServerId, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { waitForServerReachable } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
@@ -57,6 +65,18 @@ type WorkflowSessionPolicy = Pick<Settings, 'backendEnabledByTargetKey'>;
 const NO_OPTIONS: readonly WorkflowExistingSessionOption[] = [];
 const NO_ROWS: readonly SessionListRenderableSession[] = [];
 const NO_SESSION_OPTIONS: WorkflowSessionOptions = { existingSessions: NO_OPTIONS, sessionDropCandidates: NO_OPTIONS };
+const NO_SCOPE: StorageSubscriptionScope = Object.freeze({});
+const ALL_HOMES_OPTIONS_SCOPE: StorageSubscriptionScope = Object.freeze({
+    sessions: true,
+    sessionListRowsByServerId: true,
+    sessionListRenderableDelta: true,
+    isDataReady: true,
+    machines: true,
+    machineListByServerId: true,
+    machineListStatusByServerId: true,
+    getProjectForSession: true,
+    projectAccountRows: true,
+});
 const selectNoRows = () => NO_ROWS;
 const selectNoOptions = () => NO_SESSION_OPTIONS;
 
@@ -64,13 +84,24 @@ function sameOptions(left: readonly WorkflowExistingSessionOption[], right: read
     return left.length === right.length && left.every((option, index) => shallow(option, right[index]));
 }
 
-function sameSessionPublication(left: StorageState | undefined, right: StorageState | undefined): boolean {
-    return !!left && !!right && left.sessionListRowsByServerId === right.sessionListRowsByServerId
-        && left.sessionListRenderableDelta === right.sessionListRenderableDelta;
+function sameSessionPublication(
+    left: StorageState | undefined,
+    right: StorageState | undefined,
+    serverId: string | null,
+): boolean {
+    if (!left || !right || left.sessionListRenderableDelta !== right.sessionListRenderableDelta) return false;
+    if (left.sessionListRowsByServerId === right.sessionListRowsByServerId) return true;
+    return serverId !== null
+        && readSessionListRowsForServerId(left.sessionListRowsByServerId, serverId)
+            === readSessionListRowsForServerId(right.sessionListRowsByServerId, serverId);
 }
 
 /** Only the writer's immediate predecessor proves a delta is exhaustive. */
-function changedSessionIds(state: StorageState, previous: StorageState | undefined): readonly string[] | null {
+function changedSessionIds(
+    state: StorageState,
+    previous: StorageState | undefined,
+    serverId: string | null,
+): readonly string[] | null {
     if (!previous) return null;
     const delta = state.sessionListRenderableDelta;
     if (delta.revision === previous.sessionListRenderableDelta.revision + 1) {
@@ -78,18 +109,127 @@ function changedSessionIds(state: StorageState, previous: StorageState | undefin
     }
     // Message/local presentation writes may replace Sessions without changing any continuation fact.
     // Metadata admission (including full-record hydration) is named by the Session/list producer.
-    return delta === previous.sessionListRenderableDelta && state.sessionListRowsByServerId === previous.sessionListRowsByServerId ? [] : null;
+    if (delta !== previous.sessionListRenderableDelta) return null;
+    if (state.sessionListRowsByServerId === previous.sessionListRowsByServerId) return [];
+    return serverId !== null
+        && readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId)
+            === readSessionListRowsForServerId(previous.sessionListRowsByServerId, serverId)
+        ? [] : null;
+}
+
+function sameMachineListOptionFacts(
+    left: readonly Machine[] | null | undefined,
+    right: readonly Machine[] | null | undefined,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right || left.length !== right.length) return false;
+    if (!areSessionMachineTargetInputsEqual(left, right)) return false;
+    for (let index = 0; index < left.length; index += 1) {
+        const before = left[index]!;
+        const after = right[index]!;
+        if (before === after) continue;
+        if (!hasSameMachineDisplayNameSource(before, after)
+            || isMachineDisplayNamePending(before) !== isMachineDisplayNamePending(after)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function sameMachineRecordOptionFacts(
+    left: Readonly<Record<string, Machine>>,
+    right: Readonly<Record<string, Machine>>,
+): boolean {
+    if (left === right) return true;
+    if (!areSessionMachineTargetInputsEqual(left, right)) return false;
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (leftKeys.length !== rightKeys.length) return false;
+    for (const id of leftKeys) {
+        if (!Object.prototype.hasOwnProperty.call(right, id)) return false;
+        const before = left[id];
+        const after = right[id];
+        if (before === after) continue;
+        if (!before || !after) return false;
+        if (!hasSameMachineDisplayNameSource(before, after)
+            || isMachineDisplayNamePending(before) !== isMachineDisplayNamePending(after)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function sameMachineCollectionOptionFacts(
+    left: MachineCollection<Machine>,
+    right: MachineCollection<Machine>,
+): boolean {
+    if (left === right) return true;
+    if (Array.isArray(left) && Array.isArray(right)) return sameMachineListOptionFacts(left, right);
+    if (!Array.isArray(left) && !Array.isArray(right) && !(left instanceof Map) && !(right instanceof Map)) {
+        return sameMachineRecordOptionFacts(
+            left as Readonly<Record<string, Machine>>,
+            right as Readonly<Record<string, Machine>>,
+        );
+    }
+    return sameMachineListOptionFacts(machineCollectionValues(left), machineCollectionValues(right));
+}
+
+/** Routine Machine heartbeats (activeAt/seq/daemonStateVersion) do not change display attribution or labels. */
+function sameMachineOptionEnvironment(
+    previous: StorageState,
+    next: StorageState,
+    serverId: string | null,
+    homeKeys: readonly string[],
+): boolean {
+    if (previous.machines === next.machines
+        && previous.machineListByServerId === next.machineListByServerId
+        && previous.machineListStatusByServerId === next.machineListStatusByServerId) {
+        return true;
+    }
+    if (serverId !== null) {
+        const previousScoped = resolveSessionMachinesForServerId(previous, serverId);
+        const nextScoped = resolveSessionMachinesForServerId(next, serverId);
+        if (!sameMachineCollectionOptionFacts(previousScoped, nextScoped)) return false;
+        for (const key of homeKeys) {
+            if (!sameMachineListOptionFacts(previous.machineListByServerId[key], next.machineListByServerId[key])) {
+                return false;
+            }
+        }
+        if (areServerProfileIdentifiersEquivalent(serverId, getActiveServerId())
+            && !sameMachineRecordOptionFacts(previous.machines, next.machines)) {
+            return false;
+        }
+        return true;
+    }
+    if (!sameMachineRecordOptionFacts(previous.machines, next.machines)) return false;
+    if (!shallow(previous.machineListStatusByServerId, next.machineListStatusByServerId)) return false;
+    const previousLists = previous.machineListByServerId;
+    const nextLists = next.machineListByServerId;
+    if (previousLists === nextLists) return true;
+    const previousKeys = Object.keys(previousLists);
+    const nextKeys = Object.keys(nextLists);
+    if (previousKeys.length !== nextKeys.length) return false;
+    for (const key of previousKeys) {
+        if (!Object.prototype.hasOwnProperty.call(nextLists, key)) return false;
+        if (!sameMachineListOptionFacts(previousLists[key], nextLists[key])) return false;
+    }
+    return true;
 }
 
 /** Apply each producer publication before React coalesces renders. A fresh read
  * without that immediate predecessor reconstructs the demanded projection. */
-function useSessionProjection<T>(select: (state: StorageState, previous?: StorageState) => T, enabled: boolean): T {
+function useSessionProjection<T>(
+    select: (state: StorageState, previous?: StorageState) => T,
+    enabled: boolean,
+    scope: StorageSubscriptionScope,
+    serverId: string | null,
+): T {
     const projection = React.useMemo(() => {
         const store = getStorage();
         let currentState = enabled ? store.getState() : undefined;
         let value = select(currentState ?? store.getState());
         const update = (state: StorageState, previous?: StorageState) => {
-            value = select(state, sameSessionPublication(previous, currentState) ? previous : undefined);
+            value = select(state, sameSessionPublication(previous, currentState, serverId) ? previous : undefined);
             currentState = state;
         };
         return {
@@ -97,7 +237,7 @@ function useSessionProjection<T>(select: (state: StorageState, previous?: Storag
                 if (!enabled) return value;
                 const state = store.getState();
                 if (state !== currentState) {
-                    update(state, sameSessionPublication(state, currentState) ? currentState : undefined);
+                    update(state, sameSessionPublication(state, currentState, serverId) ? currentState : undefined);
                 }
                 return value;
             },
@@ -105,11 +245,9 @@ function useSessionProjection<T>(select: (state: StorageState, previous?: Storag
                 const before = value;
                 update(state, previous);
                 if (value !== before) notify();
-            }, { sessions: true, sessionListRowsByServerId: true, sessionListRenderableDelta: true,
-                isDataReady: true, machines: true, machineListByServerId: true, machineListStatusByServerId: true,
-                getProjectForSession: true, projectAccountRows: true }),
+            }, scope),
         };
-    }, [enabled, select]);
+    }, [enabled, scope, select, serverId]);
     return React.useSyncExternalStore(projection.subscribe, projection.read, projection.read);
 }
 
@@ -117,7 +255,7 @@ function createUnopenedRowsSelector(serverId: string | null, isSessionVisible: S
     let previous = NO_ROWS;
     const members = new Map<string, SessionListRenderableSession>();
     return (state: StorageState, previousState?: StorageState) => {
-        const changedIds = changedSessionIds(state, previousState);
+        const changedIds = changedSessionIds(state, previousState, serverId);
         const rows = serverId === null ? undefined : readSessionListRowsForServerId(state.sessionListRowsByServerId, serverId);
         const ids = changedIds ?? new Set([...members.keys(), ...Object.keys(rows ?? {})]);
         let changed = false;
@@ -151,16 +289,25 @@ function createSessionOption(source: Parameters<typeof getSessionName>[0], serve
         contextLabel: formatSessionWorkContext(parts) };
 }
 
-function createOptionsSelector(serverId: string | null, machineId: string | null, purpose: WorkflowSessionOptionPurpose) {
+function createOptionsSelector(
+    serverId: string | null,
+    machineId: string | null,
+    purpose: WorkflowSessionOptionPurpose,
+    homeKeys: readonly string[],
+) {
     let previous = NO_SESSION_OPTIONS;
     let environmentInputs: readonly unknown[] | null = null;
+    let lastEnvironmentState: StorageState | null = null;
     let optionsById = new Map<string, WorkflowExistingSessionOption>();
     return (state: StorageState, language: ReturnType<typeof usePreferredLanguage>, policy: WorkflowSessionPolicy, isSessionVisible: SessionRecordingVisibility,
         previousState?: StorageState): WorkflowSessionOptions => {
-        const environment = [policy, state.isDataReady, state.machines,
-            state.machineListByServerId, state.machineListStatusByServerId, state.getProjectForSession, state.projectAccountRows, language, isSessionVisible];
-        const changedIds = environmentInputs === null || !shallow(environment, environmentInputs) ? null : changedSessionIds(state, previousState);
+        const environment = [policy, state.isDataReady, state.getProjectForSession, state.projectAccountRows, language, isSessionVisible];
+        const machinesUnchanged = lastEnvironmentState !== null
+            && sameMachineOptionEnvironment(lastEnvironmentState, state, serverId, homeKeys);
+        const changedIds = environmentInputs === null || !shallow(environment, environmentInputs) || !machinesUnchanged
+            ? null : changedSessionIds(state, previousState, serverId);
         environmentInputs = environment;
+        lastEnvironmentState = state;
         const beforeOptions = optionsById;
         if (changedIds === null) optionsById = new Map();
         const ids = changedIds ?? (state.isDataReady ? Object.keys(state.sessions) : []);
@@ -258,8 +405,18 @@ export function useWorkflowExistingSessionOptions(params: Readonly<{
     const inventoryStatus = !binding ? 'ready' : inventory.acquisition === acquisition ? inventory.status : 'loading';
     const inventoryReadStarted = inventory.acquisition === acquisition;
 
-    const unopenedSelector = React.useMemo(() => enabled ? createUnopenedRowsSelector(serverId, isSessionVisible) : selectNoRows, [enabled, isSessionVisible, serverId]);
-    const unopenedRows = useSessionProjection(unopenedSelector, enabled);
+    const homeKeys = React.useMemo(() => resolveSessionListHomeSubscriptionKeys(serverId), [serverId]);
+    const unopenedEnabled = enabled && homeKeys.length > 0;
+    const unopenedScope = React.useMemo<StorageSubscriptionScope>(() => (
+        unopenedEnabled
+            ? { sessions: true, sessionListRowsByServerId: homeKeys, sessionListRenderableDelta: true }
+            : NO_SCOPE
+    ), [homeKeys, unopenedEnabled]);
+    const unopenedSelector = React.useMemo(
+        () => unopenedEnabled ? createUnopenedRowsSelector(serverId, isSessionVisible) : selectNoRows,
+        [isSessionVisible, serverId, unopenedEnabled],
+    );
+    const unopenedRows = useSessionProjection(unopenedSelector, unopenedEnabled, unopenedScope, serverId);
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     // Automation's Agent policy reads only this Account preference. Unrelated
     // preference edits do not invalidate hydrated options or restart snapshot admission.
@@ -385,11 +542,28 @@ export function useWorkflowExistingSessionOptions(params: Readonly<{
     // of this server: the drop target needs them to state *why* a Session on
     // another Machine is refused (07 J19), while the picker offers only the
     // Where Machine's.
+    const optionsScope = React.useMemo<StorageSubscriptionScope>(() => {
+        if (homeKeys.length === 0) return ALL_HOMES_OPTIONS_SCOPE;
+        return {
+            sessions: true,
+            sessionListRowsByServerId: homeKeys,
+            sessionListRenderableDelta: true,
+            isDataReady: true,
+            machines: true,
+            machineListByServerId: homeKeys,
+            machineListStatusByServerId: homeKeys,
+            getProjectForSession: true,
+            projectAccountRows: true,
+        };
+    }, [homeKeys]);
     const language = usePreferredLanguage();
-    const selector = React.useMemo(() => createOptionsSelector(serverId, machineId, purpose), [enabled, serverId, machineId, purpose, isSessionVisible, language, policy]);
+    const selector = React.useMemo(
+        () => createOptionsSelector(serverId, machineId, purpose, homeKeys),
+        [enabled, homeKeys, serverId, machineId, purpose, isSessionVisible, language, policy],
+    );
     const selectHydrated = React.useCallback((state: StorageState, previous?: StorageState) => enabled ? selector(state, language, policy, isSessionVisible, previous) : selectNoOptions(),
         [enabled, isSessionVisible, language, policy, selector]);
-    const hydrated = useSessionProjection(selectHydrated, enabled);
+    const hydrated = useSessionProjection(selectHydrated, enabled, optionsScope, serverId);
     return React.useMemo<WorkflowSessionOptionsState>(() => {
         const ids = new Set(unopenedRows.map(row => row.id));
         const extra = unopened.binding === binding && binding?.isCurrent()

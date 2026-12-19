@@ -14,6 +14,8 @@ import { WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import { EMPTY_STORAGE_SCOPE, type StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import type { StorageState } from '@/sync/store/types';
 import type { AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import { retainAutomationCatalogDemand } from '@/sync/domains/automations/automationReadDemand';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
@@ -43,6 +45,10 @@ const EMPTY_VISIBLE_AUTOMATIONS: VisibleAutomationsSlice = Object.freeze({
     hasAny: false,
     automations: EMPTY_AUTOMATION_DEFINITIONS,
 });
+const EMPTY_IDS_AUTOMATIONS_SCOPE: StorageSubscriptionScope = Object.freeze({
+    isDataReady: true,
+    automations: true,
+});
 
 function useVisibleAutomationDefinitions(
     automationIds: readonly string[],
@@ -50,9 +56,17 @@ function useVisibleAutomationDefinitions(
 ): VisibleAutomationsSlice {
     const previousRef = React.useRef<VisibleAutomationsSlice>(EMPTY_VISIBLE_AUTOMATIONS);
     const idsKey = automationIds.join('\u0000');
+    const scope = React.useMemo<StorageSubscriptionScope>(() => {
+        if (!presented) return EMPTY_STORAGE_SCOPE;
+        if (idsKey.length === 0) return EMPTY_IDS_AUTOMATIONS_SCOPE;
+        return {
+            isDataReady: true,
+            automations: idsKey.split('\u0000'),
+        };
+    }, [idsKey, presented]);
     const selector = React.useMemo(() => {
         const ids = idsKey.length === 0 ? [] : idsKey.split('\u0000');
-        return (state: { isDataReady?: boolean; automations?: Record<string, AutomationDefinition> }): VisibleAutomationsSlice => {
+        return (state: StorageState): VisibleAutomationsSlice => {
             if (!presented) return previousRef.current;
             const byId = state.isDataReady === false ? undefined : state.automations;
             if (!byId) {
@@ -73,7 +87,7 @@ function useVisibleAutomationDefinitions(
                 const definition = byId[id];
                 if (definition) nextDefinitions.push(definition);
             }
-            const hasAny = nextDefinitions.length > 0 || Object.keys(byId).length > 0;
+            const hasAny = nextDefinitions.length > 0;
             if (
                 prev.hasAny === hasAny
                 && prev.automations.length === nextDefinitions.length
@@ -91,7 +105,7 @@ function useVisibleAutomationDefinitions(
             return next;
         };
     }, [idsKey, presented]);
-    return useStorage(selector as never) as VisibleAutomationsSlice;
+    return useStorage(selector, scope);
 }
 
 /**

@@ -34,6 +34,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import type { EnvVarRequirement } from '@happier-dev/protocol/profiles/environmentVariables';
 import { Typography } from '@/constants/Typography';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -334,6 +335,9 @@ function ProjectManifestEditorPendingTarget(
   );
 }
 
+const selectMachineSentenceName = (machine: Machine | null): string | null =>
+  machine ? getMachineSentenceName(machine) : null;
+
 function ProjectManifestEditorLeaf(
   props: ProjectManifestEditorProps &
     Readonly<{ model: ProjectManifestEditorModel; document: ProjectManifestDocument }>,
@@ -343,8 +347,12 @@ function ProjectManifestEditorLeaf(
   const phone = useDeviceType() === 'phone';
   const snapshot = useProjectManifestEditorSnapshot(model);
   const columnMaxWidth = useLayoutMaxWidth();
-  const machine = useServerScopedMachine(props.workspace.serverId, props.workspace.machineId);
-  const machineName = (machine ? getMachineSentenceName(machine) : null) ?? props.workspace.machineId;
+  const machineName =
+    useServerScopedMachine(
+      props.workspace.serverId,
+      props.workspace.machineId,
+      selectMachineSentenceName,
+    ) ?? props.workspace.machineId;
   const { theme } = useUnistyles();
   const [rawResetKey, setRawResetKey] = React.useState(0);
   // Phone (lab EDITp): the Form lists its sections and pushes one in place; Back keeps the draft.

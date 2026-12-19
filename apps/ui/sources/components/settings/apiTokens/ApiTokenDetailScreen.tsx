@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Redirect, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
+import { useShallow } from 'zustand/react/shallow';
 
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
@@ -13,8 +14,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useAllMachines, useAllSessions, useAutomations, useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
-import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useAutomations, useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { t } from '@/text';
@@ -25,7 +25,7 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
 
 import { buildApiTokenRowPresentation } from './apiTokenSettingsPresentation';
 import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
@@ -262,12 +262,20 @@ function ApiTokenSessionFacts(props: Readonly<{ token: ApiTokenSettingsToken }>)
     );
 }
 
+const EMPTY_API_TOKEN_SESSION_FACTS: readonly (string | null)[] = Object.freeze([]);
+const EMPTY_API_TOKEN_SESSION_SCOPE = Object.freeze({ sessions: Object.freeze([]) });
+
 /** Mounted only for a creation grant, so other tokens' pages never subscribe to machines. */
 function ApiTokenCreateFact(props: Readonly<{ machineId: string }>) {
-    const machineName = useAllMachines(React.useCallback((machines: readonly Machine[]) => {
-        const machine = machines.find((candidate) => candidate.id === props.machineId);
-        return machine ? getMachineSentenceName(machine) : null;
-    }, [props.machineId]));
+    const scope = useActiveServerAccountScope();
+    const targets = React.useMemo(
+        () => [{ serverId: scope?.serverId, machineId: props.machineId }],
+        [scope?.serverId, props.machineId],
+    );
+    const machineName = useServerScopedMachineRecordSelection(targets, (state) => {
+        const machine = resolveServerScopedMachine(state, scope?.serverId, props.machineId);
+        return machine && isMachineVisibleForSelection(machine) ? getMachineSentenceName(machine) : null;
+    }, true);
     return (
         <Item
             testID="settings-api-token-detail-create"
@@ -296,19 +304,54 @@ function ApiTokenTargetFacts(props: Readonly<{ token: ApiTokenSettingsToken }>) 
 
 /** Mounted only for a restricted grant, so an unrestricted token's page never subscribes to every session. */
 function ApiTokenTargetRows(props: Readonly<{ sessions: readonly string[]; machines: readonly string[]; iconColor: string }>) {
-    const allSessions = useAllSessions();
     const scope = useActiveServerAccountScope();
-    const isSessionVisible = useSessionRecordingVisibility();
-    const sessionById = new Map(allSessions.map((session) => [session.id, session]));
-    const visibleSessionIds = new Set(props.sessions.filter((sessionId) =>
-        isSessionVisible({ sessionId, serverId: scope?.serverId })));
-    const machineIds = new Set(props.machines);
-    for (const id of visibleSessionIds) {
-        const session = sessionById.get(id);
-        const machineId = session?.metadata?.machineId;
-        if (machineId) machineIds.add(machineId);
-    }
-    const targets = Array.from(machineIds, (machineId) => ({ serverId: scope?.serverId, machineId }));
+    const isSessionVisible = useSessionRecordingVisibility(props.sessions.length > 0);
+    const visibleSessionIds = React.useMemo(
+        () => props.sessions.filter((sessionId) => isSessionVisible({ sessionId, serverId: scope?.serverId })),
+        [isSessionVisible, props.sessions, scope?.serverId],
+    );
+    const visibleSessionIdSet = React.useMemo(() => new Set(visibleSessionIds), [visibleSessionIds]);
+    const visibleSessionIdsKey = visibleSessionIds.join('\u0000');
+    const sessionScope = React.useMemo(
+        () => (visibleSessionIds.length > 0
+            ? { isDataReady: true as const, sessions: visibleSessionIds }
+            : EMPTY_API_TOKEN_SESSION_SCOPE),
+        [visibleSessionIdsKey],
+    );
+    const sessionFacts = useStorage(useShallow((state) => {
+        if (visibleSessionIds.length === 0 || !state.isDataReady) return EMPTY_API_TOKEN_SESSION_FACTS;
+        const flat: (string | null)[] = [];
+        for (const sessionId of visibleSessionIds) {
+            const session = state.sessions[sessionId];
+            flat.push(
+                session ? getSessionName(session) : null,
+                session?.metadata?.machineId ?? null,
+            );
+        }
+        return flat;
+    }), sessionScope);
+    const sessionFactById = React.useMemo(() => {
+        const facts = new Map<string, Readonly<{ name: string | null; machineId: string | null }>>();
+        for (let index = 0; index < visibleSessionIds.length; index += 1) {
+            facts.set(visibleSessionIds[index]!, {
+                name: sessionFacts[index * 2] ?? null,
+                machineId: sessionFacts[index * 2 + 1] ?? null,
+            });
+        }
+        return facts;
+    }, [sessionFacts, visibleSessionIds]);
+    const machineIds = React.useMemo(() => {
+        const ids = new Set(props.machines);
+        for (const fact of sessionFactById.values()) {
+            if (fact.machineId) ids.add(fact.machineId);
+        }
+        return Array.from(ids);
+    }, [props.machines, sessionFactById]);
+    const machineIdsKey = machineIds.join('\u0000');
+    const targets = React.useMemo(
+        () => Array.from(machineIds, (machineId) => ({ serverId: scope?.serverId, machineId })),
+        [machineIdsKey, scope?.serverId],
+    );
     const machineNameById = useServerScopedMachineRecordSelection(targets, (state) => {
         const names: Record<string, string> = {};
         for (const { serverId, machineId } of targets) {
@@ -330,13 +373,13 @@ function ApiTokenTargetRows(props: Readonly<{ sessions: readonly string[]; machi
                 />
             ))}
             {props.sessions.map((sessionId) => {
-                const visible = visibleSessionIds.has(sessionId);
-                const session = visible ? sessionById.get(sessionId) : undefined;
-                const machineId = session?.metadata?.machineId;
+                const visible = visibleSessionIdSet.has(sessionId);
+                const fact = visible ? sessionFactById.get(sessionId) : undefined;
+                const machineId = fact?.machineId ?? null;
                 return (
                     <Item
                         key={`session:${sessionId}`}
-                        title={!visible ? t('settings.session') : session ? getSessionName(session) : t('settingsApiTokens.detail.unknownSession')}
+                        title={!visible ? t('settings.session') : fact && fact.name !== null ? fact.name : t('settingsApiTokens.detail.unknownSession')}
                         subtitle={machineId ? machineNameById[machineId] ?? undefined : undefined}
                         mode="info"
                         showChevron={false}

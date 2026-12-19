@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationInstanceFacts } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { openWorkspaceHrefOrElse } from '@/components/appShell/workspace/workspaceActionRuntime';
@@ -55,7 +55,7 @@ import {
     type PluginPage,
 } from './pluginPages';
 import { appendPluginPageRouteSubPath, buildPluginPageRoutePath, parsePluginAppPageRoutePath, pluginPageTargetKey, readPluginAppPageLocation, type PluginPageTarget } from './pluginPageRoute';
-import { usePluginPageIngress, type StagePluginPageExplicitHref } from './pluginPageIngress';
+import { PluginPageLocationObserverGate, usePluginPageIngress, type StagePluginPageExplicitHref } from './pluginPageIngress';
 
 /**
  * Host-provided navigation into a plugin page (EU-5b), and the launch input
@@ -129,6 +129,8 @@ export type PluginPageLaunchInputStore = Readonly<{
     resolveIngressAuthority: (authorities: PluginPageLaunchAuthorities, accountLifetime?: ActiveServerAccountScopeLifetime | null) => void;
     /** Leaving both origin and destination withdraws an undelivered open before Back can restore it. */
     retireOutsideLocation: (location: Readonly<{ pageId: string; subPath: string }> | null, href?: string) => void;
+    /** Whether a staged launch open is currently waiting for delivery or departure retirement. */
+    hasPending: () => boolean;
     subscribe: (listener: () => void) => () => void;
 }>;
 
@@ -199,6 +201,14 @@ export function createPluginPageLaunchInputStore(readCurrentHref?: () => string)
                 // location during that transition has not left this open.
                 return href !== undefined && pendingOriginKey === pageLaunchOriginKey(href) ? open : null;
             });
+        },
+        hasPending: () => {
+            let present = false;
+            store.updatePending(open => {
+                present = true;
+                return open;
+            });
+            return present;
         },
         subscribe: store.subscribe,
     });
@@ -277,9 +287,7 @@ export function PluginPageLaunchInputScope(props: Readonly<{
     pages?: readonly PluginPage[];
     children: React.ReactNode;
 }>): React.ReactElement {
-    const pathname = usePathname();
-    const pathnameRef = React.useRef(pathname);
-    pathnameRef.current = pathname;
+    const pathnameRef = React.useRef('');
     const [store] = React.useState(() => createPluginPageLaunchInputStore(() => (
         Platform.OS === 'web' && typeof window !== 'undefined'
             ? `${window.location.pathname}${window.location.search}` : pathnameRef.current
@@ -366,7 +374,7 @@ export function PluginPageLaunchInputScope(props: Readonly<{
             pageId: buildPluginSurfaceDestinationId(location.pluginId, location.localId), subPath: location.subPath,
         } : null, href);
     }, [store]);
-    usePluginPageIngress(stageExplicitHref, retireUnmatchedLocation, targetKey === 'app');
+    usePluginPageIngress(stageExplicitHref, targetKey === 'app');
     const value = React.useMemo(
         () => Object.freeze({ authoritiesByPageId, store, target, stageExplicitHref }),
         [authoritiesByPageId, store, target, stageExplicitHref],
@@ -374,6 +382,13 @@ export function PluginPageLaunchInputScope(props: Readonly<{
     return React.createElement(
         PluginPageLaunchInputScopeContext.Provider,
         { value },
+        React.createElement(PluginPageLocationObserverGate, {
+            pathnameRef,
+            retireUnmatchedLocation,
+            observeDeparture: targetKey === 'app',
+            subscribePending: store.subscribe,
+            hasPending: store.hasPending,
+        }),
         props.children,
     );
 }

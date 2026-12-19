@@ -7,26 +7,20 @@ import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 
 export type StagePluginPageExplicitHref = (href: string, lifetime?: ActiveServerAccountScopeLifetime | null) => boolean;
 
+const subscribeNoPending = () => () => {};
+const returnFalse = () => false;
+
+function readWebDocumentHref(): string | null {
+    return Platform.OS === 'web' && typeof window !== 'undefined'
+        ? `${window.location.pathname}${window.location.search}` : null;
+}
+
 /** Observe explicit platform ingress, never URL restoration or route changes. */
-export function usePluginPageIngress(stage: StagePluginPageExplicitHref, retireUnmatchedLocation: (href: string) => void, enabled: boolean): void {
+export function usePluginPageIngress(stage: StagePluginPageExplicitHref, enabled: boolean): void {
     const stageRef = React.useRef(stage);
     stageRef.current = stage;
     // Capture the document address before a child's router layout effect can rewrite it.
-    const documentHref = enabled && Platform.OS === 'web' && typeof window !== 'undefined'
-        ? `${window.location.pathname}${window.location.search}` : null;
-    const pathname = usePathname();
-    const currentHref = documentHref ?? pathname;
-    React.useEffect(() => {
-        if (!enabled) return;
-        // Only an address unchanged through this commit proves a departure.
-        // A child layout can reconcile a temporary parent URL back to the
-        // still-current source page while its replacement open is in flight.
-        // Startup provenance below keeps the original document address.
-        const committedHref = Platform.OS === 'web' && typeof window !== 'undefined'
-            ? `${window.location.pathname}${window.location.search}` : currentHref;
-        if (committedHref !== currentHref) return;
-        retireUnmatchedLocation(committedHref);
-    }, [currentHref, enabled, retireUnmatchedLocation]);
+    const documentHref = enabled ? readWebDocumentHref() : null;
     React.useEffect(() => {
         if (!enabled) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
@@ -58,4 +52,57 @@ export function usePluginPageIngress(stage: StagePluginPageExplicitHref, retireU
         // changes reconcile the existing pending slot, not the OS startup snapshot.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [enabled]);
+}
+
+function PluginPageLocationObserver(props: Readonly<{
+    pathnameRef: React.MutableRefObject<string>;
+    retireUnmatchedLocation: (href: string) => void;
+    observeDeparture: boolean;
+}>): null {
+    const { pathnameRef, retireUnmatchedLocation, observeDeparture } = props;
+    const pathname = usePathname();
+    pathnameRef.current = pathname;
+    // Capture the document address before a child's router layout effect can rewrite it.
+    const documentHref = observeDeparture ? readWebDocumentHref() : null;
+    const currentHref = documentHref ?? pathname;
+    React.useEffect(() => {
+        if (!observeDeparture) return;
+        // Only an address unchanged through this commit proves a departure.
+        // A child layout can reconcile a temporary parent URL back to the
+        // still-current source page while its replacement open is in flight.
+        // Startup provenance below keeps the original document address.
+        const committedHref = readWebDocumentHref() ?? currentHref;
+        if (committedHref !== currentHref) return;
+        retireUnmatchedLocation(committedHref);
+    }, [currentHref, observeDeparture, retireUnmatchedLocation]);
+    return null;
+}
+
+/**
+ * Leaf route observer for `PluginPageLaunchInputScope`: on web, subscribes to
+ * `usePathname()` only while a staged launch input is pending departure check
+ * (0 renders on normal session-to-session navigation). On native, keeps
+ * `pathnameRef` current for origin capture and retires staged launches on
+ * committed departure without re-rendering the root `PluginPageLaunchInputScope`.
+ */
+export function PluginPageLocationObserverGate(props: Readonly<{
+    pathnameRef: React.MutableRefObject<string>;
+    retireUnmatchedLocation: (href: string) => void;
+    observeDeparture: boolean;
+    subscribePending: (listener: () => void) => () => void;
+    hasPending: () => boolean;
+}>): React.ReactElement | null {
+    const isWeb = Platform.OS === 'web';
+    const observeWebPending = isWeb && props.observeDeparture;
+    const pending = React.useSyncExternalStore(
+        observeWebPending ? props.subscribePending : subscribeNoPending,
+        observeWebPending ? props.hasPending : returnFalse,
+        observeWebPending ? props.hasPending : returnFalse,
+    );
+    if (isWeb && (!props.observeDeparture || !pending)) return null;
+    return React.createElement(PluginPageLocationObserver, {
+        pathnameRef: props.pathnameRef,
+        retireUnmatchedLocation: props.retireUnmatchedLocation,
+        observeDeparture: props.observeDeparture,
+    });
 }

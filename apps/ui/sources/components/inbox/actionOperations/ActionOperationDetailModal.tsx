@@ -26,6 +26,7 @@ import {
   useServerScopedMachine,
   useSessionListRenderableWithServerScope,
 } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import { acknowledgeActionOperationPresented } from '@/sync/domains/actionOperations/acknowledgeActionOperationPresented';
@@ -165,6 +166,10 @@ export type ActionOperationDetailModalProps = CustomModalInjectedProps &
     operationId: string;
   }>;
 
+function selectMachineDisplayName(machine: Machine | null): string | null {
+  return getMachineDisplayName(machine);
+}
+
 export const ActionOperationDetailModal = React.memo(
   function ActionOperationDetailModal(props: ActionOperationDetailModalProps) {
     const { theme } = useUnistyles();
@@ -202,10 +207,11 @@ export const ActionOperationDetailModal = React.memo(
     const projectCommandRef = operation
       ? readActionOperationOutputAttachment(operation.snapshot)
       : null;
-    const machine = useServerScopedMachine(
+    const machineName = useServerScopedMachine(
       projectCommandRef?.serverId ?? exactServerId,
       projectCommandRef?.machineId ??
         (exactServerId ? (operation?.snapshot.scope.machineId ?? '') : ''),
+      selectMachineDisplayName,
     );
     const sessionAddresses = React.useMemo(
       () =>
@@ -216,10 +222,7 @@ export const ActionOperationDetailModal = React.memo(
     );
     const audienceContext = useSessionAudienceContext(sessionAddresses);
     const homeObservations = useSessionListHomeObservations();
-    const projectCommandMachineName =
-      projectCommandRef && machine
-        ? (getMachineDisplayName(machine) ?? null)
-        : null;
+    const projectCommandMachineName = projectCommandRef ? machineName : null;
     // A managed power operation runs on its controller but concerns the managed guest, which the Machine row names.
     const managedMachineName = useManagedMachineName(
       exactServerId,
@@ -292,7 +295,7 @@ export const ActionOperationDetailModal = React.memo(
       serverId: operation.serverId,
       snapshot,
       session,
-      machine,
+      machineName,
       managedMachineName,
       serverProfile: operation.serverId
         ? getServerProfileById(operation.serverId)

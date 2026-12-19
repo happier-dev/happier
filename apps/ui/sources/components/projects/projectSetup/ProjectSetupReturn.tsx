@@ -18,10 +18,9 @@ import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { useSessionSelector, useServerScopedMachine } from '@/sync/store/hooks';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
-import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 export { ProjectSetupAuthoredLine } from './ProjectSetupAuthoredLine';
 
 import { useProjectSetupReturnInspection } from './useProjectSetupReturnInspection';
@@ -142,15 +141,12 @@ function ProjectSetupSessionReturnCard(
 function useProjectSetupDraftTarget(origin: PluginUiNewSessionSeedOriginV1) {
   const scripts = useProjectAuthoringReturn(origin);
   const { binding } = useServerCredentialAccountScopeBinding(origin.workspace.serverId);
-  const machineId = origin.workspace.kind === 'managed' ? origin.workspace.controller.machineId : origin.workspace.machineId;
-  const machine = useServerScopedMachine(origin.workspace.serverId, machineId);
   if (scripts.destination.kind !== 'ready'
     && (!binding?.isCurrent() || binding.accountId !== origin.accountId)) return null;
   return {
     project: scripts.destination.kind === 'ready'
       ? resolveWorkspaceRefDisplayName(scripts.destination.workspaceRef)
       : resolveWorkspacePathBasenameV1(origin.workspace.rootPath) ?? origin.workspace.rootPath,
-    machine: machine ? getMachineSentenceName(machine) : machineId,
   };
 }
 

@@ -716,10 +716,11 @@ const NO_PRESENCE_MACHINES: readonly Machine[] = Object.freeze([]);
 export const AccountDetailWorksOnSection = React.memo(function AccountDetailWorksOnSection(props: Readonly<{ testID?: string }>) {
     const [expanded, setExpanded] = React.useState(false);
     const machines = useActiveMachineFacts();
+    const machineIds = React.useMemo(() => machines.map((machine) => machine.id), [machines]);
     const displayMachines = useMachineDisplayById(React.useCallback((displays: Record<string, MachineDisplayRenderable>) => machines.flatMap((machine) => {
         const display = displays[machine.id];
         return display ? [display] : [];
-    }), [machines]));
+    }), [machines]), machineIds);
     const scope = useActiveServerAccountScope();
     const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
     const nowMs = useMachinePresenceNowMs(expanded ? machines : NO_PRESENCE_MACHINES);
