@@ -66,11 +66,11 @@ test('accepts a directed informational rolling verdict without an action address
 
 test('a rolling verdict key is published only once, including after rotation', async t => {
   const { directory, board, entryFile } = await fixture(t);
-  const entry = (time, kind, digest) => `### 2026-11-02 ${time} UTC — P03-COMMIT-CHECKS → ROLLING-CHECKS-1207 — ${kind} — Worker verdict\n\n- One row.\n\n<!-- rolling-verdict:${digest} -->\n`;
+  const entry = (time, kind, digest, sender = 'P03-COMMIT-CHECKS') => `### 2026-11-02 ${time} UTC — ${sender} → ROLLING-CHECKS-1207 — ${kind} — Worker verdict\n\n- One row.\n\n<!-- rolling-verdict:${digest} -->\n`;
   const repeated = path.join(directory, 'repeated.md');
   const same = 'a'.repeat(64);
   await fs.writeFile(entryFile, entry('12:00', 'HOLD', same));
-  await fs.writeFile(repeated, entry('13:00', 'INFO', same));
+  await fs.writeFile(repeated, entry('13:00', 'ASK', same, 'ROLLING-VERIFIER-1208'));
   await Promise.all([postBoardEntry(board, entryFile), postBoardEntry(board, repeated)]);
   assert.equal((await fs.readFile(board, 'utf8')).split('— Worker verdict').length - 1, 1);
   await fs.writeFile(entryFile, entry('14:00', 'INFO', 'b'.repeat(64)));

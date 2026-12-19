@@ -636,7 +636,7 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
     const { current } = read;
     const text = entry.toString('utf8');
     const verdictKey = /^<!-- rolling-verdict:[a-f0-9]{64} -->\s*$/mu.exec(text)?.[0].trim();
-    if (verdictKey && parseBoardHeading(text.split('\n')[0])?.sender === 'P03-COMMIT-CHECKS') {
+    if (verdictKey && ['P03-COMMIT-CHECKS', 'ROLLING-VERIFIER-1208'].includes(parseBoardHeading(text.split('\n')[0])?.sender)) {
       if (current.includes(verdictKey)) return;
       for (const archive of await liveBoardArchives(boardPath, 0)) {
         if ((await fs.readFile(archive)).includes(verdictKey)) return;

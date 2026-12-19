@@ -1249,20 +1249,17 @@ async function reportBroadCommitReplay({ repo, commit, env, post = entry => post
   }
   const lane = commitLane(git, commit);
   const author = git(['log', '-1', '--format=%an', commit]).trim();
-  const addressees = lane ?? 'P03 ORCH';
-  const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
   const subject = `Broad post-commit checks failed for ${commit.slice(0, 11)}`;
   const body = [
-    `- ${lane ? `${lane}: fix forward` : `P03 ORCH: route to author ${author} for a fix forward`}. The exact commit ${commit} adds an entry, bundle or export failure over its parent ${base}.`,
+    `- ${lane ? `${lane}: fix forward` : `ROLLING-CHECKS-1207: route to author ${author} for a fix forward`}. The exact commit ${commit} adds an entry, bundle or export failure over its parent ${base}.`,
     `- ${failure?.check ?? 'Broad post-commit replay'} failed at ${failure?.path ? inlineCode(failure.path) : 'an unreported path'}. Details in \`verdicts.log\` and \`runs/rolling.log\`.`,
     ...(rollingWindow ? generatedOutputFixForward({ repo, ...rollingWindow, failure }) : []),
     ...(checkedHead ? [`- This failure is also present in the broad report for checked HEAD ${checkedHead}.`] : []),
     '',
   ].join('\n');
   try {
-    if (rollingWindow) await postRollingVerdict({ repo, git, head: commit, kind: 'broad checks', status: 'RED',
+    await postRollingVerdict({ repo, git, head: commit, kind: 'broad checks', status: 'RED',
       rows: failure ? [[failure.check, failure.path, failure.key]] : [], lane, post, subject, body });
-    else await post(`### ${stamp} UTC — P03-COMMIT-CHECKS → ${addressees} — URGENT — ${subject}\n${body}`);
   }
   catch (error) { log(`[commit-checks] broad report board post failed for ${commit}: ${error.message}`); }
   return result;
@@ -1448,22 +1445,21 @@ function rollingVerdictIsOld(git, head) {
   return Date.now() - Number(git(['show', '-s', '--format=%ct', head]).trim()) * 1000 > ROLLING_INFO_AGE_MS;
 }
 
-function postRollingVerdict({ repo, git, head, kind, status, rows, subject, body, lane,
+function postRollingVerdict({ repo, git, head, kind, status, rows, subject, body, lane = 'ROLLING-CHECKS-1207',
+  noticeRevision = head, sender = 'P03-COMMIT-CHECKS', now = Date.now,
+  priority = rollingVerdictIsOld(git, head) ? 'INFO'
+    : status === 'RED' ? 'URGENT' : status === 'INCOMPLETE' ? 'HOLD' : 'CLAIM',
   post = entry => postBoardEntry(repo, entry) }) {
-  const priority = rollingVerdictIsOld(git, head) ? 'INFO'
-    : status === 'RED' ? 'URGENT' : status === 'INCOMPLETE' ? 'HOLD' : 'CLAIM';
-  const addressees = status === 'RED'
-    ? [...new Set([lane, 'P03 ORCH'].filter(Boolean))].join(', ') : 'ROLLING-CHECKS-1207';
   const rowKeys = [...new Set(rows.map(row => JSON.stringify(row)))].sort();
-  const key = createHash('sha256').update(JSON.stringify([kind, head, status, rowKeys])).digest('hex');
-  const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
-  return post(`### ${stamp} UTC — P03-COMMIT-CHECKS → ${addressees} — ${priority} — ${subject}\n\n`
+  const key = createHash('sha256').update(JSON.stringify([kind, noticeRevision, status, rowKeys])).digest('hex');
+  const stamp = new Date(now()).toISOString().replace('T', ' ').slice(0, 16);
+  return post(`### ${stamp} UTC — ${sender} → ${lane || 'ROLLING-CHECKS-1207'} — ${priority} — ${subject}\n\n`
     + `${body.trimEnd()}\n\n<!-- rolling-verdict:${key} -->\n\n`);
 }
 
 function typeErrorLines({ commit, subject, author, lane, check = 'Rolling typecheck', rows, base, head, how }) {
   return [
-    `- ${lane ? `${lane}: fix forward` : `P03 ORCH: route to ${author ?? 'the author'} for a fix forward`}: ${how ? `${how} ${rows.length} new error(s) in \`${commit.slice(0, 11)}\` ("${subject}") against its parent ${base.slice(0, 11)}.`
+    `- ${lane ? `${lane}: fix forward` : `ROLLING-CHECKS-1207: route to ${author ?? 'the author'} for a fix forward`}: ${how ? `${how} ${rows.length} new error(s) in \`${commit.slice(0, 11)}\` ("${subject}") against its parent ${base.slice(0, 11)}.`
       : `the rolling HEAD typecheck attributes ${rows.length} new error(s) to \`${commit.slice(0, 11)}\` ("${subject}") by bisecting ${base.slice(0, 11)}..${head.slice(0, 11)}.`}`,
     `- ${check} failed at ${rows[0].file === '<global>' ? 'an unreported path' : inlineCode(rows[0].file)}.`,
     ...rows.slice(0, 8).map(row => `  - ${row.file}(${row.line},${row.column}): TS${row.code} ${row.text.replace(/\s+/gu, ' ').slice(0, 200)}`),
@@ -2076,13 +2072,11 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     for (const entry of result.attributions) {
       const lane = commitLane(git, entry.commit);
       const [subject, author] = git(['log', '-1', '--format=%s%n%an', entry.commit]).trim().split('\n');
-      const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
-      await post?.([
-        `### ${stamp} UTC — ROLLING-VERIFIER-1208 → ${lane ? `${lane} (act), ` : ''}P03 ORCH — ASK — Please fix forward ${entry.commit.slice(0, 11)}`,
-        '',
-        ...typeErrorLines({ ...entry, rows: entry.rows, subject, author, lane, base, head }),
-        '',
-      ].join('\n'));
+      if (post) await postRollingVerdict({ repo, git, head, noticeRevision: entry.commit,
+        kind: `${scope} typecheck attribution`, status: 'RED', rows: entry.rows.map(({ package: dir, file, code, text }) => [dir, file, code, text]),
+        sender: 'ROLLING-VERIFIER-1208', priority: 'ASK', lane, post,
+        subject: `Please fix forward ${entry.commit.slice(0, 11)}`,
+        body: typeErrorLines({ ...entry, rows: entry.rows, subject, author, lane, base, head }).join('\n') });
     }
     record('ATTRIBUTED');
     return result;
@@ -2101,8 +2095,8 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     if (!rows.length) continue;
     const [subject, author] = git(['log', '-1', '--format=%s%n%an', entry.commit]).trim().split('\n');
     const lane = commitLane(git, entry.commit);
-    try { postRollingVerdict({ repo, git, head, kind: `${scope} typecheck attribution`, status: 'RED',
-      rows: rows.map(diagnosticLocation), lane, post, subject: `new type errors from ${entry.commit.slice(0, 11)}`,
+    try { postRollingVerdict({ repo, git, head, noticeRevision: entry.commit, kind: `${scope} typecheck attribution`, status: 'RED',
+      rows: rows.map(({ package: dir, file, code, text }) => [dir, file, code, text]), lane, post, subject: `new type errors from ${entry.commit.slice(0, 11)}`,
       body: typeErrorLines({ ...entry, rows, subject, author, lane, base, head }).join('\n') }); }
     catch (error) { log(`[rolling-head-typecheck] board post failed for ${entry.commit.slice(0, 11)}: ${error?.message ?? error}`); }
   }
@@ -4017,10 +4011,10 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
         if (!sameFailure) {
           try {
             const window = commitLanesSince(git, hasBaseline && recorded, revision);
-            const lanes = new Set(window.map(({ lane }) => lane).filter(Boolean));
+            const lanes = new Set(window.map(({ lane }) => lane));
             const commits = window.map(({ commit, lane }) => `- ${commit.slice(0, 12)} ${lane ?? 'no unique lane'}`);
             await postRollingVerdict({ repo, git, head: revision, kind: 'Rolling generated outputs', status: 'RED', rows: [detail],
-              lane: [...lanes].map(lane => lane + ' (act)').join(', '),
+              lane: lanes.size === 1 ? [...lanes][0] : undefined,
               subject: `Rolling generated outputs RED at ${revision.slice(0, 11)}`,
               body: `${detail}\n\nPlease check these changes. The failing input is still unconfirmed.\n${commits.join('\n')}\n\nLane: P03-COMMIT-CHECKS`, post });
           } catch (postError) {
@@ -4097,8 +4091,8 @@ async function probeChangedTests(git, dispatch, commit, files, controller) {
 function notifyChangedTests({ repo, git, head, attribution, status, rows, context, refusal }) {
   const lane = attribution ? commitLane(git, attribution) : null;
   const author = attribution ? git(['show', '-s', '--format=%an', attribution]).trim() : '';
-  postRollingVerdict({ repo, git, head, kind: 'changed tests', status, lane,
-    rows: refusal ? [[refusal.worker, refusal.code]] : rows.map(row => [row.file, row.status, row.detail]),
+  postRollingVerdict({ repo, git, head, noticeRevision: attribution ?? head, kind: 'changed tests', status, lane,
+    rows: refusal ? [refusal.code] : rows.map(row => [row.file, row.status]),
     subject: `Changed tests ${status} at ${head.slice(0, 11)}`,
     body: `Checked revision: ${inlineCode(head)}. ${context}${author && !lane ? ` Route to ${author}.` : ''}\n\n`
       + rows.map(row => `- ${inlineCode(row.file)} ${row.status === 'unavailable' ? 'not run' : row.status}. ${row.detail ?? ''}`).join('\n'),
@@ -4548,9 +4542,10 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
   const ledger = join(state, 'verdicts.log');
   const readLedger = () => existsSync(ledger) ? readFileSync(ledger, 'utf8').split('\n') : [];
   const append = line => appendFileSync(ledger, `${new Date(now()).toISOString()} ${line}\n`);
-  const announce = (kind, subject, body, to = 'P03 ORCH') => {
+  const announce = (kind, subject, body, lane = 'TYPECHECK-TRIAGE-1214', revision = head()) => {
     try {
-      post(`### ${new Date(now()).toISOString().slice(0, 16).replace('T', ' ')} UTC — ROLLING-VERIFIER-1208 → ${to} — ${kind} — ${subject}\n\n${body}\n`);
+      postRollingVerdict({ repo, git, head: revision, kind: subject, status: kind, rows: [], subject, body,
+        sender: 'ROLLING-VERIFIER-1208', priority: kind, lane, now, post });
       return true;
     } catch (error) {
       log(`[rolling-head-typecheck] board post failed: ${error.message}`);
@@ -4621,7 +4616,7 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
             if (!newRows.length || announce('CLAIM', `Rolling new diagnostics for ${scope} at ${revision.slice(0, 11)}`,
               [`Exact revision: ${revision}. Compared with ${baseline}. ${newRows.length} newly observed diagnostic(s).`,
                 ...details].join('\n'),
-              'TYPECHECK-TRIAGE-1214 (act)')) {
+              'TYPECHECK-TRIAGE-1214 (act)', revision)) {
               for (const [dir, rows] of verdict.compared) {
                 if (rows.length) reported.set(dir, { revision, rows });
                 else reported.delete(dir);
@@ -4712,21 +4707,9 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           if (!fresh.length) return;
           for (const { dir } of fresh) completed.set(dir, { head: checked, at: now() });
           append(`ROLLING-PACKAGE-COMPLETE head=${checked} packages=${fresh.map(({ dir }) => dir).join(',')}`);
-          if (isAppScope(scope)) {
-            const [{ diagnostics }] = fresh;
-            const status = diagnostics.length ? 'RED' : 'CLEAN';
-            announce('CLAIM', `Rolling ${scope} ${status} at ${checked.slice(0, 11)}`,
-              [`Exact revision: ${checked}. ${diagnostics.length} compiler diagnostic(s).`,
-                ...diagnostics.slice(0, 5).map(row => `- ${formatRollingDiagnostic(row)}`)].join('\n'));
-          } else {
-            const red = fresh.filter(({ diagnostics }) => diagnostics.length);
-            if (red.length) {
-              const total = red.reduce((count, { diagnostics }) => count + diagnostics.length, 0);
-              announce('CLAIM', `Rolling packages current diagnostics at ${checked.slice(0, 11)}`,
-                [`Exact revision: ${checked}. ${total} compiler diagnostic(s) across ${red.length} workspaces.`,
-                  ...red.slice(0, 5).map(({ dir, diagnostics }) => `- ${inlineCode(dir)} — ${formatRollingDiagnostic(diagnostics[0])}`)].join('\n'),
-                'TYPECHECK-TRIAGE-1214 (act)');
-            }
+          for (const { dir, diagnostics } of fresh) {
+            log([`[rolling-head-typecheck] Rolling ${dir} ${diagnostics.length ? 'RED' : 'CLEAN'} at ${checked}: ${diagnostics.length} diagnostic(s)`,
+              ...diagnostics.slice(0, 5).map(row => formatRollingDiagnostic(row))].join('\n'));
           }
           if (refreshOnResult) refreshFreshness();
         };
@@ -4882,10 +4865,11 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
           const urgent = verdicts.filter(({ scope, failures }) => isAppScope(scope) && failures.length
             && priorFailures.has(scope))
             .flatMap(item => item.failures);
-          announce(urgent.length ? 'URGENT' : 'CLAIM', `Rolling HEAD ${verdict} at ${attempted.slice(0, 11)}`,
-            [`Batch: ${base} through ${attempted}.`, ...urgent, ...failures.filter(item => !urgent.includes(item)).slice(0, 4), ...dependencies.slice(0, 4),
-              ...red.map(({ scope, red: dirs }) => `${scope}: ${dirs.join(', ')}`)].join('\n'),
-            urgent.length ? 'ITERATION-SPEED-1212 (act), P03 ORCH (info)' : undefined);
+          if (verdict === 'INCOMPLETE') {
+            announce(urgent.length ? 'URGENT' : 'HOLD', `Rolling HEAD INCOMPLETE at ${attempted.slice(0, 11)}`,
+              [`Batch: ${base} through ${attempted}.`, ...urgent, ...failures.filter(item => !urgent.includes(item)).slice(0, 4), ...dependencies.slice(0, 4)].join('\n'),
+              urgent.length ? 'ITERATION-LEAD-1217' : 'ROLLING-CHECKS-1207', attempted);
+          }
           if (verdict === 'RED' && diagnosticBase !== EMPTY_TREE) {
             for (const { scope, red: packages } of red) {
               const pending = { base: diagnosticBase, head: attempted, packages, batch: true };

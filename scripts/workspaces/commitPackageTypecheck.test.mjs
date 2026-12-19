@@ -559,7 +559,7 @@ test('the rolling HEAD typecheck coalesces commits, bisects only when red, and a
   assert.deepEqual(red.attributions.map(entry => [entry.commit, entry.rows.map(row => `${row.file}:${row.line}:TS${row.code}`)]),
     [[c2, ['packages/leaf/src/index.ts:3:TS2322']]]);
   assert.equal(posts.length, 1, 'one URGENT for the introducing commit');
-  assert.match(posts[0], /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — P03-COMMIT-CHECKS → LANE-TRAILER, P03 ORCH — URGENT — /mu);
+  assert.match(posts[0], /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — P03-COMMIT-CHECKS → LANE-TRAILER — URGENT — /mu);
   assert.match(posts[0], new RegExp(c2.slice(0, 11)));
   assert.match(posts[0], /Rolling typecheck.*packages\/leaf\/src\/index\.ts/u);
   assert.match(posts[0], /TS2322 Type number is not assignable to type string\./u);
@@ -2916,7 +2916,7 @@ test('changed test needs the missing hunk', () => assert.equal(value, true));
   assert.match(ledger, new RegExp(`CHANGED-TESTS-RED .*head=${red}.*base=${sha}`, 'u'));
   assert.match(ledger, /changedAssertion\.test\.mjs/u);
   const board = readFileSync(join(repo, BOARD_PATH), 'utf8');
-  assert.match(board, new RegExp(`FIXTURE-OWNER, P03 ORCH — URGENT — Changed tests RED at ${red.slice(0, 11)}`, 'u'));
+  assert.match(board, new RegExp(`FIXTURE-OWNER — URGENT — Changed tests RED at ${red.slice(0, 11)}`, 'u'));
   assert.equal(readFileSync(join(repo, implementation), 'utf8'), 'export const value = true;\n');
 
   const secondPath = 'scripts/workspaces/anotherAssertion.test.mjs';
@@ -3548,7 +3548,7 @@ test('rolling runtime loads confirm the introducing commit, notify its lane once
   assert.ok(logged.includes(`[rolling-entry-loads] RED ${next}: cli: unknown route`));
   assert.ok(logged.includes(`[rolling-entry-loads] RED ${next} introduced by ${red}: cli: unknown route`));
   assert.deepEqual(checked.slice(1), [[green, next], [red, red], [green, green]]);
-  assert.match(posted[0], /Fixture Lane, P03 ORCH — URGENT/u);
+  assert.match(posted[0], /Fixture Lane — URGENT/u);
   assert.ok(posted[0].includes(red));
   assert.deepEqual(readRollingRuntimeEntryVerdict({ repo, env }), { revision: next, base: green, status: 'RED', culprit: red });
   assert.equal(await run(next), 10);
@@ -3574,7 +3574,7 @@ test('the first rolling probe attributes an inherited runtime failure to its act
   const status = await rollingRuntimeEntryLoads({ repo, head, env, probe, log: () => {}, post: entry => posted.push(entry) });
   assert.equal(status, 10);
   assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).culprit, red);
-  assert.match(posted[0], /Registration Lane, P03 ORCH — URGENT/u);
+  assert.match(posted[0], /Registration Lane — URGENT/u);
   assert.equal(posted[0].includes(parent), false);
 });
 
@@ -4509,8 +4509,8 @@ test('rolling HEAD publishes CLI and Server results while UI is still running', 
   const timeout = setTimeout(releaseUi, 1000);
   try {
     const status = await runRollingHeadBatches({
-      repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, log: () => {},
-      post: text => {
+      repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, post: () => {},
+      log: text => {
         posts.push(text);
         if (/Rolling (?:apps\/cli|apps\/server) CLEAN/u.test(text) && ++roundsFinished === 2) releaseUi();
       },
@@ -4555,8 +4555,10 @@ test('a free rolling scope names a new diagnostic before an older sibling finish
   const cliRows = new Map();
   const cliChecks = [];
   const running = run({
-    post: entry => {
+    log: entry => {
       if (entry.includes('Rolling apps/cli CLEAN') && entry.includes(older)) olderCliComplete.resolve();
+    },
+    post: entry => {
       if (!entry.includes('Rolling new diagnostics for apps/cli')) return;
       if (entry.includes(file + ':1:14 TS2322')) firstReport.resolve(entry);
       if (entry.includes(file + ':1:14 TS2345')) nextReport.resolve(entry);
@@ -4644,7 +4646,7 @@ test('rolling CLI publishes the newest current diagnostics while its historical 
   let timer;
   const running = runRollingHeadBatches({
     ...options,
-    post: entry => {
+    log: entry => {
       if (latest && entry.includes('Rolling apps/cli RED') && entry.includes(latest)) latestReceipt.resolve(entry);
     },
     remoteForScope: scope => async (requested, dirs, side) => {
@@ -4715,12 +4717,14 @@ test('rolling follower reports a diagnostic again after its scope reverts to the
     },
     post: entry => {
       if (entry.includes('Rolling new diagnostics for apps/cli')) reports.push(entry);
-      if (!unrelated && entry.includes('Rolling HEAD RED') && entry.includes(first)) {
+    },
+    log: entry => {
+      if (!unrelated && entry.includes('ROLLING-HEAD status=RED') && entry.includes(first)) {
         fs.writeFileSync(join(repo, leaf), 'export const value = 2;');
         git('commit', '--quiet', '-m', 'unrelated package change', '--', leaf);
         unrelated = git('rev-parse', 'HEAD');
       }
-      if (!again && entry.includes('Rolling HEAD GREEN') && entry.includes(fixed)) {
+      if (!again && entry.includes('ROLLING-HEAD status=GREEN') && entry.includes(fixed)) {
         fs.writeFileSync(join(repo, file), broken);
         git('commit', '--quiet', '-m', 'reintroduce error', '--', file);
         again = git('rev-parse', 'HEAD');
@@ -4773,9 +4777,7 @@ for (const reverted of [true, false]) {
       ...options,
       log: line => {
         if (!reverted && pending && line.includes('batch starting') && line.includes(pending)) observed.resolve();
-      },
-      post: entry => {
-        if (reverted && pending && entry.includes('Rolling HEAD GREEN') && entry.includes(pending)) observed.resolve();
+        if (reverted && pending && line.includes('ROLLING-HEAD status=GREEN') && line.includes(pending)) observed.resolve();
       },
       remoteForScope: scope => async (requested, dirs) => {
         if (scope === 'apps/cli' && requested === tree(older)) {
@@ -4849,9 +4851,7 @@ test('rolling HEAD publishes the newest CLI result while packages still block th
     ...options,
     log: line => {
       if (pending && line.includes('batch starting') && line.includes(pending)) waiting.resolve();
-    },
-    post: entry => {
-      if (latest && entry.includes('Rolling apps/cli CLEAN') && entry.includes(latest)) published.resolve();
+      if (latest && line.includes('Rolling apps/cli CLEAN') && line.includes(latest)) published.resolve();
     },
     remoteForScope: scope => async (requested, dirs) => {
       starts.get(scope).resolve();
@@ -4923,9 +4923,7 @@ test('rolling HEAD completes exact cuts while commits keep arriving between pack
     ...options,
     log: line => {
       if (pending && line.includes('batch starting') && line.includes(pending)) waiting.resolve();
-    },
-    post: entry => {
-      if (entry.includes('Rolling HEAD GREEN')) green.push(git('rev-parse', 'refs/happier/verified/v0.3'));
+      if (line.includes('ROLLING-HEAD status=GREEN')) green.push(git('rev-parse', 'refs/happier/verified/v0.3'));
     },
     remoteForScope: scope => async (requested, dirs) => {
       if (scope === 'apps/cli' && requested === tree(older)) {
@@ -5103,7 +5101,7 @@ test('rolling HEAD refuses to publish a verdict citing a file absent from the ba
 
   // The rejection is retryable on the same SHA.
   assert.equal(await run(() => async (_tree, dirs) => new Map(dirs.map(dir => [dir, []]))), 0);
-  assert.ok(posts.some(post => post.includes('Rolling HEAD GREEN') && post.includes(head)));
+  assert.ok(logs.some(log => log.includes('ROLLING-HEAD status=GREEN') && log.includes(head)));
 });
 
 test('rolling HEAD counts installed diagnostics only for the selected lockfile', async t => {
@@ -5131,7 +5129,7 @@ test('rolling HEAD counts installed diagnostics only for the selected lockfile',
 
   const matched = await run(lockfile);
   assert.equal(matched.status, 10);
-  assert.match(matched.posts, new RegExp(`installed dependency.*${lockfile}`, 'u'));
+  assert.match(matched.ledger, new RegExp(`installed dependency.*${lockfile}`, 'u'));
   assert.ok(matched.posts.includes(file));
   assert.match(matched.ledger, new RegExp(`ROLLING-HEAD status=RED .*head=${head}`, 'u'));
 
@@ -5183,7 +5181,7 @@ test('rolling HEAD records a red batch before bounded attribution and leaves the
   await attributeRollingRange({ repo, env, post, log, remote });
   assert.deepEqual(new Set(calls.slice(1).map(call => call.tree)), new Set([baseline, first, culprit, head].map(treeOf)));
   assert.ok(calls.slice(1).every(call => call.compiler === 'microsoft'));
-  assert.match(posts.find(text => text.includes('LEAF-OWNER')) ?? '', /LEAF-OWNER .* — ASK — .*fix forward/iu);
+  assert.match(posts.find(text => text.includes('LEAF-OWNER')) ?? '', /→ LEAF-OWNER — ASK — .*fix forward/iu);
 });
 
 test('rolling attribution names a commit only for diagnostics confirmed by Microsoft', async t => {
@@ -5206,7 +5204,7 @@ test('rolling attribution names a commit only for diagnostics confirmed by Micro
     post: entry => post.push(entry), pending: { base, head, packages: ['packages/leaf'], batch: true } });
   assert.equal(result.fresh, 1);
   assert.deepEqual(result.attributions, [{ commit: head, rows: [{ ...confirmed, package: 'packages/leaf' }] }]);
-  assert.match(post.join('\n'), /LEAF-OWNER/u);
+  assert.match(post.join('\n'), /ROLLING-VERIFIER-1208 → LEAF-OWNER — ASK/u);
   assert.doesNotMatch(post.join('\n'), /Rust-only row/u);
 });
 
