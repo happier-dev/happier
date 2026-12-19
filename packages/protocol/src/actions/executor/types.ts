@@ -999,6 +999,8 @@ export type ActionExecutorContext = Readonly<{
   localAccountSessionReadSet?: true;
   /** Private host fact: this effect stores the requester's sign-in on another person's Machine, so its review cannot be waived. */
   requesterReviewRequired?: true;
+  /** Host-stamped optional safe-read disposition: refuse with `approval_required` instead of creating a deferred approval Artifact. */
+  refuseOnApprovalRequired?: true;
 
   /**
    * Exact dangerous Action whose direct-surface present-user confirmation has

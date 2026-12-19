@@ -618,6 +618,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"secrets.shared.grants.set","path":["secrets","shared","grants","set"],"visibility":"canonical","pattern":["secrets","shared","grants","set"]},
   {"actionId":"secrets.shared.update","path":["secrets","shared","update"],"visibility":"canonical","pattern":["secrets","shared","update"]},
   {"actionId":"secrets.shared.delete","path":["secrets","shared","delete"],"visibility":"canonical","pattern":["secrets","shared","delete"]},
+  {"actionId":"secrets.shared.reveal","path":["secrets","shared","reveal"],"visibility":"canonical","pattern":["secrets","shared","reveal"]},
   {"actionId":"secrets.shared.repair","path":["secrets","shared","repair"],"visibility":"canonical","pattern":["secrets","shared","repair"]},
   {"actionId":"secrets.shared.disclosures.list","path":["secrets","shared","disclosures","list"],"visibility":"canonical","pattern":["secrets","shared","disclosures","list"]},
   {"actionId":"secrets.shared.recipients.list","path":["secrets","shared","recipients","list"],"visibility":"canonical","pattern":["secrets","shared","recipients","list"]},

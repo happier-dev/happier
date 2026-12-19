@@ -116,4 +116,63 @@ describe('openDeployment host navigation', () => {
       ),
     ).toBe(true);
   });
+
+  it('forwards a proposedServiceEdit when expectedRevision matches and refuses with deployment_conflict when stale', async () => {
+    const proposedServiceEdit = {
+      expectedRevision: readResult.environment.revision,
+      edit: {
+        service: 'database',
+        change: { kind: 'postgresSharedPreloadLibraries' as const, add: ['pg_stat_statements'] },
+      },
+      redeploy: true,
+    };
+    const matching = harness();
+    expect(
+      await matching.open({
+        environmentId: 'env-preview-142',
+        proposedServiceEdit,
+      }),
+    ).toBeNull();
+    expect(matching.navigate).toHaveBeenCalledWith({
+      pathname: '/deployments/[projectSourceId]',
+      params: {
+        projectSourceId: 'source-checkout',
+        serverId: 'home',
+        deploymentEnvironment: 'env-preview-142',
+        deploymentServiceEdit: JSON.stringify(proposedServiceEdit),
+      },
+    });
+
+    const stale = harness();
+    expect(
+      await stale.open({
+        environmentId: 'env-preview-142',
+        proposedServiceEdit: {
+          ...proposedServiceEdit,
+          expectedRevision: readResult.environment.revision + 1,
+        },
+      }),
+    ).toMatchObject({ code: 'deployment_conflict', effectAttempted: false });
+    expect(stale.navigate).not.toHaveBeenCalled();
+
+    const inferredRevision = harness();
+    expect(
+      await inferredRevision.open({
+        environmentId: 'env-preview-142',
+        proposedServiceEdit: {
+          edit: proposedServiceEdit.edit,
+          redeploy: true,
+        },
+      }),
+    ).toBeNull();
+    expect(inferredRevision.navigate).toHaveBeenCalledWith({
+      pathname: '/deployments/[projectSourceId]',
+      params: {
+        projectSourceId: 'source-checkout',
+        serverId: 'home',
+        deploymentEnvironment: 'env-preview-142',
+        deploymentServiceEdit: JSON.stringify(proposedServiceEdit),
+      },
+    });
+  });
 });

@@ -25,6 +25,7 @@ import { WorkspaceManifestRelativePathSchema } from '../../workspaces/manifestSc
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { AutomationEventSourceInstanceIdV1Schema } from '../../automations/automationEventJsonBoundsV1.js';
 import { HealthCheckAlertChannelV1Schema } from '../../deployments/healthCheckSourceV1.js';
+import { DeploymentEnvironmentOpenProposedServiceEditV1Schema } from '../../deployments/deploymentEnvironmentContentPatchV1.js';
 import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../../actions/notificationConfigurationActionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -560,6 +561,7 @@ export const PluginUiOpenDeploymentRequestV1Schema = lazyZodSchema(() => z.stric
   receiptId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   tab: z.optional(z.string().check(z.trim(), z.minLength(1))),
   section: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  proposedServiceEdit: z.optional(DeploymentEnvironmentOpenProposedServiceEditV1Schema),
 }));
 export type PluginUiOpenDeploymentRequestV1 = z.infer<typeof PluginUiOpenDeploymentRequestV1Schema>;
 

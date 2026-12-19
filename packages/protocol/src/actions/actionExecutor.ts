@@ -5115,6 +5115,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               : await continueConfirmedAction();
           }
         }
+        if (ctx.refuseOnApprovalRequired === true && spec.safety === 'safe') {
+          return {
+            ok: false,
+            errorCode: 'approval_required',
+            error: 'approval_required',
+            effectAttempted: false,
+          };
+        }
         if (!deps.approvalsCreate) {
           return classifyExecutionRunStartPreDispatchFailure(actionId, {
             ok: false,

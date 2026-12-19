@@ -1375,6 +1375,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       && !sessionActionOrigin && !workflowActionOrigin ? { mountedHostedUiAction: true as const } : {}),
     ...(actionId.data === ACTION_INVOKE_ACTION_ID_V1 && ownInvocation?.sessionListAccess
       ? { sessionListAccess: ownInvocation.sessionListAccess } : {}),
+    ...(invocation?.refuseOnApprovalRequired ? { refuseOnApprovalRequired: true as const } : {}),
     ...(invocation ? { callerPermissionMode: invocation.callerPermissionMode,
       ...(invocationAttribution.actionRequestAttributionV1 ? { actionRequestAttributionV1: invocationAttribution.actionRequestAttributionV1 } : {}),
       ...(!envelope.data.managedCreationCodec && invocation.presentUserConfirmation

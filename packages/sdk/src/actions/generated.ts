@@ -838,7 +838,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "secrets.shared.grants.set",
   "secrets.shared.promote",
   "secrets.shared.repair",
-  "secrets.shared.reveal",
   "secrets.shared.update",
   "secrets.update",
   "session.access.context.set",
@@ -3646,7 +3645,6 @@ export type GeneratedActions = Readonly<{
         readonly list: (input: PublicActionInputById["secrets.shared.recipients.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.recipients.list">>;
       }> ;
       readonly repair: (input: PublicActionInputById["secrets.shared.repair"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.repair">>;
-      readonly reveal: (input: PublicActionInputById["secrets.shared.reveal"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.reveal">>;
       readonly update: (input: PublicActionInputById["secrets.shared.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"secrets.shared.update">>;
     }> ;
     readonly sources: Readonly<{
@@ -7353,7 +7351,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
             list: (input: PublicActionInputById["secrets.shared.recipients.list"], options?: ActionExecutionOptions) => execute("secrets.shared.recipients.list", input, options),
           },
           repair: (input: PublicActionInputById["secrets.shared.repair"], options?: ActionExecutionOptions) => execute("secrets.shared.repair", input, options),
-          reveal: (input: PublicActionInputById["secrets.shared.reveal"], options?: ActionExecutionOptions) => execute("secrets.shared.reveal", input, options),
           update: (input: PublicActionInputById["secrets.shared.update"], options?: ActionExecutionOptions) => execute("secrets.shared.update", input, options),
         },
         sources: {

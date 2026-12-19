@@ -3645,6 +3645,7 @@ export function projectChildExternalActionRequesterInvocation(input: Readonly<{
       sessionCreationDefaults: _creationDefaults,
       selectedProviderConnection: _selectedProviderConnection,
       requesterPolicy: _policy,
+      refuseOnApprovalRequired: _refuseOnApprovalRequired,
       ...caller
     } = input.retainedInvocation;
     return caller;

@@ -140,8 +140,16 @@ import { DeploymentPendingDeployV1Schema } from './storedAppInputV1.js';
 import { DeploymentStoredDefinitionInputV1Schema, DeploymentNewProjectV1Schema, hasOneDeploymentProjectV1, type DeploymentNewProjectV1 } from './storedAppInputV1.js';
 import { DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
 import { DeploymentEnvironmentContentPatchV1Schema } from './deploymentEnvironmentContentPatchV1.js';
-export { DeploymentEnvironmentContentPatchV1Schema, hasDeploymentEnvironmentContentPatchV1,
-    deploymentEnvironmentPrivateContentPatchFieldsV1, omitDeploymentEnvironmentPrivateContentPatchV1 } from './deploymentEnvironmentContentPatchV1.js';
+export {
+    DeploymentEnvironmentContentPatchV1Schema, hasDeploymentEnvironmentContentPatchV1,
+    deploymentEnvironmentPrivateContentPatchFieldsV1, omitDeploymentEnvironmentPrivateContentPatchV1,
+    DeploymentPostgresSharedPreloadLibrariesEditV1Schema, DeploymentComposeServiceMergeEditV1Schema,
+    DeploymentServiceDefinitionEditV1Schema, DeploymentEnvironmentProposedServiceEditV1Schema,
+    DeploymentEnvironmentOpenProposedServiceEditV1Schema, applyDeploymentServiceDefinitionEditV1,
+    type DeploymentPostgresSharedPreloadLibrariesEditV1, type DeploymentComposeServiceMergeEditV1,
+    type DeploymentServiceDefinitionEditV1, type DeploymentEnvironmentProposedServiceEditV1,
+    type DeploymentEnvironmentOpenProposedServiceEditV1, type DeploymentServiceDefinitionEditResultV1,
+} from './deploymentEnvironmentContentPatchV1.js';
 export { DeploymentPreviewTemplateV1Schema, DeploymentPreviewDataSelectionV1Schema,
   type DeploymentPreviewTemplateV1, type DeploymentPreviewDataSelectionV1 } from './deploymentPreviewTemplateV1.js';
 export { DeploymentIngressV1Schema, type DeploymentIngressV1 } from './storedAppInputV1.js';
@@ -194,7 +202,7 @@ export const DeploymentEnvironmentCreateActionInputV1Schema: z.ZodMiniUnion<read
   DeploymentEnvironmentCreateInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema,
 ]));
 /** One owning patch shape serves authored inputs and the prepared storage projection. */
-export const DeploymentEnvironmentUpdatePatchV1Schema = lazyZodSchema(() => z.strictObject({
+export const DeploymentEnvironmentUpdatePatchV1BaseSchema = lazyZodSchema(() => z.strictObject({
     buildMachineId: z.optional(DeploymentIdentifierV1Schema),
     ...DeploymentEnvironmentContentPatchV1Schema.shape,
     protection: z.optional(DeploymentEnvironmentHeaderV1Schema.shape.protection),
@@ -204,6 +212,11 @@ export const DeploymentEnvironmentUpdatePatchV1Schema = lazyZodSchema(() => z.st
     dataEditors: z.optional(DeploymentEnvironmentPrincipalsV1Schema),
     dataAgentAccess: z.optional(DatabaseAgentLevelV1Schema),
 }));
+export const DeploymentEnvironmentUpdatePatchV1Schema = lazyZodSchema(() => DeploymentEnvironmentUpdatePatchV1BaseSchema.check(
+    z.refine(patch => patch.definition === undefined || patch.serviceEdit === undefined, {
+        message: 'Choose either a full Compose definition or a single-service edit.',
+    }),
+));
 /** Content CAS and reviewed build/ingress placement share one manager-owned update. */
 export const DeploymentEnvironmentUpdateInputV1BaseSchema = lazyZodSchema(() => z.strictObject({
   ...DeploymentEnvironmentContentCasV1Schema.shape,

@@ -34,10 +34,11 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       id, title: 'Reveal shared Saved Secret', description: 'Display an exact managed Saved Secret only to the person in the app.',
       safety: 'danger', sideEffectClass: 'write', executionPlacement: 'client',
       approval: { result: 'optional', flow: 'deferred' }, approvalPolicy: { uiConfirmation: 'direct' }, placements: [],
-      // Agent/MCP callers request it through the ordinary default Ask; the value
-      // is shown only in the approving person's app and never returned.
-      surfaces: { ui: true, cli: false, agent: true, mcp: true, rpc: false, voice: false },
+      // CLI/Agent/MCP callers request it through the ordinary default Ask; the
+      // value is shown only in the approving person's app and never returned.
+      surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: false, voice: false, api: false },
       bindings: { mcpToolName: 'secrets_shared_reveal' },
+      cli: { acceptsServerId: true, commands: [{ path: ['secrets', 'shared', 'reveal'], visibility: 'canonical' }] },
       inputSchema: SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[id],
       inputHints: { fields: [] },
     };

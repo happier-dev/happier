@@ -58,7 +58,12 @@ import { DeploymentReceiptDetail } from './DeploymentReceiptDetail';
 import { projectSourceRoute } from '@/components/projects/sources/ProjectSourcesScreen';
 import { DeploymentDatabasePage } from './DeploymentDatabasePage';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
-import { buildDeploymentEnvironmentHref, DEPLOYMENT_NEW_REPOSITORY_DRAFT, ENVIRONMENT_AUTOMATIONS_DESTINATION } from './deploymentNavigation';
+import {
+  buildDeploymentEnvironmentHref,
+  DEPLOYMENT_NEW_REPOSITORY_DRAFT,
+  ENVIRONMENT_AUTOMATIONS_DESTINATION,
+  parseDeploymentProposedServiceEditRouteParam,
+} from './deploymentNavigation';
 import { useDeploymentProjectRoute, type useDeploymentProject } from './useDeploymentProject';
 import { useDeploymentCollection } from './useDeploymentReads';
 import { useOpenDeploymentRecoveryDestination } from './deploymentRecoveryNavigation';
@@ -470,6 +475,15 @@ const ProjectDeploymentsPage = React.memo(
       (database: string) => setSelection({ environmentId, deploymentId: null, database }),
       [environmentId, setSelection],
     );
+    const routeServiceEditRaw = readProjectRouteStringParam(params.deploymentServiceEdit);
+    const routeProposedServiceEdit = React.useMemo(
+      () => parseDeploymentProposedServiceEditRouteParam(routeServiceEditRaw),
+      [routeServiceEditRaw],
+    );
+    const dismissProposedServiceEdit = React.useCallback(
+      () => router.setParams({ deploymentServiceEdit: undefined }),
+      [router],
+    );
     const detachReview = React.useMemo(
       () => routeDetachTarget
         ? { targetLinkId: routeDetachTarget, onOpened: () => router.setParams({ deploymentDetachTarget: undefined }) }
@@ -672,6 +686,8 @@ const ProjectDeploymentsPage = React.memo(
           destination={destination}
           onNavigate={navigateEnvironment}
           detachReview={detachReview}
+          proposedServiceEdit={routeProposedServiceEdit}
+          onDismissProposedServiceEdit={dismissProposedServiceEdit}
           onOpenReceipt={openDetailReceipt}
           onOpenDatabase={openDetailDatabase}
         />

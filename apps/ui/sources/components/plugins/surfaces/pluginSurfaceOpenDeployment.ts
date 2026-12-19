@@ -1,5 +1,6 @@
 import { resolveDeploymentEnvironmentDestinationV1 } from '@happier-dev/deployments';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -75,6 +76,35 @@ export function createPluginSurfaceOpenDeploymentHandler(
         'deployment_environment_unavailable',
       ]);
     }
+    const proposedEdit = payload.data.proposedServiceEdit;
+    if (proposedEdit !== undefined) {
+      if (
+        proposedEdit.expectedRevision !== undefined &&
+        detail.environment.revision !== proposedEdit.expectedRevision
+      ) {
+        return createPluginSurfaceHostApiError(
+          'deployment_conflict',
+          ['deployment_conflict'],
+          readDeploymentFailureRecoveryV1('deployment_conflict').remedy,
+          {
+            details: {
+              ok: false,
+              error: 'deployment_conflict',
+              expectedRevision: proposedEdit.expectedRevision,
+              currentRevision: detail.environment.revision,
+            },
+            effectAttempted: false,
+          },
+        );
+      }
+    }
+    const pinnedProposedServiceEdit = proposedEdit
+      ? {
+          expectedRevision: proposedEdit.expectedRevision ?? detail.environment.revision,
+          edit: proposedEdit.edit,
+          ...(proposedEdit.redeploy === undefined ? {} : { redeploy: proposedEdit.redeploy }),
+        }
+      : undefined;
     const destination = resolveDeploymentEnvironmentDestinationV1({
       tab: payload.data.tab,
       section: payload.data.section,
@@ -91,6 +121,9 @@ export function createPluginSurfaceOpenDeploymentHandler(
         ...(destination.section === null
           ? {}
           : { section: destination.section }),
+        ...(pinnedProposedServiceEdit
+          ? { proposedServiceEdit: pinnedProposedServiceEdit }
+          : {}),
       }),
     );
     return null;

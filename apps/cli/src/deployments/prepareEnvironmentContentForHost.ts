@@ -3,7 +3,10 @@ import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { omitDeploymentEnvironmentPrivateContentPatchV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
+import {
+    applyDeploymentServiceDefinitionEditV1,
+    omitDeploymentEnvironmentPrivateContentPatchV1,
+} from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
 import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { applyDeploymentTelemetryFunnelPatchV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { ActionExecutorContext, DeploymentActionIdV1, DeploymentEnvironmentCreateInputV1,
@@ -122,6 +125,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
             let loadedUpdate: LoadedEnvironment | undefined;
             let previousDefinition: DeploymentEnvironmentDefinitionV1 | undefined;
             const definitionInput = updateInput?.patch?.definition;
+            const serviceEditInput = updateInput?.patch?.serviceEdit;
             let preparedContent: Readonly<{ input: DeploymentEnvironmentUpdateInputV1;
                 owner: Awaited<ReturnType<typeof readMetadata>>['environment']['owner'] }> | undefined;
             if (request.actionId === 'deployments.environments.update' && 'environmentId' in request.input) {
@@ -180,9 +184,25 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     candidate = { ...candidate, content: { ...candidate.content, ingress: desiredIngress } };
                     preparedContent = { input: request.input, owner: loaded.environment.owner };
                 }
-                if (definitionInput !== undefined) {
+                let resolvedDefinitionInput = definitionInput;
+                if (serviceEditInput !== undefined) {
+                    if (!currentReference || definitionInput !== undefined || previousDefinition.kind !== 'stored') {
+                        return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+                    }
+                    const merged = await applyDeploymentServiceDefinitionEditV1(previousDefinition.document, serviceEditInput);
+                    if (!merged.ok) return { ok: false, errorCode: merged.error, error: merged.error };
+                    resolvedDefinitionInput = {
+                        from: 'compose',
+                        document: merged.document,
+                        profiles: previousDefinition.profiles,
+                        services: previousDefinition.services,
+                        ...(previousDefinition.primaryService ? { primaryService: previousDefinition.primaryService } : {}),
+                        ...(previousDefinition.publicFiles ? { publicFiles: previousDefinition.publicFiles } : {}),
+                    };
+                }
+                if (resolvedDefinitionInput !== undefined) {
                     if (!currentReference) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
-                    const definition = await normalizeStoredComposeDefinitionInput(definitionInput);
+                    const definition = await normalizeStoredComposeDefinitionInput(resolvedDefinitionInput);
                     const contentRevision = resolveDeploymentStoredDefinitionRevisionV1(previousDefinition, definition);
                     if (contentRevision === null) return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
                     const desiredDefinition = { ...definition, contentRevision };
@@ -193,7 +213,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         preparedContent = { input: request.input, owner: loaded.environment.owner };
                     }
                 }
-                const desiredBackup = definitionInput === undefined ? previous.content.backup : candidate.content.backup;
+                const desiredBackup = resolvedDefinitionInput === undefined ? previous.content.backup : candidate.content.backup;
                 const ownServerPatch = request.input.patch?.ownServer;
                 if (ownServerPatch) {
                     desiredOwnServer = applyOwnServerEnvironmentConfigurationPatchV1(desiredOwnServer, ownServerPatch);
@@ -241,7 +261,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 }
             }
             // Authored source already passed the same admission and revision owners above.
-            if (candidate.content.definition.kind === 'stored' && definitionInput === undefined) {
+            if (candidate.content.definition.kind === 'stored' && definitionInput === undefined && serviceEditInput === undefined) {
                 if (candidate.content.definition.contentRevision !== resolveDeploymentStoredDefinitionRevisionV1(previousDefinition, candidate.content.definition)) {
                     return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
                 }

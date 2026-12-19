@@ -197,6 +197,8 @@ import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollec
 import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol';
 import { DeploymentAdminLogin } from './DeploymentAdminLogin';
+import type { DeploymentEnvironmentProposedServiceEditV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
+import { DeploymentProposedServiceEditReview } from './DeploymentProposedServiceEditReview';
 import type { EnvironmentCompanionId } from '@/components/appShell/rightSidebar/detailNavigationItems';
 import { DeploymentReceiptLogBand } from './DeploymentStepLogs';
 import type { DeploymentReadLogs } from './useDeploymentStepLog';
@@ -279,6 +281,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       /** The Action owner's target-membership Actions (Delete environment, Link and Unlink target); absent where the page cannot write. */
       disposition?: Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings'> | null;
       detachReview?: Readonly<{ targetLinkId: string; onOpened: () => void }>;
+      proposedServiceEdit?: DeploymentEnvironmentProposedServiceEditV1 | null;
+      onDismissProposedServiceEdit?: () => void;
       /** The Environment was deleted: the page leaves it. */
       onDeleted?: () => void;
       /** Opens where a refused press's typed recovery leads (the Source, Variables, Machines…), as the receipt does. */
@@ -1564,6 +1568,17 @@ export const DeploymentEnvironmentDetail = React.memo(
           {/* One attention slot under the tabs (R3): only the highest-precedence notice; lower ones stay in their rows. */}
           {attentionNotice}
           {maintenanceChange.outcome ? <DeployOutcomeBanner controller={maintenanceChange.banner} machine={machineLabel} copy="setting" /> : null}
+          {props.proposedServiceEdit ? (
+            <DeploymentProposedServiceEditReview
+              detail={detail}
+              proposedEdit={props.proposedServiceEdit}
+              updateEnvironment={props.environmentActions?.updateEnvironment ?? null}
+              onDeploy={deploy && availability.kind === 'ready' ? () => pressDeploy() : null}
+              review={review}
+              machine={machineLabel}
+              onDismiss={props.onDismissProposedServiceEdit ?? (() => {})}
+            />
+          ) : null}
           {tab === 'overview' ? (
             <>
               {settingsSection === 'databaseRecovery' && lifetime && previewActions && detail.environment.capabilities.manage ? (

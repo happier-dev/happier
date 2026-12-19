@@ -15,7 +15,7 @@ import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 
 describe('Shared Saved Secret Action contracts', () => {
-  it.each(['agent', 'mcp'] as const)('offers a value-free reveal request on %s with configurable default Ask', surface => {
+  it.each(['cli', 'agent', 'mcp'] as const)('offers a value-free reveal request on %s with configurable default Ask', surface => {
     const spec = getActionSpec('secrets.shared.reveal');
     const input = { ref: 'happier:shared-secret:v1:resource', expectedRevision: 3 };
     const context = { surface, authority: 'account_automation' } as const;
@@ -25,12 +25,16 @@ describe('Shared Saved Secret Action contracts', () => {
       settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [spec.id]: [surface] } }) }).required).toBe(false);
     expect(spec.outputSchema.safeParse({ status: 'hidden', historyEntryId: 'event', value: 'must-not-disclose' }).success).toBe(false);
     expect(spec.surfaces[surface]).toBe(true);
+    if (surface === 'cli') {
+      expect(spec.cli).toMatchObject({ acceptsServerId: true, commands: [{ path: ['secrets', 'shared', 'reveal'], visibility: 'canonical' }] });
+    }
     if (surface === 'mcp') expect(spec.bindings?.mcpToolName).toBe('secrets_shared_reveal');
   });
-  it('offers Reveal to the app and as a value-free default-Ask request to Agent/MCP; never to tokens', () => {
+  it('offers Reveal to the app and as a value-free default-Ask request to CLI/Agent/MCP; never to tokens', () => {
     const reveal = listActionSpecs().find(spec => spec.id === 'secrets.shared.reveal');
     expect(reveal).toBeDefined();
-    expect(reveal?.surfaces).toMatchObject({ ui: true, cli: false, agent: true, mcp: true, rpc: false, voice: false, plugin: false, api: false });
+    expect(reveal?.surfaces).toMatchObject({ ui: true, cli: true, agent: true, mcp: true, rpc: false, voice: false, plugin: false, api: false });
+    expect(reveal?.cli).toMatchObject({ acceptsServerId: true, commands: [{ path: ['secrets', 'shared', 'reveal'], visibility: 'canonical' }] });
     expect(SignedRootActionIdSchema.safeParse('secrets.shared.reveal').success).toBe(true);
     expect(PublicActionIdSchema.safeParse('secrets.shared.reveal').success).toBe(false);
     for (const id of ['account.password.enroll', 'account.password.change', 'account.password.remove', 'account.email.change.request']) {

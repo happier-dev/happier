@@ -150,6 +150,7 @@ type ExternalActionRequesterInvocationV1Shape = {
   selectedActionInput: z.ZodMiniOptional<typeof PrivateMountedSelectedActionInputV1Schema>;
   presentUserSessionSend: z.ZodMiniOptional<z.ZodMiniString>;
   mountedHostedUiAction: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+  refuseOnApprovalRequired: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   sessionListAccess: z.ZodMiniOptional<z.ZodMiniEnum<{
     [Access in Exclude<ActionExecutorContext['sessionListAccess'], 'mounted_ui' | undefined>]: Access;
   }>>;
@@ -203,6 +204,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
   /** Transient mounted selection. The receiver verifies its signed commitment before use. */
   selectedActionInput: z.optional(PrivateMountedSelectedActionInputV1Schema),
   mountedHostedUiAction: z.optional(z.literal(true)),
+  refuseOnApprovalRequired: z.optional(z.literal(true)),
   presentUserSessionSend: z.optional(z.string().check(z.trim(), z.minLength(1))),
   sessionListAccess: z.optional(z.enum(['current_session', 'led_subtree', 'unavailable'])),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),

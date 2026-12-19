@@ -1,4 +1,8 @@
 import type { DeploymentEnvironmentDestinationV1, DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
+import {
+    DeploymentEnvironmentProposedServiceEditV1Schema,
+    type DeploymentEnvironmentProposedServiceEditV1,
+} from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
 
 /**
@@ -44,8 +48,22 @@ type DeploymentEnvironmentAddress = Readonly<{
     database?: string;
     /** Open the existing Detach review for this target. */
     detachTargetLinkId?: string;
+    /** Open the Environment review prefilled with one proposed service definition edit at a pinned revision. */
+    proposedServiceEdit?: DeploymentEnvironmentProposedServiceEditV1;
     pluginPage?: Readonly<{ pluginId: string; localId: string; subPath?: string; view?: string | null }>;
 }>;
+
+export function parseDeploymentProposedServiceEditRouteParam(
+    raw: string | null | undefined,
+): DeploymentEnvironmentProposedServiceEditV1 | null {
+    if (typeof raw !== 'string' || raw.trim().length === 0) return null;
+    try {
+        const parsed = DeploymentEnvironmentProposedServiceEditV1Schema.safeParse(JSON.parse(raw));
+        return parsed.success ? parsed.data : null;
+    } catch {
+        return null;
+    }
+}
 
 /** Native Environment identity never needs a checkout/WorkspaceRef; `deploymentId` opens one of its receipts. */
 export function deploymentEnvironmentRoute(input: DeploymentEnvironmentAddress) {
@@ -61,6 +79,7 @@ export function deploymentEnvironmentRoute(input: DeploymentEnvironmentAddress) 
             ...(input.setup ? { deploymentSetup: input.setup } : {}),
             ...(input.database ? { deploymentService: input.database } : {}),
             ...(input.detachTargetLinkId ? { deploymentDetachTarget: input.detachTargetLinkId } : {}),
+            ...(input.proposedServiceEdit ? { deploymentServiceEdit: JSON.stringify(input.proposedServiceEdit) } : {}),
             ...(input.pluginPage ? {
                 deploymentPlugin: input.pluginPage.pluginId,
                 deploymentPluginPage: input.pluginPage.localId,
@@ -105,6 +124,7 @@ export function buildDeploymentEnvironmentHref(input: DeploymentEnvironmentAddre
         + ('deploymentSetup' in params ? `&deploymentSetup=${encodeURIComponent(params.deploymentSetup!)}` : '')
         + ('deploymentService' in params ? `&deploymentService=${encodeURIComponent(params.deploymentService!)}` : '')
         + ('deploymentDetachTarget' in params ? `&deploymentDetachTarget=${encodeURIComponent(params.deploymentDetachTarget!)}` : '')
+        + ('deploymentServiceEdit' in params ? `&deploymentServiceEdit=${encodeURIComponent(params.deploymentServiceEdit!)}` : '')
         + ('deploymentPlugin' in params ? `&deploymentPlugin=${encodeURIComponent(params.deploymentPlugin!)}&deploymentPluginPage=${encodeURIComponent(params.deploymentPluginPage!)}` : '')
         + ('deploymentPluginPath' in params ? `&deploymentPluginPath=${encodeURIComponent(params.deploymentPluginPath!)}` : '')
         + ('deploymentPluginView' in params ? `&deploymentPluginView=${encodeURIComponent(params.deploymentPluginView!)}` : '');

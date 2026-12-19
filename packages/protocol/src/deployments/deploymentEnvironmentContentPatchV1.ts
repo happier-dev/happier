@@ -2,13 +2,257 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
+import { DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentComposeDefinitionInputV1Schema, DeploymentIngressV1Schema,
-    DeploymentPrivateServiceExportsV1Schema, DeploymentRailpackOverridesV1Schema, OwnServerEnvironmentReleasePolicyV1Schema,
-    OwnServerEnvironmentMigrationPolicyV1Schema } from './storedAppInputV1.js';
+    DeploymentPrivateServiceExportsV1Schema, DeploymentRailpackOverridesV1Schema, DeploymentTextV1Schema,
+    OwnServerEnvironmentReleasePolicyV1Schema, OwnServerEnvironmentMigrationPolicyV1Schema } from './storedAppInputV1.js';
 import { DeploymentPreviewTemplateV1Schema } from './deploymentPreviewTemplateV1.js';
 import { DeploymentBindingsPatchV1Schema } from './deploymentBindingPatchV1.js';
 
 import { DeploymentTelemetryFunnelPatchV1Schema } from './deploymentTelemetryV1.js';
+
+const composePreloadLibraryName = z.string().check(
+    z.trim(),
+    z.minLength(1),
+    z.regex(/^[A-Za-z0-9_.-]+$/u, 'Library names must contain only letters, digits, underscores, dots or hyphens.'),
+);
+
+/** Add one or more libraries to a PostgreSQL service's `shared_preload_libraries` setting in Compose. */
+export const DeploymentPostgresSharedPreloadLibrariesEditV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('postgresSharedPreloadLibraries'),
+    add: z.array(composePreloadLibraryName).check(
+        z.minLength(1),
+        z.refine(values => new Set(values).size === values.length, { message: 'Select each library once.' }),
+    ),
+}));
+export type DeploymentPostgresSharedPreloadLibrariesEditV1 = z.infer<typeof DeploymentPostgresSharedPreloadLibrariesEditV1Schema>;
+
+/** Merge command, appended command args, or environment entries into one Compose service. */
+export const DeploymentComposeServiceMergeEditV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('composeService'),
+    command: z.optional(z.array(z.string()).check(z.minLength(1))),
+    appendCommandArgs: z.optional(z.array(z.string()).check(z.minLength(1))),
+    environment: z.optional(z.record(z.string().check(z.minLength(1)), z.string())),
+}).check(
+    z.refine(value => value.command === undefined || value.appendCommandArgs === undefined, {
+        message: 'Provide either command or appendCommandArgs, not both.',
+    }),
+    z.refine(value => value.command !== undefined || value.appendCommandArgs !== undefined
+        || (value.environment !== undefined && Object.keys(value.environment).length > 0), {
+        message: 'Provide at least one service definition change.',
+    }),
+));
+export type DeploymentComposeServiceMergeEditV1 = z.infer<typeof DeploymentComposeServiceMergeEditV1Schema>;
+
+/** One guided edit targeting a single service in a stored Compose Environment definition. */
+export const DeploymentServiceDefinitionEditV1Schema = lazyZodSchema(() => z.strictObject({
+    service: DeploymentTextV1Schema,
+    change: z.discriminatedUnion('kind', [
+        DeploymentPostgresSharedPreloadLibrariesEditV1Schema,
+        DeploymentComposeServiceMergeEditV1Schema,
+    ]),
+}));
+export type DeploymentServiceDefinitionEditV1 = z.infer<typeof DeploymentServiceDefinitionEditV1Schema>;
+
+/** Pinned single-service edit carried into O-DEPLOY's Environment review at an exact Environment revision. */
+export const DeploymentEnvironmentProposedServiceEditV1Schema = lazyZodSchema(() => z.strictObject({
+    expectedRevision: DeploymentRevisionV1Schema,
+    edit: DeploymentServiceDefinitionEditV1Schema,
+    redeploy: z.optional(z.boolean()),
+}));
+export type DeploymentEnvironmentProposedServiceEditV1 = z.infer<typeof DeploymentEnvironmentProposedServiceEditV1Schema>;
+
+/**
+ * Guided input accepted by `openDeployment`. When a caller (such as Database Workbench) does not hold an
+ * Environment revision, omitting `expectedRevision` lets the host's existing `deployments.environments.get`
+ * read pin the canonical `environment.revision` before opening the review.
+ */
+export const DeploymentEnvironmentOpenProposedServiceEditV1Schema = lazyZodSchema(() => z.strictObject({
+    expectedRevision: z.optional(DeploymentRevisionV1Schema),
+    edit: DeploymentServiceDefinitionEditV1Schema,
+    redeploy: z.optional(z.boolean()),
+}));
+export type DeploymentEnvironmentOpenProposedServiceEditV1 = z.infer<typeof DeploymentEnvironmentOpenProposedServiceEditV1Schema>;
+
+export type DeploymentServiceDefinitionEditResultV1 =
+    | Readonly<{ ok: true; document: string; changed: boolean }>
+    | Readonly<{ ok: false; error: 'deployment_invalid'; reason: 'invalid_compose' | 'service_not_found' }>;
+
+function mergeSharedPreloadLibrariesValue(currentRaw: string, add: readonly string[]): { value: string; changed: boolean } {
+    const trimmed = currentRaw.trim();
+    const quote = (trimmed.startsWith("'") && trimmed.endsWith("'")) || (trimmed.startsWith('"') && trimmed.endsWith('"'))
+        ? trimmed[0] : '';
+    const inner = quote ? trimmed.slice(1, -1) : trimmed;
+    const existing = inner.split(',').map(part => part.trim()).filter(part => part.length > 0);
+    const next = [...existing];
+    let changed = false;
+    for (const library of add) {
+        if (!next.includes(library)) {
+            next.push(library);
+            changed = true;
+        }
+    }
+    const joined = next.join(',');
+    return { value: quote ? `${quote}${joined}${quote}` : joined, changed };
+}
+
+function mergePostgresPreloadIntoCommandArray(args: readonly string[], add: readonly string[]): { next: string[]; changed: boolean } {
+    const next = [...args];
+    const preloadPrefix = /^((?:-c|--)?shared_preload_libraries=)(.*)$/u;
+    for (let i = 0; i < next.length; i += 1) {
+        const token = next[i]!;
+        const match = preloadPrefix.exec(token);
+        if (match) {
+            const merged = mergeSharedPreloadLibrariesValue(match[2]!, add);
+            if (!merged.changed) return { next, changed: false };
+            next[i] = `${match[1]!}${merged.value}`;
+            return { next, changed: true };
+        }
+    }
+    next.push('-c', `shared_preload_libraries=${add.join(',')}`);
+    return { next, changed: true };
+}
+
+function mergePostgresPreloadIntoCommandString(command: string, add: readonly string[]): { next: string; changed: boolean } {
+    const preloadPattern = /((?:-c\s+|--)?shared_preload_libraries=)('[^']*'|"[^"]*"|\S*)/u;
+    const match = preloadPattern.exec(command);
+    if (match) {
+        const merged = mergeSharedPreloadLibrariesValue(match[2]!, add);
+        if (!merged.changed) return { next: command, changed: false };
+        const replaced = `${command.slice(0, match.index)}${match[1]!}${merged.value}${command.slice(match.index + match[0].length)}`;
+        return { next: replaced, changed: true };
+    }
+    const base = command.trimEnd();
+    return { next: `${base ? `${base} ` : 'postgres '}-c shared_preload_libraries=${add.join(',')}`, changed: true };
+}
+
+/**
+ * Canonical pure Compose merge owner for single-service definition edits.
+ * Shared by host `deployments.environments.update` preparation and the UI Environment review preview.
+ */
+export async function applyDeploymentServiceDefinitionEditV1(
+    document: string,
+    rawEdit: DeploymentServiceDefinitionEditV1,
+): Promise<DeploymentServiceDefinitionEditResultV1> {
+    const parsedEdit = DeploymentServiceDefinitionEditV1Schema.safeParse(rawEdit);
+    if (!parsedEdit.success) return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
+    const edit = parsedEdit.data;
+    const yaml = await import('yaml');
+    const api = { ...yaml.default, ...yaml };
+    const doc = api.parseDocument(document, { merge: true });
+    if (doc.errors.length > 0 || !api.isMap(doc.contents)) {
+        return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
+    }
+    const services = doc.get('services', true);
+    if (!api.isMap(services)) {
+        return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
+    }
+    const serviceNode = services.get(edit.service, true);
+    if (!api.isMap(serviceNode)) {
+        return { ok: false, error: 'deployment_invalid', reason: 'service_not_found' };
+    }
+
+    const readCommandValue = (): string | string[] | null | undefined | 'invalid' => {
+        const node = serviceNode.get('command', true);
+        if (node === undefined || node === null) return undefined;
+        if (api.isSeq(node)) {
+            const values = node.toJSON();
+            return Array.isArray(values) && values.every((entry): entry is string => typeof entry === 'string') ? values : 'invalid';
+        }
+        const value = serviceNode.get('command', false);
+        if (value === undefined || value === null) return undefined;
+        if (typeof value === 'string') return value;
+        return 'invalid';
+    };
+
+    let changed = false;
+    if (edit.change.kind === 'postgresSharedPreloadLibraries') {
+        const currentCommand = readCommandValue();
+        if (currentCommand === 'invalid') {
+            return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
+        }
+        if (currentCommand === undefined || currentCommand === null) {
+            serviceNode.set('command', ['postgres', '-c', `shared_preload_libraries=${edit.change.add.join(',')}`]);
+            changed = true;
+        } else if (typeof currentCommand === 'string') {
+            const merged = mergePostgresPreloadIntoCommandString(currentCommand, edit.change.add);
+            if (merged.changed) {
+                serviceNode.set('command', merged.next);
+                changed = true;
+            }
+        } else {
+            const merged = mergePostgresPreloadIntoCommandArray(currentCommand, edit.change.add);
+            if (merged.changed) {
+                serviceNode.set('command', merged.next);
+                changed = true;
+            }
+        }
+    } else {
+        if (edit.change.command !== undefined) {
+            serviceNode.set('command', [...edit.change.command]);
+            changed = true;
+        } else if (edit.change.appendCommandArgs !== undefined) {
+            const currentCommand = readCommandValue();
+            if (currentCommand === 'invalid') {
+                return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
+            }
+            if (currentCommand === undefined || currentCommand === null) {
+                serviceNode.set('command', [...edit.change.appendCommandArgs]);
+                changed = true;
+            } else if (Array.isArray(currentCommand)) {
+                serviceNode.set('command', [...currentCommand, ...edit.change.appendCommandArgs]);
+                changed = true;
+            } else {
+                serviceNode.set('command', `${currentCommand.trimEnd()} ${edit.change.appendCommandArgs.join(' ')}`.trim());
+                changed = true;
+            }
+        }
+        if (edit.change.environment !== undefined) {
+            const envNode = serviceNode.get('environment', true);
+            if (envNode === undefined) {
+                serviceNode.set('environment', { ...edit.change.environment });
+                changed = true;
+            } else if (api.isMap(envNode)) {
+                for (const [key, value] of Object.entries(edit.change.environment)) {
+                    if (envNode.get(key) !== value) {
+                        envNode.set(key, value);
+                        changed = true;
+                    }
+                }
+            } else if (api.isSeq(envNode)) {
+                for (const [key, value] of Object.entries(edit.change.environment)) {
+                    const existingIndex = envNode.items.findIndex((_, index) => {
+                        const entry = envNode.get(index);
+                        return typeof entry === 'string' && (entry === key || entry.startsWith(`${key}=`));
+                    });
+                    const nextEntry = `${key}=${value}`;
+                    if (existingIndex >= 0) {
+                        if (envNode.get(existingIndex) !== nextEntry) {
+                            envNode.set(existingIndex, nextEntry);
+                            changed = true;
+                        }
+                    } else {
+                        envNode.add(nextEntry);
+                        changed = true;
+                    }
+                }
+            } else {
+                return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
+            }
+        }
+    }
+
+    const options = {
+        collectionStyle: 'block' as const,
+        lineWidth: 0,
+        defaultKeyType: 'PLAIN' as const,
+        defaultStringType: 'PLAIN' as const,
+    };
+    const nextDocument = document.trimStart().startsWith('{')
+        ? api.stringify(doc.toJSON(), options)
+        : api.stringify(doc, options);
+    return { ok: true, document: nextDocument, changed };
+}
 
 /** Content authoring operands share one schema and classification across admission and preparation. */
 export const DeploymentEnvironmentContentPatchV1Schema = lazyZodSchema(() => z.strictObject({
@@ -18,15 +262,18 @@ export const DeploymentEnvironmentContentPatchV1Schema = lazyZodSchema(() => z.s
         migration: z.optional(z.nullable(OwnServerEnvironmentMigrationPolicyV1Schema.shape.migration)),
         serviceExports: z.optional(DeploymentPrivateServiceExportsV1Schema) })),
     definition: z.optional(DeploymentComposeDefinitionInputV1Schema),
+    serviceEdit: z.optional(DeploymentServiceDefinitionEditV1Schema),
     railpack: z.optional(DeploymentRailpackOverridesV1Schema),
     bindings: z.optional(DeploymentBindingsPatchV1Schema),
     retainPreviousDeployments: z.optional(DeploymentRetainPreviousDeploymentsV1Schema),
     telemetryFunnel: z.optional(DeploymentTelemetryFunnelPatchV1Schema),
     previewTemplate: z.optional(z.nullable(DeploymentPreviewTemplateV1Schema)),
-}));
+}).check(z.refine(patch => patch.definition === undefined || patch.serviceEdit === undefined, {
+    message: 'Choose either a full Compose definition or a single-service edit.',
+})));
 
 /** These authored leaves travel only in the private invocation and prepared Artifact. */
-export const deploymentEnvironmentPrivateContentPatchFieldsV1 = { previewTemplate: true, definition: true, railpack: true, bindings: true, telemetryFunnel: true } as const;
+export const deploymentEnvironmentPrivateContentPatchFieldsV1 = { previewTemplate: true, definition: true, serviceEdit: true, railpack: true, bindings: true, telemetryFunnel: true } as const;
 
 type MetadataPatch<T extends object> = Omit<T, keyof typeof deploymentEnvironmentPrivateContentPatchFieldsV1 | 'ownServer'> & {
     ownServer?: T extends { ownServer?: infer Policy } ? Omit<NonNullable<Policy>, 'serviceExports' | 'migration'> : never;
