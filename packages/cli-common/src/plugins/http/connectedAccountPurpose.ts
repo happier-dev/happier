@@ -1,3 +1,4 @@
+import type { HttpRequest } from './contracts.js';
 import { isPluginError, PluginError } from '../errors.js';
 import type { ConnectedAccountMaterialization } from '../../connectedAccounts/establishedRuntimeTypes.js';
 import type { ConnectedAccountMaterializationRequest } from '@happier-dev/protocol/connect/connected-account-purposes';
@@ -47,6 +48,19 @@ export function hasExactPluginHttpCredentialScope(input: Readonly<{
 }>): boolean {
     try { return new URL(input.url).origin === input.issued.origin && input.method === input.issued.method; }
     catch { return false; }
+}
+
+/** A hosted deployment adapter spends only the bearer issued for its provider and purpose. */
+export function bindHostedDeploymentBearer(input: HttpRequest, scope: Readonly<{ origin: string; purpose: string }>,
+    bearer: string): Omit<HttpRequest, 'credentialBinding'> {
+    const { credentialBinding, ...request } = input;
+    if (credentialBinding?.kind !== 'connectedAccountPurpose' || credentialBinding.purpose !== scope.purpose
+        || credentialBinding.origin !== scope.origin || credentialBinding.headerNames.length !== 1
+        || credentialBinding.headerNames[0] !== 'authorization' || request.redirect !== 'error'
+        || !hasExactPluginHttpCredentialScope({ url: request.url, method: request.method ?? '', issued: credentialBinding })) {
+        throw new PluginError({ code: 'deployment_access_denied', retryable: false });
+    }
+    return { ...request, headers: { ...request.headers, authorization: `Bearer ${bearer}` } };
 }
 
 /** Both physical hosts spend their existing admitted purpose service here. */

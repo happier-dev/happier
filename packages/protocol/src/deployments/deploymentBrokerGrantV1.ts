@@ -20,8 +20,14 @@ import {
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { PrivateBrokerCredentialBindingV1Schema } from './deploymentBrokerScopeV1.js';
 
+const grantResourceIdPrefix = 'broker:grant:';
+
+export function createDeploymentBrokerGrantResourceIdV1(id: string): string {
+    return DeploymentIdentifierV1Schema.parse(`${grantResourceIdPrefix}${id}`);
+}
+
 export function isDeploymentBrokerGrantResourceIdV1(resourceId: string): boolean {
-    return resourceId.startsWith('broker:grant:');
+    return resourceId.startsWith(grantResourceIdPrefix);
 }
 
 const id = DeploymentIdentifierV1Schema;
@@ -41,6 +47,10 @@ export const DeploymentBrokerGrantV1Schema = lazyZodSchema(() => z.strictObject(
     gitSource: DeploymentTargetPreparedNativeV1Schema.shape.gitSource,
     branch: ScmBranchSourceRefSchema, operations: z.array(DeploymentBrokerGrantRoleV1Schema).check(z.minLength(1)),
 }));
+/** Reviewed scope before Home assigns the stable Environment and Link IDs. */
+export const DeploymentBrokerGrantPreparedScopeV1Schema = lazyZodSchema(() =>
+    z.omit(DeploymentBrokerGrantV1Schema, { environmentId: true, targetLinkId: true }));
+
 export type DeploymentBrokerGrantV1 = z.output<typeof DeploymentBrokerGrantV1Schema>;
 
 const bindingFields = () => ({ ...PrivateBrokerCredentialBindingV1Schema.shape, resourceId: grantResourceId });

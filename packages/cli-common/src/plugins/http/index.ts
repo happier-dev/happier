@@ -1,10 +1,11 @@
 export * from './contracts.js';
 export * from './service.js';
-export { createConnectedAccountHttpPurposeHost, hasExactPluginHttpCredentialScope } from './connectedAccountPurpose.js';
+export { bindHostedDeploymentBearer, createConnectedAccountHttpPurposeHost, hasExactPluginHttpCredentialScope } from './connectedAccountPurpose.js';
 export { createFetchPluginHttpRuntime } from './fetchTransport.js';
 export { readBoundedPluginHttpResponseBody, readDecodedFetchResponseHeaders } from './responseBody.js';
 export { acceptsRecipientOperationResponseContentType, projectRecipientOperationResponseBody } from './recipientOperationResponse.js';
 export { createProviderRedactionLease, redactPluginHttpResponse, PROVIDER_REDACTION_REPLACEMENT } from './redaction.js';
+export { redactPluginInvocationResultData } from '../registration/actionResultRedaction.js';
 export type { ProviderRedactionLease, ProviderStreamingSanitizer } from './redaction.js';
 export { readCredentialRedactionValues } from './credentialRedactionValues.js';
 export { snapshotPluginHttpRequest } from './request.js';

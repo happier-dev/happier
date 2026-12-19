@@ -1147,7 +1147,10 @@ export const DeploymentEnvironmentDraft = React.memo(
             return;
           }
           attemptedLink = linkInput;
-          const linked = await actions.link(linkInput, { confirmed: true });
+          const linked = platformProvider.kind === 'existing' && platformProvider.grant
+            ? await platformProvider.grant.link((requestKey, signal) => actions.link({ ...linkInput, requestKey }, { confirmed: true, signal }),
+              platformProvider.provider, wizardAbort.signal)
+            : await actions.link(linkInput, { confirmed: true });
           if (!linked.ok) {
             const incomplete = linked.error === 'deployment_link_incomplete' ? linked : null;
             const outcome = readDeploymentActionResult(incomplete?.failure

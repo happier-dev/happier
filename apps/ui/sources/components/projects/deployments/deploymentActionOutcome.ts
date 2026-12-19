@@ -7,6 +7,7 @@ export { readDeploymentPartialResult };
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentDestinationV1, DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import type { DeploymentPreviewEnrollmentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { HappyError } from '@/utils/errors/errors';
 
 import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/actionResult';
@@ -141,12 +142,14 @@ export function readDeploymentActionError(
   const approval = readActionApprovalRequestCreatedError(error);
   if (approval) return { kind: 'approval', artifactId: approval.artifactId };
   const code = (error as { code?: unknown } | null)?.code;
-  const failure: ActionExecuteFailure = { ok: false, errorCode: typeof code === 'string' && code ? code : 'unknown_error',
+  const failure: ActionExecuteFailure = (error instanceof WorkflowActionError ? error.actionFailure : undefined)
+    ?? { ok: false, errorCode: typeof code === 'string' && code ? code : 'unknown_error',
     error: error instanceof Error ? error.message : typeof code === 'string' ? code : 'unknown_error',
     ...(error instanceof HappyError ? { details: error.details, failureCause: error.failureCause, effectAttempted: error.effectAttempted,
-      ...(error.requestId ? { requestId: error.requestId } : {}) } : {}) };
+      ...(error.requestId ? { requestId: error.requestId } : {}) } : {}),
+    ...(error instanceof WorkflowActionError ? { details: error.rawDetails, requestId: error.requestId } : {}) };
   const progress = readDeploymentPartialResult(failure);
-  return { ...readDeploymentRefusal(failure.errorCode), ...(progress ? { progress } : {}),
+  return { ...readDeploymentRefusal(failure.errorCode ?? 'unknown_error'), ...(progress ? { progress } : {}),
     ...(progress || failure.details !== undefined || failure.failureCause !== undefined || failure.effectAttempted !== undefined ? { failure } : {}) };
 }
 

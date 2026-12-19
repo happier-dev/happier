@@ -245,10 +245,15 @@ it('shows the entitled broker-only Team credential when the user has 0 personal 
     });
 
     // Options resolution must receive the Team brokered credentialRef and kind:'team' credentialPrincipal.
-    await vi.waitFor(async () => {
+    await waitForHomeGovernance(async () => {
       await act(async () => {});
-      expect(optionDrafts.length).toBeGreaterThan(0);
-    }, { timeout: 4_000 });
+      expect(optionDrafts.length, JSON.stringify({
+        visible: screen.getTextContent(),
+        refusalCodes: [...new Set(screen.root.findAll(node => typeof node.props.diagnosticCode === 'string').map(node => node.props.diagnosticCode))],
+        requests: [...new Set(homes.requests.map(({ path }) => path.split('?')[0]))],
+        receiverCalls: receiverRpc.call.mock.calls.length,
+      })).toBeGreaterThan(0);
+    });
     expect(optionDrafts[0]).toMatchObject({
       credentialRef: brokeredRef,
       credentialPrincipal: {

@@ -34,6 +34,7 @@ import { deploymentSheetStyles } from './deploymentSheet';
 import type { PlatformInspectOutcome } from './platformTargetLink';
 
 type Props = CustomModalInjectedProps & Readonly<{
+    onGrantToken?: (token: string) => void;
     lifetime: ServerAccountScopeLifetime;
     projectSourceId: string;
     environmentId?: string;
@@ -50,7 +51,44 @@ function isUncertainBrokerOutcome(code: string | null): boolean {
         || code === 'home_unreachable' || code === 'home_invalid' || code === 'home_unknown';
 }
 
-export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, environmentId, target, platform, check, onInspected, onClose }: Props) {
+export function DeploymentPrivateVercelSheet(props: Props) {
+    return props.onGrantToken
+        ? <InstalledVercelGrantToken onToken={props.onGrantToken} onClose={props.onClose} />
+        : <DeploymentPrivateVercelOperatorSheet {...props} />;
+}
+
+function BrokerTokenInput({ token, onChange, disabled = false }: Readonly<{
+    token: string; onChange: (value: string) => void; disabled?: boolean;
+}>) {
+    const { theme } = useUnistyles();
+    const fieldTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
+    const label = t('projects.deployments.platformLink.homeToken');
+    return <HappierField theme={fieldTheme} label={label}>
+        <FieldTextInput value={token} onChangeText={onChange} autoCapitalize="none" secureTextEntry contextMenuHidden editable={!disabled}
+            accessibilityLabel={label} testID="project-deployments.broker.token" />
+    </HappierField>;
+}
+
+function InstalledVercelGrantToken({ onToken, onClose }: Readonly<{
+    onToken: (token: string) => void; onClose: () => void;
+}>) {
+    const [token, setToken] = React.useState('');
+    return <>
+        <View style={deploymentSheetStyles.body}>
+            <BrokerTokenInput token={token} onChange={setToken} />
+        </View>
+        <ModalCardFooterActions cancel={{ onPress: onClose }}>
+            <RoundButton size="normal" title={t('common.continue')} testID="project-deployments.broker.submit"
+                disabled={!token.trim()} onPress={() => {
+                    onToken(token.trim());
+                    setToken('');
+                    onClose();
+                }} />
+        </ModalCardFooterActions>
+    </>;
+}
+
+function DeploymentPrivateVercelOperatorSheet({ lifetime, projectSourceId, environmentId, target, platform, check, onInspected, onClose }: Props) {
     const { theme } = useUnistyles();
     const fieldTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const key = privateDeploymentEnrollmentKey(lifetime, projectSourceId);
@@ -209,10 +247,7 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
                         setIssue(null);
                     }} />
                 </View> : null}
-                {editingToken ? <HappierField theme={fieldTheme} label={t('projects.deployments.platformLink.homeToken')}>
-                    <FieldTextInput value={token} onChangeText={setToken} autoCapitalize="none" secureTextEntry contextMenuHidden editable={!busy && !hasAttempt}
-                        accessibilityLabel={t('projects.deployments.platformLink.homeToken')} testID="project-deployments.broker.token" />
-                </HappierField> : null}
+                {editingToken ? <BrokerTokenInput token={token} onChange={setToken} disabled={busy || hasAttempt} /> : null}
             </>}
             <DeploymentPlatformInspectState platform={platform} outcome={outcome} />
             {code ? <SurfaceStateCard size="line" kind={code === 'broker_already_linked' ? 'success' : uncertain ? 'warning' : 'error'}

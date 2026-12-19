@@ -20,6 +20,7 @@ installHomeGovernanceBoundaries(homes);
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { prepareInstalledPrivateWebhookCredential } = await import('./privateCredential');
+const { resolvePlainHostedDataViewBrokerPublicKey } = await import('@/sync/domains/workflows/hostedDataViewBroker');
 
 afterEach(async () => {
     await homes.reset();
@@ -108,6 +109,39 @@ it('relays one exact sealed webhook credential only after native approval', asyn
         expect(homes.requestsFor(path)).toHaveLength(2);
     } finally {
         seed.fill(0);
+        key.secretKey.fill(0);
+        account.dispose();
+    }
+});
+
+it('signs webhook consent with the enrolled Plain Account key', async () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    const homeId = 'srv_private_webhook_broker_plain';
+    const accountId = 'owner';
+    const serverId = await homes.addHome({
+        name: 'Webhook private credential', serverUrl: 'https://plain-private-webhook-broker.test',
+        serverIdentityId: homeId, accountId, currentAccount: true, active: false, accountEncryptionMode: 'plain',
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    const key = await createXWingDraft11Recipient(new Uint8Array(32).fill(19));
+    try {
+        const accountSigningPublicKey = await resolvePlainHostedDataViewBrokerPublicKey({ accountLifetime: account.accountLifetime });
+        expect(accountSigningPublicKey).toBeTruthy();
+        if (!accountSigningPublicKey) throw new Error('Expected the installed Plain Account key');
+        const binding = { brokerId: 'broker-test', homeId, accountId, tenantId: 'tenant', projectId: 'project',
+            resourceId: 'broker:webhook', resourceRevision: 1 };
+        const target = { provider: 'github-hmac', routeId: 'route', endpointId: 'webhook-endpoint', endpointRevision: 1 };
+        const wrappingKey = { keyId: 'test-wrap', publicKey: encodeBase64(key.publicKey, 'base64url') };
+        const signed = await prepareInstalledPrivateWebhookCredential({
+            lifetime: account.accountLifetime,
+            enrollment: { v: 1, binding, target, wrappingKey, accountSigningPublicKey, proofLifetimeMs: 60_000 },
+            operation: 'webhook.enroll', webhookEndpointId: target.endpointId, endpointRevision: target.endpointRevision,
+            providerSigningSecret: 'synthetic-provider-webhook-secret',
+        });
+        expect(signed.request).toMatchObject({ ...binding, ...target, operation: 'webhook.enroll' });
+        await expect(verifyAccountMlDsa65(createPrivateWebhookSigningInputV1(signed.request),
+            decodeBase64(signed.signature, 'base64url'), decodeBase64(accountSigningPublicKey, 'base64url'))).resolves.toBe(true);
+    } finally {
         key.secretKey.fill(0);
         account.dispose();
     }

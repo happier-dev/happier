@@ -15,6 +15,9 @@ const { getAppEnvironmentConfig, resolveFixedExpoRuntime } = requireFromAppConfi
 const { EXPO_PROJECT_CONFIG, resolveExpoUpdatesProject } = requireFromAppConfig('./appProjectConfig.cjs');
 const { resolveWebVadAssetDirectory } = requireFromAppConfig('./tools/voice/webVadAssets.cjs');
 
+const cloudBrokerPinJson = process.env.HAPPIER_CLOUD_BROKER_PIN_JSON;
+const happierCloudBrokerPin = cloudBrokerPinJson ? JSON.parse(cloudBrokerPinJson) : undefined;
+
 function normalizeVariantOverride(raw) {
     const value = String(raw ?? '').trim().toLowerCase();
     if (!value) return '';
@@ -650,6 +653,7 @@ const baseExpoConfig = {
             },
             eas: { projectId: easProjectId },
             app: {
+                ...(happierCloudBrokerPin === undefined ? {} : { happierCloudBrokerPin }),
                 voiceVadAssetDirectory: resolveWebVadAssetDirectory(),
                 // `variant` is used by the JS app runtime for environment-specific guidance and lanes.
                 // Keep the native identity (`APP_ENV`) separate so we can ship preview-lane behavior to

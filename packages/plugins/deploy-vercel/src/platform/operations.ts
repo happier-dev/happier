@@ -1,3 +1,4 @@
+import { VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectDeploymentTargetHttpFailureV1, projectPluginFailureText } from '@happier-dev/plugin-sdk';
@@ -11,7 +12,7 @@ import type { HttpMethod, HttpResponse, HttpService } from '@happier-dev/plugin-
 import { projectVercelDeploymentAddresses } from './addresses.js';
 import type { VercelEnvironment, VercelSelection } from './selection.js';
 
-const origin = 'https://api.vercel.com';
+const { origin, purpose } = VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1;
 export const githubAppGrantUrl = 'https://github.com/apps/vercel/installations/new';
 type Repository = DeploymentTargetRepositoryAccessV1['repository'];
 type ProjectCoordinates = Pick<DeploymentTargetProviderIdentityV1, 'providerAccountId' | 'providerResourceId'>;
@@ -142,7 +143,7 @@ async function send(context: VercelPlatformContext, url: string, operation: Verc
   let response: HttpResponse;
   try {
     response = await context.http.request({ url, method, redirect: 'error',
-      credentialBinding: { kind: 'connectedAccountPurpose', purpose: 'deploy.manage', origin, method,
+      credentialBinding: { kind: 'connectedAccountPurpose', purpose, origin, method,
         headerNames: ['authorization'] },
       ...content,
     }, { signal: context.signal });

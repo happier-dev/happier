@@ -15,6 +15,7 @@ import { createBrokerEffectSigningInputV1, PrivateBrokerEffectRequestV1Schema, t
     type SignedPrivateBrokerEffectV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
@@ -84,6 +85,24 @@ function readInstalledAccountSigningAuthority(authority: InstalledAccountSigning
     if (!homeId || !authority.isCurrent() || readCredentialAuthorityKind(credentials.token) !== 'account'
         || !isLegacyAuthCredentials(credentials) || readAccountE2eeCustody(credentials) !== 'active') return null;
     return { credentials, homeId, accountId };
+}
+
+export async function withInstalledAccountRecoverySigningSeed<T>(authority: InstalledAccountSigningAuthority,
+    use: (seed: Uint8Array) => Promise<T>): Promise<T | null> {
+    const admitted = readInstalledAccountSigningAuthority(authority);
+    const recoverySecret = admitted && decodeCanonicalBase64UrlFixedLength(admitted.credentials.secret, 32);
+    if (!recoverySecret) return null;
+    try {
+        const seed = deriveAccountSigningSeedV2(recoverySecret);
+        try {
+            const result = await use(seed);
+            return authority.isCurrent() ? result : null;
+        } finally {
+            seed.fill(0);
+        }
+    } finally {
+        recoverySecret.fill(0);
+    }
 }
 
 export async function signInstalledPrivateBrokerProof(authority: InstalledAccountSigningAuthority,
