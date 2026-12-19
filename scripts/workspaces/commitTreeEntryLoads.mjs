@@ -1781,7 +1781,7 @@ async function renderSelectedGeneratedOutputs(options) {
   });
 }
 
-async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir = repo, recordInputs, recordGeneratorVerdict,
+async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir = repo, recordInputs, recordGeneratorVerdict, recordRefusedInputs,
   protocolParity, protocolOnly = false, skipProtocolExports = false, render = false, rollingFamilies, productFamilies }) {
   const git = gitAt(repo);
   const selected = selectGeneratedOutputChecks(paths, path => {
@@ -1817,7 +1817,10 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       const before = sourceSnapshot(dir);
       const result = await run(entry, args, options);
       if (result.status !== 'passed') {
-        throw new Error(`generator ${entry} failed (${result.signal ?? result.exitCode}): ${result.loadError?.message ?? result.status}`);
+        // Compare normal writer refusals across captures, never a signal or failed spawn.
+        if (result.exitCode === 1 && !result.signal) recordRefusedInputs?.(capturePaths);
+        const detail = (result.loadError?.message ?? result.status).replaceAll(dir + '/', '');
+        throw new Error(`generator ${entry} failed (${result.signal ?? result.exitCode}): ${detail}`);
       }
       const after = sourceSnapshot(dir);
       const ownsOutput = await owns(after);

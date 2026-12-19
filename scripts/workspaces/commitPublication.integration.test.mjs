@@ -2895,13 +2895,13 @@ test('a stale supplied DTO stays refused across unrelated publication without re
   assert.ok(logs.some(line => line.includes('"segment":"prepare-retry"') && line.includes('"refusedCheck":"runtime generated outputs"')));
 });
 
-const protectedRenderTest = (outcome, refuses) => test('after two moved parents a rendering packet ' + outcome, async t => {
+const protectedRenderTest = (outcome, refuses, unrelated = false) => test('after two moved parents a rendering packet ' + outcome, async t => {
   const { repo, git, base, commit, candidate, ref, dto, expected } = protectedRenderFixture(t, refuses);
   git('read-tree', base);
   const parents = [];
   let parent = base;
   for (let round = 1; round <= 3; round++) {
-    const tree = git('rev-parse', commit('packages/protocol/src/actions/specs/competing.ts', `export type Competing = ${round};\n`) + '^{tree}');
+    const tree = git('rev-parse', commit(unrelated ? 'notes.txt' : 'packages/protocol/src/actions/specs/competing.ts', `export type Competing = ${round};\n`) + '^{tree}');
     parent = git('commit-tree', tree, '-p', parent, '-m', 'Competing writer ' + round);
     parents.push(parent);
   }
@@ -2926,11 +2926,11 @@ const protectedRenderTest = (outcome, refuses) => test('after two moved parents 
     assert.equal(logs.filter(line => line.includes('"segment":"runtime-generated"')).length, 4,
       'each change to an action source must invalidate the previous render');
   }
-  assert.equal(turns, 4, 'the packet must retry and then settle on the newest parent');
+  assert.equal(turns, unrelated ? 2 : 4, 'the packet must retry and then settle on the newest parent');
   if (refuses) {
     assert.equal(result.gate?.verdict, 'refused');
     assert.match(result.gate?.findings.join(' '), /fixture renderer refused/u);
-    assert.equal(git('rev-parse', ref), parents[2]);
+    assert.equal(git('rev-parse', ref), parents[unrelated ? 1 : 2]);
   } else {
     assert.ok(result.commit, JSON.stringify(result));
     assert.equal(git('rev-parse', result.commit + '^'), parents[2]);
@@ -2940,6 +2940,7 @@ const protectedRenderTest = (outcome, refuses) => test('after two moved parents 
 
 protectedRenderTest('renders outside the ref lock and publishes on the newest parent', false);
 protectedRenderTest('returns its renderer refusal for the newest parent', true);
+protectedRenderTest('stops after the same refusal twice across unrelated edits', true, true);
 
 test('a dry publication reports the rendered candidate on the checked parent when the ref moves', async t => {
   let moved = false;

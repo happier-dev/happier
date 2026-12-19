@@ -618,7 +618,11 @@ async function finalizeAdmittedCommit({
           }
           const inlineTree = replaceOutputs(bundledTree, inline.entries, env);
           const inlineMs = Math.round(performance.now() - started) - bundledMs;
-          const projections = await renderRegisteredProductOutputs({ ...options, tree: inlineTree, rollingOwnsOutputs: true }, previousRuntime?.projections);
+          const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
+          const projections = await renderRegisteredProductOutputs({
+            ...options, tree: inlineTree, rollingOwnsOutputs: true,
+            recordRefusedInputs: inputs => { refusedInputs = [...bundledInputs, ...inputs, ...inline.inputs]; },
+          }, previousRuntime?.projections);
           const projectedEntries = projections.entries.map(([path, output]) => [
             path, output === null ? null : decodeOutput(output),
           ]);
@@ -630,7 +634,6 @@ async function finalizeAdmittedCommit({
           const repaired = replaceOutputs(inlineTree, projectedEntries, env);
           const changed = new Set(commitChangedPaths({ repo, base: tree, tree: repaired }).map(({ path }) => path));
           const staleProducts = suppliedProducts.filter(path => changed.has(path));
-          const bundledInputs = bundled ? [...bundled.inputs, ...bundleEntries.map(([path]) => path)] : [];
           // Only the renderer's own changes can authorize an exact checkout
           // update. Packet-supplied paths retain ordinary deletion protection.
           for (const path of packetPaths) changed.delete(path);
@@ -722,8 +725,7 @@ async function finalizeAdmittedCommit({
     })) return;
     if (await protocolProjectionChanged({ repo }, runtime?.projections, movedPaths)) return;
     if (replay.protocolInputs && recordedGeneratedInputsChanged(replay.protocolInputs, movedPaths)) return;
-    // A parser refusal depends only on its captured sources. Selecting another
-    // writer on the newer parent cannot repair the rejected spec.
+    // Only compare repeated refusals when their captured sources stayed unchanged.
     if (refusedInputs && recordedGeneratedInputsChanged(refusedInputs, movedPaths)) return;
     if (runtime?.inputs.length && runtimeGeneratedInputsChanged({
       repo, base: head, tree: currentHead, paths: movedPaths, inputs: runtime.inputs, git, conservative: true,
