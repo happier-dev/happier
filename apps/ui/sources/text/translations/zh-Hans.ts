@@ -836,6 +836,8 @@ export const zhHans: TranslationStructure = {
         codeNotFound: '暂时找不到这个代码。如果你刚完成购买，请过一分钟再试。',
         codeConflict: '此账户已有另一个支持者代码。',
         thanksTitle: '谢谢你。',
+        thanksAgainTitle: '再次感谢。',
+        thanksNumberPending: '商店确认购买后，你的编号会显示在通行证上。',
         thanksNumberLine: ({ number }: { number: string }) => `支持者编号 ${number}`,
         thanksBody: ({ number }: { number: string }) => `你是第 ${number} 号支持者。礼包永久属于你。`,
         contributorHeadline: 'Happier 贡献者',

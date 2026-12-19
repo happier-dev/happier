@@ -821,6 +821,8 @@ export const ja: TranslationStructure = {
         codeNotFound: 'そのコードはまだ見つかりません。購入を完了したばかりの場合は、1 分ほどしてからもう一度お試しください。',
         codeConflict: 'このアカウントにはすでに別のサポーターコードがあります。',
         thanksTitle: 'ありがとうございます。',
+        thanksAgainTitle: 'あらためて、ありがとうございます。',
+        thanksNumberPending: 'ストアが購入を確認すると、番号がパスに表示されます。',
         thanksNumberLine: ({ number }: { number: string }) => `サポーター No. ${number}`,
         thanksBody: ({ number }: { number: string }) => `あなたはサポーター No. ${number} です。パックはずっとあなたのものです。`,
         contributorHeadline: 'Happier コントリビューター',

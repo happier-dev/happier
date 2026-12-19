@@ -888,6 +888,8 @@ export const pt: TranslationStructure = {
         codeNotFound: 'Ainda não encontramos esse código. Se você acabou de concluir a compra, tente de novo em um minuto.',
         codeConflict: 'Esta conta já tem outro código de apoiador.',
         thanksTitle: 'Obrigado.',
+        thanksAgainTitle: 'Obrigado, mais uma vez.',
+        thanksNumberPending: 'Seu número aparecerá no seu passe assim que a loja confirmar sua compra.',
         thanksNumberLine: ({ number }: { number: string }) => `Apoiador Nº ${number}`,
         thanksBody: ({ number }: { number: string }) => `Você é o apoiador Nº ${number}. O pacote é seu para sempre.`,
         contributorHeadline: 'Colaborador do Happier',

@@ -829,6 +829,8 @@ export const ca: TranslationStructure = {
         codeNotFound: 'Encara no trobem aquest codi. Si acabes de completar la compra, torna-ho a provar d’aquí a un minut.',
         codeConflict: 'Aquest compte ja té un altre codi de col·laborador.',
         thanksTitle: 'Gràcies.',
+        thanksAgainTitle: 'Gràcies, de nou.',
+        thanksNumberPending: 'El teu número apareixerà al teu passi tan bon punt la botiga confirmi la compra.',
         thanksNumberLine: ({ number }: { number: string }) => `Col·laborador núm. ${number}`,
         thanksBody: ({ number }: { number: string }) => `Ets el col·laborador núm. ${number}. El paquet és teu per sempre.`,
         contributorHeadline: 'Col·laborador de Happier',

@@ -839,6 +839,8 @@ export const es: TranslationStructure = {
         codeNotFound: 'Todavía no encontramos ese código. Si acabas de terminar la compra, inténtalo de nuevo en un minuto.',
         codeConflict: 'Esta cuenta ya tiene otro código de colaborador.',
         thanksTitle: 'Gracias.',
+        thanksAgainTitle: 'Gracias, otra vez.',
+        thanksNumberPending: 'Tu número aparecerá en tu pase en cuanto la tienda confirme tu compra.',
         thanksNumberLine: ({ number }: { number: string }) => `Colaborador N.º ${number}`,
         thanksBody: ({ number }: { number: string }) => `Eres el colaborador N.º ${number}. El pack es tuyo para siempre.`,
         contributorHeadline: 'Colaborador de Happier',

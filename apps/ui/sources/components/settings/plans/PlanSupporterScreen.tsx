@@ -153,13 +153,18 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
     const checkoutStartedRef = React.useRef(false);
     const latest = React.useRef({ planName, firstName });
     latest.current = { planName, firstName };
+    const returningRef = React.useRef(false);
     // The push that follows a finished checkout flips the page; the pending line ends with it, and
     // the purchase made here gets the thank-you with its own edition on the pass.
     React.useEffect(() => {
         setPendingPlanId(null);
         if (!checkoutStartedRef.current || planId === null) return;
         checkoutStartedRef.current = false;
-        showSupporterThanks({ editionLabel: latest.current.planName ?? planId, profileName: latest.current.firstName ?? null });
+        showSupporterThanks({
+            editionLabel: latest.current.planName ?? planId,
+            profileName: latest.current.firstName ?? null,
+            returning: returningRef.current,
+        });
     }, [planId]);
 
     // A claim ends when a pass arrives: the read that follows Check again, or the server's own push.
@@ -204,10 +209,12 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
         setBusyPlanId(null);
         if (result === 'opened') {
             checkoutStartedRef.current = true;
+            // Already numbered before this plan: thanked again, and the ring stays as they set it.
+            returningRef.current = data?.supporter.active === true && data.supporter.number !== null;
             setPendingPlanId(chosenId);
         }
         else setInlineError(result === 'unavailable' ? t('planSurface.checkoutUnavailable') : t('planSurface.checkoutOpenFailed'));
-    }, [accountId, data?.offers?.plans]);
+    }, [accountId, data?.offers?.plans, data?.supporter.active, data?.supporter.number]);
 
     const checkAgain = React.useCallback(async () => {
         setChecking(true);
@@ -441,7 +448,7 @@ export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props
                             {/* The plan leads the column by name, with where it stands right under it. */}
                             <View style={styles.planHeading} testID="plan-member-name">
                                 <Text style={styles.planName} accessibilityRole="header">
-                                    {t('planSurface.planHeading', { plan: data.plan.name })}
+                                    {t('planSurface.planHeading', { plan: data.plan.name.replace(/^Happier\s+/i, '') })}
                                 </Text>
                                 {data.plan.endsAt !== null ? (
                                     <Text style={styles.planStatus}>

@@ -858,6 +858,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         codeNotFound: '暫時找不到這個代碼。如果你剛完成購買，請過一分鐘再試。',
         codeConflict: '此帳號已有另一個支持者代碼。',
         thanksTitle: '謝謝你。',
+        thanksAgainTitle: '再次感謝。',
+        thanksNumberPending: '商店確認購買後，你的編號會顯示在通行證上。',
         thanksNumberLine: ({ number }: { number: string }) => `支持者編號 ${number}`,
         thanksBody: ({ number }: { number: string }) => `你是第 ${number} 號支持者。禮包永久屬於你。`,
         contributorHeadline: 'Happier 貢獻者',

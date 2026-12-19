@@ -837,6 +837,8 @@ export const it: TranslationStructure = {
         codeNotFound: 'Non troviamo ancora questo codice. Se hai appena completato l’acquisto, riprova tra un minuto.',
         codeConflict: 'Questo account ha già un altro codice sostenitore.',
         thanksTitle: 'Grazie.',
+        thanksAgainTitle: 'Grazie, ancora.',
+        thanksNumberPending: 'Il tuo numero apparirà sul tuo pass non appena lo store avrà confermato l’acquisto.',
         thanksNumberLine: ({ number }: { number: string }) => `Sostenitore N. ${number}`,
         thanksBody: ({ number }: { number: string }) => `Sei il sostenitore N. ${number}. Il pacchetto resta tuo.`,
         contributorHeadline: 'Contributore di Happier',

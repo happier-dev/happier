@@ -655,6 +655,8 @@ export const fr: TranslationStructure = {
         codeNotFound: 'Nous ne trouvons pas encore ce code. Si tu viens de finaliser l’achat, réessaie dans une minute.',
         codeConflict: 'Ce compte a déjà un autre code de soutien.',
         thanksTitle: 'Merci.',
+        thanksAgainTitle: 'Merci, encore.',
+        thanksNumberPending: 'Votre numéro apparaîtra sur votre pass dès que la boutique aura confirmé votre achat.',
         thanksNumberLine: ({ number }: { number: string }) => `Soutien n° ${number}`,
         thanksBody: ({ number }: { number: string }) => `Ton numéro de soutien est le ${number}. Le pack est à toi pour toujours.`,
         contributorHeadline: 'Contributeur Happier',

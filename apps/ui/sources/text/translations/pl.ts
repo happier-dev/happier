@@ -854,6 +854,8 @@ export const pl: TranslationStructure = {
         codeNotFound: 'Nie możemy jeszcze znaleźć tego kodu. Jeśli właśnie zakończono zakup, spróbuj ponownie za minutę.',
         codeConflict: 'To konto ma już inny kod wspierającego.',
         thanksTitle: 'Dziękujemy.',
+        thanksAgainTitle: 'Dziękujemy, ponownie.',
+        thanksNumberPending: 'Twój numer pojawi się na karcie, gdy tylko sklep potwierdzi zakup.',
         thanksNumberLine: ({ number }: { number: string }) => `Wspierający nr ${number}`,
         thanksBody: ({ number }: { number: string }) => `Twój numer wspierającego to ${number}. Pakiet zostaje z Tobą.`,
         contributorHeadline: 'Współtwórca Happier',

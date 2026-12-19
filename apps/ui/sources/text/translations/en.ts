@@ -691,6 +691,8 @@ export const en = {
         codeNotFound: 'We couldn’t find that code yet. If you just finished checkout, try again in a minute.',
         codeConflict: 'This account already has a different supporter code.',
         thanksTitle: 'Thank you.',
+        thanksAgainTitle: 'Thank you, again.',
+        thanksNumberPending: 'Your number appears on your pass as soon as the store confirms your purchase.',
         thanksNumberLine: ({ number }: { number: string }) => `Supporter No. ${number}`,
         thanksBody: ({ number }: { number: string }) => `You’re supporter No. ${number}. The pack is yours to keep.`,
         contributorHeadline: 'Happier Contributor',

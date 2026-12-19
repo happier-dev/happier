@@ -33,6 +33,8 @@ type Interval = 'monthly' | 'once';
 /** Side by side needs the full 700 pt dialog: a 210 pt pass and perks that each fit one line. */
 const WIDE_SHEET_MIN_WINDOW_PX = 740;
 type Step = 'choose' | 'pending' | 'thanks';
+/** When the thank-you asks the server again by itself after a store purchase, counted from the purchase. */
+const STORE_CONFIRM_RETRY_MS = [2_000, 5_000, 10_000, 20_000, 40_000] as const;
 
 export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
     offer: SupporterOfferV1;
@@ -110,9 +112,23 @@ export function OfferSheet(props: OfferSheetProps) {
     // The thank-you follows the supporter fact arriving after this flow's own purchase (the push
     // after a checkout, Check again, or an applied code). A plan read that merely lands while the
     // sheet is open — an existing supporter, or a gift — never reaches it, and never writes the ring.
+    // Someone who already holds a number has no new fact to wait for: a store purchase thanks them
+    // at once, and a browser checkout thanks them when they come back and check.
+    const returningRef = React.useRef(false);
     React.useEffect(() => {
-        if (purchaseStarted && joined && step !== 'thanks') setStep('thanks');
+        if (purchaseStarted && joined && step !== 'thanks' && !returningRef.current) setStep('thanks');
     }, [joined, purchaseStarted, step]);
+
+    // A store purchase is paid when the store sheet closes, so the thank-you opens right away with
+    // the pass still blank; the server is asked again until the number arrives and the pass turns.
+    const awaitingStoreNumber = step === 'thanks' && !hosted && !joined;
+    React.useEffect(() => {
+        if (!awaitingStoreNumber) return;
+        const timers = STORE_CONFIRM_RETRY_MS.map((delay) => setTimeout(() => {
+            void checkPurchaseAgain().catch(() => {});
+        }, delay));
+        return () => timers.forEach(clearTimeout);
+    }, [awaitingStoreNumber]);
 
     const amountMinor = resolveAmountMinor(choice);
     const belowMinimum = amountMinor !== null && amountMinor < offer.minimumMinor;
@@ -133,11 +149,12 @@ export function OfferSheet(props: OfferSheetProps) {
         });
         setBusy(false);
         if (result === 'opened') {
+            returningRef.current = joined;
             setPurchaseStarted(true);
-            setStep('pending');
+            setStep(hosted ? 'pending' : 'thanks');
         }
         else setError(result === 'unavailable' ? t('planSurface.checkoutUnavailable') : t('planSurface.checkoutOpenFailed'));
-    }, [amountMinor, belowMinimum, checkoutUrl, hosted, interval, offer, props.accountId]);
+    }, [amountMinor, belowMinimum, checkoutUrl, hosted, interval, joined, offer, props.accountId]);
 
     const checkAgain = React.useCallback(async () => {
         if (step !== 'pending' || busy) return;
@@ -145,6 +162,7 @@ export function OfferSheet(props: OfferSheetProps) {
         setError(null);
         try {
             await checkPurchaseAgain();
+            if (returningRef.current) setStep('thanks');
         } catch {
             setError(t('planSurface.checkFailed'));
         } finally {
@@ -162,7 +180,7 @@ export function OfferSheet(props: OfferSheetProps) {
     }, [code]);
 
     // The thank-you is a full-screen moment with its own stage, so it drops the card frame.
-    const celebrating = step === 'thanks' && supporter?.number != null;
+    const celebrating = step === 'thanks' && (supporter?.number != null || !hosted);
     const chrome = React.useMemo(() => (celebrating ? null : {
         kind: 'card' as const,
         title: step === 'thanks' ? t('planSurface.thanksTitle') : t('planSurface.sheetTitle'),
@@ -184,6 +202,7 @@ export function OfferSheet(props: OfferSheetProps) {
             <SupporterThanksForAccount
                 editionLabel={t('planSurface.passSupporterEdition')}
                 profileName={props.profileName ?? null}
+                returning={returningRef.current}
                 onClose={props.onClose}
             />
         );

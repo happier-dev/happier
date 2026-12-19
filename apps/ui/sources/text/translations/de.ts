@@ -655,6 +655,8 @@ export const de: TranslationStructure = {
         codeNotFound: 'Wir konnten diesen Code noch nicht finden. Wenn du den Kauf gerade abgeschlossen hast, versuch es in einer Minute noch einmal.',
         codeConflict: 'Dieses Konto hat bereits einen anderen Unterstützer-Code.',
         thanksTitle: 'Danke.',
+        thanksAgainTitle: 'Danke, noch einmal.',
+        thanksNumberPending: 'Deine Nummer erscheint auf deinem Pass, sobald der Store deinen Kauf bestätigt hat.',
         thanksNumberLine: ({ number }: { number: string }) => `Unterstützer Nr. ${number}`,
         thanksBody: ({ number }: { number: string }) => `Du bist Unterstützer Nr. ${number}. Das Paket gehört dir.`,
         contributorHeadline: 'Happier-Mitwirkender',
