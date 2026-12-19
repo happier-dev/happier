@@ -661,7 +661,7 @@ export const designActions = {
         ref, revision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(), title: z.string().min(1),
         confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
         projectKey: z.optional(designId), projectSourceId: z.optional(designId),
-    }), true, async ({ ref, revision, repoSaveBasis, confirmUnsupportedMarkup, title, projectKey, projectSourceId, ...batch }, context) => {
+    }), true, async ({ ref, revision, repoSaveBasis, confirmUnsupportedMarkup, title, projectKey, projectSourceId, ...batch }, context): Promise<JsonValue> => {
         const basis = ref.kind === 'repo' ? await readMutation(context, { ref, repoSaveBasis, confirmUnsupportedMarkup, expectedRevision: revision }, { includeAssetMimes: true })
             : revision ? await openDesignWorkRevision(context, ref, revision) : await openWork(context, ref);
         const { work, media } = basis;

@@ -1,14 +1,16 @@
 import { z } from 'zod/v4';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
     ActionFailureCauseV1Schema, isPluginError,
 } from '@happier-dev/plugin-sdk/errors';
 import { CanvasArtifactRefV1Schema, ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 
 const row = { rowIndex: z.number().int().nonnegative(), title: z.string().min(1) };
+const failureDetails: z.ZodType<JsonValue> = z.json();
 const failure = z.strictObject({
     code: z.string().min(1),
     message: z.string().optional(),
-    details: z.json().optional(),
+    details: failureDetails.optional(),
     cause: z.optional(ActionFailureCauseV1Schema),
 });
 const outcome = z.union([
