@@ -49,7 +49,8 @@ export function SignedOutRecoveryWorkflow(props: Readonly<{
         toWelcome: true,
         commit: () => {
             setReturning(true);
-            navigation.replace(returnTo ? admitInternalRouteHref(returnTo) : '/');
+            const href = admitInternalRouteHref(returnTo || '/');
+            navigation.replace(href);
         },
     }), [navigation, returnTo]);
 

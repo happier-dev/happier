@@ -88,7 +88,8 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         } else if (!auth.isAuthenticated && props.returnToWelcome) {
             props.returnToWelcome();
         } else {
-            router.replace(returnTo ? admitInternalRouteHref(returnTo) : '/');
+            const href = admitInternalRouteHref(returnTo || '/');
+            router.replace(href);
         }
     };
     // Acquiring the Home a recovery link names — observing it and proving its
