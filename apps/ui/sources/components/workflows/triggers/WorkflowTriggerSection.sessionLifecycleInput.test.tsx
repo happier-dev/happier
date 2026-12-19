@@ -60,7 +60,11 @@ it.each([
       projectWorkflowTriggerEvents(null, latestDraft).triggerEvents,
     ).toEqual([]);
     const text = screen.getTextContent();
-    expect(text).toContain(t('workflows.run.stepIo.triggerNoPayload'));
+    const destination = screen.findHostByTestId(`${detail}-destination`);
+    expect(destination).not.toBeNull();
+    expect(destination!.findAll((node) =>
+      node.children.includes(t('workflows.run.stepIo.triggerNoPayload')),
+    ).length).toBeGreaterThan(0);
     expect(text).not.toContain('Changed Files');
     expect(text).not.toContain('Context Usage Percent');
   } finally {

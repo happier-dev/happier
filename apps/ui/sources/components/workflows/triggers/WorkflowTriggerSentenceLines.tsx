@@ -365,12 +365,15 @@ function WorkflowSentenceRowsChip(
         </TriggerEventStepProvider>
         {stepping ? null : (
           <View testID={`${props.testID}-destination`} style={workflowEditorStyles.actionFieldRow}>
-            <WorkflowFieldPair label={t('workflows.sentence.rows.do')} trackKey="destination">
+            <WorkflowFieldPair
+              label={t('workflows.sentence.rows.do')}
+              trackKey="destination"
+              note={props.payloadless ? <Text variant="meta" style={styles.note}>{t('workflows.run.stepIo.triggerNoPayload')}</Text> : undefined}
+            >
               <Text variant="body">{t('workflows.inputs.runSheetTitle')}</Text>
             </WorkflowFieldPair>
           </View>
         )}
-        {props.payloadless ? <Text variant="meta" style={styles.note}>{t('workflows.run.stepIo.triggerNoPayload')}</Text> : null}
       </ScrollView>}
     />
   ) : null;
