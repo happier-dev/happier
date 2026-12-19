@@ -1804,6 +1804,7 @@ export const pt: TranslationStructure = {
         checkAgain: 'Verificar de novo',
         cancel: 'Cancelar',
         pendingLine: 'Conclua no navegador. Esta página atualiza quando terminar.',
+        paidPendingLine: 'Obrigado. Estamos confirmando sua compra; seu número aparecerá no seu passe em instantes.',
         restorePendingLine: 'A confirmação da sua compra na loja ainda está em andamento.',
         packTitle: 'Seu pacote de Apoiador',
         perkNumber: 'Um número de apoiador permanente',

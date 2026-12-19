@@ -1769,6 +1769,7 @@ export const es: TranslationStructure = {
         checkAgain: 'Volver a comprobar',
         cancel: 'Cancelar',
         pendingLine: 'Termina en tu navegador. Esta página se actualiza cuando esté listo.',
+        paidPendingLine: 'Gracias. Estamos confirmando tu compra; tu número aparecerá en tu pase en un momento.',
         restorePendingLine: 'Tu compra en la tienda aún se está confirmando.',
         packTitle: 'Tu pack de Colaborador',
         perkNumber: 'Un número de colaborador permanente',

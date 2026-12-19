@@ -285,6 +285,8 @@ describe('PlanSupporterScreen', () => {
             await homes.setActionPolicy(serverId, SUPPORTER_RING_SET_ACTION_ID_V1, 'ui', policy);
             const scope = captureActiveServerAccountScopeLifetime();
             if (!scope) throw new Error('Expected the signed Supporter Home');
+            // The ring is written once the Account plan shows the pass number, as after a real purchase.
+            await refreshAccountPlan();
             const screen = await renderScreen(<SupporterThanksForAccount editionLabel="Supporter" profileName={null} onClose={() => {}} scope={scope} enableRingByDefault />);
             try {
                 if (policy === 'off') {

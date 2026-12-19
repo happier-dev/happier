@@ -169,9 +169,12 @@ export function SupporterThanksForAccount(props: SupporterThanksPurchase & Reado
     const [error, setError] = React.useState<string | null>(null);
     const [hasPublishedPublicProfile, setHasPublishedPublicProfile] = React.useState(false);
     const actions = React.useMemo(createDefaultActionExecutor, []);
+    // The server accepts the ring only for a numbered supporter, and a store purchase can be
+    // confirmed a moment after this opens: the one write waits for the number.
+    const numbered = supporter?.active === true && supporter.number !== null && supporter.number !== undefined;
     const ringWritten = React.useRef(false);
     React.useEffect(() => {
-        if (ringWritten.current || !enableRingByDefault || !scope.isCurrent()) return;
+        if (ringWritten.current || !enableRingByDefault || !numbered || !scope.isCurrent()) return;
         ringWritten.current = true;
         void actions.execute(SUPPORTER_RING_SET_ACTION_ID_V1, { visible: true, includePublicProfile: true }, {
             surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
@@ -186,7 +189,7 @@ export function SupporterThanksForAccount(props: SupporterThanksPurchase & Reado
                 setHasPublishedPublicProfile(result.hasPublishedPublicProfile === true);
             }
         }).catch(() => { if (scope.isCurrent()) setError(t('planSurface.ringFailed')); });
-    }, [actions, enableRingByDefault, scope]);
+    }, [actions, enableRingByDefault, numbered, scope]);
 
     const number = supporter?.active ? supporter.number : null;
     const since = supporter?.since ?? null;

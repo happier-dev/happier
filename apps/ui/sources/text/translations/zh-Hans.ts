@@ -1768,6 +1768,7 @@ export const zhHans: TranslationStructure = {
         checkAgain: '再检查一次',
         cancel: '取消',
         pendingLine: '请在浏览器中完成。完成后此页面会自动更新。',
+        paidPendingLine: '谢谢你。我们正在确认你的购买，你的编号稍后会显示在通行证上。',
         restorePendingLine: '你的商店购买仍在确认中。',
         packTitle: '你的支持者礼包',
         perkNumber: '永久支持者编号',

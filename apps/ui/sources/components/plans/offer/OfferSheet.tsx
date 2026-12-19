@@ -142,6 +142,10 @@ export function OfferSheet(props: OfferSheetProps) {
         if (scope?.isCurrent() && confirmedFirstSupport && joined) setStep('thanks');
     }, [confirmedFirstSupport, joined, scope]);
 
+    // Paid and confirmed, with only the pass number still to arrive: nothing is left to finish in a
+    // browser, and going back to the amounts would invite a second purchase.
+    const paidAwaitingNumber = step === 'pending' && confirmedFirstSupport !== null;
+
     const amountMinor = resolveAmountMinor(choice);
     const belowMinimum = amountMinor !== null && amountMinor < offer.minimumMinor;
     const checkoutAvailable = hasHostedCheckout(offer, interval);
@@ -266,8 +270,9 @@ export function OfferSheet(props: OfferSheetProps) {
             kind: 'card',
             header: 'question',
             screenKey: step,
-            title: t('planSurface.sheetTitle'),
-            subtitle: step === 'pending' ? t('planSurface.pendingLine') : t('planSurface.sheetLeadShort'),
+            title: paidAwaitingNumber ? t('planSurface.thanksTitle') : t('planSurface.sheetTitle'),
+            subtitle: paidAwaitingNumber ? t('planSurface.paidPendingLine')
+                : step === 'pending' ? t('planSurface.pendingLine') : t('planSurface.sheetLeadShort'),
             testID: 'supporter-offer-sheet',
             scrollHost: 'bounded',
             phonePresentation: 'sheet',
@@ -279,7 +284,9 @@ export function OfferSheet(props: OfferSheetProps) {
                     <ModalCardFooterActions
                         lead={purchaseNote(billingNote, phoneSheet)}
                     >
-                        {step === 'pending' ? (
+                        {paidAwaitingNumber ? (
+                            <RoundButton title={t('planSurface.done')} size="small" display="inverted" onPress={onClose} testID="supporter-pending-done" />
+                        ) : step === 'pending' ? (
                             <RoundButton title={t('planSurface.cancel')} size="small" display="inverted" onPress={() => {
                                 pendingCheckout.current = null;
                                 setConfirmedFirstSupport(null);
@@ -303,7 +310,7 @@ export function OfferSheet(props: OfferSheetProps) {
                 </View>
             ),
         });
-    }, [billingNote, busy, checkAgain, disabledReason, hosted, pass, pay, payTitle, phoneSheet, rail, setChrome, step]);
+    }, [billingNote, busy, checkAgain, disabledReason, hosted, onClose, paidAwaitingNumber, pass, pay, payTitle, phoneSheet, rail, setChrome, step]);
 
     if (step === 'thanks' && scope && confirmedFirstSupport) {
         return (
