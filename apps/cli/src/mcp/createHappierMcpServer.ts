@@ -93,6 +93,7 @@ import { createSessionFollowSourceKeyPreparationAfterSet } from '@/agent/runtime
 import { createSessionAccountActionExecutor, sessionActionTargetUnavailable } from '@/mcp/runtime/createSessionAccountActionExecutor';
 import { bindToHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readCurrentRunnerAgentStartPolicyV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
+import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { ConnectedAccountAuthenticationActionPorts, CredentialedConnectedAccountAuthenticationHost } from '@/plugins/runtime/connectedAccounts/authenticationHost';
@@ -392,6 +393,7 @@ function createHappierMcpToolRuntime(
   // The material answers for the bound Session only, so another Session keeps
   // the credential resolution, which fails closed without Account material.
   const sessionContentCredentials = credentials ?? sessionCredentials;
+  const daemonAuthorityPath = environment[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
   const resolveExactSessionEncryptionMaterial = (
     requestedSessionId: string,
   ): SessionTransportEncryptionMaterial | null => {
@@ -733,17 +735,10 @@ function createHappierMcpToolRuntime(
       ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),
       ...(client.readAdmittedSkill ? { skillsRead: client.readAdmittedSkill } : {}),
 
-      ...(credentials
-        ? {}
-        : {
-          // Admission reads the credentialed inventory through the same Session
-          // capability as discovery. Run effects retain this host's bound RPC.
-          agentsBackendsList: async (input) => {
-            const outcome = await accountExecutor.execute('agents.backends.list', input, { surface: toolSurface });
-            if (!outcome.ok) throw Object.assign(new Error(outcome.errorCode), { code: outcome.errorCode });
-            const { PUBLIC_ACTION_OUTPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/actionSpecs');
-            return PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.backends.list'].parse(outcome.result);
-          },
+      ...(!credentials || daemonAuthorityPath
+        ? {
+          // Review admission shares discovery's daemon inventory. An Account
+          // credential in the runner does not carry the daemon's registry lease.
           reviewEnginesList: async (input, context) => {
             // This bridge carries a Session witness, so it only serves that Session's inventory.
             const target = context?.externalActionTarget;
@@ -760,6 +755,17 @@ function createHappierMcpToolRuntime(
             if (!outcome.ok) throw createActionExecuteFailureError(outcome);
             const { ReviewEngineInventorySchema } = await import('@happier-dev/protocol/reviews/reviewEngines');
             return ReviewEngineInventorySchema.parse(outcome.result);
+          },
+        }
+        : {}),
+      ...(credentials
+        ? {}
+        : {
+          agentsBackendsList: async (input) => {
+            const outcome = await accountExecutor.execute('agents.backends.list', input, { surface: toolSurface });
+            if (!outcome.ok) throw Object.assign(new Error(outcome.errorCode), { code: outcome.errorCode });
+            const { PUBLIC_ACTION_OUTPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/actionSpecs');
+            return PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.backends.list'].parse(outcome.result);
           },
           // Compatibility MCP clients without Account credentials can only reach
           // the daemon already bound to their session. Authenticated callers keep

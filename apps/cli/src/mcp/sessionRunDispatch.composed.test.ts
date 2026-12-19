@@ -48,7 +48,7 @@ import type { HappyMcpSessionClient } from './startHappyServer';
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'guest_policy_unavailable', 'workflow_preflight', 'ordinary_run_authority',
-  'home_authority', 'review_inventory', 'review_start_inventory', 'usage_price_read'] as const)(
+  'home_authority', 'review_inventory', 'review_start_inventory', 'review_start_inventory_account_runtime', 'usage_price_read'] as const)(
   'dispatches through the production daemon/native composition for an authored Agent (%s)', async scenario => {
   let installed: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
   // The listener and Home HTTP are system boundaries; startup, request admission,
@@ -59,7 +59,9 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   });
   const realFetch = globalThis.fetch;
   const identity = { pluginId: 'acme.project-launch', localId: 'agent' };
-  const reviewScenario = scenario === 'review_inventory' || scenario === 'review_start_inventory';
+  const accountRuntime = scenario === 'review_start_inventory_account_runtime';
+  const reviewStartScenario = scenario === 'review_start_inventory' || accountRuntime;
+  const reviewScenario = scenario === 'review_inventory' || reviewStartScenario;
   const custodianCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null };
   const reviewerIdentity = { pluginId: 'happier.review.deepsec', localId: 'deepsec' };
   const reviewerKey = buildBackendTargetKeyV2({ kind: 'agent', identity: reviewerIdentity });
@@ -94,7 +96,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   }, undefined, {
     ...(reviewScenario ? { additionalPluginIds: [reviewerIdentity.pluginId] } : {}),
     credentials: custodianCredentials,
-    ...(scenario === 'review_start_inventory' ? {
+    ...(reviewStartScenario ? {
       readAdditionalHttpResponse: async (url, request) => {
         if (new URL(url).pathname === '/v2/account/settings'
           && request?.headers?.Authorization === `Bearer ${custodianCredentials.token}`) {
@@ -127,7 +129,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   const priceReads: z.infer<typeof UsageModelPriceReadInputSchema>[] = [];
   vi.mocked(axios.post).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
-    if (scenario === 'review_start_inventory' && path === '/v1/machines/read-batch') {
+    if (reviewStartScenario && path === '/v1/machines/read-batch') {
       expect(args[2]?.headers?.Authorization).toBe(`Bearer ${h.f.bootstrap.credentials.token}`);
       expect(MachineReadBatchRequestV1Schema.parse(args[1]).machineIds).toEqual(['machine']);
       const machineUrl = new URL('/v1/machines/machine', String(args[0]));
@@ -182,11 +184,11 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   let profileReads = 0;
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
-    if (scenario === 'review_start_inventory' && path === CALLER_MACHINE_DRIVE_REACH_PATH_V1) {
+    if (reviewStartScenario && path === CALLER_MACHINE_DRIVE_REACH_PATH_V1) {
       expect(args[1]?.headers?.Authorization).toBe(`Bearer ${custodianCredentials.token}`);
       return { status: 200, data: { rule: { kind: 'own_machine' } } };
     }
-    if (path === '/v2/account/settings' && accountPolicy && (scenario !== 'review_start_inventory'
+    if (path === '/v2/account/settings' && accountPolicy && (!reviewStartScenario
       || args[1]?.headers?.Authorization === `Bearer ${h.f.bootstrap.credentials.token}`)) return { status: 200, data: {
       content: { t: 'plain', v: accountPolicy }, version: policyVersion,
     } };
@@ -276,7 +278,8 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       return await h.dispatch(request.operation, request.context.executionRunSnapshotId);
     },
   });
-  const runtime = createHappierMcpServer(host, { authorityScope: 'session', sessionCredentials: h.f.bootstrap.credentials,
+  const runtime = createHappierMcpServer(host, { sessionCredentials: h.f.bootstrap.credentials,
+    ...(accountRuntime ? { authorityScope: 'account', credentials: h.f.bootstrap.credentials } : { authorityScope: 'session' }),
     actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({})),
   });
   const client = new Client({ name: 'native-run-dispatch-test', version: '1' });
@@ -331,7 +334,7 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       expect(await readInventory()).toMatchObject({ ok: false, payload: { errorCode: 'target_unavailable' } });
       return;
     }
-    if (scenario === 'review_start_inventory') {
+    if (reviewStartScenario) {
       await setAccountPolicy({ backendEnabledByTargetKey: { [reviewerKey]: true } });
       const { serverUrl } = host.getServerBinding();
       await bootstrapAccountSettingsContext({ credentials: custodianCredentials, mode: 'blocking', refresh: 'force' });
@@ -355,18 +358,24 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
 
       const startInput = { sessionId: h.sessionId, cwd: h.cwd, scope: 'repository', instructions: 'Review the repository.',
         reviewers: [{ kind: 'engine', engineId: reviewerKey, childSelection: 'agentDefault', options: { acceptCharge: true } }] };
-      // Only the requester's enabled paid reviewer requires approval in this Session.
-      const start = await callReviewAction(REVIEW_START_ACTION_ID_V1, startInput);
-      expect.soft(start, JSON.stringify(start)).toMatchObject({
-        isError: true, payload: { errorCode: 'approvals_not_supported' },
-      });
+      if (!accountRuntime) {
+        // The restricted host has no approval writer for the requester's paid reviewer.
+        const start = await callReviewAction(REVIEW_START_ACTION_ID_V1, startInput);
+        expect.soft(start, JSON.stringify(start)).toMatchObject({
+          isError: true, payload: { errorCode: 'approvals_not_supported' },
+        });
+        expect.soft(daemonOutcomes.slice(1)).toEqual([{ actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, ok: true }]);
+      }
 
       refuseReviewInventory = true;
+      const completedReads = daemonOutcomes.length;
       expect.soft(await callReviewAction(REVIEW_START_ACTION_ID_V1, startInput)).toMatchObject({
         isError: true, payload: { errorCode: 'invalid_token',
           failureCause: { phase: 'session.authorization.mint', errorCode: 'invalid_token', httpStatus: 401 } },
       });
-      expect.soft(daemonOutcomes.at(-1)).toMatchObject({ actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, ok: false, code: 'invalid_token' });
+      expect.soft(daemonOutcomes.slice(completedReads)).toMatchObject([
+        { actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, ok: false, code: 'invalid_token' },
+      ]);
       expect(manager?.listPublicForRequest({}, h.sessionId) ?? []).toEqual([]);
       return;
     }
