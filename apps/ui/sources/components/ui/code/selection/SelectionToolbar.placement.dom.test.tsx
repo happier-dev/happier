@@ -48,7 +48,7 @@ afterEach(() => {
 async function placeToolbar(
   anchor: Rect,
   keepClear?: readonly Rect[],
-): Promise<{ top: number; bottom: number }> {
+): Promise<{ top: number; bottom: number; left: number; right: number }> {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
     () => new DOMRect(0, 0, 360, BAR_HEIGHT),
   );
@@ -74,8 +74,11 @@ async function placeToolbar(
   const shownTop = Number.isFinite(top)
     ? top
     : viewport.height - Number.parseFloat(panel!.style.bottom) - BAR_HEIGHT;
+  const left = Number.parseFloat(panel!.style.left);
+  const right = Number.parseFloat(panel!.style.right);
+  const shownLeft = Number.isFinite(left) ? left : viewport.width - right - 360;
   await act(async () => root.unmount());
-  return { top: shownTop, bottom: shownTop + BAR_HEIGHT };
+  return { top: shownTop, bottom: shownTop + BAR_HEIGHT, left: shownLeft, right: shownLeft + 360 };
 }
 
 /** Line 3 of a code editor at 1440: the selection's first character and its one line. */
@@ -92,6 +95,17 @@ describe('selection toolbar placement', () => {
   it("hangs below the selection when the surface's Find box holds the band above it", async () => {
     const shown = await placeToolbar(SELECTION, [FIND_BOX]);
     expect(shown.top).toBeGreaterThanOrEqual(SELECTION.y + SELECTION.height);
+  });
+
+  it('grows into the editor when its full width fits beside the selection', async () => {
+    const shown = await placeToolbar(SELECTION);
+    expect(shown.left).toBe(SELECTION.x);
+  });
+
+  it('flips when its full width does not fit beside the selection', async () => {
+    const nearRight = { ...SELECTION, x: 900 };
+    const shown = await placeToolbar(nearRight);
+    expect(shown.right).toBe(nearRight.x + 1);
   });
 
   it('clears the whole selection, not only its first line, when there is no room above', async () => {

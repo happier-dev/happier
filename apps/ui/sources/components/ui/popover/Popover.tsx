@@ -2135,15 +2135,8 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             })();
 
             if (sizeToContentOnPortal) {
-                // The content decides the width within its bounds. An edge-aligned popover pins
-                // one edge, so it needs no measurement of the content width; a centred one (a
-                // tooltip) is placed from that measurement and clamped inside the boundary, and
-                // stays hidden until the measurement exists (`portalOpacity`).
                 const anchorRight = anchorRectState.x + anchorRectState.width;
                 const vertical = computed.placement === 'top' || computed.placement === 'bottom';
-                // An edge-aligned popover hangs from its requested edge while that edge leaves it its
-                // full width; a chip near the other window edge opens from its opposite edge instead of
-                // being squeezed into the leftover strip.
                 const startRoom = boundaryRect.x + boundaryRect.width - anchorRectState.x;
                 const endRoom = anchorRight - boundaryRect.x;
                 const contentWidthCap = sizeToAvailableContent
@@ -2153,16 +2146,21 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 const requestedEnd = resolvePopoverAnchorEdge(anchorAlignOnPortal, anchorRectState, paneRectState ?? boundaryRect) === 'end';
                 const requestedRoom = requestedEnd ? endRoom : startRoom;
                 const otherRoom = requestedEnd ? startRoom : endRoom;
+                // Measure an available-width panel under the same cap on either edge. A short
+                // panel can then keep its preferred edge without shrinking or oscillating.
+                const widthNeeded = sizeToAvailableContent && contentRectState !== null
+                    ? Math.ceil(contentRectState.width - nativePortalShadowOutset * 2)
+                    : fullWidth;
                 const alignEnd = vertical
-                    ? (requestedRoom < fullWidth && otherRoom > requestedRoom ? !requestedEnd : requestedEnd)
+                    ? (requestedRoom < widthNeeded && otherRoom > requestedRoom ? !requestedEnd : requestedEnd)
                     : computed.placement === 'left';
                 const room = !vertical
                     ? computed.maxWidth
                     : centresMeasuredContent
                         ? boundaryRect.width
-                        : alignEnd
-                            ? endRoom
-                            : startRoom;
+                        : sizeToAvailableContent
+                            ? Math.max(startRoom, endRoom)
+                            : alignEnd ? endRoom : startRoom;
                 const maxWidth = Math.max(0, Math.min(computed.maxWidth, contentWidthCap, Math.floor(room)));
                 // A content-sized popover that matches its anchor keeps the anchor's width as a floor, never as
                 // its width: a narrow trigger does not make a narrow menu, a wide one is not outgrown.
@@ -2243,7 +2241,9 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         // Hide them until we have enough layout info to position them correctly.
         if (!shouldPortalWeb && !shouldPortalNative) return 1;
         if (!anchorRectState) return 0;
-        if (centresMeasuredContent && (!contentRectState || contentRectState.width < 1)) return 0;
+        const measuresContentWidth = centresMeasuredContent
+            || (sizeToAvailableContent && sizeToContentOnPortal && (computed.placement === 'top' || computed.placement === 'bottom'));
+        if (measuresContentWidth && (!contentRectState || contentRectState.width < 1)) return 0;
         if (
             (computed.placement === 'top' || computed.placement === 'bottom') &&
             shouldPortalWeb &&
