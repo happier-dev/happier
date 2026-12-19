@@ -162,13 +162,11 @@ export function assembleAutomationRuntime(input: Readonly<{
             const parsed = AutomationEventAdmitResultV1Schema.safeParse(result);
             const disposition = parsed.success && parsed.data.results.length === 1 ? parsed.data.results[0] : undefined;
             // Diagnostic counts may repeat after a lost admission answer; Run admission remains idempotent.
-            await nativeEventAdmission({ ...scope, actionId: 'automation.event.source.status.report',
-                input: projectPluginEventAdmissionSourceStatusV1({ definition, result: disposition,
-                    observationReceivedAt: occurrence.observationReceivedAt, observedDelta: disposition?.checkpointSafe === true ? 1 : 0 }),
-            }).catch(() => { scope.signal.throwIfAborted(); });
+            const admissionStatus = projectPluginEventAdmissionSourceStatusV1({ definition, result: disposition,
+                observationReceivedAt: occurrence.observationReceivedAt, observedDelta: disposition?.checkpointSafe === true ? 1 : 0 });
             return disposition?.checkpointSafe === true
-                ? { kind: 'checkpointSafe' }
-                : { kind: 'unsettled', reason: 'unsettled_admission' };
+                ? { kind: 'checkpointSafe', admissionStatus }
+                : { kind: 'unsettled', reason: 'unsettled_admission', admissionStatus };
         };
         mcpEventObserver = createSep3415EventObserverManager({
             resolveTransport: mcpConfig.resolveTransport,
@@ -185,7 +183,9 @@ export function assembleAutomationRuntime(input: Readonly<{
                     ...scope,
                     signal: signal ? AbortSignal.any([scope.signal, signal]) : scope.signal,
                     actionId: 'automation.event.source.status.report',
-                    input: {
+                    input: status.admissionStatus ? {
+                        ...status.admissionStatus, state: status.state, code: status.code ?? status.admissionStatus.code,
+                    } : {
                         kind: 'source', automationId: definition.automationId, triggerId: definition.triggerId,
                         triggerRevision: definition.triggerRevision, eventRef: definition.eventRef,
                         sourceSelectorId: definition.sourceSelectorId, state: status.state,
@@ -194,7 +194,9 @@ export function assembleAutomationRuntime(input: Readonly<{
                         ...(status.observedAt === undefined ? {} : { lastObservedAt: status.observedAt }),
                         nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0,
                     },
-                }).then(() => undefined, () => undefined);
+                }).then(() => undefined, () => {
+                    if (status.admissionStatus) scope.signal.throwIfAborted();
+                });
             },
             onCatalogRefreshed: (serverId, entries) => {
                 if (entries.length === 0) {

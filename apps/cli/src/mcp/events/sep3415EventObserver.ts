@@ -1,4 +1,5 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { AutomationEligibleEventCatalogEntryV1 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
 import type { PluginEventAutomationHistoryGapResetActionResultV1 } from '@happier-dev/protocol/automations/automationEventHistoryGapResetActionV1';
@@ -543,11 +544,14 @@ export type Sep3415AdmittedOccurrenceInput = Readonly<{
   payload: McpUntrustedExternalEventEnvelopeV1;
 }>;
 
+type AdmissionSourceStatus = Extract<AutomationEventSourceStatusReportV1, { kind: 'source' }>;
+
 export type Sep3415ObserverStatusEvent = Readonly<{
   subscriptionId: string;
   sourceIdentity: string;
-  state: 'observing' | 'backingOff' | 'attention';
-  code?: 'historyGap' | 'mcp_event_payload_too_large' | 'admissionUnavailable' | 'recoverableEventError';
+  state: AdmissionSourceStatus['state'];
+  code?: AdmissionSourceStatus['code'];
+  admissionStatus?: AdmissionSourceStatus;
   observedAt?: number;
   cursor?: string | null;
   message?: string;
@@ -569,9 +573,10 @@ export type Sep3415SubscriptionSpec = Readonly<{
   maxBackoffMs?: number;
 }>;
 
-export type Sep3415EventSettlementDisposition =
+export type Sep3415EventSettlementDisposition = (
   | Readonly<{ kind: 'checkpointSafe' }>
-  | Readonly<{ kind: 'unsettled'; reason: 'aborted' | 'mcp_event_payload_too_large' | 'unsettled_admission' }>;
+  | Readonly<{ kind: 'unsettled'; reason: 'aborted' | 'mcp_event_payload_too_large' | 'unsettled_admission' }>
+) & Readonly<{ admissionStatus?: AdmissionSourceStatus }>;
 
 export type Sep3415EventObserverManagerOptions = Readonly<{
   resolveTransport: (serverId: string) => Sep3415ClientTransport | null;
@@ -780,15 +785,22 @@ export function createSep3415EventObserverManager(
     let historyGapAt: number | null = null;
     let pendingGapStatus: Promise<void> | undefined;
     let acknowledgement: Promise<void> | undefined;
-    function reportStatus(status: Omit<Sep3415ObserverStatusEvent, 'subscriptionId' | 'sourceIdentity' | 'observedAt'>) {
-      if (acknowledgement) return;
+    function reportStatus(status: Omit<Sep3415ObserverStatusEvent, 'subscriptionId' | 'sourceIdentity' | 'observedAt'>): Promise<void> | undefined {
+      if (acknowledgement) {
+        return status.admissionStatus
+          ? acknowledgement.catch(() => undefined).then(() => reportStatus(status))
+          : undefined;
+      }
       const source = { subscriptionId: spec.subscriptionId, sourceIdentity };
       if (historyGapAt === null) {
-        void options.onStatus?.({ ...source, ...status });
-        return;
+        const reported = options.onStatus?.({ ...source, ...status });
+        return status.admissionStatus ? Promise.resolve(reported) : undefined;
+      }
+      if (status.admissionStatus && pendingGapStatus) {
+        return pendingGapStatus.catch(() => undefined).then(() => reportStatus(status));
       }
       pendingGapStatus ??= Promise.resolve(options.onStatus?.({
-        ...source, state: 'attention', code: 'historyGap', observedAt: historyGapAt, cursor: lastCursor,
+        ...source, ...status, state: 'attention', code: 'historyGap', observedAt: historyGapAt, cursor: lastCursor,
       }, signal)).finally(() => { pendingGapStatus = undefined; });
       return pendingGapStatus;
     }
@@ -850,6 +862,10 @@ export function createSep3415EventObserverManager(
           observationReceivedAt: receivedAtMs,
           payload: wrapped,
         });
+        if (admissionDisposition?.admissionStatus) {
+          const admissionStatus = admissionDisposition.admissionStatus;
+          await reportStatus({ state: admissionStatus.state, code: admissionStatus.code, admissionStatus });
+        }
         if (admissionDisposition !== undefined && admissionDisposition.kind !== 'checkpointSafe') {
           return admissionDisposition;
         }
