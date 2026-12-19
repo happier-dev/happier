@@ -2,13 +2,22 @@ import { afterEach, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import {
+  EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
+  ExternalActionExecutionAuthorizationV1Schema,
+  parseExternalActionDaemonDispatchResult,
+  type ExternalActionDaemonDispatchRequest,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { LocalHistoryStatusResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { executeExternalAction } from './executeExternalAction';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -18,11 +27,16 @@ it.each([false, true])('admits encrypted-Account Local History metadata without 
   const accountId = 'history-requester';
   const home = 'srv_history_metadata';
   const machineId = 'history-machine';
-  const principal = { accountId, principalId: accountId, credentialId: 'history-token',
+  const principal = { accountId, principalId: accountId, credentialId: '0bacdaab-7e9f-4496-a18a-80be202a4b67',
     grant: API_TOKEN_FULL_GRANT_V1, authority: 'account_automation' as const };
   const target = { kind: 'machine' as const, machineId };
-  const envelope = { v: 1 as const, requestId: `history-${homeMcp}`, target,
-    input: { serverId: home, machineId, includeTotals: false } };
+  const input = { serverId: home, machineId, includeTotals: false };
+  const binding = { serverIdentityId: home, accountId, credentialId: principal.credentialId,
+    actionId: LOCAL_HISTORY_ACTION.status, requestId: `history-${homeMcp}`, target };
+  const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(24) };
+  const envelope = homeMcp ? { v: 1 as const, requestId: binding.requestId, target, input }
+    : sealExternalActionRequestV2({ writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding, material, input, randomBytes: tweetnacl.randomBytes });
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-history-root', binding: {
     accountId, principalId: accountId, credentialId: principal.credentialId, grant: principal.grant,
     accountEncryptionMode: 'e2ee', serverIdentityId: home, machineId,
@@ -45,20 +59,44 @@ it.each([false, true])('admits encrypted-Account Local History metadata without 
     } },
   });
   const executor = createActionExecutor(deps);
-  const result = await executeExternalAction({ actionId: LOCAL_HISTORY_ACTION.status, envelope, principal,
-    currentMachineId: machineId, currentAccountId: 'different-installed-account',
-    currentInstallationId: 'history-installation', currentServerId: home,
-    currentServerHttpBaseUrl: 'https://history-metadata.test', executionAuthorization: authorization,
-    machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: accountId,
-      custodianAccountId: 'different-installed-account', machineId, installationId: 'history-installation',
-      role: 'manage', encryptionMode: 'e2ee' }),
+  const handlers = new Map<string, RpcHandler>();
+  registerExternalActionRpcHandler({ registerHandler: (method, handle) => { handlers.set(method, handle); } }, {
+    machineId, currentServerId: home, currentServerHttpBaseUrl: 'https://history-metadata.test',
+    resolveAccountId: async () => 'different-installed-account', resolveInstallationId: () => 'history-installation',
     externalActionMachineRequestPrivateKey: installation.secretKey,
-    verifyExecutionAuthorization: async () => true,
+    verifyExecutionAuthorization: async ({ authorization: presented }) => presented.token === authorization.token,
     resolveTarget: async () => target,
+    resolveEncryption: async () => ({ serverIdentityId: home, material }),
     executor: { execute: (actionId, input, context) => executor.execute(actionId, input,
       { ...context, bypassApprovals: true }) },
   });
-  expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response', response: { execution: { ok: true, result: status } } });
-  expect(invoked).toMatchObject([{ method: LOCAL_HISTORY_ACTION.status,
-    request: { serverId: home, machineId, includeTotals: false } }]);
+  const receiver = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1);
+  if (!receiver) throw new Error('Missing registered Action receiver');
+  const dispatch = { actionId: LOCAL_HISTORY_ACTION.status, envelope, principal,
+    placement: { machineId, target }, executionAuthorization: authorization,
+  } satisfies ExternalActionDaemonDispatchRequest;
+  const signal = new AbortController().signal;
+  const result = await receiver(dispatch, { authorization: ACTION_API_SERVER_ORIGIN, signal,
+    machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: accountId,
+      custodianAccountId: 'different-installed-account', machineId, installationId: 'history-installation',
+      role: 'manage', encryptionMode: 'e2ee' }),
+  });
+  const reply = parseExternalActionDaemonDispatchResult(result);
+  expect(reply?.kind, reply?.kind === 'invalid_request' ? reply.errorCode : undefined).toBe('response');
+  if (reply?.kind !== 'response') throw new Error('Missing prepared Action response');
+  const response = reply.prepared.response;
+  expect(response.v).toBe(envelope.v);
+  const execution = response.v === 1 ? response.execution
+    : envelope.v === 2 ? openExternalActionResponseV2({ envelope: response, binding, request: envelope, material }) : null;
+  expect(execution?.ok, execution?.ok === false ? execution.errorCode : undefined).toBe(true);
+  expect(execution).toMatchObject({ ok: true, result: status });
+  expect(invoked).toEqual([{ method: LOCAL_HISTORY_ACTION.status, request: input }]);
+
+  const withoutAdmission = parseExternalActionDaemonDispatchResult(await receiver(dispatch, {
+    authorization: ACTION_API_SERVER_ORIGIN, signal,
+  }));
+  const refusal = withoutAdmission?.kind === 'response' && withoutAdmission.prepared.response.v === 1
+    ? withoutAdmission.prepared.response.execution : withoutAdmission;
+  expect(refusal).toMatchObject({ errorCode: 'requester_account_context_unavailable' });
+  expect(invoked).toHaveLength(1);
 });
