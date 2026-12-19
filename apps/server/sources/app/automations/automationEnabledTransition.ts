@@ -1,4 +1,5 @@
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import type { Account } from "@prisma/client";
 
@@ -24,6 +25,46 @@ export async function ensureAutomationEventCatalogStateTx(params: Readonly<{
             ? { eventSourceDefinitionsRevision: { increment: 1n } }
             : {},
     });
+}
+
+/** Batched sibling for multi-Account Event source catalog bumps: 1 updateMany in steady state instead of N upserts. */
+export async function incrementAutomationEventCatalogRevisionsTx(
+    tx: Tx,
+    accountIds: readonly string[],
+): Promise<void> {
+    const uniqueAccountIds = [...new Set(accountIds)].sort();
+    if (uniqueAccountIds.length === 0) return;
+    if (uniqueAccountIds.length === 1) {
+        await ensureAutomationEventCatalogStateTx({
+            tx,
+            accountId: uniqueAccountIds[0]!,
+            projectionChanged: true,
+        });
+        return;
+    }
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const chunkIds = [...chunk];
+        const updated = await tx.automationEventCatalogState.updateMany({
+            where: { accountId: { in: chunkIds } },
+            data: { eventSourceDefinitionsRevision: { increment: 1n } },
+        });
+        if (updated.count === chunkIds.length) continue;
+        const existingRows = await tx.automationEventCatalogState.findMany({
+            where: { accountId: { in: chunkIds } },
+            select: { accountId: true },
+        });
+        const existingIds = new Set(existingRows.map((row) => row.accountId));
+        const missingIds = chunkIds.filter((accountId) => !existingIds.has(accountId));
+        if (missingIds.length === 0) continue;
+        for (const insertChunk of portableQueryChunks({ values: missingIds, bindingsPerValue: 2 })) {
+            await tx.automationEventCatalogState.createMany({
+                data: insertChunk.map((accountId) => ({
+                    accountId,
+                    eventSourceDefinitionsRevision: 1n,
+                })),
+            });
+        }
+    }
 }
 
 /** An absent catalog has the same revision as an initialized, empty catalog. */

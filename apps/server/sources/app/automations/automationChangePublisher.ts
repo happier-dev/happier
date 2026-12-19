@@ -73,27 +73,52 @@ export function markAutomationRunSummaryChangedTx(tx: Tx, params: Readonly<{
     });
 }
 
+export async function markAutomationRunSummariesChangedBatchTx(
+    tx: Tx,
+    runs: readonly Readonly<{ accountId: string; automationId: string; runId: string }>[],
+): Promise<ReadonlyMap<string, AccountChangePublication>> {
+    if (runs.length === 0) return new Map();
+    const recipientsByEntity = new Map<string, string[]>();
+    const entityKeyByRunId = new Map<string, string>();
+    for (const run of runs) {
+        const entityId = buildAutomationRunSummaryChangeEntityIdV1(run.automationId, run.runId);
+        entityKeyByRunId.set(run.runId, `${run.accountId}\0${entityId}`);
+        const existing = recipientsByEntity.get(entityId);
+        if (!existing) {
+            recipientsByEntity.set(entityId, [run.accountId]);
+        } else if (!existing.includes(run.accountId)) {
+            existing.push(run.accountId);
+        }
+    }
+    const publications = await markAccountProjectionChanges(tx, 'automation', recipientsByEntity);
+    const pubsByAccount = new Map<string, AccountChangePublication[]>();
+    for (const publication of publications) {
+        const list = pubsByAccount.get(publication.accountId);
+        if (list) list.push(publication);
+        else pubsByAccount.set(publication.accountId, [publication]);
+    }
+    const indexByAccount = new Map<string, number>();
+    const publicationByKey = new Map<string, AccountChangePublication>();
+    for (const entityId of [...recipientsByEntity.keys()].sort()) {
+        const accountIds = [...new Set(recipientsByEntity.get(entityId))].sort();
+        for (const accountId of accountIds) {
+            const idx = indexByAccount.get(accountId) ?? 0;
+            indexByAccount.set(accountId, idx + 1);
+            publicationByKey.set(`${accountId}\0${entityId}`, pubsByAccount.get(accountId)![idx]!);
+        }
+    }
+    return new Map(
+        runs.map((run) => [run.runId, publicationByKey.get(entityKeyByRunId.get(run.runId)!)!]),
+    );
+}
+
 export async function markAutomationRunSummariesChangedTx(tx: Tx, params: Readonly<{
     accountId: string;
     runs: readonly Readonly<{ automationId: string; runId: string }>[];
 }>): Promise<ReadonlyMap<string, AccountChangePublication>> {
-    if (params.runs.length === 0) return new Map();
-    const recipientsByEntity = new Map<string, readonly string[]>();
-    const entityIdByRunId = new Map<string, string>();
-    for (const run of params.runs) {
-        const entityId = buildAutomationRunSummaryChangeEntityIdV1(run.automationId, run.runId);
-        entityIdByRunId.set(run.runId, entityId);
-        if (!recipientsByEntity.has(entityId)) {
-            recipientsByEntity.set(entityId, [params.accountId]);
-        }
-    }
-    const sortedEntityIds = [...recipientsByEntity.keys()].sort();
-    const publications = await markAccountProjectionChanges(tx, 'automation', recipientsByEntity);
-    const publicationByEntityId = new Map<string, AccountChangePublication>(
-        sortedEntityIds.map((entityId, index) => [entityId, publications[index]!]),
-    );
-    return new Map(
-        params.runs.map((run) => [run.runId, publicationByEntityId.get(entityIdByRunId.get(run.runId)!)!]),
+    return markAutomationRunSummariesChangedBatchTx(
+        tx,
+        params.runs.map((run) => ({ accountId: params.accountId, automationId: run.automationId, runId: run.runId })),
     );
 }
 

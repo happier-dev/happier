@@ -18,6 +18,7 @@ import { writeAccountSettingsInTx } from '@/app/accountSettings/writeAccountSett
 import { buildMachineOfflineAlertSettingMutation } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { MachineRemoteAlertV1Schema } from '@happier-dev/protocol/push/machineRemoteAlert';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 
 // Only the external Expo delivery boundary is replaced; policy, presence,
 // authentication, ownership and persistence run through their real owners.
@@ -33,6 +34,15 @@ const device: DeviceRemoteAlertPolicyV1 = { v: 1, enabled: true, nativeConsumer:
 const config = { sessionTimeoutMs: 600_000, machineTimeoutMs: 600_000, tickMs: 60_000 };
 const messages = () => send.mock.calls.flatMap(([batch]) => batch as Array<Record<string, unknown>>);
 
+function countSqlTable(
+    summary: NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>['summary']>,
+    table: string,
+): number {
+    return (summary.sqlFingerprints ?? [])
+        .filter((fp) => fp.table === table)
+        .reduce((total, fp) => total + fp.count, 0);
+}
+
 async function expireMachines(): Promise<void> {
     const deadlines = createMachinePresenceDeadlineOwner(config.machineTimeoutMs);
     try {
@@ -46,10 +56,15 @@ async function expireMachines(): Promise<void> {
 
 describe('opted-in Machine offline presence alerts (real SQLite)', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'machine-offline-alert-', initAuth: true, initEncrypt: true,
-        env: { HANDY_MASTER_SECRET: 'machine-offline-alert-secret', AUTH_REQUIRED_LOGIN_PROVIDERS: '', SERVER_ROLE: 'all',
-            HAPPIER_SERVER_IDENTITY_ID: 'srv_offline_home' } }); }, 120_000);
-    afterAll(async () => { await harness?.close(); });
+    beforeAll(async () => {
+        vi.stubEnv('HAPPIER_SQL_TELEMETRY', '1');
+        vi.stubEnv('HAPPIER_SQL_TELEMETRY_FINGERPRINTS', '1');
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'machine-offline-alert-', initAuth: true, initEncrypt: true,
+            env: { HANDY_MASTER_SECRET: 'machine-offline-alert-secret', AUTH_REQUIRED_LOGIN_PROVIDERS: '', SERVER_ROLE: 'all',
+                HAPPIER_SERVER_IDENTITY_ID: 'srv_offline_home',
+                HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' } });
+    }, 600_000);
+    afterAll(async () => { await harness?.close(); vi.unstubAllEnvs(); });
     afterEach(async () => { await stopLocalMachinePresenceTimeout(); send.mockClear(); });
     const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     async function enroll(accountId: string, machineIds: string[]) {
@@ -82,7 +97,7 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         expect(messages().map(message => message.to)).toEqual([token, token]);
         expect(messages().map(message => message.data)).toEqual(expect.arrayContaining([persistent, runner].map(row => ({
             type: 'machine_alert', v: 1, serverId: 'srv_offline_home', accountId: owner.id, machineId: row.id,
-            phase: 'offline', previewBehavior: 'title_only',
+            phase: 'offline', previewBehavior: 'status_only',
         }))));
         expect(JSON.stringify(messages())).not.toContain('private-machine-name');
         expect(await db.machine.findUnique({ where: { id: unenrolled.id } })).toMatchObject({ active: false });
@@ -250,5 +265,117 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         await db.machine.update({ where: { id: row.id }, data: { active: false } });
         await alive({ machineId: row.id, time: Date.now() });
         expect(visibleMessages()).toHaveLength(online ? 0 : 1);
+    });
+
+    it('skips push-token reads and write transactions on unenrolled or ordinary recoveries, and narrows offline push-token reads to enrolled accounts (real SQLite)', async () => {
+        const unenrolledAccounts = await Promise.all(Array.from({ length: 12 }, () => account()));
+        const unenrolledMachines = await Promise.all(unenrolledAccounts.map(async (owner, index) => {
+            if (index % 2 === 1) {
+                await enroll(owner.id, []);
+            } else {
+                await db.accountPushToken.create({
+                    data: { accountId: owner.id, token: `ExponentPushToken[${randomUUID()}]`, remoteAlerts: device },
+                });
+            }
+            const row = await machine(owner.id);
+            return { accountId: owner.id, machineId: row.id };
+        }));
+
+        const enrolledOwner = await account();
+        const enrolledRow = await machine(enrolledOwner.id);
+        await enroll(enrolledOwner.id, [enrolledRow.id]);
+
+        // 1. Unenrolled recovery batch: 0 AccountPushToken reads, 0 SimpleCache reads, 0 write TXs, 0 Expo sends.
+        const unenrolledRecovery = await captureSqlTelemetry(() =>
+            submitMachineRemoteAlerts({ phase: 'recovered', machines: unenrolledMachines }),
+        );
+        expect(unenrolledRecovery.summary).toBeDefined();
+        expect(unenrolledRecovery.summary!.txCount).toBe(0);
+        expect(countSqlTable(unenrolledRecovery.summary!, 'AccountPushToken')).toBe(0);
+        expect(countSqlTable(unenrolledRecovery.summary!, 'SimpleCache')).toBe(0);
+        expect(messages()).toEqual([]);
+
+        // 2. Ordinary enrolled recovery (no armed one-shot request): 0 write TXs, still sends silent dismissal.
+        const ordinaryRecovery = await captureSqlTelemetry(() =>
+            submitMachineRemoteAlerts({
+                phase: 'recovered',
+                machines: [{ accountId: enrolledOwner.id, machineId: enrolledRow.id }],
+            }),
+        );
+        expect(ordinaryRecovery.summary).toBeDefined();
+        expect(ordinaryRecovery.summary!.txCount).toBe(0);
+        expect(countSqlTable(ordinaryRecovery.summary!, 'SimpleCache')).toBe(1);
+        expect(messages()).toHaveLength(1);
+        expect(messages()[0]).toMatchObject({
+            _contentAvailable: true,
+            data: { type: 'machine_alert', phase: 'recovered', machineId: enrolledRow.id },
+        });
+        expect(messages()[0]).not.toHaveProperty('body');
+
+        // 3. Mixed offline timeout wave: queries AccountPushToken only for the enrolled account.
+        send.mockClear();
+        const queriedTokenAccountIds: string[][] = [];
+        const tokenDelegate = db.accountPushToken;
+        const originalFindMany = tokenDelegate.findMany.bind(tokenDelegate);
+        const tokenSpy = vi.spyOn(tokenDelegate, 'findMany').mockImplementation(((args: unknown) => {
+            const where = (args as { where?: { accountId?: { in?: string[] } } } | undefined)?.where;
+            queriedTokenAccountIds.push([...(where?.accountId?.in ?? [])]);
+            return originalFindMany(args as never);
+        }) as typeof tokenDelegate.findMany);
+        try {
+            const mixedOffline = await captureSqlTelemetry(() =>
+                submitMachineRemoteAlerts({
+                    phase: 'offline',
+                    machines: [...unenrolledMachines, { accountId: enrolledOwner.id, machineId: enrolledRow.id }],
+                }),
+            );
+            expect(mixedOffline.summary).toBeDefined();
+            expect(mixedOffline.summary!.txCount).toBe(0);
+            expect(queriedTokenAccountIds).toEqual([[enrolledOwner.id]]);
+            expect(messages()).toHaveLength(1);
+            expect(messages()[0]).toMatchObject({
+                data: { type: 'machine_alert', phase: 'offline', machineId: enrolledRow.id },
+            });
+        } finally {
+            tokenSpy.mockRestore();
+            tokenDelegate.findMany = originalFindMany;
+        }
+    });
+
+    it('consumes and deletes an armed recovery notice even when remoteAlertPolicy is stale without querying push tokens (real SQLite)', async () => {
+        const owner = await account();
+        const row = await machine(owner.id);
+        await db.machine.update({ where: { id: row.id }, data: { active: false } });
+        await db.accountPushToken.create({
+            data: { accountId: owner.id, token: `ExponentPushToken[${randomUUID()}]`, remoteAlerts: device },
+        });
+        const settings = accountSettingsParse(buildMachineOfflineAlertSettingMutation(accountSettingsParse({}), row.id, true));
+        const initialCacheKeys = new Set((await db.simpleCache.findMany({ select: { key: true } })).map(item => item.key));
+        let requestKeys: string[] = [];
+        expect(await inTx(async tx => {
+            const res = await writeAccountSettingsInTx({
+                tx,
+                accountId: owner.id,
+                expectedVersion: 0,
+                next: { kind: 'v2', content: { t: 'plain', v: settings }, remoteAlertPolicy: deriveAccountRemoteAlertPolicyV1(settings) },
+            });
+            requestKeys = (await tx.simpleCache.findMany({ select: { key: true } }))
+                .map(item => item.key)
+                .filter(key => !initialCacheKeys.has(key));
+            return res;
+        })).toMatchObject({ status: 'success', version: 1 });
+        expect(requestKeys).toHaveLength(1);
+
+        // Bump settingsVersion so remoteAlertPolicy becomes stale.
+        await db.account.update({ where: { id: owner.id }, data: { settingsVersion: { increment: 1 } } });
+
+        const staleRecovery = await captureSqlTelemetry(() =>
+            submitMachineRemoteAlerts({ phase: 'recovered', machines: [{ accountId: owner.id, machineId: row.id }] }),
+        );
+        expect(staleRecovery.summary).toBeDefined();
+        expect(staleRecovery.summary!.txCount).toBe(1);
+        expect(countSqlTable(staleRecovery.summary!, 'AccountPushToken')).toBe(0);
+        expect(messages()).toEqual([]);
+        expect(await db.simpleCache.count({ where: { key: { in: requestKeys } } })).toBe(0);
     });
 });

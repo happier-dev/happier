@@ -94,6 +94,23 @@ export async function reconcileMachineRecoveryNoticeRequestsInTx(params: Readonl
 }
 
 async function claimMachineRecoveryNotices(keys: readonly string[]): Promise<Set<string>> {
+    if (keys.length === 0) return new Set<string>();
+    let pendingKeys: readonly string[] = keys;
+    // Ordinary recoveries rarely carry a one-shot recovery request (only armed when
+    // opting in while the Machine is already offline). Check read-only before opening
+    // a write inTx (BEGIN IMMEDIATE / SELECT ... FOR UPDATE) when no pending rows exist.
+    if (typeof db.simpleCache.findMany === 'function') {
+        const found: string[] = [];
+        for (const batch of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await db.simpleCache.findMany({
+                where: { key: { in: [...batch] }, value: 'pending' },
+                select: { key: true },
+            });
+            for (const row of rows) found.push(row.key);
+        }
+        if (found.length === 0) return new Set<string>();
+        pendingKeys = found;
+    }
     return inTx(async tx => {
         const { sql, identifier } = storageSql();
         const key = identifier('key');
@@ -101,7 +118,7 @@ async function claimMachineRecoveryNotices(keys: readonly string[]): Promise<Set
         // lock matching pending requests so only their claiming submission can notify.
         const rowLock = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite' ? sql.empty : sql.sql`FOR UPDATE`;
         const claimed = new Set<string>();
-        for (const batch of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const batch of portableQueryChunks({ values: pendingKeys, bindingsPerValue: 1, fixedBindings: 1 })) {
             const rows = await tx.$queryRaw<{ key: string }[]>(sql.sql`
                 SELECT ${key} FROM ${identifier('SimpleCache')}
                 WHERE ${key} IN (${sql.join(batch)}) AND ${identifier('value')} = ${'pending'}
@@ -159,44 +176,88 @@ export async function submitMachineRemoteAlerts(params: Readonly<{
         }
         const accountIds = [...machinesByAccount.keys()];
         const accounts: Array<{ id: string; settingsVersion: number; remoteAlertPolicy: unknown }> = [];
-        const tokens: Array<{ accountId: string; token: string; remoteAlerts: unknown }> = [];
         for (const chunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-            const chunkIds = [...chunk];
-            const [accountBatch, tokenBatch] = await Promise.all([
-                db.account.findMany({ where: { id: { in: chunkIds } },
-                    select: { id: true, settingsVersion: true, remoteAlertPolicy: true } }),
-                db.accountPushToken.findMany({ where: { accountId: { in: chunkIds } },
-                    select: { accountId: true, token: true, remoteAlerts: true } }),
-            ]);
+            const accountBatch = await db.account.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, settingsVersion: true, remoteAlertPolicy: true },
+            });
             accounts.push(...accountBatch);
-            tokens.push(...tokenBatch);
         }
+        const enrolledCandidates: Array<{
+            accountId: string;
+            policy: AccountRemoteAlertPolicyV1;
+            enrolled: Array<{ id: string; accountId: string }>;
+        }> = [];
+        const recoveryClaimKeys: string[] = [];
+        for (const account of accounts) {
+            const accountMachines = machinesByAccount.get(account.id);
+            if (!accountMachines || accountMachines.length === 0) continue;
+            const current = resolveAccountRemoteAlertPolicyCurrentness(account.remoteAlertPolicy, account.settingsVersion);
+            if (current.status === 'current') {
+                const policy = current.policy;
+                if (policy.machineOffline.machineIds.length === 0) continue;
+                const enrolledMachineIds = new Set(policy.machineOffline.machineIds);
+                const enrolled = accountMachines.filter(machine => enrolledMachineIds.has(machine.id));
+                if (enrolled.length > 0) {
+                    if (params.phase === 'recovered') {
+                        for (const machine of enrolled) recoveryClaimKeys.push(recoveryRequestKey(account.id, machine.id));
+                    }
+                    if (policy.events.machine_offline.enabled && policy.channels.expo_push.enabled
+                        && policy.channels.expo_push.events.machine_offline.enabled) {
+                        enrolledCandidates.push({ accountId: account.id, policy, enrolled });
+                    }
+                }
+                continue;
+            }
+            // Stale policy projections cannot authorize push delivery, but a previously
+            // armed one-shot recovery request for an enrolled Machine is still consumed.
+            if (params.phase === 'recovered' && account.remoteAlertPolicy != null) {
+                const stored = AccountRemoteAlertPolicyBindingV1Schema.safeParse(account.remoteAlertPolicy);
+                if (stored.success && stored.data.policy.machineOffline.machineIds.length > 0) {
+                    const enrolledMachineIds = new Set(stored.data.policy.machineOffline.machineIds);
+                    for (const machine of accountMachines) {
+                        if (enrolledMachineIds.has(machine.id)) {
+                            recoveryClaimKeys.push(recoveryRequestKey(account.id, machine.id));
+                        }
+                    }
+                }
+            }
+        }
+        if (enrolledCandidates.length === 0 && recoveryClaimKeys.length === 0) return;
+
         const now = new Date();
-        const serverId = await getOrCreateServerIdentityId(process.env);
-        const deliveries: AccountPushDelivery[] = [];
+        const readTokensForEnrolled = async (): Promise<Array<{ accountId: string; token: string; remoteAlerts: unknown }>> => {
+            if (enrolledCandidates.length === 0) return [];
+            const rows: Array<{ accountId: string; token: string; remoteAlerts: unknown }> = [];
+            for (const chunk of portableQueryChunks({
+                values: enrolledCandidates.map(candidate => candidate.accountId),
+                bindingsPerValue: 1,
+                fixedBindings: 1,
+            })) {
+                rows.push(...await db.accountPushToken.findMany({
+                    where: { accountId: { in: [...chunk] } },
+                    select: { accountId: true, token: true, remoteAlerts: true },
+                }));
+            }
+            return rows;
+        };
         // Consume a requested return even if current delivery policy suppresses
         // it, so a later outage cannot revive the earlier one-shot request.
-        const recoveryClaims = params.phase === 'recovered'
-            ? await claimMachineRecoveryNotices(machines.map(row => recoveryRequestKey(row.accountId, row.id)))
-            : new Set<string>();
+        const [tokens, serverId, recoveryClaims] = await Promise.all([
+            readTokensForEnrolled(),
+            enrolledCandidates.length > 0 ? getOrCreateServerIdentityId(process.env) : Promise.resolve(''),
+            recoveryClaimKeys.length > 0 ? claimMachineRecoveryNotices(recoveryClaimKeys) : Promise.resolve(new Set<string>()),
+        ]);
+        const deliveries: AccountPushDelivery[] = [];
         const tokensByAccount = new Map<string, typeof tokens>();
         for (const token of tokens) {
             const devices = tokensByAccount.get(token.accountId);
             if (devices) devices.push(token);
             else tokensByAccount.set(token.accountId, [token]);
         }
-        const enrolledByAccount = accounts.flatMap(account => {
-            const current = resolveAccountRemoteAlertPolicyCurrentness(account.remoteAlertPolicy, account.settingsVersion);
-            if (current.status !== 'current') return [];
-            const policy = current.policy;
-            const devices = tokensByAccount.get(account.id);
-            if (!devices || !policy.events.machine_offline.enabled || !policy.channels.expo_push.enabled
-                || !policy.channels.expo_push.events.machine_offline.enabled) return [];
-            const accountMachines = machinesByAccount.get(account.id);
-            if (!accountMachines || accountMachines.length === 0) return [];
-            const enrolledMachineIds = new Set(policy.machineOffline.machineIds);
-            const enrolled = accountMachines.filter(machine => enrolledMachineIds.has(machine.id));
-            return enrolled.length > 0 ? [{ accountId: account.id, policy, devices, enrolled }] : [];
+        const enrolledByAccount = enrolledCandidates.flatMap(({ accountId, policy, enrolled }) => {
+            const devices = tokensByAccount.get(accountId);
+            return devices && devices.length > 0 ? [{ accountId, policy, devices, enrolled }] : [];
         });
         const focusCheckAccountIds = enrolledByAccount
             .filter(({ accountId, policy, enrolled }) => policy.mutePhoneWhenComputerFocused === true
@@ -240,7 +301,9 @@ export async function submitMachineRemoteAlerts(params: Readonly<{
                 }
             }
         }
-        await sendAccountExpoPushMessages(deliveries, 'machine-remote-alerts');
+        if (deliveries.length > 0) {
+            await sendAccountExpoPushMessages(deliveries, 'machine-remote-alerts');
+        }
         for (const keys of portableQueryChunks({ values: [...recoveryClaims], bindingsPerValue: 1, fixedBindings: 1 })) {
             await db.simpleCache.deleteMany({ where: { key: { in: [...keys] }, value: 'submitted' } });
         }

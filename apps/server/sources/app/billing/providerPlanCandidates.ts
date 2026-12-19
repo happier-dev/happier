@@ -58,24 +58,56 @@ export const BILLING_RECONCILE_PAGE_SIZE = portableQueryMaxChunkSize({ bindingsP
 
 /** Local grants can change the plan even when the provider snapshot is still current. */
 export async function* readDueLocalPlanGrantAccountIds(now: Date, lastScan?: Date): AsyncGenerator<string> {
-    let afterId: string | undefined;
+    const yielded = new Set<string>();
+    // Arm 1: active/newly-started non-revoked grants driven directly from PlanGrant's index.
+    let afterActiveGrantAccountId: string | undefined;
     do {
-        const accounts: { id: string }[] = await db.account.findMany({
+        const activeGrantAccounts: { accountId: string }[] = await db.planGrant.groupBy({
+            by: ["accountId"],
             where: {
-                ...(afterId ? { id: { gt: afterId } } : {}),
-                OR: [
-                    { planGrants: { some: { revokedAt: null, startsAt: { lte: now, ...(lastScan ? { gt: lastScan } : {}) },
-                        OR: [{ endsAt: null }, { endsAt: { gt: now } }] } } },
-                    { planSource: "manual", planEndsAt: { lte: now }, planGrants: { some: {} } },
-                ],
+                ...(afterActiveGrantAccountId ? { accountId: { gt: afterActiveGrantAccountId } } : {}),
+                revokedAt: null,
+                startsAt: { lte: now, ...(lastScan ? { gt: lastScan } : {}) },
+                OR: [{ endsAt: null }, { endsAt: { gt: now } }],
             },
-            orderBy: { id: "asc" },
-            select: { id: true },
+            orderBy: { accountId: "asc" },
             take: BILLING_RECONCILE_PAGE_SIZE,
         });
-        for (const { id } of accounts) yield id;
-        afterId = accounts.length === BILLING_RECONCILE_PAGE_SIZE ? accounts.at(-1)?.id : undefined;
-    } while (afterId);
+        for (const { accountId } of activeGrantAccounts) {
+            yielded.add(accountId);
+            yield accountId;
+        }
+        afterActiveGrantAccountId = activeGrantAccounts.length === BILLING_RECONCILE_PAGE_SIZE
+            ? activeGrantAccounts.at(-1)?.accountId : undefined;
+    } while (afterActiveGrantAccountId);
+
+    // Arm 2: expired manual plans that still hold at least one PlanGrant row.
+    // Drive from PlanGrant's covering accountId index, then check Account by primary key.
+    let afterGrantAccountId: string | undefined;
+    do {
+        const grantAccounts: { accountId: string }[] = await db.planGrant.groupBy({
+            by: ["accountId"],
+            ...(afterGrantAccountId ? { where: { accountId: { gt: afterGrantAccountId } } } : {}),
+            orderBy: { accountId: "asc" },
+            take: BILLING_RECONCILE_PAGE_SIZE,
+        });
+        const uncheckedIds = grantAccounts
+            .map(({ accountId }) => accountId)
+            .filter((accountId) => !yielded.has(accountId));
+        for (const ids of portableQueryChunks({ values: uncheckedIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            const expiredManual = await db.account.findMany({
+                where: { id: { in: [...ids] }, planSource: "manual", planEndsAt: { lte: now } },
+                orderBy: { id: "asc" },
+                select: { id: true },
+            });
+            for (const { id } of expiredManual) {
+                yielded.add(id);
+                yield id;
+            }
+        }
+        afterGrantAccountId = grantAccounts.length === BILLING_RECONCILE_PAGE_SIZE
+            ? grantAccounts.at(-1)?.accountId : undefined;
+    } while (afterGrantAccountId);
 }
 
 /** The next persisted grant boundary, independent of provider refresh cadence. */
@@ -93,26 +125,33 @@ export async function readNextLocalPlanGrantBoundary(now: Date): Promise<number 
 
 export type DiscoveredPolarAccountProduct = MappedPolarAccountPlanProduct | Readonly<{ productId: string; planId: null }>;
 
-async function readDueAccountBillingPage(
-    afterId: string | undefined, nowMs: number, canVerifyPolar: boolean,
+const DUE_ACCOUNT_BILLING_SELECT = {
+    id: true,
+    plan: true,
+    planSource: true,
+    planRenews: true,
+    planEndsAt: true,
+    customerReferralRewards: { where: { state: "qualified" }, select: { firstOrderId: true }, take: 1 },
+} as const;
+
+type DueAccountBillingRow = Readonly<{
+    id: string;
+    plan: string | null;
+    planSource: string | null;
+    planRenews: boolean;
+    planEndsAt: Date | null;
+    customerReferralRewards: readonly Readonly<{ firstOrderId: string }>[];
+}>;
+
+type PaidAccountBillingCursor = Readonly<{ plan: string; id: string }>;
+
+async function selectDueAccountBillingIds(
+    accounts: readonly DueAccountBillingRow[],
+    nowMs: number,
+    canVerifyPolar: boolean,
     discovered: Map<string, Set<DiscoveredPolarAccountProduct>>,
-) {
-    const accounts = await db.account.findMany({
-        where: {
-            ...(afterId ? { id: { gt: afterId } } : {}),
-            OR: [{ plan: { not: null } }, { planGrants: { some: {} } }],
-        },
-        orderBy: { id: "asc" },
-        select: {
-            id: true,
-            planSource: true,
-            planRenews: true,
-            planEndsAt: true,
-            customerReferralRewards: { where: { state: "qualified" }, select: { firstOrderId: true }, take: 1 },
-        },
-        take: BILLING_RECONCILE_PAGE_SIZE,
-    });
-    if (accounts.length === 0) return { accountIds: [], nextAfterId: undefined };
+): Promise<string[]> {
+    if (accounts.length === 0) return [];
     const rows = await db.simpleCache.findMany({
         where: { key: { in: accounts.map(({ id }) => keyFor(id)) } },
         select: { key: true, value: true },
@@ -155,9 +194,40 @@ async function readDueAccountBillingPage(
             if (sentPeriods.get(yearlyPlusRenewalReceiptKey(id)) !== String(endsAtMs)) accountIds.add(id);
         }
     }
+    return [...accountIds];
+}
+
+async function readPaidAccountBillingPage(
+    after: PaidAccountBillingCursor | undefined,
+    nowMs: number,
+    canVerifyPolar: boolean,
+    discovered: Map<string, Set<DiscoveredPolarAccountProduct>>,
+) {
+    // Ordered by (plan, id) so both SQLite and PostgreSQL seek Account_plan_planEndsAt_idx
+    // instead of scanning all free (plan IS NULL) Accounts.
+    const accounts = await db.account.findMany({
+        where: after
+            ? {
+                AND: [
+                    { plan: { gte: after.plan } },
+                    {
+                        OR: [
+                            { plan: { gt: after.plan } },
+                            { plan: after.plan, id: { gt: after.id } },
+                        ],
+                    },
+                ],
+            }
+            : { plan: { gt: "" } },
+        orderBy: [{ plan: "asc" }, { id: "asc" }],
+        select: DUE_ACCOUNT_BILLING_SELECT,
+        take: BILLING_RECONCILE_PAGE_SIZE,
+    });
+    const accountIds = await selectDueAccountBillingIds(accounts, nowMs, canVerifyPolar, discovered);
+    const last = accounts.length === BILLING_RECONCILE_PAGE_SIZE ? accounts.at(-1) : undefined;
     return {
-        accountIds: [...accountIds],
-        nextAfterId: accounts.length === BILLING_RECONCILE_PAGE_SIZE ? accounts.at(-1)?.id : undefined,
+        accountIds,
+        nextAfter: last?.plan ? { plan: last.plan, id: last.id } : undefined,
     };
 }
 
@@ -200,22 +270,57 @@ export async function* readDueAccountBillingIds(
 
     const discovered = await discoverPaidAccounts?.() ?? new Map<string, Set<DiscoveredPolarAccountProduct>>();
     for (const id of visitedAccountIds) discovered.delete(id);
-    let afterId: string | undefined;
+    // Arm 1: Accounts with a non-null plan via Account_plan_planEndsAt_idx.
+    let afterPaid: PaidAccountBillingCursor | undefined;
     const nowMs = now.getTime();
     do {
-        const page = await readDueAccountBillingPage(afterId, nowMs, canVerifyPolar, discovered);
+        const page = await readPaidAccountBillingPage(afterPaid, nowMs, canVerifyPolar, discovered);
         for (const id of page.accountIds) {
             if (visitedAccountIds.has(id)) continue;
+            visitedAccountIds.add(id);
             yield id;
         }
-        afterId = page.nextAfterId;
-    } while (afterId);
+        afterPaid = page.nextAfter;
+    } while (afterPaid);
+
+    // Arm 2: Accounts without a stored plan that hold PlanGrant rows, driven
+    // from PlanGrant's covering accountId index and resolved by primary key.
+    let afterGrantAccountId: string | undefined;
+    do {
+        const grantAccounts: { accountId: string }[] = await db.planGrant.groupBy({
+            by: ["accountId"],
+            ...(afterGrantAccountId ? { where: { accountId: { gt: afterGrantAccountId } } } : {}),
+            orderBy: { accountId: "asc" },
+            take: BILLING_RECONCILE_PAGE_SIZE,
+        });
+        const candidateIds = grantAccounts
+            .map(({ accountId }) => accountId)
+            .filter((accountId) => !visitedAccountIds.has(accountId));
+        for (const ids of portableQueryChunks({ values: candidateIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const accounts = await db.account.findMany({
+                where: { id: { in: [...ids] }, plan: null },
+                orderBy: { id: "asc" },
+                select: DUE_ACCOUNT_BILLING_SELECT,
+            });
+            for (const id of await selectDueAccountBillingIds(accounts, nowMs, canVerifyPolar, discovered)) {
+                if (visitedAccountIds.has(id)) continue;
+                visitedAccountIds.add(id);
+                yield id;
+            }
+        }
+        afterGrantAccountId = grantAccounts.length === BILLING_RECONCILE_PAGE_SIZE
+            ? grantAccounts.at(-1)?.accountId : undefined;
+    } while (afterGrantAccountId);
 
     // Discovery can find a first checkout before the Home has a plan to page.
-    const candidates = [...discovered.keys()];
+    const candidates = [...discovered.keys()].filter((id) => !visitedAccountIds.has(id));
     for (const ids of portableQueryChunks({ values: candidates, bindingsPerValue: 1 })) {
         const accounts = await db.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true } });
-        for (const { id } of accounts) yield id;
+        for (const { id } of accounts) {
+            if (visitedAccountIds.has(id)) continue;
+            visitedAccountIds.add(id);
+            yield id;
+        }
     }
 }
 

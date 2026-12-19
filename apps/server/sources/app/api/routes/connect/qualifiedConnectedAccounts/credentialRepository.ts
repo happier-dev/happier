@@ -3133,23 +3133,50 @@ export async function readQualifiedConnectedServiceCredentialsAccountEncryptionP
         }
     }
 
+    const missing = [...uniqueByDigest.entries()]
+        .filter(([digest]) => !rowByDigest.has(digest))
+        .map(([, entry]) => entry);
+    const fallbackCountByLookupKey = new Map<string, number>();
+    if (missing.length > 0) {
+        for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 3, fixedBindings: 1 })) {
+            const fallbackRows = await tx.serviceAccountToken.findMany({
+                where: {
+                    accountId: params.accountId,
+                    OR: chunk.map((entry) => ({
+                        servicePluginId: entry.ref.service.pluginId,
+                        serviceLocalId: entry.ref.service.localId,
+                        connectedAccountId: entry.ref.accountId,
+                    })),
+                },
+                select: {
+                    servicePluginId: true,
+                    serviceLocalId: true,
+                    connectedAccountId: true,
+                },
+            });
+            for (const row of fallbackRows) {
+                const key = connectedAccountSourceLookupKey(params.accountId, {
+                    service: {
+                        pluginId: row.servicePluginId,
+                        localId: row.serviceLocalId,
+                    },
+                    accountId: row.connectedAccountId,
+                });
+                fallbackCountByLookupKey.set(key, (fallbackCountByLookupKey.get(key) ?? 0) + 1);
+            }
+        }
+    }
+
     for (const [digest, entry] of uniqueByDigest) {
         const current = rowByDigest.get(digest);
         if (!current) {
-            const candidates = await tx.serviceAccountToken.findMany({
-                where: {
-                    accountId: params.accountId,
-                    servicePluginId: entry.ref.service.pluginId,
-                    serviceLocalId: entry.ref.service.localId,
-                    connectedAccountId: entry.ref.accountId,
-                },
-                select: { id: true },
-                take: 2,
-            });
-            if (candidates.length > 1) {
+            const fallbackCount = fallbackCountByLookupKey.get(
+                connectedAccountSourceLookupKey(params.accountId, entry.ref),
+            ) ?? 0;
+            if (fallbackCount > 1) {
                 throw new Error("Ambiguous qualified Connected Account identity");
             }
-            if (candidates[0]) {
+            if (fallbackCount > 0) {
                 throw new Error("Qualified Connected Account digest mismatch");
             }
         } else if (

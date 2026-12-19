@@ -163,19 +163,17 @@ export async function settleCloudGrowthOccurrenceUsageInTx(
     }, select: { id: true } });
 }
 
-/** Account erasure already holds the exclusive Account fence, ahead of the FK cascade. */
-export async function releaseErasedAccountCloudGrowthUsageInTx(tx: Tx, accountId: string): Promise<void> {
-    const runs = await tx.automationRun.findMany({
-        where: {
-            accountId,
-            state: { in: ['queued', 'claimed', 'running'] },
-            cloudGrowthUsageReservation: { not: prismaRuntime.DbNull },
-        },
-        select: { id: true, cloudJobKind: true, cloudGrowthUsageReservation: true },
-        orderBy: { id: 'asc' },
-    });
-    if (runs.length === 0) return;
-
+/** Settles growth usage reservations across a batch of loaded runs in deterministic bucket order. */
+export async function settleCloudGrowthOccurrenceUsageBatchInTx(
+    tx: Tx,
+    params: Readonly<{
+        accountId: string;
+        runs: readonly Readonly<{ id: string; cloudJobKind: string | null; cloudGrowthUsageReservation: unknown }>[];
+        settled: boolean;
+        disposition?: 'terminal' | 'reclaimed';
+    }>,
+): Promise<void> {
+    const disposition = params.disposition ?? 'terminal';
     const buckets = new Map<string, {
         ownerKind: 'account' | 'team';
         ownerId: string;
@@ -187,9 +185,9 @@ export async function releaseErasedAccountCloudGrowthUsageInTx(tx: Tx, accountId
     const crawlProgressEvents: Array<{ runId: string; type: 'seo_crawl_progress'; payload: { pagesVisited: number } }> = [];
     const clearReservationRunIds: string[] = [];
 
-    for (const run of runs) {
+    for (const run of params.runs) {
         if (run.cloudGrowthUsageReservation === null) continue;
-        const parsed = parseCloudGrowthSettlement(run, false);
+        const parsed = parseCloudGrowthSettlement(run, params.settled);
         const bucketKey = `${parsed.ownerKind}\u0000${parsed.ownerId}\u0000${parsed.period}\u0000${parsed.metric}`;
         const existing = buckets.get(bucketKey);
         if (existing) {
@@ -205,13 +203,14 @@ export async function releaseErasedAccountCloudGrowthUsageInTx(tx: Tx, accountId
                 settledDelta: parsed.settledDelta,
             });
         }
-        if (parsed.crawlUsedPages !== null) {
+        if (parsed.crawlUsedPages !== null && disposition === 'terminal') {
             crawlProgressEvents.push({
                 runId: run.id,
                 type: 'seo_crawl_progress',
                 payload: { pagesVisited: parsed.crawlUsedPages },
             });
-        } else {
+        }
+        if (parsed.crawlUsedPages === null || disposition === 'reclaimed') {
             clearReservationRunIds.push(run.id);
         }
     }
@@ -222,7 +221,7 @@ export async function releaseErasedAccountCloudGrowthUsageInTx(tx: Tx, accountId
             ownerKind: bucket.ownerKind,
             ownerId: bucket.ownerId,
             period: bucket.period,
-            accountId,
+            accountId: params.accountId,
             metric: bucket.metric,
             reservedDelta: bucket.reservedDelta,
             settledDelta: bucket.settledDelta,
@@ -239,4 +238,24 @@ export async function releaseErasedAccountCloudGrowthUsageInTx(tx: Tx, accountId
             data: { cloudGrowthUsageReservation: prismaRuntime.DbNull },
         });
     }
+}
+
+/** Account erasure already holds the exclusive Account fence, ahead of the FK cascade. */
+export async function releaseErasedAccountCloudGrowthUsageInTx(tx: Tx, accountId: string): Promise<void> {
+    const runs = await tx.automationRun.findMany({
+        where: {
+            accountId,
+            state: { in: ['queued', 'claimed', 'running'] },
+            cloudGrowthUsageReservation: { not: prismaRuntime.DbNull },
+        },
+        select: { id: true, cloudJobKind: true, cloudGrowthUsageReservation: true },
+        orderBy: { id: 'asc' },
+    });
+    if (runs.length === 0) return;
+    await settleCloudGrowthOccurrenceUsageBatchInTx(tx, {
+        accountId,
+        runs,
+        settled: false,
+        disposition: 'terminal',
+    });
 }

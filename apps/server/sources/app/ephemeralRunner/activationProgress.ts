@@ -28,7 +28,7 @@ import {
     reconcileRunnerActivationCurrentnessInTx,
 } from "./activationCurrentness";
 import {
-    projectRunnerActivation,
+    RUNNER_ACTIVATION_BINDING_SELECT,
     runnerActivationBinding,
     type ActivationRow,
 } from "./activationService";
@@ -42,9 +42,38 @@ export type StoreRunnerActivationProgressResult<T> =
     | Readonly<{ status: "stored"; value: T }>
     | Readonly<{ status: "unavailable" | "conflict" | "invalid_proof" }>;
 
+const RUNNER_ACTIVATION_CLAIMED_PROGRESS_SELECT = {
+    ...RUNNER_ACTIVATION_BINDING_SELECT,
+    state: true,
+    closeReason: true,
+    progressPhase: true,
+    claim: true,
+    endpointFacts: true,
+    credentialSelection: true,
+    review: true,
+    consent: true,
+    readiness: true,
+} as const;
+
+type ClaimedProgressActivationRow = Pick<ActivationRow, keyof typeof RUNNER_ACTIVATION_CLAIMED_PROGRESS_SELECT>;
+
+const RUNNER_ACTIVATION_CONSENT_PREFLIGHT_SELECT = {
+    ...RUNNER_ACTIVATION_BINDING_SELECT,
+    claim: true,
+    review: true,
+} as const;
+
+const RUNNER_ACTIVATION_READINESS_PREFLIGHT_SELECT = {
+    ...RUNNER_ACTIVATION_BINDING_SELECT,
+    claim: true,
+    review: true,
+    consent: true,
+    credentialSelection: true,
+} as const;
+
 async function reviewMatchesCanonicalCredentialSelectionInTx(
     tx: Tx,
-    row: ActivationRow,
+    row: ClaimedProgressActivationRow,
     review: RunnerActivationReviewV1,
 ): Promise<boolean> {
     const endpointFacts = RunnerEndpointFactsV1Schema.safeParse(row.endpointFacts);
@@ -65,7 +94,7 @@ async function reviewMatchesCanonicalCredentialSelectionInTx(
 
 async function withCurrentClaimedActivation<T>(
     activationId: string,
-    action: (tx: Tx, row: ActivationRow, current: Extract<RunnerCreatorCurrentness, { status: "ready" }>) => Promise<T>,
+    action: (tx: Tx, row: ClaimedProgressActivationRow, current: Extract<RunnerCreatorCurrentness, { status: "ready" }>) => Promise<T>,
 ): Promise<T | null> {
     const result = await inTx(async (tx) => {
         const initial = await tx.ephemeralRunnerActivation.findUnique({
@@ -80,7 +109,10 @@ async function withCurrentClaimedActivation<T>(
             throw error;
         }
         await acquireRunnerActivationLockInTx(tx, activationId);
-        const row = await tx.ephemeralRunnerActivation.findUnique({ where: { id: activationId } });
+        const row = await tx.ephemeralRunnerActivation.findUnique({
+            where: { id: activationId },
+            select: RUNNER_ACTIVATION_CLAIMED_PROGRESS_SELECT,
+        });
         if (!row) return null;
         const current = await readRunnerCreatorCurrentnessInTx(tx, row.creatorAccountId);
         const reconciled = await reconcileRunnerActivationCurrentnessInTx(tx, row, current);
@@ -211,7 +243,10 @@ export async function storeRunnerActivationConsent(params: Readonly<{
     activationId: string;
     consent: unknown;
 }>): Promise<StoreRunnerActivationProgressResult<RunnerConsentV1>> {
-    const preflight = await db.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId } });
+    const preflight = await db.ephemeralRunnerActivation.findUnique({
+        where: { id: params.activationId },
+        select: RUNNER_ACTIVATION_CONSENT_PREFLIGHT_SELECT,
+    });
     if (!preflight || preflight.claim === null || preflight.review === null) return { status: "unavailable" };
     const preflightReview = RunnerActivationReviewV1Schema.safeParse(preflight.review);
     if (!preflightReview.success || !verifyRunnerConsentV1({
@@ -254,7 +289,10 @@ export async function storeRunnerActivationReadiness(params: Readonly<{
     activationId: string;
     readiness: unknown;
 }>): Promise<StoreRunnerActivationProgressResult<RunnerReadinessV1>> {
-    const preflight = await db.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId } });
+    const preflight = await db.ephemeralRunnerActivation.findUnique({
+        where: { id: params.activationId },
+        select: RUNNER_ACTIVATION_READINESS_PREFLIGHT_SELECT,
+    });
     if (!preflight) return { status: "unavailable" };
     if (!verifyRunnerReadinessForActivation(preflight, params.readiness)) return { status: "invalid_proof" };
     const result = await withCurrentClaimedActivation(params.activationId, async (tx, row) => {

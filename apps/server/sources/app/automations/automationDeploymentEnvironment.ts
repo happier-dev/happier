@@ -4,6 +4,7 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/he
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { afterTx, type Tx } from '@/storage/inTx';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 
@@ -14,7 +15,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
 import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { AutomationValidationError } from './automationValidation';
-import { ensureAutomationEventCatalogStateTx } from './automationEnabledTransition';
+import { incrementAutomationEventCatalogRevisionsTx } from './automationEnabledTransition';
 import { automationListItemSelect } from './automationPersistenceSelect';
 import { projectAutomationPullRequestWatches } from './automationPullRequestWatch';
 import { markSharedWorkflowTriggerSummariesChangedInTx, publishAutomationMutationsBatchInTx } from './automationSharedWorkflowSummaries';
@@ -35,15 +36,22 @@ export async function clearErasedAccountDeploymentEnvironmentReferencesInTx(tx: 
             OR: [{ accountId: input.accountId }, { deletedAt: { not: null } }] },
             data: { deploymentEnvironmentId: null, deploymentPreviewRole: null } });
     }
-    const erasedEnvironmentIds = new Set(input.environmentIds);
+    const erasedEnvironmentIds = [...new Set(input.environmentIds)];
+    const erasedEnvironmentIdSet = new Set(erasedEnvironmentIds);
     const { DbNull } = getActivePrismaRuntime();
-    const survivingHints = await tx.accountChange.findMany({
-        where: { kind: 'automation', accountId: { not: input.accountId }, hint: { not: DbNull } },
-        select: { accountId: true, entityId: true, hint: true },
-    });
+    const survivingHints: Array<{ accountId: string; entityId: string; hint: unknown }> = [];
+    for (const ids of portableQueryChunks({ values: erasedEnvironmentIds, bindingsPerValue: 2, fixedBindings: 3 })) {
+        const hintFilter = ids.length === 1
+            ? { hint: jsonPathEquals(['deploymentSavedCheckEnvironmentId'], ids[0]!) }
+            : { OR: ids.map(environmentId => ({ hint: jsonPathEquals(['deploymentSavedCheckEnvironmentId'], environmentId) })) };
+        survivingHints.push(...await tx.accountChange.findMany({
+            where: { kind: 'automation', accountId: { not: input.accountId }, ...hintFilter },
+            select: { accountId: true, entityId: true, hint: true },
+        }));
+    }
     const toScrub = survivingHints.filter(row => {
         const targets = readDeploymentSavedCheckChangeTargetsV1([{ kind: 'automation', entityId: row.entityId, hint: row.hint }]);
-        return targets !== undefined && targets.some(id => erasedEnvironmentIds.has(id));
+        return targets !== undefined && targets.some(id => erasedEnvironmentIdSet.has(id));
     });
     for (const chunk of portableQueryChunks({ values: toScrub, bindingsPerValue: 2, fixedBindings: 2 })) {
         await tx.accountChange.updateMany({
@@ -162,8 +170,8 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
     const eventCatalogAccountIds = [...new Set(enabledJobs
         .filter(job => job.raw.triggers.some(trigger => trigger.kind === 'pluginEvent'))
         .map(job => job.accountId))].sort();
-    for (const accountId of eventCatalogAccountIds) {
-        await ensureAutomationEventCatalogStateTx({ tx, accountId, projectionChanged: true });
+    if (eventCatalogAccountIds.length > 0) {
+        await incrementAutomationEventCatalogRevisionsTx(tx, eventCatalogAccountIds);
     }
 
     const sharedWorkflowAutomationIds = enabledJobs

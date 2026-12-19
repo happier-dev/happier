@@ -734,19 +734,46 @@ export function queuedArmedWorkflowRunsWhere(accountId: string, automationId: st
     };
 }
 
+async function withdrawQueuedArmedWorkflowStartsForAutomationsInTx(
+    tx: Tx, input: Readonly<{ accountId: string; automationIds: readonly string[]; now: Date }>,
+): Promise<void> {
+    const { accountId, now } = input;
+    const uniqueAutomationIds = [...new Set(input.automationIds)].sort();
+    if (uniqueAutomationIds.length === 0) return;
+    const runs: Array<{ id: string; automationId: string | null; revision: number }> = [];
+    for (const chunk of portableQueryChunks({ values: uniqueAutomationIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        const where: Prisma.AutomationRunWhereInput = chunk.length === 1
+            ? queuedArmedWorkflowRunsWhere(accountId, chunk[0]!)
+            : {
+                accountId, automationId: { in: [...chunk] }, state: 'queued', attempt: 0, workflowCustodyState: 'pending',
+                startedAt: null, producedSessionId: null, workflowAcceptedSnapshotEnvelope: null,
+                automation: { is: { armedWorkflowGrant: { not: prismaRuntime.DbNull } } },
+            };
+        runs.push(...await tx.automationRun.findMany({
+            where,
+            select: { id: true, automationId: true, revision: true },
+            orderBy: [{ automationId: 'asc' }, { id: 'asc' }],
+        }));
+    }
+    for (const run of runs) {
+        if (run.automationId === null) continue;
+        await failAutomationRunWithoutContentInTx({
+            tx, accountId, runId: run.id, previousState: 'queued', now,
+            where: { ...queuedArmedWorkflowRunsWhere(accountId, run.automationId), revision: run.revision },
+            errorCode: rearmRequired.status, settleWorkflowCustody: true,
+        });
+    }
+}
+
 /** Retire pending work while the previous arm is still identifiable in its locked definition. */
 export async function withdrawQueuedArmedWorkflowStartsInTx(
     tx: Tx, input: Readonly<{ accountId: string; automationId: string; now: Date }>,
 ): Promise<void> {
-    const { accountId, automationId, now } = input;
-    const where = queuedArmedWorkflowRunsWhere(accountId, automationId);
-    const runs = await tx.automationRun.findMany({ where, select: { id: true, revision: true }, orderBy: { id: 'asc' } });
-    for (const run of runs) {
-        await failAutomationRunWithoutContentInTx({
-            tx, accountId, runId: run.id, previousState: 'queued', now,
-            where: { ...where, revision: run.revision }, errorCode: rearmRequired.status, settleWorkflowCustody: true,
-        });
-    }
+    await withdrawQueuedArmedWorkflowStartsForAutomationsInTx(tx, {
+        accountId: input.accountId,
+        automationIds: [input.automationId],
+        now: input.now,
+    });
 }
 
 /** Arms held by Happier: sealed for this Home or for the person's private Broker. One opt-in admits and withdraws both. */
@@ -793,9 +820,11 @@ export async function withdrawHostedEscrowArmsInTx(tx: Tx, accountId: string, no
     const where = heldByHappierArmsWhere(accountId);
     const arms = await tx.automation.findMany({ where, select: { id: true }, orderBy: { id: 'asc' } });
     if (arms.length === 0) return;
-    for (const arm of arms) {
-        await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId, automationId: arm.id, now });
-    }
+    await withdrawQueuedArmedWorkflowStartsForAutomationsInTx(tx, {
+        accountId,
+        automationIds: arms.map(arm => arm.id),
+        now,
+    });
     await tx.automation.updateMany({ where, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
 }
 

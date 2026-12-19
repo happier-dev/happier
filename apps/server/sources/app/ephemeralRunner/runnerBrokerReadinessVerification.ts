@@ -12,7 +12,12 @@ import type { AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/au
 
 import type { Tx } from "@/storage/inTx";
 import { readRunnerActivationInvalidationReason, readRunnerCreatorCurrentnessInTx } from "./activationCurrentness";
-import { runnerActivationBinding, type ActivationRow } from "./activationService";
+import {
+    RUNNER_ACTIVATION_BINDING_SELECT,
+    runnerActivationBinding,
+    type ActivationRow,
+    type RunnerActivationBindingRow,
+} from "./activationService";
 import { readRunnerActivationAuthenticationEvidence } from "./activationAuthentication";
 import { StoredRunnerCredentialSelectionV1Schema } from "./credentialSelectionRecord";
 
@@ -32,8 +37,26 @@ export type VerifiedRunnerBrokerReadinessCurrentness = Readonly<{
  * materialization consume this owner so the latter cannot trust a stale or
  * partially corrupted persisted projection.
  */
+export type RunnerReadinessVerificationRow = RunnerActivationBindingRow & Pick<
+    ActivationRow,
+    "claim" | "review" | "consent" | "credentialSelection"
+>;
+
+const RUNNER_BROKER_READINESS_SELECT = {
+    ...RUNNER_ACTIVATION_BINDING_SELECT,
+    state: true,
+    closeReason: true,
+    claim: true,
+    review: true,
+    consent: true,
+    credentialSelection: true,
+    authenticationEvidence: true,
+} as const;
+
+export type RunnerBrokerReadinessRow = Pick<ActivationRow, keyof typeof RUNNER_BROKER_READINESS_SELECT>;
+
 export function verifyRunnerReadinessForActivation(
-    row: ActivationRow,
+    row: RunnerReadinessVerificationRow,
     input: unknown,
 ): RunnerReadinessV1 | null {
     if (row.claim === null || row.review === null || row.consent === null) return null;
@@ -70,7 +93,10 @@ export async function readVerifiedRunnerBrokerReadinessInTx(
 ): Promise<VerifiedRunnerBrokerReadinessCurrentness | null> {
     const parsed = RunnerBrokerReadinessRequestV1Schema.safeParse(request);
     if (!parsed.success) return null;
-    const row = await tx.ephemeralRunnerActivation.findUnique({ where: { id: parsed.data.activationId } });
+    const row = await tx.ephemeralRunnerActivation.findUnique({
+        where: { id: parsed.data.activationId },
+        select: RUNNER_BROKER_READINESS_SELECT,
+    });
     if (!row || row.state !== "consented") return null;
     const current = await readRunnerCreatorCurrentnessInTx(tx, row.creatorAccountId);
     if (readRunnerActivationInvalidationReason(row, current) !== null) return null;
@@ -79,7 +105,7 @@ export async function readVerifiedRunnerBrokerReadinessInTx(
 
 /** Shared proof verification for a snapshot read or a locked and reconciled activation. */
 export function verifyRunnerBrokerReadinessForCurrentActivation(
-    row: ActivationRow,
+    row: RunnerBrokerReadinessRow,
     candidate: RunnerBrokerReadinessRequestV1,
 ): VerifiedRunnerBrokerReadinessCurrentness | null {
     if (row.state !== "consented" || candidate.activationId !== row.id) return null;

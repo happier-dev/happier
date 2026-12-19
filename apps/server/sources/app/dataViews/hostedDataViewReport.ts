@@ -7,6 +7,7 @@ import { HostedDataViewReportSnapshotV1Schema } from '@happier-dev/protocol/repo
 import { z } from 'zod';
 
 import { hostedAnalyticsDigestRange, type HostedAnalyticsViewSource } from './hostedAnalyticsViewDefinition';
+import type { HostedDataViewRunProjection } from './hostedDataViewEffect';
 import { openHostedDataViewRunProjection, sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 type View = Readonly<{ id: string; accountId: string; revision: number; outputBytesLimit: number }>;
@@ -90,9 +91,12 @@ export function readHostedDataViewReport(view: View, bytes: Uint8Array<ArrayBuff
 
 /** Freeze the admitted, bounded source output through the same declarative data contract as a Board report. */
 export function freezeHostedDataViewReport(view: View, scheduledFor: number,
-    sourceBytes: Uint8Array<ArrayBuffer>, display?: HostedReportDisplay): Readonly<{ snapshot: Report; ciphertext: Uint8Array }> | null {
+    sourceInput: Uint8Array<ArrayBuffer> | HostedDataViewRunProjection,
+    display?: HostedReportDisplay): Readonly<{ snapshot: Report; ciphertext: Uint8Array }> | null {
     const owner = { accountId: view.accountId, viewId: view.id };
-    const source = openHostedDataViewRunProjection(owner, sourceBytes);
+    const source = sourceInput instanceof Uint8Array
+        ? openHostedDataViewRunProjection(owner, sourceInput)
+        : sourceInput;
     if (!source || !display) return null;
     const node = source.sourceKind === 'database_query' && display.kind !== 'analytics' ? databaseNode(display, source.projection, scheduledFor)
         : source.sourceKind === 'analytics_view' && display.kind === 'analytics' ? nativeChart(display.definition, source.projection, scheduledFor) : null;

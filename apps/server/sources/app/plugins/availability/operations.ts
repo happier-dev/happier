@@ -29,7 +29,7 @@ import { decodePackageAssetArchiveBodyV1, openPackageAssetArchiveV1, PLUGIN_PACK
 import * as privacyKit from "privacy-kit";
 import type { VerifiedPluginInstallationPublisher } from "@/app/plugins/installations/publisherProof";
 
-import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged, markSqlitePluginAvailabilityChanges } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged, markPluginAvailabilityChanges } from "@/app/changes/markAccountChanged";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { resolvePluginUiArtifactHostingCapability } from "@/app/features/pluginsFeature";
@@ -1814,12 +1814,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 ...unreadablePluginIds,
             ]);
             const orderedChanges = [...changedPluginIds].sort(comparePluginIds);
-            if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") {
-                await yieldToEventLoop();
-                markSqlitePluginAvailabilityChanges(tx, params.accountId, orderedChanges.map(availabilityChangeHint));
-            } else {
-                for (const pluginId of orderedChanges) await markAvailabilityChangedTx(tx, params.accountId, pluginId);
-            }
+            await markPluginAvailabilityChanges(tx, params.accountId, orderedChanges.map(availabilityChangeHint));
             return { revision: nextRevision, outcome: "replaced" };
         });
         if (result.outcome === 'replaced') emitHostedPresetWake({ kind: 'machine', machineId: params.publisherMachineId });
@@ -2357,7 +2352,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                             }
                         }
                         await applyPluginDeclarationWritesTx(tx, params.accountId, batch.declarationWrites);
-                        markSqlitePluginAvailabilityChanges(tx, params.accountId, batch.changedPluginIds.map(availabilityChangeHint));
+                        await markPluginAvailabilityChanges(tx, params.accountId, batch.changedPluginIds.map(availabilityChangeHint));
                         // Let unrelated requests run between SQLite's synchronous
                         // declaration insert and the transaction's durable commit.
                         if (batch.declarationWrites.length > 0) await yieldToEventLoop();

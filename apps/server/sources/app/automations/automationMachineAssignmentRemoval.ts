@@ -9,8 +9,8 @@ import {
 
 import {
     emitAutomationAssignmentMutationAfterTx,
-    ensureAutomationEventCatalogStateTx,
 } from "./automationCrudService";
+import { incrementAutomationEventCatalogRevisionsTx } from "./automationEnabledTransition";
 import { acquireAccountSessionOwnerMetadataFencesInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { getWorkflowPublicationAudienceInTx, type WorkflowPublicationScope, type WorkflowPublicationAudience } from "@/app/workflows/workflowPublicationAudience";
@@ -37,7 +37,7 @@ import {
 import {
     emitAutomationRunTransition,
     emitAutomationUpsert,
-    markAutomationRunSummariesChangedTx,
+    markAutomationRunSummariesChangedBatchTx,
 } from "./automationChangePublisher";
 import { automationListItemSelect, automationRunItemSelect } from "./automationPersistenceSelect";
 import { projectAutomationPullRequestWatches } from "./automationPullRequestWatch";
@@ -51,7 +51,7 @@ import {
     type AutomationListItem,
     type AutomationRunItem,
 } from "./automationTypes";
-import { settleAutomationReplyHandoffsForRevokedMachineTx } from "./automationReplyHandoffService";
+import { settleAutomationReplyHandoffsForRevokedMachineBatchTx } from "./automationReplyHandoffService";
 import {
     getSessionReviewProjectionIdForRun,
     invalidateSessionReviewProjectionForRunInTx,
@@ -401,15 +401,11 @@ export async function removeAutomationMachineAssignmentsTx(
                 catalogChangedAccountIds.add(item.accountId);
             }
         }
-        for (const accountId of [...catalogChangedAccountIds].sort()) {
+        if (catalogChangedAccountIds.size > 0) {
             // The enabled Event definition left the visible source
             // projection, so watchers must re-adopt through the
-            // canonical catalog revision owner — once per affected Account.
-            await ensureAutomationEventCatalogStateTx({
-                tx: params.tx,
-                accountId,
-                projectionChanged: true,
-            });
+            // canonical catalog revision owner — batched across affected Accounts.
+            await incrementAutomationEventCatalogRevisionsTx(params.tx, [...catalogChangedAccountIds]);
         }
     }
 
@@ -672,14 +668,12 @@ export async function removeAutomationMachineAssignmentsTx(
         now,
         knownMaxConcurrentRunsByAutomationId,
     });
-    for (const accountId of accountModes.keys()) {
-        await settleAutomationReplyHandoffsForRevokedMachineTx({
-            tx: params.tx,
-            accountId,
-            machineId: params.machineId,
-            now,
-        });
-    }
+    await settleAutomationReplyHandoffsForRevokedMachineBatchTx({
+        tx: params.tx,
+        accountIds: [...accountModes.keys()],
+        machineId: params.machineId,
+        now,
+    });
 
     return { affectedAutomationIds, disabledAutomationIds };
 }
@@ -1025,7 +1019,6 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
 
             const seenReviewSessionIds = new Set<string>();
             const workflowRunEntityRecipients = new Map<string, Set<string>>();
-            const runsByAccount = new Map<string, Array<{ automationId: string; runId: string }>>();
             const wakeCandidatesByKey = new Map<string, { accountId: string; automationId: string; runId: string }>();
 
             await advanceAutomationScheduleCursorsAfterTerminalRunsTx({
@@ -1048,9 +1041,6 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
                     }
                     set.add(settledRun.accountId);
                 }
-                const accountRuns = runsByAccount.get(settledRun.accountId);
-                if (accountRuns) accountRuns.push({ automationId: settledRun.automationId, runId: settledRun.id });
-                else runsByAccount.set(settledRun.accountId, [{ automationId: settledRun.automationId, runId: settledRun.id }]);
 
                 if (occupiesAutomationRuleSlot(settlement.previousState, "pending")) {
                     const wakeKey = `${settledRun.accountId}\0${settledRun.automationId}`;
@@ -1072,11 +1062,14 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
                 );
             }
 
-            const summaryCursorByRunId = new Map<string, AccountChangePublication>();
-            for (const [accountId, runs] of runsByAccount) {
-                const cursors = await markAutomationRunSummariesChangedTx(params.tx, { accountId, runs });
-                for (const [runId, cursor] of cursors) summaryCursorByRunId.set(runId, cursor);
-            }
+            const summaryCursorByRunId = await markAutomationRunSummariesChangedBatchTx(
+                params.tx,
+                settledItems.map(({ settledRun }) => ({
+                    accountId: settledRun.accountId,
+                    automationId: settledRun.automationId,
+                    runId: settledRun.id,
+                })),
+            );
 
             if (wakeCandidatesByKey.size > 0) {
                 const unknownAutomationIds: string[] = [];

@@ -413,7 +413,7 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
                 input: { claims },
             }));
             expect(captured.result).toEqual({ results: pluginIds.map((pluginId) => ({ pluginId })) });
-            expect(captured.summary?.sqlCount).toBe(44);
+            expect(captured.summary?.sqlCount).toBe(38);
             expect(transactions).toHaveBeenCalledTimes(1);
 
             const readPublished = () => db.accountPluginIntent.findMany({
@@ -458,7 +458,7 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
         }
     });
 
-    it("keeps the cold SQLite statement slope at three per claim plus missing contract inserts", async () => {
+    it("keeps the cold SQLite statement slope at two per claim plus missing contract inserts", async () => {
         const ops = createPluginAvailabilityOperations({ resolveHostingCapability: () => ({ enabled: false }) });
         const captures = [];
         for (const size of [1, 8, 50]) {
@@ -498,7 +498,7 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
         // requests share the grouped path and each needs one insert per contract.
         expect([single, small, large].map(({ fresh }) => fresh.groups.quotaCensus)).toEqual([1, 1, 1]);
         expect([single, small, large].map(({ fresh }) => fresh.groups.readinessContractRead ?? 0)).toEqual([0, 0, 0]);
-        expect(large.fresh.sql - small.fresh.sql).toBe((50 - 8) * (3 + 1));
+        expect(large.fresh.sql - small.fresh.sql).toBe((50 - 8) * (2 + 1));
         expect([single, small, large].map(({ replay }) => replay.sql)).toEqual([5, 12, 54]);
         expect([single, small, large].map(({ replay }) => replay.groups.quotaCensus ?? 0)).toEqual([0, 0, 0]);
     });

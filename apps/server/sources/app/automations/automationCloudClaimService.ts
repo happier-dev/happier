@@ -16,12 +16,16 @@ import { decryptString, encryptString } from '@/modules/encrypt';
 import { retainedScheduledPublication, selectedScheduledDraft } from '@happier-dev/plugins-social/scheduled-posts';
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './automationValidation';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
 import { retainHostedDataViewResultInTx } from '@/app/dataViews/hostedDataViewRemovalService';
-import { settleCloudGrowthOccurrenceUsageInTx } from './automationCloudGrowthUsage';
+import { settleCloudGrowthOccurrenceUsageBatchInTx, settleCloudGrowthOccurrenceUsageInTx } from './automationCloudGrowthUsage';
+import { automationRunItemSelect } from './automationPersistenceSelect';
+import { decodeAutomationRunCause, projectAutomationOriginRun } from './automationRunCauseCodec';
+import type { AutomationRunItem } from './automationTypes';
 import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
-import { applyAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
+import { applyAutomationRunTerminalEffectsTx, applyBatchAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { decideWorkflowMetricAlertObservation, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowAlertConditionStateV1Schema, type WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -225,30 +229,160 @@ async function settleCloudRunInTx(params: {
     return true;
 }
 
+const CLOUD_CLAIM_SCAN_BATCH_SIZE = 25;
+const cloudClaimDataViewPrefetchSelect = {
+    id: true,
+    accountId: true,
+    sourceKind: true,
+    revision: true,
+    invalidatedAt: true,
+} as const;
+
+type CloudRunCandidate = Prisma.AutomationRunGetPayload<{ select: typeof cloudRunSelect }>;
+type PrefetchedCloudClaimDataView = Prisma.DataViewGetPayload<{ select: typeof cloudClaimDataViewPrefetchSelect }>;
+type CloudClaimTxOutcome =
+    | Readonly<{ kind: 'claimed'; claim: CloudAutomationClaim }>
+    | Readonly<{
+        kind: 'skip';
+        unreadyAccount?: true;
+        sqlCap?: Readonly<{ tenantCapped: boolean; globalCapped: boolean }>;
+    }>;
+
 /** Claims one durable Cloud occurrence; the frozen Run remains the execution authority. */
 export async function claimNextCloudAutomationRun(params: { workerId: string }): Promise<CloudAutomationClaim | null> {
     const visited = new Set<string>();
+    const unreadyAccountIds = new Set<string>();
+    const sqlCappedAccountIds = new Set<string>();
+    const prefetchedDataViews = new Map<string, PrefetchedCloudClaimDataView | null>();
+    let globalSqlCapped = false;
+    let queuedBuffer: CloudRunCandidate[] = [];
+    let leasedBuffer: CloudRunCandidate[] = [];
+    let queuedCursor: Readonly<{ dueAt: Date; id: string }> | null = null;
+    let leasedCursor: Readonly<{ leaseExpiresAt: Date; id: string }> | null = null;
+    let queuedExhausted = false;
+    let leasedExhausted = false;
+
+    const refillBuffers = async (now: Date) => {
+        const needsQueued = queuedBuffer.length === 0 && !queuedExhausted;
+        const needsLeased = leasedBuffer.length === 0 && !leasedExhausted;
+        if (!needsQueued && !needsLeased) return;
+        const [queuedRows, leasedRows] = await Promise.all([
+            needsQueued
+                ? db.automationRun.findMany({
+                    where: {
+                        cloudJobKind: { in: [...claimableCloudJobKinds] },
+                        state: 'queued',
+                        dueAt: { lte: now },
+                        ...(queuedCursor
+                            ? { OR: [{ dueAt: { gt: queuedCursor.dueAt } }, { dueAt: queuedCursor.dueAt, id: { gt: queuedCursor.id } }] }
+                            : {}),
+                    },
+                    orderBy: [{ dueAt: 'asc' }, { id: 'asc' }],
+                    take: CLOUD_CLAIM_SCAN_BATCH_SIZE,
+                    select: cloudRunSelect,
+                })
+                : Promise.resolve(null),
+            needsLeased
+                ? db.automationRun.findMany({
+                    where: {
+                        cloudJobKind: { in: [...claimableCloudJobKinds] },
+                        state: { in: ['claimed', 'running'] },
+                        leaseExpiresAt: workerLeaseExpiredWhere(now),
+                        ...(leasedCursor
+                            ? {
+                                OR: [
+                                    { leaseExpiresAt: { gt: leasedCursor.leaseExpiresAt } },
+                                    { leaseExpiresAt: leasedCursor.leaseExpiresAt, id: { gt: leasedCursor.id } },
+                                ],
+                            }
+                            : {}),
+                    },
+                    orderBy: [{ leaseExpiresAt: 'asc' }, { id: 'asc' }],
+                    take: CLOUD_CLAIM_SCAN_BATCH_SIZE,
+                    select: cloudRunSelect,
+                })
+                : Promise.resolve(null),
+        ]);
+        if (queuedRows !== null) {
+            if (queuedRows.length < CLOUD_CLAIM_SCAN_BATCH_SIZE) queuedExhausted = true;
+            if (queuedRows.length > 0) {
+                const last = queuedRows[queuedRows.length - 1]!;
+                queuedCursor = { dueAt: last.dueAt, id: last.id };
+                queuedBuffer = queuedRows;
+            }
+        }
+        if (leasedRows !== null) {
+            if (leasedRows.length < CLOUD_CLAIM_SCAN_BATCH_SIZE) leasedExhausted = true;
+            if (leasedRows.length > 0) {
+                const last = leasedRows[leasedRows.length - 1]!;
+                if (last.leaseExpiresAt !== null) {
+                    leasedCursor = { leaseExpiresAt: last.leaseExpiresAt, id: last.id };
+                } else {
+                    leasedExhausted = true;
+                }
+                leasedBuffer = leasedRows;
+            }
+        }
+    };
+
+    const prefetchBufferedDataViews = async (currentCandidate: CloudRunCandidate) => {
+        const missingIds = new Set<string>();
+        const collect = (run: CloudRunCandidate) => {
+            if (run.cloudJobKind === 'data_view_run' && run.cloudDataViewId !== null && !prefetchedDataViews.has(run.cloudDataViewId)) {
+                missingIds.add(run.cloudDataViewId);
+            }
+        };
+        collect(currentCandidate);
+        for (const run of queuedBuffer) collect(run);
+        for (const run of leasedBuffer) collect(run);
+        if (missingIds.size === 0) return;
+        const orderedIds = [...missingIds];
+        for (const id of orderedIds) prefetchedDataViews.set(id, null);
+        for (const chunk of portableQueryChunks({ values: orderedIds, bindingsPerValue: 1 })) {
+            const rows = await db.dataView.findMany({
+                where: { id: { in: [...chunk] } },
+                select: cloudClaimDataViewPrefetchSelect,
+            });
+            for (const row of rows) prefetchedDataViews.set(row.id, row);
+        }
+    };
+
     while (true) {
         const now = new Date();
-        const [queued, leased] = await Promise.all([
-            db.automationRun.findFirst({ where: { cloudJobKind: { in: [...claimableCloudJobKinds] },
-                state: 'queued', dueAt: { lte: now }, id: { notIn: [...visited] } },
-            orderBy: [{ dueAt: 'asc' }, { id: 'asc' }], select: cloudRunSelect }),
-            db.automationRun.findFirst({ where: { cloudJobKind: { in: [...claimableCloudJobKinds] },
-                state: { in: ['claimed', 'running'] }, leaseExpiresAt: workerLeaseExpiredWhere(now),
-                id: { notIn: [...visited] } },
-            orderBy: [{ leaseExpiresAt: 'asc' }, { id: 'asc' }], select: cloudRunSelect }),
-        ]);
+        await refillBuffers(now);
+        const queued = queuedBuffer[0] ?? null;
+        const leased = leasedBuffer[0] ?? null;
         const candidate = queued && leased
-            ? queued.dueAt.getTime() <= (leased.leaseExpiresAt?.getTime() ?? Infinity) ? queued : leased
-            : queued ?? leased;
+            ? queued.dueAt.getTime() <= (leased.leaseExpiresAt?.getTime() ?? Infinity)
+                ? queuedBuffer.shift()!
+                : leasedBuffer.shift()!
+            : queued
+                ? queuedBuffer.shift()!
+                : leased
+                    ? leasedBuffer.shift()!
+                    : null;
         if (!candidate) return null;
+        if (visited.has(candidate.id) || unreadyAccountIds.has(candidate.accountId)) continue;
+        if (candidate.cloudJobKind === 'data_view_run' && candidate.cloudDataViewId !== null
+            && (globalSqlCapped || sqlCappedAccountIds.has(candidate.accountId))) {
+            if (!prefetchedDataViews.has(candidate.cloudDataViewId)) {
+                await prefetchBufferedDataViews(candidate);
+            }
+            const prefetched = prefetchedDataViews.get(candidate.cloudDataViewId);
+            if (prefetched && prefetched.accountId === candidate.accountId
+                && prefetched.sourceKind === 'database_query'
+                && prefetched.invalidatedAt === null
+                && prefetched.revision === candidate.cloudDataViewRevision) {
+                visited.add(candidate.id);
+                continue;
+            }
+        }
         visited.add(candidate.id);
-        const outcome = await inTx(async tx => {
+        const outcome: CloudClaimTxOutcome = await inTx(async (tx): Promise<CloudClaimTxOutcome> => {
             await acquireWorkflowPublicationLocksInTx(tx, { accountId: candidate.accountId, runIds: [candidate.id],
                 ...(candidate.automationId ? { automationIds: [candidate.automationId] } : {}) });
             const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, candidate.accountId, 'content');
-            if (fence.status !== 'ready') return { kind: 'skip' as const };
+            if (fence.status !== 'ready') return { kind: 'skip' as const, unreadyAccount: true as const };
             const run = await tx.automationRun.findFirst({ where: { id: candidate.id, accountId: candidate.accountId },
                 select: cloudRunSelect });
             const scheduledCause = run?.causeKind === 'trigger' && run.causeTriggerKind === 'schedule'
@@ -397,7 +531,12 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     }
                     await lockHostedSqlAdmissionInTx(tx);
                     const active = await readActiveHostedSqlCountsInTx(tx, run.accountId, now);
-                    if (active.tenant >= 1 || active.total >= cap) return { kind: 'skip' as const };
+                    if (active.tenant >= 1 || active.total >= cap) {
+                        return {
+                            kind: 'skip' as const,
+                            sqlCap: { tenantCapped: active.tenant >= 1, globalCapped: active.total >= cap },
+                        };
+                    }
                 }
             }
             const leaseExpiresAt = resolveWorkerLeaseExpiresAt({ now, leaseDurationMs: CLOUD_AUTOMATION_LEASE_MS });
@@ -430,6 +569,11 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             return { kind: 'claimed' as const, claim };
         }, { isolationLevel: 'ReadCommitted', transactionClass: 'automation-cloud-claim' });
         if (outcome.kind === 'claimed') return outcome.claim;
+        if (outcome.unreadyAccount) unreadyAccountIds.add(candidate.accountId);
+        if (outcome.sqlCap) {
+            if (outcome.sqlCap.tenantCapped) sqlCappedAccountIds.add(candidate.accountId);
+            if (outcome.sqlCap.globalCapped) globalSqlCapped = true;
+        }
     }
     return null;
 }
@@ -682,21 +826,155 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
 export async function invalidateCloudAutomationRunsInTx(tx: Tx, input: {
     accountId: string; automationId: string; now: Date;
 }): Promise<void> {
-    const runs = await tx.automationRun.findMany({ where: { accountId: input.accountId,
-        automationId: input.automationId, cloudJobKind: { not: null },
-        state: { in: ['queued', 'claimed', 'running'] } },
-        select: { id: true, state: true, cloudJobKind: true, revision: true } });
-    const invalidatedIds: string[] = [];
-    for (const run of runs) {
-        if (run.state !== 'queued' && run.state !== 'claimed' && run.state !== 'running') continue;
+    const rows = await tx.automationRun.findMany({
+        where: {
+            accountId: input.accountId,
+            automationId: input.automationId,
+            cloudJobKind: { not: null },
+            state: { in: ['queued', 'claimed', 'running'] },
+        },
+        select: {
+            ...automationRunItemSelect,
+            cloudGrowthUsageReservation: true,
+        },
+        orderBy: { id: 'asc' },
+    });
+    if (rows.length === 0) return;
+
+    type CandidateEntry = Readonly<{
+        run: AutomationRunItem;
+        previousState: 'queued' | 'claimed' | 'running';
+        blockReplyHandoff: boolean;
+        cloudGrowthUsageReservation: unknown;
+    }>;
+    const partitions = new Map<string, {
+        state: 'queued' | 'claimed' | 'running';
+        revision: number;
+        blockReplyHandoff: boolean;
+        entries: CandidateEntry[];
+    }>();
+    for (const row of rows) {
+        if (row.state !== 'queued' && row.state !== 'claimed' && row.state !== 'running') continue;
         // Social scheduling changes affect future occurrences; the admitted Run owns this publication.
-        if (run.cloudJobKind === 'social_publish') continue;
-        const invalidated = await settleCloudRunInTx({ tx, runId: run.id, accountId: input.accountId,
-            previousState: run.state, state: 'failed', errorCode: 'cloud_occurrence_superseded',
-            now: input.now, revision: run.revision });
-        if (invalidated) invalidatedIds.push(run.id);
+        if (row.cloudJobKind === 'social_publish') continue;
+        const run = projectAutomationOriginRun(row);
+        if (!run) continue;
+        const blockReplyHandoff = decodeAutomationRunCause(run).kind === 'conversation'
+            && run.replyHandoffState === 'awaitingResult';
+        const key = `${row.state}:${row.revision}:${blockReplyHandoff ? 1 : 0}`;
+        let bucket = partitions.get(key);
+        if (!bucket) {
+            bucket = { state: row.state, revision: row.revision, blockReplyHandoff, entries: [] };
+            partitions.set(key, bucket);
+        }
+        bucket.entries.push({
+            run,
+            previousState: row.state,
+            blockReplyHandoff,
+            cloudGrowthUsageReservation: row.cloudGrowthUsageReservation,
+        });
     }
-    for (const runId of invalidatedIds) afterTx(tx, () => publishHomeWorkerWake('growth', runId));
+    if (partitions.size === 0) return;
+
+    const settledEntries: Array<{
+        run: AutomationRunItem;
+        previousState: 'queued' | 'claimed' | 'running';
+        cloudGrowthUsageReservation: unknown;
+    }> = [];
+    for (const bucket of partitions.values()) {
+        for (const chunk of portableQueryChunks({ values: bucket.entries, bindingsPerValue: 1, fixedBindings: 12 })) {
+            const ids = chunk.map((entry) => entry.run.id);
+            const updated = await tx.automationRun.updateMany({
+                where: {
+                    id: { in: ids },
+                    accountId: input.accountId,
+                    state: bucket.state,
+                    revision: bucket.revision,
+                },
+                data: {
+                    state: 'failed',
+                    errorCode: 'cloud_occurrence_superseded',
+                    finishedAt: input.now,
+                    leaseExpiresAt: null,
+                    revision: { increment: 1 },
+                    updatedAt: input.now,
+                    ...(bucket.blockReplyHandoff
+                        ? { replyHandoffState: 'blocked', replyHandoffDueAt: null }
+                        : {}),
+                },
+            });
+            if (updated.count === 0) continue;
+            let transitionedIds: ReadonlySet<string> | null = null;
+            if (updated.count < chunk.length) {
+                const confirmed = await tx.automationRun.findMany({
+                    where: {
+                        id: { in: ids },
+                        accountId: input.accountId,
+                        state: 'failed',
+                        errorCode: 'cloud_occurrence_superseded',
+                        finishedAt: input.now,
+                        revision: bucket.revision + 1,
+                    },
+                    select: { id: true },
+                });
+                transitionedIds = new Set(confirmed.map((row) => row.id));
+            }
+            for (const entry of chunk) {
+                if (transitionedIds && !transitionedIds.has(entry.run.id)) continue;
+                settledEntries.push({
+                    run: {
+                        ...entry.run,
+                        state: 'failed',
+                        errorCode: 'cloud_occurrence_superseded',
+                        finishedAt: input.now,
+                        leaseExpiresAt: null,
+                        revision: entry.run.revision + 1,
+                        updatedAt: input.now,
+                        ...(entry.blockReplyHandoff
+                            ? { replyHandoffState: 'blocked' as const, replyHandoffDueAt: null }
+                            : {}),
+                    },
+                    previousState: entry.previousState,
+                    cloudGrowthUsageReservation: entry.cloudGrowthUsageReservation,
+                });
+            }
+        }
+    }
+    if (settledEntries.length === 0) return;
+    settledEntries.sort((left, right) => (left.run.id < right.run.id ? -1 : left.run.id > right.run.id ? 1 : 0));
+
+    const growthRuns = settledEntries
+        .filter((entry) => (entry.run.cloudJobKind === 'gsc_sync' || entry.run.cloudJobKind === 'seo_crawl')
+            && entry.cloudGrowthUsageReservation !== null)
+        .map((entry) => ({
+            id: entry.run.id,
+            cloudJobKind: entry.run.cloudJobKind,
+            cloudGrowthUsageReservation: entry.cloudGrowthUsageReservation,
+        }));
+    if (growthRuns.length > 0) {
+        await settleCloudGrowthOccurrenceUsageBatchInTx(tx, {
+            accountId: input.accountId,
+            runs: growthRuns,
+            settled: false,
+            disposition: 'terminal',
+        });
+    }
+
+    await applyBatchAutomationRunTerminalEffectsTx({
+        tx,
+        accountId: input.accountId,
+        state: 'failed',
+        now: input.now,
+        entries: settledEntries.map((entry) => ({
+            run: entry.run,
+            previousState: entry.previousState,
+        })),
+    });
+
+    const invalidatedIds = settledEntries.map((entry) => entry.run.id);
+    afterTx(tx, () => {
+        for (const runId of invalidatedIds) publishHomeWorkerWake('growth', runId);
+    });
 }
 
 export async function cancelCloudAutomationRunInTx(tx: Tx, input: {

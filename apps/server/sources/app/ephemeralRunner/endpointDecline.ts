@@ -12,6 +12,14 @@ import { closeEphemeralRunnerActivationInTx } from "./activationLifecycle";
 import { RUNNER_ENDPOINT_PROJECTION_PREFLIGHT_SELECT, verifyRunnerEndpointProjectionProofAgainstRow } from "./endpointProjection";
 import { acquireRunnerActivationLockInTx } from './activationLock';
 
+const RUNNER_ENDPOINT_DECLINE_SELECT = {
+    ...RUNNER_ENDPOINT_PROJECTION_PREFLIGHT_SELECT,
+    state: true,
+    closeReason: true,
+    endpointFactsRecipient: true,
+    activationExpiresAt: true,
+} as const;
+
 export type DeclineEphemeralRunnerActivationResult = RunnerEndpointDeclineResponseV1;
 
 /** Proof-bound endpoint decline, sharing the activation lifecycle transition owner. */
@@ -30,7 +38,10 @@ export async function declineEphemeralRunnerActivationByEndpoint(params: Readonl
     return inTx(async (tx): Promise<DeclineEphemeralRunnerActivationResult> => {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, preflight.creatorAccountId, "content");
         await acquireRunnerActivationLockInTx(tx, params.activationId);
-        const initial = await tx.ephemeralRunnerActivation.findUnique({ where: { id: params.activationId } });
+        const initial = await tx.ephemeralRunnerActivation.findUnique({
+            where: { id: params.activationId },
+            select: RUNNER_ENDPOINT_DECLINE_SELECT,
+        });
         if (!initial || !verifyRunnerEndpointProjectionProofAgainstRow(initial, request.data)) {
             return { status: "conflict", reason: "proof_mismatch" };
         }

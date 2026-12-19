@@ -3,6 +3,7 @@ import { type PluginCollectionQuotaRequestV1 } from '@happier-dev/protocol/plugi
 import { type PluginDataCollectionsCapabilities } from '@happier-dev/protocol/features/payload/capabilities/pluginDataCollectionsCapabilities';
 
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 
@@ -510,15 +511,15 @@ async function readPostgresActivationUsageInTx(input: Readonly<{
     const contracts = new Map<string, PluginCollectionPersistedContractForQuota>();
     const collections = new Map<string, PluginCollectionActivationUsage>();
     if (aggregates.length === 0) return { rows: 0, encodedBytes: 0, collections, contracts };
-    const persisted = await input.tx.pluginCollectionContract.findMany({
-        where: { OR: [
-            { rows: { some: { accountId: input.accountId, deletedAt: null } } },
-            ...(input.includeStages ? [{ candidatePreparationTargetStages: { some: { accountId: input.accountId } } }] : []),
-        ] },
-        select: { id: true, pluginId: true, collectionId: true, schemaVersion: true,
-            contractDigest: true, normalizedSchema: true, indexes: true, relations: true, privacyProjection: true },
-    });
-    for (const contract of persisted) recordPluginCollectionQuotaCensusContract({ contracts, contract });
+    const contractIds = [...new Set(aggregates.map(aggregate => aggregate.contractId))];
+    for (const chunk of portableQueryChunks({ values: contractIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const persisted = await input.tx.pluginCollectionContract.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, pluginId: true, collectionId: true, schemaVersion: true,
+                contractDigest: true, normalizedSchema: true, indexes: true, relations: true, privacyProjection: true },
+        });
+        for (const contract of persisted) recordPluginCollectionQuotaCensusContract({ contracts, contract });
+    }
     let rows = 0;
     let encodedBytes = 0;
     for (const aggregate of aggregates) {

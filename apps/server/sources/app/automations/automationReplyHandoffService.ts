@@ -12,7 +12,7 @@ import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { db } from "@/storage/db";
 
 import { resolveClaimLeaseExpiresAt } from "./automationClaimService";
-import { emitAutomationRunUpdated, markAutomationRunSummariesChangedTx, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
+import { emitAutomationRunUpdated, markAutomationRunSummariesChangedBatchTx, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { emitAutomationReplyHandoffWake } from "./automationScheduleWake";
 import { publishManagedReplyHandoffWakeInTx } from "@/app/machines/managed/managedWake";
@@ -321,20 +321,45 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
     machineId: string;
     now?: Date;
 }>): Promise<void> {
-    const candidates = await params.tx.automationRun.findMany({
-        where: {
-            accountId: params.accountId,
-            state: "succeeded",
-            causeKind: "conversation",
-            replyHandoffTargetMachineId: params.machineId,
-            replyHandoffState: { in: ["ready", "handingOff"] },
-        },
-        select: {
-            id: true,
-            replyHandoffState: true,
-            replyHandoffAttempt: true,
-        },
+    await settleAutomationReplyHandoffsForRevokedMachineBatchTx({
+        tx: params.tx,
+        accountIds: [params.accountId],
+        machineId: params.machineId,
+        now: params.now,
     });
+}
+
+/** Batched sibling for multi-Account revoked-machine handoff settlement: 1 discovery read + 1 projection batch. */
+export async function settleAutomationReplyHandoffsForRevokedMachineBatchTx(params: Readonly<{
+    tx: Tx;
+    accountIds: readonly string[];
+    machineId: string;
+    now?: Date;
+}>): Promise<void> {
+    const uniqueAccountIds = [...new Set(params.accountIds)].sort();
+    if (uniqueAccountIds.length === 0) return;
+
+    const candidates: Array<{
+        id: string;
+        replyHandoffState: string | null;
+        replyHandoffAttempt: number;
+    }> = [];
+    for (const accountChunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        candidates.push(...await params.tx.automationRun.findMany({
+            where: {
+                accountId: accountChunk.length === 1 ? accountChunk[0]! : { in: [...accountChunk] },
+                state: "succeeded",
+                causeKind: "conversation",
+                replyHandoffTargetMachineId: params.machineId,
+                replyHandoffState: { in: ["ready", "handingOff"] },
+            },
+            select: {
+                id: true,
+                replyHandoffState: true,
+                replyHandoffAttempt: true,
+            },
+        }));
+    }
     if (candidates.length === 0) return;
 
     const now = params.now ?? new Date();
@@ -351,11 +376,12 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
         ))
         .map((candidate) => candidate.id);
 
-    for (const idsChunk of portableQueryChunks({ values: suppressIds, bindingsPerValue: 1 })) {
+    const accountScopeWhere = uniqueAccountIds.length === 1 ? { accountId: uniqueAccountIds[0]! } : {};
+    for (const idsChunk of portableQueryChunks({ values: suppressIds, bindingsPerValue: 1, fixedBindings: 8 })) {
         await params.tx.automationRun.updateMany({
             where: {
                 id: { in: [...idsChunk] },
-                accountId: params.accountId,
+                ...accountScopeWhere,
                 state: "succeeded",
                 causeKind: "conversation",
                 replyHandoffTargetMachineId: params.machineId,
@@ -370,11 +396,11 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
             },
         });
     }
-    for (const idsChunk of portableQueryChunks({ values: blockIds, bindingsPerValue: 1 })) {
+    for (const idsChunk of portableQueryChunks({ values: blockIds, bindingsPerValue: 1, fixedBindings: 9 })) {
         await params.tx.automationRun.updateMany({
             where: {
                 id: { in: [...idsChunk] },
-                accountId: params.accountId,
+                ...accountScopeWhere,
                 state: "succeeded",
                 causeKind: "conversation",
                 replyHandoffTargetMachineId: params.machineId,
@@ -393,7 +419,7 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
     }
 
     const settledRuns: AutomationRunItem[] = [];
-    for (const idsChunk of portableQueryChunks({ values: candidates.map((candidate) => candidate.id), bindingsPerValue: 1 })) {
+    for (const idsChunk of portableQueryChunks({ values: candidates.map((candidate) => candidate.id), bindingsPerValue: 1, fixedBindings: 3 })) {
         const rows = await params.tx.automationRun.findMany({
             where: {
                 id: { in: [...idsChunk] },
@@ -425,13 +451,14 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
         }
     }
 
-    const publications = await markAutomationRunSummariesChangedTx(params.tx, {
-        accountId: params.accountId,
-        runs: settledRuns.map((run) => ({
+    const publications = await markAutomationRunSummariesChangedBatchTx(
+        params.tx,
+        settledRuns.map((run) => ({
+            accountId: run.accountId,
             automationId: run.automationId,
             runId: run.id,
         })),
-    });
+    );
     afterTx(params.tx, () => {
         for (const run of settledRuns) {
             const publication = publications.get(run.id);

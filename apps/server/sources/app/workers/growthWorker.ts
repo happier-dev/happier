@@ -265,7 +265,18 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
             }
             if (claim.jobKind === 'data_view_run') {
                 const [view, delivery] = await Promise.all([
-                    db.dataView.findFirst({ where: { id: claim.dataViewId, accountId: claim.requesterAccountId } }),
+                    db.dataView.findFirst({
+                        where: { id: claim.dataViewId, accountId: claim.requesterAccountId },
+                        select: {
+                            id: true,
+                            accountId: true,
+                            revision: true,
+                            invalidatedAt: true,
+                            sourceKind: true,
+                            rowLimit: true,
+                            outputBytesLimit: true,
+                        },
+                    }),
                     readHostedDataViewDeliveryForClaim({ claim, workerId }),
                 ]);
                 if (!view || view.invalidatedAt || view.revision !== claim.dataViewRevision) {
@@ -298,9 +309,24 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     });
                     return;
                 }
+                const source = await db.dataView.findFirst({
+                    where: { id: view.id, accountId: view.accountId, revision: claim.dataViewRevision, invalidatedAt: null },
+                    select: { hostedSourceCiphertext: true },
+                });
+                if (!source) {
+                    await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+                        outcome: { kind: 'failed', errorCode: 'data_view_revision_invalidated' } });
+                    return;
+                }
+                if (signal.aborted) return;
                 const { runPrivateHostedDataView } = await import('@/app/dataViews/runPrivateHostedDataView');
-                const result = await runPrivateHostedDataView(view, claim, env, signal,
-                    delivery.kind === 'ready' && delivery.intent === 'digest');
+                const result = await runPrivateHostedDataView(
+                    { ...view, hostedSourceCiphertext: source.hostedSourceCiphertext },
+                    claim,
+                    env,
+                    signal,
+                    delivery.kind === 'ready' && delivery.intent === 'digest',
+                );
                 if (signal.aborted) return;
                 const cleanupCode = result.cleanupCode;
                 if (cleanupCode) {
@@ -308,7 +334,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         'Data View cleanup failed');
                 }
                 let outcome;
-                let projection: Parameters<typeof settleCloudAutomationRun>[0]['projection'] = result.ok
+                const projection: Parameters<typeof settleCloudAutomationRun>[0]['projection'] = result.ok
                     ? { ciphertext: result.projectionCiphertext, rowCount: result.rowCount } : undefined;
                 if (!result.ok) {
                     outcome = { kind: result.code === 'broker_operation_outcome_uncertain' ? 'outcome_uncertain' as const : 'failed' as const,
@@ -317,14 +343,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     const { runArmedHostedDataViewAlert } = await import('./hostedWorkerExecution');
                     outcome = await runArmedHostedDataViewAlert({ claim, workerId, alert: delivery, series: result.metricSeries, signal });
                 } else if (delivery.kind === 'ready') {
-                    const [{ freezeHostedDataViewReport }, { runArmedHostedDataViewDigest }] = await Promise.all([
-                        import('@/app/dataViews/hostedDataViewReport'),
-                        import('./hostedWorkerExecution'),
-                    ]);
-                    const report = freezeHostedDataViewReport(view, claim.causeScheduledFor, new Uint8Array(result.projectionCiphertext), result.display);
-                    if (report) {
-                        projection = { ciphertext: report.ciphertext, rowCount: result.rowCount };
-                        outcome = await runArmedHostedDataViewDigest({ claim, workerId, digest: delivery, report: report.snapshot, signal });
+                    if (result.reportSnapshot) {
+                        const { runArmedHostedDataViewDigest } = await import('./hostedWorkerExecution');
+                        outcome = await runArmedHostedDataViewDigest({ claim, workerId, digest: delivery, report: result.reportSnapshot, signal });
                     } else {
                         outcome = { kind: 'failed' as const, errorCode: 'data_view_result_unavailable' };
                     }

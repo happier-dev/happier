@@ -337,3 +337,110 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
     }
     return seenReviewSessionIds;
 }
+
+/**
+ * Applies incumbent Automation-facing terminal effects across a batch of
+ * already-transitioned physical Runs so bulk invalidation never executes O(N)
+ * per-row rereads, events, schedule-cursor updates, or summary writes.
+ */
+export async function applyBatchAutomationRunTerminalEffectsTx(params: Readonly<{
+    tx: Tx;
+    accountId: string;
+    state: Exclude<AutomationTerminalState, "succeeded">;
+    now: Date;
+    entries: readonly Readonly<{
+        run: AutomationRunItem;
+        previousState: WorkflowRunSummaryV1['state'];
+    }>[];
+}>): Promise<void> {
+    if (params.entries.length === 0) return;
+
+    const settledRuns = params.entries.map((entry) => entry.run);
+    for (const chunk of portableQueryChunks({ values: settledRuns, bindingsPerValue: 3 })) {
+        await params.tx.automationRunEvent.createMany({
+            data: chunk.map((run) => ({
+                runId: run.id,
+                ts: params.now,
+                type: AUTOMATION_TERMINAL_EVENT_BY_STATE[params.state],
+            })),
+        });
+    }
+
+    await advanceAutomationScheduleCursorsAfterTerminalRunsTx({
+        tx: params.tx,
+        runs: settledRuns,
+        now: params.now,
+    });
+
+    const seenReviewSessionIds = new Set<string>();
+    const projectionGroups = new Map<string, {
+        recipients: Map<string, readonly string[]>;
+        hint: ReturnType<typeof uninitializedEventRunChangeHint>;
+    }>();
+    for (const run of settledRuns) {
+        const reviewSessionId = getSessionReviewProjectionIdForRun(run);
+        if (reviewSessionId !== null && !seenReviewSessionIds.has(reviewSessionId)) {
+            seenReviewSessionIds.add(reviewSessionId);
+            await invalidateSessionReviewProjectionForRunInTx(params.tx, run);
+        }
+        if (run.workflowAcceptedSnapshotEnvelope === null) {
+            const hint = uninitializedEventRunChangeHint(run);
+            const groupKey = hint ? `${run.automationId}:${run.triggerId ?? ''}` : '';
+            let group = projectionGroups.get(groupKey);
+            if (!group) {
+                group = { recipients: new Map(), hint };
+                projectionGroups.set(groupKey, group);
+            }
+            group.recipients.set(`workflow-run:${run.id}`, [params.accountId]);
+        }
+    }
+    for (const group of projectionGroups.values()) {
+        await markAccountProjectionChanges(params.tx, "account", group.recipients, group.hint);
+    }
+
+    const summaryCursors = await markAutomationRunSummariesChangedTx(params.tx, {
+        accountId: params.accountId,
+        runs: settledRuns.map((run) => ({
+            automationId: run.automationId,
+            runId: run.id,
+        })),
+    });
+
+    const freedSlotAutomations = new Map<string, { resolveCursor(): number }>();
+    for (const entry of params.entries) {
+        if (occupiesAutomationRuleSlot(entry.previousState, 'pending')) {
+            const cursor = summaryCursors.get(entry.run.id);
+            if (cursor) freedSlotAutomations.set(entry.run.automationId, cursor);
+        }
+    }
+    for (const [automationId, cursor] of freedSlotAutomations) {
+        await publishQueuedAutomationRuleMachineWakesInTx(params.tx, {
+            accountId: params.accountId,
+            automationId,
+            cursor,
+        });
+    }
+
+    const transitions = params.entries.map((entry) => {
+        const previousState = projectAutomationRunState(entry.previousState);
+        if (previousState === null) throw new Error('Automation Run state is unavailable');
+        return {
+            run: entry.run,
+            previousState,
+            cursor: summaryCursors.get(entry.run.id)!,
+        };
+    });
+    afterTx(params.tx, () => {
+        for (const transition of transitions) {
+            if (transition.previousState === 'queued') {
+                emitHostedPresetWake({ kind: 'run-stopped', runId: transition.run.id });
+            }
+            emitAutomationRunTransition({
+                accountId: params.accountId,
+                run: transition.run,
+                previousState: transition.previousState,
+                cursor: transition.cursor.resolveCursor(),
+            });
+        }
+    });
+}

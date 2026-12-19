@@ -9,7 +9,7 @@ import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { replaceAutomationAssignmentsTx } from './automationAssignmentService';
 import { emitAutomationAssignmentMutationAfterTx } from './automationCrudService';
 import { isEnvironmentControllerBoundEvent, resolveEnvironmentAutomationPlacement } from './automationDeploymentEnvironment';
-import { ensureAutomationEventCatalogStateTx } from './automationEnabledTransition';
+import { ensureAutomationEventCatalogStateTx, incrementAutomationEventCatalogRevisionsTx } from './automationEnabledTransition';
 import { emitAutomationAssignmentUpdated } from './automationChangePublisher';
 import { automationListItemSelect } from './automationPersistenceSelect';
 import { projectAutomationPullRequestWatches } from './automationPullRequestWatch';
@@ -275,7 +275,10 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
         }
     }
 
-    for (const accountId of [...catalogChangedAccounts].sort()) {
-        await ensureAutomationEventCatalogStateTx({ tx, accountId, projectionChanged: true });
+    const catalogAccounts = [...catalogChangedAccounts].sort();
+    if (catalogAccounts.length === 1) {
+        await ensureAutomationEventCatalogStateTx({ tx, accountId: catalogAccounts[0]!, projectionChanged: true });
+    } else if (catalogAccounts.length > 1) {
+        await incrementAutomationEventCatalogRevisionsTx(tx, catalogAccounts);
     }
 }
