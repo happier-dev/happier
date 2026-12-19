@@ -1,6 +1,6 @@
 import { createCliChannelsJourney as journey } from './channelsJourney.composed.testkit';
 import { describe, expect, it, vi } from 'vitest';
-import { AccountEncryptionCurrentnessResponseSchema, materializeWorkflowAcceptedSnapshotV1, type WorkflowDefinitionV1, SessionSharedMetadataV1Schema } from '@happier-dev/protocol';
+import { AccountEncryptionCurrentnessResponseSchema, materializeWorkflowAcceptedSnapshotV1, type WorkflowDefinitionV1, SessionSharedMetadataV1Schema, SessionOwnerMetadataV1Schema, createPlainSessionOwnerMetadataEnvelopeV1, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
 import { ConversationObservationV1Schema, type ConversationObservationV1, ConversationDeliveryResolveInputV1Schema, ConversationDeliveryResolveResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
@@ -77,6 +77,56 @@ function record(value: unknown): Record<string, unknown> {
 
 
 describe('registered Channels composed journeys through real CLI Session admission', { timeout: 60_000 }, () => {
+  it('settles a missing Machine placement refusal through real plugin Session admission and replies once', async () => {
+    const fixture = await journey();
+    try {
+      await fixture.poll();
+      fixture.pending.push(observation('first-input', 'First input'));
+      await fixture.poll();
+      expect(fixture.admissions).toHaveLength(1);
+      expect(fixture.deliveries.rows.size).toBe(0);
+      const session = fixture.sessions.get('session-journey-1');
+      if (!session) throw new Error('Expected the admitted Session');
+      const ownerMetadata = session.ownerMetadata;
+      if (ownerMetadata?.t !== 'plain') throw new Error('Expected the plain owner envelope');
+      fixture.sessions.set(session.id, V2SessionByIdResponseSchema.parse({ session: { ...session,
+        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
+          ...ownerMetadata.v, workspace: { ...ownerMetadata.v.workspace, machineId: null },
+        })),
+      } }).session);
+      // The real Session handle and Action admission produce the closed typed
+      // refusal: no fixture supplies a rejected result to Channels.
+      const handle = await fixture.inventory.get(session.id);
+      if (!handle) throw new Error('Expected the same Session handle');
+      await expect(handle.send({ kind: 'userText', text: 'Follow-up probe', idempotencyKey: 'metadata-refusal-probe' }))
+        .resolves.toMatchObject({ status: 'rejected', code: 'session_input_target_unavailable',
+          failureCause: { phase: 'session.message.machine_target' } });
+      const followUp = observation('follow-up', 'Follow-up input');
+      fixture.pending.push(followUp);
+      await fixture.poll();
+      fixture.pending.push(followUp);
+      await fixture.poll();
+      expect(fixture.admissions).toHaveLength(1);
+      const obligations = [...fixture.state.rows.values()].filter(row => row.value['record-kind'] === 'ingress-obligation');
+      expect(obligations.map(row => row.value.payload)).toContainEqual(expect.objectContaining({
+        disposition: 'rejected', lifecycle: expect.objectContaining({ phase: 'terminal' }), normalizedIngress: null,
+        nonAdmission: { reason: 'targetUnavailable', senderFeedbackEligible: true },
+      }));
+      const refusals = [...fixture.deliveries.rows.values()].filter(row => row.value['record-kind'] === 'outward-delivery');
+      expect(refusals).toHaveLength(1);
+      expect(refusals[0]?.value.payload).toMatchObject({
+        source: { kind: 'controlResponse', controlKind: 'refusal' }, replyContext: { replyToMessageId: 'follow-up' },
+      });
+      await fixture.outward();
+      await fixture.outward();
+      expect(fixture.delivered).toEqual([expect.objectContaining({
+        content: { text: expect.stringMatching(/trusted Machine.*online.*reopen.*session/i) },
+        replyContext: expect.objectContaining({ replyToMessageId: 'follow-up' }),
+      })]);
+      fixture.validateWrites();
+    } finally { await fixture.dispose(); }
+  });
+
   it('rejoins committed thread births and recovers the same creation key after rollback without resetting the checkpoint', async () => {
     const fixture = await journey({ router: true, refuseSecondCreation: true });
     try {

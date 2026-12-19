@@ -4920,7 +4920,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       });
       return retryOutcome;
     }
-    if (result?.status === 'rejected' && String(result.code) === 'owner_metadata_unavailable') {
+    if (result?.status === 'rejected' && result.code === 'session_input_target_unavailable') {
       const terminal = await settleIngressEffectTerminal({
         context: input.context,
         authority,
