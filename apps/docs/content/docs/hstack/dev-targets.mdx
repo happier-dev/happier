@@ -933,8 +933,8 @@ node ./apps/stack/scripts/repo_local.mjs dev-targets browser start design-gpu --
 
 `--target` selects only that host for the browser lifetime, without changing the Machine pin or
 falling back to another host. `--gpu` requires `--target`, opens both Chromium launches headed,
-and disables software rasterization. It retains the same reverse SOCKS route, temporary profile,
-CDP forward and Ctrl+C cleanup. A target without an active GPU display is not suitable for this recipe.
+and disables software rasterization. It uses the managed browser's normal network route, temporary
+profile, and Ctrl+C cleanup. A target without an active GPU display is not suitable for this recipe.
 Before accepting blur or motion evidence, attach to the returned CDP endpoint and inspect
 `SystemInfo.getInfo` on the browser session: confirm the hardware device and enabled GPU compositing,
 not SwiftShader. A headed window alone is not proof of hardware acceleration.

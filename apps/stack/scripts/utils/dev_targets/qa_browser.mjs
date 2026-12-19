@@ -13,6 +13,7 @@ import { resolveDevTargetSshConfigFile } from './mutagen_runtime.mjs';
 import { classifyDevTargetSshDiagnostic, resolveDevTargetSshDiagnostic, runDevTargetSshProcess } from './ssh_transport.mjs';
 import { resolveRetryDelayMs } from './supervisor.mjs';
 import { buildRemoteQaBrowserStopCommand, buildSshForwardArgs, buildSshWorkerArgs, resolveRemoteStackStatePaths } from './remote_commands.mjs';
+import { observeSharedLoopback } from './forward_topology.mjs';
 import { loadControlledRuntimeConfig } from './service_placement.mjs';
 import { getHappierTempRoot } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { allocateRegisteredScratch, reclaimScratchBeforeAllocation, removeRegisteredScratch } from './registered_scratch.mjs';
@@ -368,11 +369,14 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
   }
   const sshConfigFile = resolveDevTargetSshConfigFile(target, { stackBaseDir, env });
   const sshArgs = sshConfigFile ? ['-F', sshConfigFile] : [];
-  const probe = await captureQaBrowserSsh(buildSshWorkerArgs(target, { remoteCommand: 'true', tty: false,
-    sshArgs }), { env, capture });
-  if (!probe.ok) {
-    const code = resolveDevTargetSshDiagnostic(probe);
-    throw Object.assign(new Error(`[dev-targets] QA browser host ${target.name} is unavailable (${code}); controller-local browser fallback is disabled`), { code });
+  const sharedLoopback = await observeSharedLoopback({ target, sshArgs, env }, ({ args }) => captureQaBrowserSsh(args, { env, capture }));
+  if (!sharedLoopback) {
+    const probe = await captureQaBrowserSsh(buildSshWorkerArgs(target, { remoteCommand: 'true', tty: false,
+      sshArgs }), { env, capture });
+    if (!probe.ok) {
+      const code = resolveDevTargetSshDiagnostic(probe);
+      throw Object.assign(new Error(`[dev-targets] QA browser host ${target.name} is unavailable (${code}); controller-local browser fallback is disabled`), { code });
+    }
   }
   const signalBus = new EventEmitter();
   const abort = new AbortController();
@@ -412,16 +416,16 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
       const ready = JSON.parse(line.slice(READY_MARKER.length));
       if (!Number.isInteger(ready.port) || ready.port < 1 || ready.port > 65535
         || !/^\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(ready.debuggerPath)) throw new Error('[dev-targets] malformed browser readiness');
-      const localPort = await unusedPort();
+      const localPort = sharedLoopback ? ready.port : await unusedPort();
       // This forward belongs to the lane browser, like its remote worker.
       // Inherited producer Stack markers must not make a Stack infra sweep
       // terminate an independently controlled QA browser session.
-      const forwardArgs = buildSshForwardArgs(target, {
+      const forwardArgs = sharedLoopback ? null : buildSshForwardArgs(target, {
         sshArgs,
         forwards: [{ direction: 'reverse-dynamic', listenHost: '127.0.0.1', listenPort: ready.proxyPort },
           { direction: 'local', listenPort: localPort, targetPort: ready.port }],
       });
-      const forwardEnv = { ...env, HAPPIER_STACK_STACK: stackName,
+      const forwardEnv = forwardArgs && { ...env, HAPPIER_STACK_STACK: stackName,
         HAPPIER_STACK_ENV_FILE: resolveStackEnvPath(stackName, env).envPath,
         HAPPIER_STACK_PROCESS_KIND: 'browser' };
       const signal = abort.signal;
@@ -436,13 +440,13 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
         let stderrTail = '';
         let phase = 'cdp-discovery';
         let forwardFailureRecord;
-        tunnel = spawnProcess(`browser-forward:${sessionName}`, 'ssh', forwardArgs, forwardEnv,
+        const forward = forwardArgs && spawnProcess(`browser-forward:${sessionName}`, 'ssh', forwardArgs, forwardEnv,
           { silent: true, persistOutput: false, onLine: ({ stream, line }) => {
             if (stream !== 'stderr') return;
             diagnosticReason = classifyDevTargetSshDiagnostic(line) ?? diagnosticReason;
             stderrTail = appendBoundedTail(stderrTail, `[${new Date().toISOString()}] ${redactFailureDiagnostic(line, env)}\n`);
           } });
-        const forward = tunnel;
+        tunnel = forward;
         const forwardFailure = result => {
           const code = resolveDevTargetSshDiagnostic({ ...result, diagnosticReason }) ?? 'ssh-connection-failed';
           if (!forwardFailureRecord) {
@@ -473,7 +477,7 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
                 try {
                   const response = await fetchImpl(`http://127.0.0.1:${localPort}/json/version`, { signal: readinessSignal });
                   if (response.ok && (await response.json()).webSocketDebuggerUrl) break;
-                } catch { /* Forward establishment is observed before declaring readiness. */ }
+                } catch { /* Wait for the CDP listener before declaring readiness. */ }
                 await timers.setTimeout(100, undefined, { signal: readinessSignal });
               }
               if (!readiness) {
@@ -483,10 +487,10 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
               }
             })(),
             ...admissionTimeout,
-            forward.completion.then(result => {
+            ...(forward ? [forward.completion.then(result => {
               readinessExit = result;
               throw forwardFailure(result);
-            }),
+            })] : []),
           ]);
         } catch (error) {
           if (workerFinished || cancelled) break;
@@ -513,13 +517,14 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
             url };
           onReady(readiness);
         }
+        if (!forward) return;
         retryAttempt = 0;
         // The worker/cancellation owns the lifetime. Do not wait for a live
         // forward to exit before finally can close it.
         const ended = await new Promise((resolve, reject) => {
           const onAbort = () => { signal.removeEventListener('abort', onAbort); resolve(null); };
           signal.addEventListener('abort', onAbort, { once: true });
-          void tunnel.completion.then(result => {
+          void forward.completion.then(result => {
             signal.removeEventListener('abort', onAbort); resolve(result);
           }, error => {
             signal.removeEventListener('abort', onAbort); reject(error);
@@ -538,7 +543,7 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
     // Remote SSH workers do not inherit the controller's NODE_OPTIONS.
     // Select the same authored Stack runtime before linking the worker graph.
     const args = ['--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
-      './apps/stack/scripts/utils/dev_targets/qa_browser.mjs', '--worker', sessionName, 'remote'];
+      './apps/stack/scripts/utils/dev_targets/qa_browser.mjs', '--worker', sessionName, sharedLoopback ? 'direct' : 'remote'];
     if (trustSpki || fakeAudio || gpu) args.push(trustSpki);
     if (fakeAudio || gpu) args.push(fakeAudio ? (audioBytes ? 'file' : 'device') : '');
     if (gpu) args.push('gpu');

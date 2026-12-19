@@ -2631,9 +2631,11 @@ write placement or fall back to the controller. Host selection observations bypa
 admission, dependency preparation, and workspace synchronization through the exact observation
 commands in the canonical executor policy. The
 memory sampler still reads current native admission reservations; browser startup retains its
-source-readiness barrier. The browser lifecycle returns an owned forwarded CDP endpoint to the
-controller. A lane-owned loopback reverse SOCKS forward uses the existing SSH transport owner to
-reach the controller's server and borrowed Expo ingress. Chromium proxies
+source-readiness barrier. The browser lifecycle returns a loopback CDP endpoint to the controller.
+When `observeSharedLoopback` verifies the same Linux boot and network namespace, the controller
+attaches to Chromium's own CDP listener and Chromium connects to Home and Expo directly.
+Otherwise, the lane owns an SSH CDP forward and a reverse SOCKS forward to reach the controller's
+server and borrowed Expo ingress. Chromium proxies
 loopback traffic through that route, preserving the original origins and canonical Home address even
 after authentication adopts the Home descriptor. Temporary-port URL rewriting is not used. The foreground browser handle owns cleanup; it does not register another runtime
 or copy user Agent credentials. Linux service memory observes daemon/browser process trees alongside
@@ -2654,7 +2656,7 @@ Each failed transport reports its canonical SSH unavailability reason. An authen
 settles without retrying, and a forward lost before initial readiness requests worker cleanup.
 Browser start remains a retained foreground owner: keep its handle alive while using its browser,
 and stop only that owner when the lane finishes. In current 0.3 development, the experimental
-identity-path gateway is parked; fresh starts publish the ordinary SSH-forward HTTP base URL.
+identity-path gateway is parked; fresh starts publish the ordinary loopback HTTP base URL.
 Sign-in and perf discovery share one reader that preserves the full returned URL, including paths
 from already-running gateway sessions. No running browser is migrated by this source change.
 A retained profile can be recovered on its original target through

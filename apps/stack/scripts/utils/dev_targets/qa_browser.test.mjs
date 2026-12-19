@@ -861,6 +861,49 @@ test('closing a browser during CDP readiness interrupts the wait and retires its
   await session;
 });
 
+test('same-host QA browser exposes the worker CDP directly without an SSH forward or SOCKS proxy', { skip: process.platform !== 'linux' }, async () => {
+  const signalSource = new EventEmitter();
+  let finishWorker;
+  const worker = { stdin: new PassThrough(), completion: new Promise(resolve => { finishWorker = resolve; }) };
+  worker.stdin.once('data', () => finishWorker({ code: 0 }));
+  let finishForward;
+  let forwards = 0;
+  let workerUsesProxy;
+  let endpoint;
+  let ready;
+  await runQaBrowserSession({ target: { name: 'absent', platform: 'posix', ssh: 'absent', repoDir: '/mirror', cliHomeDir: '/fixture' },
+    stackName: 'agent-qa-browser', sessionName: 'same-host', stackBaseDir: '/fixture', url: 'http://localhost:3025',
+    onReady: value => { ready = value; signalSource.emit('SIGINT'); },
+  }, {
+    signalSource,
+    capture: async (command, args) => args.at(-1)?.includes('HSTACK_SHARED_LOOPBACK')
+      ? { ok: true, exitCode: 0, out: 'HSTACK_SHARED_LOOPBACK\n', err: '' }
+      : captureReadyRemote(command, args),
+    spawnProcess(label, _command, args, _env, options) {
+      if (label.startsWith('browser-forward:')) {
+        forwards++;
+        return { completion: new Promise(resolve => { finishForward = resolve; }) };
+      }
+      workerUsesProxy = /\bremote\b/.test(args.at(-1).split('--worker').at(-1));
+      const payload = { port: 40201, debuggerPath: '/devtools/browser/fixture', pid: 12, proxyPort: workerUsesProxy ? 40202 : null };
+      setImmediate(() => options.onLine({ stream: 'stdout', line: `HSTACK_QA_BROWSER=${JSON.stringify(payload)}` }));
+      return worker;
+    },
+    stopProcess: async () => { finishForward?.({ code: 0 }); },
+    fetchImpl: async url => {
+      endpoint = url;
+      return { ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://localhost/devtools/browser/fixture' }) };
+    },
+  });
+  assert.equal(forwards, 0, 'a successful shared-loopback observation removes the SSH forward');
+  assert.equal(workerUsesProxy, false);
+  assert.equal(endpoint, 'http://127.0.0.1:40201/json/version');
+  assert.equal(ready.cdpHttpUrl, 'http://127.0.0.1:40201');
+  assert.equal(ready.cdpUrl, 'ws://127.0.0.1:40201/devtools/browser/fixture');
+  assert.equal(ready.target, 'absent');
+  assert.equal(ready.localFallback, false);
+});
+
 test('healthy browser admission answers CDP without replacing its worker', async () => {
   const signalSource = new EventEmitter();
   let resolveExited;

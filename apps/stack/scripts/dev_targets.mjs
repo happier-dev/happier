@@ -365,7 +365,7 @@ async function main() {
         '    Sign-in succeeds only when the loaded Account profile comes from this Stack canonical Home origin.',
         '    --gpu requires --target: headed Chromium on a host with an active GPU display, without software rasterization.',
         '    --trust-cert pins the supplied certificate SPKI for this browser lifetime.',
-        '    --worker-loopback-url routes one observed listener on the selected browser host directly, while Home/Expo use the controller route.',
+        '    --worker-loopback-url lets one observed browser-host listener bypass reverse SOCKS when the browser uses SSH forwarding.',
         '    --fake-audio uses a synthetic microphone; =WAV_PATH copies controller speech to the worker. Permission is still required.',
         '  hstack dev-targets capacity show NAME [--stack=NAME]',
         '  hstack dev-targets capacity set NAME shared|dedicated [--shared-cpus=N --shared-memory-gib=N --dedicated-cpus=N --dedicated-memory-gib=N] [--force] [--stack=NAME]',
