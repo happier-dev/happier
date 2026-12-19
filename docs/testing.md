@@ -2126,6 +2126,12 @@ controller-only reference checkouts and are ignored before scanning; absolute or
 out-of-tree links there cannot prevent worker synchronization. Other source links
 retain Mutagen's portable symbolic-link behavior. Apply source-policy changes with
 `hstack dev-targets sync-service start --detached` through the routing producer.
+A target that consumes the primary mirror between routed commands, such as a
+QA source bed, can set `"watchPrimarySource": true` in its producer target
+entry in `dev-targets.json`. This enables continuous watching of the primary
+checkout for that target. The worker endpoint stays unwatched. Sibling
+replicas still derive watching from their own service placements, and
+routed commands still flush the selected target before dispatch.
 Before starting a named Stack from a private checkout on a dev target, use
 `hstack dev-targets sync-service start --detached --stack=NAME --repo=ABSOLUTE_SOURCE --targets=TARGET`.
 Use the checkout configured as the Stack's source and list each placed target.
@@ -2616,7 +2622,8 @@ owner also reclaims the checkout if the run is killed.
 When an exact Linux payload launches a separate systemd user service for a
 Stack component, invoke `apps/stack/bin/hstack-run-stack-unit` from that
 payload with the existing service arguments and command after `--`. The
-launcher passes the exact payload's dependency custody so the service can
+launcher puts that disposable service in `happier-jobs.slice` on the execution
+host and passes the exact payload's dependency custody so the service can
 consume the view while the payload waits for readiness. The payload must
 stay alive until the service is finished with the borrowed view. A broker
 confirmation of the live admitted ancestor gives only the service's

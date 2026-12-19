@@ -79,27 +79,30 @@ logs. Registered built-runtime publication remains supported.
 
 Do not create a dedicated stack merely because testing or QA involves stack services. When a human explicitly requests a dedicated, isolated, stable, controlled, snapshot-backed, or manual-restart QA stack, invoke `.agents/skills/happier-controlled-stack-qa`; that skill owns creation, session-wide reuse of one remembered stack, runtime selection, reload boundaries, borrowed Expo, and teardown. Additional or replacement stacks require an explicit human request.
 
-Launch exact-revision disposable QA seats from the controller checkout. Use the
-lane name as the owner and a fresh label per seat.
+Launch disposable QA beds from the controller checkout. Use the lane name as
+the owner and a fresh label per launch. `start` runs the current `origin/v0.3`
+source. It returns routed HTTPS origins for Home and App and the source SHA.
 
 ```bash
-bash apps/stack/scripts/qa/app-seat.sh home --owner=<lane> <home-label> <full-commit-sha> <https-app-origin>
-HAPPIER_QA_APP_WITNESS='<literal from the App source>' \
-  bash apps/stack/scripts/qa/app-seat.sh app --owner=<lane> <app-label> <full-commit-sha> <https-home-origin>
+bash apps/stack/scripts/qa/app-seat.sh start --owner=<lane> <label>
 bash apps/stack/scripts/qa/app-seat.sh list --owner=<lane>
-bash apps/stack/scripts/qa/app-seat.sh stop --owner=<lane> --target=<target> <label>
+bash apps/stack/scripts/qa/app-seat.sh stop --owner=<lane> <label>
 ```
 
 Placement chooses the eligible nl3 or nl1 worker with the most room for another
 seat, using both the host's available memory and the QA slice's remaining room
 below its soft throttle. A measured Metro seat uses about 4 GiB, so placement
 requires that much room. It checks nl4 only when neither worker is eligible. Use `--target=<target>` to
-pin a seat to a registered native Linux worker or to restrict listing to that
-worker. For a combined Home and web seat, use `home --with-ui` and the peer origin
-`self`. Pass `--home-env=HAPPIER_FEATURE_NAME=VALUE` for each lane fixture setting.
+pin a seat to a registered native Linux worker or to restrict listing and stopping
+to that worker. Use `start --only=home` for a standalone Home, with `--app=<origin>`
+when pairing it with an existing App. Use `start --only=app --home=<origin>` for a
+standalone App paired with an existing Home. Pass `--home-env=HAPPIER_FEATURE_NAME=VALUE`
+for each lane fixture setting. Paired beds start one Stack on one worker and use
+its Tailscale Serve ingress for both routes. Each advertises the other's HTTPS origin.
 
-The worker seeds its exact-revision Git store on first use and accepts Git
-bundles for unpublished revisions in the controller checkout. App seats start
+For an unpublished revision use `home|app --owner=<lane> <label> <full-commit-sha> <peer-origin>`.
+The worker's Git store accepts Git bundles for those controller-local revisions.
+The explicit `app` recipe starts
 the usual web Stack with `--no-server --no-daemon` and verify the HTTPS bundle
 against the peer origin and optional witness. A linked App dependency tree may
 still be usable after a postinstall error. The launcher reports that error
@@ -109,8 +112,10 @@ seat's checkout and installation. Each label owns its own service and route.
 
 The worker limits its disposable seat installers, Metro and Home server units
 together in `happier-qa.slice` with `MemoryHigh=24G` and `MemoryMax=32G`.
-List reports time since the most recent service journal entry or `unknown`.
-Stop checks the recorded lane, removes the seat's own route and units, and
+List reports the lane's seats, HTTPS origins, and time since the most recent
+service journal entry or `unknown`. Stop finds the lane's label across the default
+workers and requires `--target` if a label is ambiguous or a worker is unreachable.
+Stop checks the recorded lane, removes the seat's own routes and units, and
 releases its Home port reservation. It retains the checkout and install log for diagnosis. On the returned target,
 use `journalctl --user -u app-seat-<label>-metro.service -n 100 --no-pager` for App
 or the corresponding `app-seat-<label>-server.service` for Home. Existing seats

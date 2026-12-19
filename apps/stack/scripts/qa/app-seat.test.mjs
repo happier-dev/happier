@@ -11,6 +11,7 @@ const launcher = new URL('./app-seat.sh', import.meta.url).pathname;
 test('App seat placement prefers a roomy worker and preserves explicit targeting', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-placement-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '--quiet', root]);
   const bin = join(root, 'bin');
   mkdirSync(bin);
   for (const [command, body] of Object.entries({
@@ -33,7 +34,7 @@ esac`,
     name, platform: 'posix', ssh: name, repoDir: '/mirror', cliHomeDir: '/worker/' + name,
   })) }));
   const env = { ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config };
-  const flow = (...args) => spawnSync('bash', [launcher, 'placement', ...args], { env, encoding: 'utf8' });
+  const flow = (...args) => spawnSync('bash', [launcher, 'placement', ...args], { cwd: root, env, encoding: 'utf8' });
   assert.equal(flow().stdout.trim(), 'nl3');
   assert.equal(flow('--target=nl1').stdout.trim(), 'nl1');
   env.TEST_SEAT_PRESSURE = 'nl3';
@@ -72,7 +73,7 @@ test('seat list and stop are scoped to the recorded owner and exact unit', t => 
   assert.match(execFileSync('cat', [join(root, 'stops')], { encoding: 'utf8' }), /^app-seat-mine-metro\.service\n$/);
 });
 
-test('stopping an owned Home releases its Stack port while keeping its checkout', t => {
+test('stopping an owned pair releases both ingress routes and the Stack port while keeping its checkout', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-home-port-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
@@ -84,10 +85,19 @@ test('stopping an owned Home releases its Stack port while keeping its checkout'
   const reservation = join(stack, 'reservation-fixture');
   writeFileSync(pin, '19480');
   writeFileSync(reservation, '19480 app-seat-mine');
-  writeFileSync(join(seat, 'owner'), 'lane-a\nhome\n');
-  writeFileSync(join(seat, 'ports'), '9480 19480\n');
+  writeFileSync(join(seat, 'owner'), 'lane-a\nboth\n');
+  writeFileSync(join(seat, 'ports'), '9480 19480\n9481 19481\n9482 19482\n');
   writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 3\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'sudo'), '#!/bin/sh\n[ "$4" = status ] && printf "{}\n"\n', { mode: 0o755 });
+  const config = JSON.stringify({ Web: Object.fromEntries([9480, 9481, 9482].map(port => [
+    `nl3.test:${port}`, { Handlers: { '/': { Proxy: `http://127.0.0.1:${port === 9482 ? 39482 : port + 10000}` } } },
+  ])) });
+  writeFileSync(join(bin, 'sudo'), `#!/bin/sh
+    case "$4" in
+      status) printf '%s\\n' '${config}';;
+      --bg) printf '%s %s\\n' "$5" "$6" >> "$TEST_SERVE";;
+      *) exit 88;;
+    esac
+  `, { mode: 0o755 });
   // The retired checkout supplies the Stack CLI and its port database.
   writeFileSync(join(scripts, 'repo_local.mjs'), `
     import { unlinkSync } from 'node:fs';
@@ -103,11 +113,72 @@ test('stopping an owned Home releases its Stack port while keeping its checkout'
     }
   `);
   const result = spawnSync('bash', [new URL('./app-seat-worker.sh', import.meta.url).pathname, 'stop', root, 'lane-a', 'mine'], {
-    env: { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_PIN: pin, TEST_RESERVATION: reservation },
+    env: { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_PIN: pin, TEST_RESERVATION: reservation,
+      TEST_SERVE: join(root, 'serve') },
     encoding: 'utf8',
   });
   assert.equal(result.status, 0, result.stderr);
+  assert.equal(execFileSync('cat', [join(root, 'serve')], { encoding: 'utf8' }), '--https=9480 off\n--https=9481 off\n');
   assert.equal(existsSync(pin), false);
   assert.equal(existsSync(reservation), false);
   assert.equal(existsSync(scripts), true);
+});
+
+test('one command starts a paired bed from current origin and finds it again by lane and label', t => {
+  const root = mkdtempSync(join(tmpdir(), 'app-seat-bed-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '--quiet', root]);
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  const commands = {
+    git: [
+      'case "$1" in',
+      '  ls-remote) printf "%s refs/heads/v0.3\\n" "$TEST_REVISION";;',
+      '  bundle|merge-base|init|update-ref) exit 99;;',
+      '  *) exec "$TEST_GIT" "$@";;',
+      'esac',
+    ],
+    ssh: [
+      'for arg; do case "$arg" in nl1|nl3|nl4) host=$arg;; esac; last=$arg; done',
+      'case "$last" in',
+      '  *" app-seat headroom") case "$host" in nl3) m=130000000;; *) m=80000000;; esac; printf "linux\\n200000000\\n%s\\n%s.test\\n25000000\\n" "$m" "$host";;',
+      '  *" app-seat \'prepare\' \'/worker/nl3\' \'lane-a\' \'both\' \'demo\' "*) echo public;;',
+      '  *" app-seat \'fetch-base\' \'/worker/nl3\' \'$TEST_REVISION\'") :;;',
+      '  *" app-seat \'start\' \'/worker/nl3\' \'lane-a\' \'both\' \'demo\' \'$TEST_REVISION\' "*) printf "%s\\n" https://nl3.test:9480 19480 none https://nl3.test:9481 19481;;',
+      '  *" app-seat \'list\' "*) if [ "$host" = nl3 ]; then printf "demo\\tboth\\tactive\\t7s\\thttps://nl3.test:9480\\thttps://nl3.test:9481\\n"; fi;;',
+      '  *" app-seat \'stop\' \'/worker/nl3\' \'lane-a\' \'demo\'") echo "Stopped demo";;',
+      '  *) exit 84;;',
+      'esac',
+    ],
+    curl: [
+      'for arg; do case "$arg" in https://nl3.test:9480/health|https://nl3.test:9481/) echo "$arg" >> "$TEST_PROBES"; exit 0;; esac; done',
+      'exit 85',
+    ],
+  };
+  for (const [command, lines] of Object.entries(commands)) {
+    writeFileSync(join(bin, command), '#!/bin/sh\n' + lines.join('\n') + '\n', { mode: 0o755 });
+  }
+  const config = join(root, 'dev-targets.json');
+  writeFileSync(config, JSON.stringify({ version: 3, targets: ['nl1', 'nl3', 'nl4'].map(name => ({
+    name, platform: 'posix', ssh: name, repoDir: '/mirror', cliHomeDir: '/worker/' + name,
+  })) }));
+  const revision = '1234567890'.repeat(4);
+  const probes = join(root, 'probes');
+  const env = {
+    ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config,
+    TEST_REVISION: revision, TEST_PROBES: probes, TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
+  };
+  const flow = (...args) => spawnSync('bash', [launcher, ...args, '--owner=lane-a'], { cwd: root, env, encoding: 'utf8' });
+  const start = flow('start', 'demo');
+  assert.equal(start.status, 0, start.stderr || start.stdout);
+  assert.match(start.stdout, /HOME https:\/\/nl3\.test:9480/);
+  assert.match(start.stdout, /APP https:\/\/nl3\.test:9481/);
+  assert.match(start.stdout, new RegExp(revision));
+  assert.equal(execFileSync('cat', [probes], { encoding: 'utf8' }), 'https://nl3.test:9480/health\nhttps://nl3.test:9481/\n');
+  const list = flow('list');
+  assert.equal(list.status, 0, list.stderr);
+  assert.match(list.stdout, /nl3\s+demo\s+both\s+active\s+7s\s+https:\/\/nl3\.test:9480\s+https:\/\/nl3\.test:9481/);
+  const stop = flow('stop', 'demo');
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.match(stop.stdout, /nl3\s+Stopped demo/);
 });

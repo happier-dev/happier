@@ -23,7 +23,7 @@ seat_headroom() {
 }
 seat_unit() {
   local role=metro
-  if [[ $2 == home ]]; then role=server; fi
+  if [[ $2 != app ]]; then role=server; fi
   printf 'app-seat-%s-%s.service\n' "$1" "$role"
 }
 
@@ -81,23 +81,28 @@ fetch_base() {
 }
 
 list_seats() {
-  local state="$1/app-seats" owner=$2 metadata label recorded mode unit status entry age
+  local state="$1/app-seats" owner=$2 filter=${3-} metadata label recorded mode unit status entry age home_url app_url
   for metadata in "$state"/*/owner; do
     [[ -f "$metadata" ]] || continue
     { read -r recorded && read -r mode; } < "$metadata" || continue
-    [[ $recorded == "$owner" && ( $mode == app || $mode == home ) ]] || continue
+    [[ $recorded == "$owner" && ( $mode == app || $mode == home || $mode == both ) ]] || continue
     label=${metadata%/owner}; label=${label##*/}
+    [[ -z "$filter" || $label == "$filter" ]] || continue
     unit=$(seat_unit "$label" "$mode")
     status=$(systemctl --user is-active "$unit" || true)
     entry=$(journalctl --user -u "$unit" -n 1 -o short-unix --no-pager -q | head -n 1)
     age=unknown
     if [[ $entry =~ ^([0-9]+)\. ]]; then age="$(( $(date +%s) - BASH_REMATCH[1] ))s"; fi
-    printf '%s\t%s\t%s\t%s\n' "$label" "$mode" "${status:-unknown}" "$age"
+    home_url=- app_url=-
+    if [[ -f "${metadata%/owner}/urls" ]]; then
+      read -r home_url app_url < "${metadata%/owner}/urls"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$mode" "${status:-unknown}" "$age" "$home_url" "$app_url"
   done
 }
 
 stop_seat() {
-  local state="$1/app-seats" owner=$2 label=$3 mode unit port backend config
+  local state="$1/app-seats" owner=$2 label=$3 mode unit port backend config first=true
   local seat="$state/$label" stack="app-seat-$label"
   local storage="$1/stack-state"
   require_owner "$seat" "$owner"
@@ -110,10 +115,10 @@ stop_seat() {
       systemctl --user stop "app-seat-$label-install.service"
     fi
     if systemctl --user is-active --quiet "$unit"; then systemctl --user stop "$unit"; fi
+    rm -f -- "$seat/urls"
   ) 8>"$seat/operation.lock"
   if [[ -f "$seat/ports" ]]; then
-    read -r port backend < "$seat/ports"
-    (
+    while read -r port backend; do (
       flock 9
       config=$(sudo -n tailscale serve status --json)
       if node -e '
@@ -124,7 +129,7 @@ stop_seat() {
       ' "$config" "$port" "$backend"; then
         sudo -n tailscale serve --bg "--https=$port" off >&2
       fi
-      if [[ $mode == home && -d "$storage/$stack" ]]; then
+      if [[ $first == true && $mode != app && -d "$storage/$stack" ]]; then
         cd "$seat/checkout"
         export HAPPIER_STACK_STORAGE_DIR="$storage"
         node apps/stack/scripts/repo_local.mjs stack env "$stack" unset HAPPIER_STACK_SERVER_PORT >&2
@@ -136,8 +141,58 @@ stop_seat() {
         ' "$stack"
       fi
     ) 9>"$state/port-$port.lock"
+      first=false
+    done < "$seat/ports"
   fi
   printf 'Stopped %s\n' "$label"
+}
+
+claim_seat_port() {
+  local state=$1 reserved_ports=$2 port backend lock serve_config
+  local -n selected_port=$3
+  # Hold each chosen pair until its service has bound and Serve has claimed it.
+  for port in {9480..9599}; do
+    backend=$((port + 10000))
+    [[ " $reserved_ports " != *" $backend "* ]] || continue
+    exec {lock}>"$state/port-$port.lock"
+    if flock -n "$lock" && [[ -z $(ss -ltnH "( sport = :$port or sport = :$backend )") ]]; then
+      serve_config=$(sudo -n tailscale serve status --json)
+      if node -e 'const c = JSON.parse(process.argv[1]); process.exit(c?.TCP?.[process.argv[2]] ? 1 : 0)' "$serve_config" "$port"; then
+        selected_port=$port
+        return
+      fi
+    fi
+    exec {lock}>&-
+  done
+  fail 'No free seat port pair'
+}
+
+publish_seat_ingress() {
+  local kind=$1 unit=$2 dns=$3 seat=$4 https_port=$5 backend=$6
+  local status_route="http://127.0.0.1:$backend/status" response cgroup pid found=false
+  if [[ $kind == home ]]; then status_route="http://127.0.0.1:$backend/health"; fi
+  printf 'Waiting for %s on port %s\n' "$unit" "$backend" >&2
+  while :; do
+    systemctl --user is-active --quiet "$unit" ||
+      fail "$unit exited. On $dns run journalctl --user -u $unit -n 100 --no-pager."
+    if response=$(curl -fsS --max-time 2 "$status_route" 2>/dev/null); then
+      if [[ $kind == home || $response == packager-status:running ]]; then break; fi
+    fi
+    sleep 2
+  done
+  cgroup=$(systemctl --user show "$unit" --property=ControlGroup --value)
+  while read -r pid; do
+    [[ -n "$pid" ]] || continue
+    [[ -n "$cgroup" ]] && awk -F: -v unit="$cgroup" '$3 == unit || index($3, unit "/") == 1 { found = 1 } END { exit !found }' "/proc/$pid/cgroup" ||
+      fail "Listener PID $pid on port $backend is outside $unit"
+    found=true
+  done < <(ss -ltnpH "sport = :$backend" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u)
+  "$found" || fail "No listener PID identified on seat port $backend"
+
+  flock 8
+  [[ ! -e "$seat/stopped" ]] || fail "Seat ${seat##*/} was stopped"
+  sudo -n tailscale serve --bg "--https=$https_port" "http://127.0.0.1:$backend" >&2
+  flock -u 8
 }
 
 launch() {
@@ -148,8 +203,8 @@ launch() {
   local repo="$target_home/app-seats/source.git" stack="app-seat-$label"
   local unit
   unit=$(seat_unit "$label" "$mode")
-  local https_port metro_port cgroup pid found response
-  local report="$seat/install.log" status_route warning=none port_selected=false
+  local https_port backend app_https app_backend
+  local report="$seat/install.log" warning=none
 
   if [[ $reuse_label == - ]]; then reuse_label=; fi
   require_owner "$seat" "$owner"
@@ -179,19 +234,16 @@ launch() {
     node scripts/ci/setup-pnpm.mjs >&2
   fi
 
-  local install_filter='@happier-dev/app...'
-  local -a install_flags=()
-  if [[ $mode == home ]]; then
-    install_filter='@happier-dev/server...'
-    install_flags=(--ignore-scripts)
-  fi
+  local -a install_flags=(--filter '@happier-dev/stack...')
+  if [[ $mode != app ]]; then install_flags+=(--filter '@happier-dev/server...' --ignore-scripts); fi
+  if [[ $mode != home ]]; then install_flags+=(--filter '@happier-dev/app...'); fi
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
   if [[ -n "$reuse_label" ]]; then
     printf 'Using checkout and dependencies from %s\n' "$reuse_label" >&2
   elif systemd-run --user --slice="$seat_slice" --unit="app-seat-$label-install" --wait --pipe --collect \
       -p "WorkingDirectory=$checkout" --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv=CI=1 \
       --setenv=HAPPIER_INSTALL_SCOPE=agents,cli-common,connection-supervisor,model-packs,peer-mediation,plugin-sdk,protocol,release-runtime,session-core,transfers \
-      pnpm --filter "$install_filter" --filter '@happier-dev/stack...' install --frozen-lockfile "${install_flags[@]}" \
+      pnpm "${install_flags[@]}" install --frozen-lockfile \
       2>&1 | tee "$report" >&2; then
     :
   else
@@ -209,92 +261,72 @@ launch() {
   # PDFJS-GEN-DRIFT-1218: Stack preparation can regenerate this tracked output
   # after the scoped install, so apply the exception before starting Stack.
   local pdf_bundle=apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts
-  if [[ $mode == app && -z "$reuse_label" ]] && git ls-files --error-unmatch -- "$pdf_bundle" >/dev/null 2>&1; then
+  if [[ $mode != home && -z "$reuse_label" ]] && git ls-files --error-unmatch -- "$pdf_bundle" >/dev/null 2>&1; then
     git update-index --assume-unchanged -- "$pdf_bundle"
   fi
   [[ $(git rev-parse HEAD) == "$revision" && -z $(git status --porcelain) ]] ||
     fail "App checkout must be clean at $revision"
 
-  # Hold the selected pair until Metro has bound and Serve has claimed HTTPS.
-  # Each lane can prepare independently and only contends for a candidate pair.
-  local serve_config reserved_ports
+  local reserved_ports
   reserved_ports=$(node --input-type=module -e '
     import { collectReservedStackPorts } from "./apps/stack/scripts/stack/port_reservation.mjs";
     console.log([...await collectReservedStackPorts()].join(" "));
   ')
-  # The pair range is only an ingress namespace; each candidate is checked for a
-  # listener and an existing Serve claim, so a wider range cannot collide.
-  for https_port in {9480..9599}; do
-    metro_port=$((https_port + 10000))
-    [[ " $reserved_ports " != *" $metro_port "* ]] || continue
-    exec 9>"$target_home/app-seats/port-$https_port.lock"
-    flock -n 9 || continue
-    [[ -z $(ss -ltnH "( sport = :$https_port or sport = :$metro_port )") ]] || continue
-    serve_config=$(sudo -n tailscale serve status --json)
-    if node -e 'const c = JSON.parse(process.argv[1]); process.exit(c?.TCP?.[process.argv[2]] ? 0 : 1)' "$serve_config" "$https_port"; then
-      continue
-    fi
-    port_selected=true
-    break
-  done
-  "$port_selected" || fail "No free seat port pair on $dns"
+  claim_seat_port "$target_home/app-seats" "$reserved_ports" https_port
+  backend=$((https_port + 10000))
 
   local hstack="$checkout/apps/stack/bin/hstack.mjs"
-  local url="https://$dns:$https_port"
-  local -a service_args
+  local url="https://$dns:$https_port" home_url=- app_url=-
+  local -a service_args expo_env=()
+  if [[ $mode == both ]]; then
+    claim_seat_port "$target_home/app-seats" "$reserved_ports $backend" app_https
+    app_backend=$((app_https + 10000))
+    app_url="https://$dns:$app_https"
+    peer_origin=$app_url
+    expo_env=("HAPPIER_STACK_EXPO_PINNED_REVISION=$revision" "HAPPIER_STACK_EXPO_DEV_PORT=$app_backend" HAPPIER_STACK_EXPO_HOST=localhost)
+  fi
   exec 8>"$seat/operation.lock"
   flock 8
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
-  printf '%s %s\n' "$https_port" "$metro_port" > "$seat/ports"
-  if [[ $mode == home ]]; then
+  printf '%s %s\n' "$https_port" "$backend" > "$seat/ports"
+  if [[ $mode == both ]]; then printf '%s %s\n' "$app_https" "$app_backend" >> "$seat/ports"; fi
+  if [[ $mode != app ]]; then
+    home_url=$url
     hstack="$checkout/apps/stack/scripts/repo_local.mjs"
     node packages/protocol/scripts/generate-embedded-feature-policies.mjs >&2
     node "$hstack" stack new "$stack" --repo="$checkout" --server=happier-server-light --db-provider=sqlite \
-      "--port=$metro_port" --no-copy-auth --non-interactive >&2
+      "--port=$backend" --no-copy-auth --non-interactive >&2
     node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=source \
-      "HAPPIER_PUBLIC_SERVER_URL=$url" "HAPPIER_WEBAPP_URL=${peer_origin/#self/$url}" "$@" >&2
-    # The exact Home has a single reserved loopback port and does not reload.
+      "HAPPIER_PUBLIC_SERVER_URL=$url" "HAPPIER_WEBAPP_URL=${peer_origin/#self/$url}" "${expo_env[@]}" "$@" >&2
     service_args=(--no-proxy --loopback "--server-public-url=$url")
-    if [[ $home_ui == false ]]; then service_args+=(--no-ui); fi
-    status_route="http://127.0.0.1:$metro_port/health"
+    if [[ $mode == home && $home_ui == false ]]; then service_args+=(--no-ui); fi
   else
+    app_url=$url
     node "$hstack" stack new "$stack" --repo="$checkout" --server=happier-server-light --db-provider=sqlite --no-copy-auth --non-interactive >&2
     node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=source \
-      "HAPPIER_STACK_EXPO_PINNED_REVISION=$revision" "HAPPIER_STACK_EXPO_DEV_PORT=$metro_port" HAPPIER_STACK_EXPO_HOST=localhost >&2
+      "HAPPIER_STACK_EXPO_PINNED_REVISION=$revision" "HAPPIER_STACK_EXPO_DEV_PORT=$backend" HAPPIER_STACK_EXPO_HOST=localhost >&2
     if [[ $home_wait != default ]]; then
       node "$hstack" stack env "$stack" set "HAPPIER_STACK_SERVER_READY_TIMEOUT_MS=$home_wait" >&2
     fi
     service_args=(--no-server "--server-url=$peer_origin")
-    status_route="http://127.0.0.1:$metro_port/status"
   fi
   systemd-run --user --slice="$seat_slice" --unit="$unit" -p KillMode=control-group -p "WorkingDirectory=$checkout" \
     --setenv="PATH=$PATH" --setenv="HOME=$HOME" --setenv="HAPPIER_STACK_STORAGE_DIR=$HAPPIER_STACK_STORAGE_DIR" \
     "$(command -v node)" "$hstack" stack dev "$stack" "${service_args[@]}" \
     --no-daemon --no-dev-targets --no-browser --no-watch >&2
   flock -u 8
-  printf 'Waiting for %s on port %s\n' "$unit" "$metro_port" >&2
-  while :; do
-    systemctl --user is-active --quiet "$unit" ||
-      fail "$unit exited. On $dns run journalctl --user -u $unit -n 100 --no-pager."
-    if response=$(curl -fsS --max-time 2 "$status_route" 2>/dev/null); then
-      if [[ $mode == home || $response == packager-status:running ]]; then break; fi
-    fi
-    sleep 2
-  done
-  cgroup=$(systemctl --user show "$unit" --property=ControlGroup --value)
-  found=false
-  while read -r pid; do
-    [[ -n "$pid" ]] || continue
-    [[ -n "$cgroup" ]] && awk -F: -v unit="$cgroup" '$3 == unit || index($3, unit "/") == 1 { found = 1 } END { exit !found }' "/proc/$pid/cgroup" ||
-      fail "Listener PID $pid on port $metro_port is outside $unit"
-    found=true
-  done < <(ss -ltnpH "sport = :$metro_port" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u)
-  "$found" || fail "No listener PID identified on seat port $metro_port"
+  if [[ $mode == both ]]; then
+    publish_seat_ingress home "$unit" "$dns" "$seat" "$https_port" "$backend"
+    publish_seat_ingress app "$unit" "$dns" "$seat" "$app_https" "$app_backend"
+  else
+    publish_seat_ingress "$mode" "$unit" "$dns" "$seat" "$https_port" "$backend"
+  fi
 
   flock 8
   [[ ! -e "$seat/stopped" ]] || fail "Seat $label was stopped"
-  sudo -n tailscale serve --bg "--https=$https_port" "http://127.0.0.1:$metro_port" >&2
-  printf '%s\n%s\n%s\n' "$url" "$metro_port" "$warning"
+  printf '%s %s\n' "$home_url" "$app_url" > "$seat/urls"
+  printf '%s\n%s\n%s\n' "$url" "$backend" "$warning"
+  if [[ $mode == both ]]; then printf '%s\n%s\n' "$app_url" "$app_backend"; fi
 }
 
 case "$1" in

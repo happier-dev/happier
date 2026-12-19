@@ -200,8 +200,10 @@ export function renderMutagenProject({ sourceDir, targets, config = null, ownerI
     // New root and package inputs synchronize without regenerating membership.
     ...DEV_TARGET_MUTAGEN_IGNORE_PATHS.map((entry) => `        - ${yamlString(entry)}`),
   ];
+  const isPrimarySource = !resolveMutagenRepositoryKey(sourceDir);
   for (const target of targets) {
-    const watchSource = config == null || serviceTargets.has(target.name);
+    const watchSource = config == null || serviceTargets.has(target.name)
+      || (isPrimarySource && target.watchPrimarySource === true);
     lines.push(
       `  ${resolveMutagenSessionName(target.name, sourceDir)}:`,
       `    alpha: ${yamlString(sourceDir)}`,
@@ -210,8 +212,8 @@ export function renderMutagenProject({ sourceDir, targets, config = null, ownerI
       '      watch:',
       // Command admission forces a fresh cycle. Captured builds also cross that
       // barrier before reading their mirror entry point; their actual inputs
-      // arrive separately by tar. Only services need spontaneous propagation;
-      // unused targets stay idle until explicitly synchronized or placed.
+      // arrive separately by tar. Services and explicitly opted-in primary
+      // mirrors watch alpha. Other targets wait for their dispatch barrier.
       `        mode: ${yamlString(watchSource ? 'portable' : 'no-watch')}`,
       ...(watchSource ? ['        pollingInterval: 10'] : []),
       '    configurationBeta:',

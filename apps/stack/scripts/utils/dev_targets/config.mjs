@@ -200,6 +200,9 @@ function normalizeTarget(raw, index, version) {
   }
   const cliHomeDir = requireNonEmptyString(raw.cliHomeDir, `target ${name} cliHomeDir`);
   const remotePath = normalizeRemotePath(raw.remotePath, platform, name);
+  if (raw.watchPrimarySource !== undefined && typeof raw.watchPrimarySource !== 'boolean') {
+    throw new Error(`[dev-targets] target ${name}: watchPrimarySource must be a boolean`);
+  }
   const autoResourceClasses = normalizeTargetAutoResourceClasses(raw.autoResourceClasses, name);
   const autoHostMemoryFloorKiB = raw.autoHostMemoryFloorKiB;
   if (autoHostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(autoHostMemoryFloorKiB) || autoHostMemoryFloorKiB < 0)) {
@@ -231,6 +234,7 @@ function normalizeTarget(raw, index, version) {
     ...(raw.executorRepoDir ? { executorRepoDir: requireNonEmptyString(raw.executorRepoDir, `target ${name} executorRepoDir`) } : {}),
     cliHomeDir,
     ...(remotePath.length ? { remotePath } : {}),
+    ...(raw.watchPrimarySource === true ? { watchPrimarySource: true } : {}),
     ...(autoResourceClasses !== undefined ? { autoResourceClasses } : {}),
     ...(autoHostMemoryFloorKiB !== undefined ? { autoHostMemoryFloorKiB } : {}),
     ...(hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
