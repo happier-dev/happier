@@ -461,6 +461,7 @@
   "plugins.database.insights.callsSince": "{calls} since your last look",
   "plugins.database.insights.comparedWith": "compared with your last look, {time}",
   "plugins.database.insights.comparisonUnavailable": "comparison unavailable for this sample",
+  "plugins.database.insights.comparisonVisibilityRestricted": "Last look needs permission to read all statement statistics.",
   "plugins.database.insights.deadRows": "Dead rows",
   "plugins.database.insights.explainHint": "Statement statistics show how long it takes. Open the statement in the Console and choose Explain to see how it reads rows.",
   "plugins.database.insights.failed": "Statement statistics could not be read",

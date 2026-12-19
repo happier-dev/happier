@@ -63,9 +63,14 @@ describe('database stats comparisons', () => {
         expect(compareDatabaseStatsCountersV1(before, after)).toEqual({ status: 'unavailable', reason: 'counter_reset' });
         expect(compareDatabaseStatsCountersV1(before, { ...after, intervalBasis: { ...after.intervalBasis, bindingKey: 'deployment:two' } }))
             .toEqual({ status: 'unavailable', reason: 'comparison_unavailable' });
-        expect(compareDatabaseStatsCountersV1(before, { ...after, coverage: { status: 'partial', reasons: ['visibility_restricted'] } }))
-            .toEqual({ status: 'unavailable', reason: 'partial_observation' });
-        expect(compareDatabaseStatsCountersV1(undefined, { ...after, coverage: { status: 'partial', reasons: ['visibility_restricted'] } }))
+        const restricted = { ...after, coverage: { status: 'partial', reasons: ['visibility_restricted'] } } satisfies DatabaseStatsCounterSampleV1;
+        expect(compareDatabaseStatsCountersV1(before, restricted))
+            .toEqual({ status: 'unavailable', reason: 'visibility_restricted' });
+        expect(compareDatabaseStatsCountersV1(undefined, restricted))
+            .toEqual({ status: 'unavailable', reason: 'visibility_restricted' });
+        expect(compareDatabaseStatsCountersV1({ ...restricted, observedAtMs: 1000 }, after))
+            .toEqual({ status: 'unavailable', reason: 'visibility_restricted' });
+        expect(compareDatabaseStatsCountersV1(before, { ...after, coverage: { status: 'partial', reasons: ['eviction_possible'] } }))
             .toEqual({ status: 'unavailable', reason: 'partial_observation' });
     });
     it('does not manufacture a mean without calls, or a first interval without a baseline', () => {

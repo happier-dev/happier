@@ -720,13 +720,16 @@ describe('Database Insights surfaces', () => {
     } finally { await page.dispose(); }
   });
 
-  it('keeps current statements visible when Last Look cannot compare the samples', async () => {
+  it.each([
+    { reason: 'comparison_unavailable', message: 'comparison unavailable for this sample' },
+    { reason: 'visibility_restricted', message: 'Last look needs permission to read all statement statistics.' },
+  ] as const)('keeps current statements visible when Last Look is unavailable with $reason', async ({ reason, message }) => {
     const presentationHost: PluginUiPresentationHost = {
       renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
       databaseWorkbench: {
         activityResource: () => { throw new Error('Statements must not acquire Activity'); },
         lastLook: () => ({
-          observe: () => ({ comparison: { status: 'unavailable', reason: 'comparison_unavailable' }, persistenceError: null }),
+          observe: () => ({ comparison: { status: 'unavailable', reason }, persistenceError: null }),
         }),
       },
     };
@@ -747,7 +750,7 @@ describe('Database Insights surfaces', () => {
     try {
       await settle();
       expect(await page.getByText(SLOW)).toBeTruthy();
-      expect(await page.getByText('comparison unavailable for this sample')).toBeTruthy();
+      expect(await page.queryByText(message)).toBeTruthy();
       expect(await page.queryByText('statistics restarted since your last look')).toBeUndefined();
       // Without a comparison the glance row still leads, with the totals shown (review D-7b).
       expect((await page.queryAllByRole('group')).map(group => group.name)).toEqual(

@@ -159,6 +159,11 @@ the numbers you were viewing alongside the latest available detail. The draft
 uses your saved Investigate action. If the finding has expired, select a current
 finding in Insights.
 
+On PostgreSQL, **Statements** can show the rows your login can read. **Last look**
+needs full statement statistics visibility to compare observations. If the
+comparison reports restricted visibility, ask your database administrator about
+a login with `pg_read_all_stats`.
+
 For PostgreSQL on your own server with Compose stored in Happier, a manager of
 the database Machine can choose **Enable statistics** in **Insights** even
 when database editing is off. If PostgreSQL needs to load `pg_stat_statements`

@@ -3,7 +3,11 @@ import type { DatabaseStatsCounterSampleV1, DatabaseStatsCounterComparisonV1, Da
 
 /** Compares only displayed keys. Page disappearance is never negative workload. */
 export function compareDatabaseStatsCountersV1(previous: DatabaseStatsCounterSampleV1 | undefined, current: DatabaseStatsCounterSampleV1): DatabaseStatsCounterComparisonV1 {
-    if (current.coverage.status !== 'complete' || previous && previous.coverage.status !== 'complete') return { status: 'unavailable', reason: 'partial_observation' };
+    if (current.coverage.status === 'partial' || previous?.coverage.status === 'partial') {
+        const visibilityRestricted = (current.coverage.status === 'partial' && current.coverage.reasons.includes('visibility_restricted'))
+            || (previous?.coverage.status === 'partial' && previous.coverage.reasons.includes('visibility_restricted'));
+        return { status: 'unavailable', reason: visibilityRestricted ? 'visibility_restricted' : 'partial_observation' };
+    }
     if (!previous) return { status: 'unavailable', reason: 'previous_sample_required' };
     const before = previous.intervalBasis;
     const after = current.intervalBasis;

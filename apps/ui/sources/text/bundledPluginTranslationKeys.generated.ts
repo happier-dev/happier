@@ -2017,6 +2017,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.callsSince'
     | 'plugins.database.insights.comparedWith'
     | 'plugins.database.insights.comparisonUnavailable'
+    | 'plugins.database.insights.comparisonVisibilityRestricted'
     | 'plugins.database.insights.composerUnavailable'
     | 'plugins.database.insights.copied'
     | 'plugins.database.insights.copyStatement'
@@ -7972,6 +7973,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.callsSince",
   "plugins.database.insights.comparedWith",
   "plugins.database.insights.comparisonUnavailable",
+  "plugins.database.insights.comparisonVisibilityRestricted",
   "plugins.database.insights.composerUnavailable",
   "plugins.database.insights.copied",
   "plugins.database.insights.copyStatement",

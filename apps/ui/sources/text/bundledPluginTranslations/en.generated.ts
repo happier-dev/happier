@@ -2019,6 +2019,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.callsSince": "{calls} since your last look",
   "plugins.database.insights.comparedWith": "compared with your last look, {time}",
   "plugins.database.insights.comparisonUnavailable": "comparison unavailable for this sample",
+  "plugins.database.insights.comparisonVisibilityRestricted": "Last look needs permission to read all statement statistics.",
   "plugins.database.insights.composerUnavailable": "The brief could not be opened in the Composer.",
   "plugins.database.insights.copied": "Copied",
   "plugins.database.insights.copyStatement": "Copy statement",

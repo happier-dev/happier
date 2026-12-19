@@ -113,6 +113,14 @@ export function statementsFacts(
           'statistics restarted since your last look',
         ),
       });
+    } else if (comparison?.status === 'unavailable' && comparison.reason === 'visibility_restricted') {
+      facts.push({
+        key: 'compared',
+        text: translate(
+          'plugins.database.insights.comparisonVisibilityRestricted',
+          'Last look needs permission to read all statement statistics.',
+        ),
+      });
     } else if (comparison?.status === 'unavailable'
       && (comparison.reason === 'comparison_unavailable' || comparison.reason === 'partial_observation')) {
       facts.push({
