@@ -51,9 +51,11 @@ function observedSessionActivity(items?: LiveWorkInventoryV1['items']): LiveWork
 /** Idle planning may exclude a runner from activity alone, never admit one or explain it to a viewer. */
 export function readIdleSessionExclusion(items: LiveWorkInventoryV1['items'] | undefined, demand: IdlePlanningDemand) {
   const observed = observedSessionActivity(items);
-  if (observed?.coverage !== 'complete') return undefined;
+  if (!observed) return undefined;
   const activity = readSessionLiveWorkEligibility(observed.items);
   if (!activity.eligible) {
+    // The full check uses this same runner observation. An unknown state already rules out a stop.
+    if (observed.coverage === 'unknown') return activity;
     return activity.reasons.some(reason => reason.kind !== 'activity_unknown') ? activity : undefined;
   }
   // Draft and keep-running anchors can only move the stop later. Never defer a due or untrusted observation.

@@ -83,6 +83,29 @@ describe('Guard canonical owner fact projection', () => {
     expect(facts.targets.find(target => target.kind === 'session')?.eligibility).toMatchObject({ eligible: true });
   });
 
+  it('skips the idle eligibility read for an observed unknown state and reads again when the runner settles and is due', async () => {
+    const f = await fixture();
+    let reads = 0;
+    const reader = createReadGuardFacts({ trackedSessions: () => [f.tracked], readBrowsers: () => [],
+      readServices: async () => f.services, readInventory: () => f.activity.read(),
+      readSessionEligibility: async () => { reads++; return f.eligibility(); } });
+    const observe = async (state: 'unknown' | 'settled') => {
+      const inventory: LiveWorkInventoryV1 = { coverage: state === 'unknown' ? 'unknown' : 'complete',
+        items: (['session', 'input', 'agents', 'attention'] as const).map(category => ({
+          ownerRef: f.tracked, category, state: category === 'attention' ? state : 'settled',
+          attribution: { kind: 'unknown' }, settledAt: 1,
+        })) };
+      f.updateWork(inventory);
+      const facts = await reader({ ownership: f.ownership, inventory, scope: 'changed', demand: { now: 120001, afterMs: 120000 } });
+      return facts.targets.find(target => target.kind === 'session')?.eligibility;
+    };
+    const unknown = await observe('unknown');
+    expect(reads).toBe(0);
+    expect(unknown).toMatchObject({ eligible: false, reasons: [{ kind: 'activity_unknown' }] });
+    expect(await observe('settled')).toMatchObject({ eligible: true });
+    expect(reads).toBe(1);
+  });
+
   it('refreshes an incomplete idle observation even when a sibling runner supplies the missing category', async () => {
     const f = await fixture();
     const reader = createReadGuardFacts({ trackedSessions: () => [f.tracked], readBrowsers: () => [],
