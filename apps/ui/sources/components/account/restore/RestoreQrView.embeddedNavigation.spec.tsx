@@ -1,5 +1,4 @@
 import * as React from 'react';
-import * as enrolledHomeOpening from '@/auth/pairing/openEnrolledHome';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
@@ -50,6 +49,7 @@ vi.mock('react-native-reanimated', async () => {
 });
 
 await initializeRealAppRuntimeForTests();
+const enrolledHomeOpening = await import('@/auth/pairing/openEnrolledHome');
 const profiles = await import('@/sync/domains/server/serverProfiles');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
