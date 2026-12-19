@@ -1,12 +1,12 @@
 import type { PluginInvocationContext, PluginWorkflowContributionV1 } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
 import { input } from '@happier-dev/plugin-sdk/automations';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
-import { closed, part, parts, readScheduledPostHistoryPage, recordedPosts, scheduledProject, text } from './postRecords.js';
+import { closed, part, parts, readScheduledPostHistoryPage, recordedPosts, scheduledPosts, scheduledProject, text } from './postRecords.js';
 import { asObject, refusal } from './providers/contract.js';
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { requireMediaDigest } from './media.js';
@@ -32,11 +32,11 @@ export const learningInput = defineProtocolObject({
 }, closed);
 
 function actionWorkflow(title: string, action: Parameters<typeof socialActionId>[0],
-    inputs: PluginWorkflowContributionV1['definition']['inputs']): Omit<PluginWorkflowContributionV1, 'id'> {
+    inputs: PluginWorkflowContributionV1['definition']['inputs'], output = false): Omit<PluginWorkflowContributionV1, 'id'> {
     return { title, definition: { version: 1, defaults: {}, inputs, blocks: [{
         kind: 'action', id: 'run', name: title, actionId: socialActionId(action),
         input: Object.fromEntries(inputs.map(({ name }) => [name, input(name)])),
-    }] } };
+    }], ...(output ? { finalOutput: { kind: 'result' as const, producer: { blockId: 'run', scope: { kind: 'current' as const } }, path: [] } } : {}) } };
 }
 const required = (name: string, valueType: 'string' | 'json') => ({ name, valueType, required: true });
 
@@ -46,6 +46,8 @@ function plugReply(accountInput: 'account' | 'contributedAccount') {
     ]);
 }
 
+export const SOCIAL_WEEKLY_LEARNING = 'social-weekly-learning';
+
 export const creatorWorkflows = {
     'social-timed-auto-plug': actionWorkflow('Schedule a timed follow-up reply', SOCIAL_ACTIONS.autoPlug, [
         required('scheduledPostId', 'string'), required('part', 'json'), required('project', 'json'),
@@ -53,7 +55,7 @@ export const creatorWorkflows = {
     'social-evergreen': actionWorkflow('Review and republish an evergreen draft', SOCIAL_ACTIONS.evergreen, [
         required('scheduledPostIds', 'json'),
     ]),
-    'social-weekly-learning': actionWorkflow('Write weekly Social takeaways', SOCIAL_ACTIONS.weeklyLearning, []),
+    [SOCIAL_WEEKLY_LEARNING]: actionWorkflow('Write weekly Social takeaways', SOCIAL_ACTIONS.weeklyLearning, [], true),
 };
 
 export async function scheduleAutoPlug(request: ReturnType<typeof autoPlugInput.parse>, context: PluginInvocationContext) {
@@ -168,8 +170,19 @@ async function mapWithConcurrency<T, R>(
     return results;
 }
 
-export async function weeklyLearning(request: ReturnType<typeof learningInput.parse>, context: PluginInvocationContext) {
-    const { invokedAtMs, signal, services } = context;
+type LearningPage = Readonly<{
+    rows: readonly Readonly<{ value: ReturnType<typeof scheduledPosts.schema.parse> }>[];
+    nextCursor: string | null;
+}> | ActionApprovalRequestCreatedResult;
+
+/** Placement supplies the admitted evidence; the Social owner selects and renders it. */
+export async function readWeeklyLearningDocument(request: ReturnType<typeof learningInput.parse>, effects: Readonly<{
+    invokedAtMs: number;
+    signal: AbortSignal;
+    readPage(cursor: string | undefined): Promise<LearningPage>;
+    readMetrics(account: QualifiedConnectedAccountRef, postId: string): Promise<string[]>;
+}>) {
+    const { invokedAtMs, signal } = effects;
     const min = invokedAtMs - (request.lookbackDays ?? 21) * day;
     const max = invokedAtMs - (request.feedbackHours ?? 48) * hour;
     const earliestFeedback = invokedAtMs - 72 * hour;
@@ -177,7 +190,8 @@ export async function weeklyLearning(request: ReturnType<typeof learningInput.pa
     let observedMetrics = 0;
     let cursor: string | undefined;
     do {
-        const page = await readScheduledPostHistoryPage(cursor, context);
+        signal.throwIfAborted();
+        const page = await effects.readPage(cursor);
         if (isPluginActionApprovalRequestCreated(page)) return page;
         const pagePosts: Array<Readonly<{ account: QualifiedConnectedAccountRef; id: string; url: string; readMetrics: boolean }>> = [];
         for (const { value } of page.rows) {
@@ -192,25 +206,37 @@ export async function weeklyLearning(request: ReturnType<typeof learningInput.pa
         const metricsByPost = await mapWithConcurrency(
             pagePosts,
             WEEKLY_LEARNING_METRICS_CONCURRENCY,
-            (item) => item.readMetrics ? feedbackMetrics(item.account, item.id, context) : Promise.resolve<string[]>([]),
+            (item) => item.readMetrics ? effects.readMetrics(item.account, item.id) : Promise.resolve<string[]>([]),
             signal,
         );
         for (let index = 0; index < pagePosts.length; index += 1) {
             const post = pagePosts[index]!;
             const metrics = metricsByPost[index]!;
             if (metrics.length) observedMetrics++;
-            entries.push(`- ${post.url} \u00b7 ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable for the feedback window'}`);
+            entries.push(`- ${post.url} · ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable for the feedback window'}`);
         }
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
-    const saved = await services.actions.execute('artifact.create', {
-        header: { kind: 'markdown', title: 'Weekly Social takeaways' },
-        body: ['# Weekly Social takeaways', '', '## Publications with a complete feedback window', '',
-            ...(entries.length ? entries : ['No eligible publications in this window.']), '',
-            '## Takeaways', '',
+    return {
+        title: 'Weekly Social takeaways',
+        markdown: ['# Weekly Social takeaways', '', '## Publications with a complete feedback window', '',
+            ...(entries.length ? entries : ['No eligible publications in this window.']), '', '## Takeaways', '',
             `Provider metrics were available for ${observedMetrics} of ${entries.length} eligible publications.`,
             'Site attribution is unavailable in this run.'].join('\n'),
+        posts: entries.length,
+    };
+}
+
+export async function weeklyLearning(request: ReturnType<typeof learningInput.parse>, context: PluginInvocationContext) {
+    const { invokedAtMs, signal, services } = context;
+    const report = await readWeeklyLearningDocument(request, { invokedAtMs, signal,
+        readPage: cursor => readScheduledPostHistoryPage(cursor, context),
+        readMetrics: (account, postId) => feedbackMetrics(account, postId, context),
+    });
+    if (isPluginActionApprovalRequestCreated(report)) return report;
+    const saved = await services.actions.execute('artifact.create', {
+        header: { kind: 'markdown', title: report.title }, body: report.markdown,
     }, { signal });
     if (isPluginActionApprovalRequestCreated(saved)) return saved;
-    return { artifactId: saved.artifactId, posts: entries.length };
+    return { artifactId: saved.artifactId, posts: report.posts };
 }

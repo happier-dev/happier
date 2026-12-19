@@ -39,7 +39,7 @@ export type WorkflowReviewedRunSeed = Readonly<{
     /** The accepted definition with root Agent-step runtime choices pinned for a fresh admission. */
     definition: WorkflowDefinitionV1;
     /** The accepted Run-scoped runtime choice, preserved rather than defaulted. */
-    executionTarget: WorkflowRunAcceptedContextV1['executionTarget'];
+    executionTarget: NonNullable<WorkflowRunAcceptedContextV1['executionTarget']>;
     /** The accepted declared inputs, so the review starts from what actually ran. */
     inputs: WorkflowRunAcceptedContextV1['inputs'];
     /** Review navigation only, never reusable definition content. */
@@ -66,6 +66,8 @@ export function buildWorkflowReviewedRunSeed(params: Readonly<{
     acceptedContext: WorkflowRunAcceptedContextV1;
     reasonCode?: string;
 }>): WorkflowReviewedRunSeed {
+    const { workspaceTarget, executionTarget } = params.acceptedContext;
+    if (workspaceTarget === null || executionTarget === null) throw new Error('workflow_run_has_no_machine_placement');
     const prepared = prepareWorkflowRunStartV1(params);
     return {
         name: params.acceptedContext.metadata?.title ?? workflowDefinitionPromptTitle(params.definition) ?? '',
@@ -73,9 +75,9 @@ export function buildWorkflowReviewedRunSeed(params: Readonly<{
             ? {} : { description: params.acceptedContext.metadata.description }),
         ...(params.acceptedContext.metadata?.captureProvenance === undefined
             ? {} : { captureProvenance: params.acceptedContext.metadata.captureProvenance }),
-        project: params.acceptedContext.workspaceTarget.project,
+        project: workspaceTarget.project,
         definition: prepared.definition,
-        executionTarget: params.acceptedContext.executionTarget,
+        executionTarget,
         inputs: prepared.inputs!,
         sourceRunId: params.run.id,
         ...(params.reasonCode === undefined ? {} : {

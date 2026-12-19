@@ -312,8 +312,16 @@ export const AutomationCloudSeoCrawlTargetSchema = lazyZodSchema(() => z.strictO
   maxPages: z.number().check(z.int(), z.positive()),
   indexNowKey: z.optional(z.string().check(z.regex(GROWTH_INDEXNOW_KEY_PATTERN))),
 }));
+export const AutomationCloudGrowthLearningTargetSchema = lazyZodSchema(() => z.strictObject({
+  jobKind: z.literal('workflow_template'),
+  workflow: z.string().check(z.minLength(1)),
+  siteId: z.nullable(z.string().check(z.minLength(1))),
+  campaign: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  gscProperty: z.optional(z.string().check(z.minLength(1))),
+}));
 export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.discriminatedUnion('jobKind', [
   AutomationCloudSocialTargetSchema, AutomationCloudGscTargetSchema, AutomationCloudSeoCrawlTargetSchema,
+  AutomationCloudGrowthLearningTargetSchema,
 ]));
 export type AutomationCloudGrowthTarget = z.infer<typeof AutomationCloudGrowthTargetSchema>;
 export const AutomationCloudDataViewTargetSchema = lazyZodSchema(() => z.strictObject({
@@ -712,6 +720,8 @@ const AutomationDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   updatedAt: TIMESTAMP_SCHEMA,
   assignments: z.array(AutomationAssignmentSchema),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
+  /** Placement of a retained Workflow template on this Home. */
+  hostedWorkflow: z.optional(z.literal(true)),
   /** Opaque Account Artifact reference for the hosted Data View, available before its first Run. */
   hostedDataViewArtifactId: z.optional(IDENTIFIER_SCHEMA),
 }));

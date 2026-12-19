@@ -68,11 +68,25 @@ function descending(left: string, right: string) {
     return left === right ? 0 : left < right ? 1 : -1;
 }
 
+export async function readCloudLabHistory(service: CloudHistoryReader, siteId: string, signal: AbortSignal,
+    include: (row: Pick<ReturnType<typeof labRow.parse>, 'url' | 'strategy' | 'deploy_id'>) => boolean): Promise<LabHistory[]> {
+    const rows = await listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('cwv_lab_runs'));
+    try {
+        return rows.flatMap(item => {
+            const row = transferredRow(item, 'cwv_lab_runs', siteId, labRow);
+            return include(row) ? [labHistorySchema.parse(JSON.parse(row.value))] : [];
+        }).sort((a, b) => b.observedAt - a.observedAt || descending(a.id, b.id));
+    } catch {
+        throw new PluginError({ code: 'seo_history_row_invalid' });
+    }
+}
+
 async function readCloudCwv(input: ReturnType<typeof cwvInput.parse>, site: Site, service: CloudHistoryReader, signal: AbortSignal) {
     const { url, factor, scope, location, lab: labSelection } = cwvTarget(input, site);
-    const [fieldRows, labRows] = await Promise.all([
+    const [fieldRows, lab] = await Promise.all([
         listCloudHistory(service, site.id, 'seoHistory', signal, transferPrefix('cwv_crux_weekly', site.id, scope, location, factor)),
-        labSelection ? listCloudHistory(service, site.id, 'seoHistory', signal, transferPrefix('cwv_lab_runs')) : [],
+        labSelection ? readCloudLabHistory(service, site.id, signal, row =>
+            row.url === url.href && (labSelection.allStrategies || row.strategy === labSelection.strategy)) : [],
     ]);
     try {
         const field: CwvPeriod[] = fieldRows.map(item => {
@@ -83,12 +97,6 @@ async function readCloudCwv(input: ReturnType<typeof cwvInput.parse>, site: Site
             return { start: row.period_start, end: row.period_end, lcp: row.lcp, inp: row.inp, cls: row.cls, ttfb: row.ttfb };
         });
         field.sort((a, b) => descending(a.end, b.end));
-        const lab = labSelection ? labRows.flatMap(item => {
-            const row = transferredRow(item, 'cwv_lab_runs', site.id, labRow);
-            if (row.url !== url.href || (!labSelection.allStrategies && row.strategy !== labSelection.strategy)) return [];
-            return [labHistorySchema.parse(JSON.parse(row.value))];
-        }) : [];
-        lab.sort((a, b) => b.observedAt - a.observedAt || descending(a.id, b.id));
         return { scope, formFactor: factor, field, lab };
     } catch {
         throw new PluginError({ code: 'seo_history_row_invalid' });

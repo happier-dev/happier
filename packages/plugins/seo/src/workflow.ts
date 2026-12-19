@@ -51,6 +51,7 @@ export const deployImpactLearning: Omit<PluginWorkflowContributionV1, 'id'> = {
         ],
         blocks: [{ kind: 'action', id: 'learn', name: 'Write deploy takeaways', actionId: seoActionId(SEO_ACTION_IDS.deployLearning),
             input: { siteId: input('siteId'), connectedAccount: input('connectedAccount') } }],
+        finalOutput: { kind: 'result', producer: { blockId: 'learn', scope: { kind: 'current' } }, path: [] },
     },
 };
 

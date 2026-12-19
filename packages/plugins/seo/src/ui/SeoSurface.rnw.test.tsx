@@ -1109,6 +1109,154 @@ describe('the site surface', () => {
 });
 
 describe('the Growth v2 tabs on the mounted site page', () => {
+  it('saves one Cloud deploy review for the selected site only after choosing a cadence', async () => {
+    const boundary = handlers(false, []);
+    const site = SITES[0]!;
+    const project = { machineId: site.homeMachineId, directory: '/workspace/fathom' };
+    const workflow = 'plugin:happier.seo/seo-deploy-impact-learning';
+    const automationId = 'c4a23ed2-290c-4c8f-b7e8-0e91b6f5c2a8';
+    const trigger = { kind: 'schedule', enabled: true,
+      schedule: { kind: 'interval', everyMs: 14 * 86_400_000, scheduleExpr: null, timezone: null } };
+    let saved: unknown;
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      switch (call.action) {
+        case 'account.plan.get':
+          return json({ offers: { plans: [] } });
+        case 'workflow.trigger.list':
+          return json({ sets: saved ? [saved] : [] });
+        case 'workflow.run.list':
+          return json({ runs: [] });
+        case 'workflow.trigger.add':
+          saved = { automationId, revision: 1, hostedWorkflow: true, health: 'available', enabled: true,
+            placements: [], target: { kind: 'workflow', ref: workflow }, context: { inputs: { siteId: site.id } },
+            triggers: [{ ...trigger, id: '36a75a81-2495-4def-bf85-ae0297ab7332', revision: 1,
+              nextRunAt: NOW + trigger.schedule.everyMs, createdAt: NOW, updatedAt: NOW }] };
+          return json({ set: saved });
+        default: {
+          const { localId } = call.action as { localId?: string };
+          if (localId === SEO_ACTION_IDS.sitesList) return json({
+            items: [{ ...site, workspaceTarget: project }, ...SITES.slice(1)], nextCursor: null,
+          });
+          if (localId === SEO_ACTION_IDS.sitePlacement) return json({
+            placement: { revision: 1, placement: { kind: 'cloud' } },
+          });
+          return boundary.executeAction(call);
+        }
+      }
+    });
+    const addCalls = () => executeAction.mock.calls.filter(([call]) => call.action === 'workflow.trigger.add');
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Learning' })));
+    await mounted.pressByName('Schedule deploy reviews');
+    expect(addCalls()).toHaveLength(0);
+    await mounted.pressByName('Every two weeks');
+    await mounted.pressByName('Enable deploy reviews');
+    await mounted.getByRole('switch', { name: 'Deploy impact learning', state: { checked: true } });
+    expect(addCalls()).toEqual([[expect.objectContaining({ input: expect.objectContaining({
+      workflow, project, inputs: { siteId: site.id },
+      cloudGrowth: { jobKind: 'workflow_template', workflow, siteId: site.id, gscProperty: site.gscProperty },
+      trigger,
+    }) })]]);
+  });
+
+  it('pauses only the selected site’s Cloud deploy review while its History Machine sleeps', async () => {
+    const boundary = handlers(true, []);
+    const site = SITES[0]!;
+    const workflow = 'plugin:happier.seo/seo-deploy-impact-learning';
+    const selected = {
+      automationId: '768abae4-cab3-4f4f-920c-c091f0179e29', revision: 3,
+      hostedWorkflow: true, health: 'available', enabled: true, placements: [],
+      target: { kind: 'workflow', ref: workflow }, context: { inputs: { siteId: site.id } },
+      triggers: [{ id: 'bca41611-328e-4128-bfe1-de217c1bd662', revision: 2, kind: 'schedule', enabled: true,
+        createdAt: NOW, updatedAt: NOW, nextRunAt: NOW + 1000,
+        schedule: { kind: 'interval', scheduleExpr: null, timezone: null, everyMs: 14 * 86_400_000 } }],
+    };
+    const other = { ...selected, automationId: 'ffaa514b-e808-45d2-8b05-daf4bce9b9ba', context: { inputs: { siteId: SITES[1]!.id } } };
+    let current = selected;
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      switch (call.action) {
+        case 'account.plan.get':
+          return json({ offers: { plans: [] } });
+        case 'workflow.trigger.list':
+          return json({ sets: [other, current] });
+        case 'workflow.run.list':
+          return json({ runs: [] });
+        case 'workflow.trigger.update':
+          expect(call.input).toEqual({ automationId: selected.automationId, expectedRevision: selected.revision,
+            patch: { enabled: false } });
+          current = { ...selected, revision: selected.revision + 1, enabled: false };
+          return json({ set: current });
+        default:
+          return boundary.executeAction(call);
+      }
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Learning' })));
+    const writeCalls = () => executeAction.mock.calls.filter(([call]) => call.action === 'workflow.trigger.update');
+    const enabled = await mounted.getByRole('switch', { name: 'Deploy impact learning', state: { checked: true } });
+    expect(writeCalls()).toHaveLength(0);
+    await act(async () => mounted!.kit.press(enabled));
+    await mounted.getByRole('switch', { name: 'Deploy impact learning', state: { checked: false } });
+    expect(writeCalls()).toHaveLength(1);
+  });
+
+  it.each([
+    { latestLearningArtifactId: undefined, expectedArtifact: 'cloud-takeaways' },
+    { latestLearningArtifactId: 'machine-takeaways', expectedArtifact: 'machine-takeaways' },
+  ])('reopens the selected site’s $expectedArtifact while the History Machine sleeps', async ({ latestLearningArtifactId, expectedArtifact }) => {
+    const boundary = handlers(true, []);
+    const site = { ...SITES[0]!, latestLearningArtifactId };
+    const automationId = '7bd2cd64-a010-4fdb-85a8-88d76ad91ddb';
+    const otherAutomationId = 'e2aca50d-6894-41bc-aaf1-e9f6011e7633';
+    const runId = 'f7822651-cbfe-4fd0-8444-be293f7ef288';
+    const openResource = vi.fn(async () => {});
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitesList) {
+        return json({ items: [site], nextCursor: null });
+      }
+      switch (call.action) {
+        case 'account.plan.get':
+          return json({ offers: { plans: [] } });
+        case 'workflow.trigger.list':
+          expect(call.input).toEqual({ workflow: 'plugin:happier.seo/seo-deploy-impact-learning' });
+          return json({ sets: [
+            { automationId: otherAutomationId, hostedWorkflow: true, context: { inputs: { siteId: 'other-site' } } },
+            { automationId, hostedWorkflow: true, context: { inputs: { siteId: site.id } } },
+          ] });
+        case 'workflow.run.list':
+          expect(call.input).toMatchObject({ automationId, origin: 'automation', states: ['succeeded'] });
+          return json({ runs: [{ id: runId, automationId, state: 'succeeded', machineId: null, finishedAt: new Date(NOW).toISOString() }] });
+        case 'artifact.list':
+          expect(call.input).toEqual({ artifactIds: [latestLearningArtifactId] });
+          return json({ items: [{ artifactId: latestLearningArtifactId, createdAt: NOW + 1000 }] });
+        case 'workflow.run.get':
+          expect(call.input).toMatchObject({ runId });
+          return json({ run: { id: runId, machineId: null }, result: {
+            status: 'written', changedPages: 2, insufficientSample: true, artifactId: 'cloud-takeaways',
+          } });
+        default:
+          return boundary.executeAction(call);
+      }
+    });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, openResource }, { siteId: site.id });
+    const learningTab = await mounted.getByRole('tab', { name: 'Learning' });
+    expect(executeAction.mock.calls.map(([call]) => call.action)).not.toContain('workflow.trigger.list');
+    await act(async () => mounted!.kit.press(learningTab));
+    const reads = () => executeAction.mock.calls.map(([call]) => call.action);
+    if (latestLearningArtifactId) {
+      await vi.waitFor(() => expect(reads().filter(action => action === 'artifact.list')).toHaveLength(1));
+      expect(mounted.byTestId('seo-learning-result')?.textContent).not.toContain('No run yet.');
+    } else {
+      await settle(mounted, 'Too few samples yet');
+      expect(reads().filter(action => action === 'artifact.list')).toHaveLength(0);
+    }
+    expect(reads()).not.toContain('artifact.get');
+    await mounted.pressByName('Open');
+    expect(openResource).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      resource: { kind: 'artifact', artifactId: expectedArtifact },
+    }));
+  });
+
   it('passes the selected Search Console account and opens the saved deploy takeaways', async () => {
     const boundary = handlers(false, []);
     const openResource = vi.fn(async () => {});

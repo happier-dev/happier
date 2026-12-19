@@ -141,7 +141,7 @@ export function WorkflowRunSteps(props: Readonly<{
     runId: string;
     /** The Run owner's settled label for a leaf absent from complete history. */
     notStartedLabel?: string;
-    machineId: string;
+    machineId: string | null;
     serverId?: string | null;
     definition: WorkflowDefinitionV1;
     flowProjection?: WorkflowFlowProjection;
@@ -170,7 +170,7 @@ export function WorkflowRunSteps(props: Readonly<{
     }), [props.definition, props.runId, scopeKey]);
     const actionFieldRequests = React.useMemo(() => readWorkflowActionFieldRequests(draft), [draft]);
     const resolveActionFieldOptions = useActionFieldOptionsForMachine({ machineId: props.machineId,
-        serverId: props.serverId ?? null, enabled: actionFieldRequests.hasActionBlocks, requests: actionFieldRequests.requests });
+        serverId: props.serverId ?? null, enabled: props.machineId !== null && actionFieldRequests.hasActionBlocks, requests: actionFieldRequests.requests });
     const notTaken = React.useMemo(() => props.flowProjection === undefined ? undefined
         : listWorkflowFlowNotTakenNodeIds(props.flowProjection, props.flowRunStates), [props.flowProjection, props.flowRunStates]);
     const acceptedByBlockId = React.useMemo(() => new Map(props.materializedLeaves

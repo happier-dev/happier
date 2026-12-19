@@ -1339,7 +1339,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         recoveryAvailability: failureInvocation === null ? null : recoveryAvailabilityByInvocationId.get(failureInvocation.id) ?? null,
         structure: invocationStructure, projection: announcementProjection,
         machineHomeDirectory: runMachineHomeDir ?? null,
-        ...(runMachineReachable === undefined ? {} : { machine: {
+        ...(summary.machineId === null || runMachineReachable === undefined ? {} : { machine: {
             name: runMachineName ?? summary.machineId, reachable: runMachineReachable, lastSeenAt: runMachineLastSeenAt,
         } }),
         invocations: allInvocations,
@@ -1833,7 +1833,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             || runId === null
             || selectedInvocationId === null
             || selectedExecutionRunId === null
-            || !summary.machineId.trim()
+            || !summary.machineId?.trim()
         ) throw new Error(t('errors.operationFailed'));
         const requestKey = permissionRequestKey(selectedExecutionRunId, request.requestId);
         // The decision already in flight owns this request: the opposite press
@@ -1981,7 +1981,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 ? null
                 : recoveryAvailabilityByInvocationId.get(selectedInvocationId) ?? null,
             machineHomeDirectory: runMachineHomeDir ?? null,
-            ...(runMachineReachable === undefined ? {} : { machine: {
+            ...(summary.machineId === null || runMachineReachable === undefined ? {} : { machine: {
                 name: runMachineName ?? summary.machineId, reachable: runMachineReachable,
                 lastSeenAt: runMachineLastSeenAt,
             } }),
@@ -2145,9 +2145,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     // The Run root records settlement. Only an authored occurrence can be a Debug cut.
     const debugProgress = selectedProgress?.blockKind === 'root' ? null : selectedProgress;
     const canOpenDebugEditor = summary !== null && summary.sourceArtifactId !== null
-        && isTerminalWorkflowRunState(summary.state) && visibleAcceptedContext !== null && visibleDefinition !== null;
+        && isTerminalWorkflowRunState(summary.state) && visibleAcceptedContext?.workspaceTarget != null && visibleDefinition !== null;
     const debugEditorHref = React.useCallback((invocationId: string, progress: WorkflowProgressEnvelopeV1) => {
-        if (!canOpenDebugEditor || summary?.sourceArtifactId == null || !visibleAcceptedContext || !visibleDefinition
+        if (!canOpenDebugEditor || summary?.sourceArtifactId == null || visibleAcceptedContext?.workspaceTarget == null || !visibleDefinition
             || progress.blockKind === 'root' || !accountLifetime?.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return null;
         const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext });
         const block = resolveWorkflowInvocationBlock({
@@ -2220,7 +2220,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
      * Run keeps its own history, results and identity.
      */
     const startReviewedNewRun = React.useCallback(() => {
-        if (summary === null || visibleDefinition === null || visibleAcceptedContext === null) return;
+        if (summary === null || visibleDefinition === null || visibleAcceptedContext?.workspaceTarget == null) return;
         if (!accountLifetime?.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return;
         const reasonCode = selectedProgress?.reason?.code;
         if (!isWorkflowWorkspaceUnavailableReason(reasonCode)) return;
@@ -2293,7 +2293,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const stopSelectedGeneration = React.useCallback(async (): Promise<void> => {
         const execution = selectedProgress?.execution;
         const lifetime = accountLifetime;
-        if (!lifetime?.isCurrent() || !summary || !isContentIdentityCurrent(contentIdentity)) return;
+        if (!lifetime?.isCurrent() || summary?.machineId == null || !isContentIdentityCurrent(contentIdentity)) return;
         if (execution?.kind !== 'session' && execution?.kind !== 'session_ready' && execution?.kind !== 'detached_run') return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
@@ -2409,9 +2409,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             sourceKey, blockId, engine,
             step: describeReplayOverrideStep(visibleDefinition, visibleAcceptedContext, retainedReplay.agentOverride!),
         }))(retainedReplay.agentOverride);
-    const runAgainTarget = runAgainRetained?.project ?? visibleAcceptedContext?.workspaceTarget.project ?? null;
+    const runAgainTarget = runAgainRetained?.project ?? visibleAcceptedContext?.workspaceTarget?.project ?? null;
     const runAgainModalProps = React.useMemo<WorkflowRunComposerModalProps | null>(
-        () => visibleDefinition === null ? null : ({
+        () => visibleDefinition === null || visibleAcceptedContext?.workspaceTarget == null ? null : ({
             definition: visibleDefinition,
             materializedLeaves: visibleAcceptedContext?.materializedLeaves,
             roleOverrides: visibleAcceptedContext?.roleOverrides,
@@ -2445,7 +2445,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 disabled: runAgainPending || runAgainRetained !== null,
                 renderContent: <WorkflowRunAgentOverrideField step={runAgainOverrideShown.step} value={runAgainOverrideShown.engine}
                     serverId={activeAccountScope?.serverId} machineId={visibleAcceptedContext?.machineId ?? null}
-                    directory={visibleAcceptedContext?.workspaceTarget.project.directory ?? null}
+                    directory={visibleAcceptedContext.workspaceTarget.project.directory}
                     disabled={runAgainPending || runAgainRetained !== null}
                     onChange={(engine) => setRunAgainAgentOverride((current) => current === null ? null : { ...current, engine })} />,
             }) }])] }),
@@ -2521,8 +2521,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                         serverId={activeAccountScope.serverId} /> : undefined}
                 run={summary}
                 machineName={runMachineName}
-                sessionPlacement={visibleAcceptedContext?.workspaceTarget.sessionPlacement}
-                machineNamePending={runMachineName === undefined}
+                sessionPlacement={visibleAcceptedContext?.workspaceTarget?.sessionPlacement}
+                machineNamePending={summary.machineId !== null && runMachineName === undefined}
                 machineLastSeenAt={runMachineLastSeenAt}
                 machineStatus={runMachineStatus}
                 {...(runMachineId === null
@@ -2620,7 +2620,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 onOpenSession={activeAccountScope === null ? undefined : (sessionId) => router.push(
                     buildScopedSessionRouteHref({ sessionId, serverId: activeAccountScope.serverId }) as never,
                 )}
-                onOpenExecutionRun={activeAccountScope === null || !summary.machineId.trim() ? undefined : (executionRunId) => {
+                onOpenExecutionRun={activeAccountScope === null || !summary.machineId?.trim() ? undefined : (executionRunId) => {
+                    if (summary.machineId === null) return;
                     void openExecutionRunDetails({ sessionId: null, serverId: activeAccountScope.serverId,
                         machineId: summary.machineId, runId: executionRunId });
                 }}
@@ -2692,17 +2693,20 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 onDebugInEditor={canOpenDebugEditor && debugProgress !== null && selectedInvocationId !== null ? debugInEditor : undefined}
                 // A failure only a Machine setting can fix leads to that Machine's page for it: admin access lives on
                 // Security, a setup the Machine can't support on Setup.
-                onOpenMachineRemedy={activeAccountScope === null ? undefined : (remedy) => router.push(machinePageHref({
-                    door: 'rail', target: { machineId: summary.machineId, serverId: activeAccountScope.serverId },
-                    tab: { id: remedy === 'configure_admin_access' ? 'security' : 'setup' },
-                }) as never)}
+                onOpenMachineRemedy={activeAccountScope === null || summary.machineId === null ? undefined : (remedy) => {
+                    if (summary.machineId === null) return;
+                    router.push(machinePageHref({
+                        door: 'rail', target: { machineId: summary.machineId, serverId: activeAccountScope.serverId },
+                        tab: { id: remedy === 'configure_admin_access' ? 'security' : 'setup' },
+                    }) as never);
+                }}
                 // Offered where the definition takes the previous round as context (Debate, Panel, Fresh opinions).
                 onAnotherRound={canStartWorkflowAnotherRound({ run: summary, canEdit, cancelRequested, machineReachable: runMachineReachable,
                     hasAcceptedContext: visibleAcceptedContext !== null, definition: visibleDefinition })
                     ? requestAnotherRound
                     : undefined}
                 onSaveAsWorkflow={visibleDefinition === null
-                    || visibleAcceptedContext === null
+                    || visibleAcceptedContext?.workspaceTarget == null
                     ? undefined
                     : () => { void saveAsWorkflow(); }}
                 saveAsWorkflowPending={false}

@@ -249,6 +249,7 @@ function definitionCommon(
     const hostedDataViewArtifactId = item.cloudDataViewId === null ? undefined : options.hostedViewArtifactIds?.get(item.cloudDataViewId);
     return {
         ...(observationOnly ? { observationOnly } : {}),
+        ...(item.cloudJobKind === 'workflow_template' ? { hostedWorkflow: true as const } : {}),
         ...(hostedDataViewArtifactId === undefined ? {} : { hostedDataViewArtifactId }),
         id: item.id, name: item.name, description: item.description, enabled: item.enabled,
         ...(item.priority != null ? { priority: 'high' } : {}),

@@ -912,8 +912,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
      */
     const stopPending = isWorkflowRunStopPending({ ...props.run, cancelRequested: props.cancelRequested });
     const canResume = canResumeWorkflowRunBoundary({ run: props.run, canEdit: props.onResume !== undefined });
-    const setupMachine = React.useMemo(() => (props.machineName ? { id: props.run.machineId, name: props.machineName } : null),
-        [props.machineName, props.run.machineId]);
+    const machineLabel = props.machineName ?? props.run.machineId;
+    const setupMachine = React.useMemo(() => (props.run.machineId && props.machineName
+        ? { id: props.run.machineId, name: props.machineName } : null), [props.machineName, props.run.machineId]);
     const invocationStatusContext = React.useMemo(() => ({ runStopPending: stopPending,
         machineReachable: props.machineReachable, machineName: props.machineName ?? props.run.machineId }),
     [stopPending, props.machineReachable, props.machineName, props.run.machineId]);
@@ -1006,12 +1007,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             recoveryAvailability: failureInvocation?.id === props.selectedInvocationId ? props.selectedInvocationRecoveryAvailability : null,
             structure: derivedStructure, projection: flowProjection,
             machineHomeDirectory: props.workspaceHomeDirectory ?? null,
-            ...(props.machineReachable === undefined ? {} : { machine: { name: props.machineName ?? props.run.machineId,
+            ...(machineLabel === null || props.machineReachable === undefined ? {} : { machine: { name: machineLabel,
                 reachable: props.machineReachable, lastSeenAt: props.machineLastSeenAt ?? null } }),
             invocations: props.invocations, invocationHistoryComplete: props.invocationHistoryComplete,
         }), [props.failurePresentation, props.run, failureInvocation, structureProgressById, props.selectedInvocationId,
             props.selectedInvocationRecoveryAvailability, derivedStructure, flowProjection, props.workspaceHomeDirectory,
-            props.machineReachable, props.machineName, props.machineLastSeenAt, props.invocations, props.invocationHistoryComplete]);
+            props.machineReachable, machineLabel, props.machineLastSeenAt, props.invocations, props.invocationHistoryComplete]);
     // One dominant action per state (UX §1, §3.3): the lifecycle owner resolves it, every other eligible
     // action stays secondary. A failed Run leads with Run again next to its failure, or with the Machine
     // setting its typed refusal names when running again unchanged would fail the same way.
@@ -1159,9 +1160,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     ? attentionRows.reduce((count, row) => count + (row.lifecycle === 'waiting_for_review' && !attentionWaitsForYou(row) ? 1 : 0), 0)
                     : undefined,
             },
-            ...(props.machineReachable === undefined && props.machineName == null ? {} : {
+            ...(machineLabel === null || (props.machineReachable === undefined && props.machineName == null) ? {} : {
                 machine: {
-                    name: props.machineName ?? props.run.machineId,
+                    name: machineLabel,
                     reachable: props.machineReachable,
                     status: props.machineStatus,
                 },
@@ -1254,8 +1255,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             invocation: selectedInvocation,
             progress: props.selectedInvocationProgress ?? null,
             recoveryAvailability: props.selectedInvocationRecoveryAvailability ?? null,
-            ...(props.machineReachable === undefined ? {} : { machine: {
-                name: props.machineName ?? props.run.machineId, reachable: props.machineReachable,
+            ...(machineLabel === null || props.machineReachable === undefined ? {} : { machine: {
+                name: machineLabel, reachable: props.machineReachable,
                 lastSeenAt: props.machineLastSeenAt ?? null,
             } }),
             machineHomeDirectory: props.workspaceHomeDirectory ?? null,
@@ -1265,7 +1266,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         return props.preparedRecovery === undefined || props.preparedRecovery === projected.preparedRecovery
             ? projected
             : { ...projected, preparedRecovery: props.preparedRecovery };
-    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability, props.workspaceHomeDirectory]);
+    }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability, props.workspaceHomeDirectory]);
     const selectedWorkspace = recovery.workspace;
     const workspaceSourceBlockLabel = selectedWorkspace?.sourceBlockId === null
         || selectedWorkspace?.sourceBlockId === undefined
@@ -1666,10 +1667,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {props.runAgainStatus}
                 {/* The durable receipt, so the request survives its own
                     transport and names what it is waiting on. */}
-                {props.cancelRequested === true && !isTerminalWorkflowRunState(props.run.state) ? (
+                {machineLabel !== null && props.cancelRequested === true && !isTerminalWorkflowRunState(props.run.state) ? (
                     <Text testID={`${testIDPrefix}-cancel-requested`} style={styles.provenance}>
                         {t('workflows.run.stopRequested', {
-                            machine: props.machineName ?? props.run.machineId,
+                            machine: machineLabel,
                         })}
                     </Text>
                 ) : null}
@@ -1957,8 +1958,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             waitPrompt: selectedDetail.waitPrompt,
             workspaceSourceLabel,
             cause: selectedInvocationCause,
-            machine: props.machineReachable === undefined ? null : {
-                name: props.machineName ?? props.run.machineId,
+            machine: machineLabel === null || props.machineReachable === undefined ? null : {
+                name: machineLabel,
                 reachable: props.machineReachable,
             },
             operationPending,
@@ -2057,11 +2058,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         selectedDetail.waitPrompt,
         selectedInvocation?.lifecycle,
         selectedInvocationCause,
-        props.machineName,
+        machineLabel,
         props.machineReachable,
         props.serverId,
         props.run.id,
-        props.run.machineId,
         selectInvocation,
         testIDPrefix,
         workspaceSourceLabel,
@@ -2154,14 +2154,16 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                                 </Text>
                             </View>
                         )}
-                        <View style={styles.detailRow}>
-                            <Text style={styles.detailKey}>{t('workflows.run.technical.machine')}</Text>
-                            <Text testID={`${testIDPrefix}-machine`} style={styles.detailValue} numberOfLines={1} selectable>
-                                {props.machineName ?? props.run.machineId}
-                            </Text>
-                        </View>
+                        {props.run.machineId === null ? null : (
+                            <View style={styles.detailRow}>
+                                <Text style={styles.detailKey}>{t('workflows.run.technical.machine')}</Text>
+                                <Text testID={`${testIDPrefix}-machine`} style={styles.detailValue} numberOfLines={1} selectable>
+                                    {machineLabel}
+                                </Text>
+                            </View>
+                        )}
                         {/* The name identifies; the exact id still distinguishes. */}
-                        {props.machineName === undefined
+                        {props.run.machineId === null || props.machineName === undefined
                             || props.machineName === null
                             || props.machineName === props.run.machineId ? null : (
                             <View style={styles.detailRow}>

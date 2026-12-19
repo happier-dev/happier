@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { readCloudSeoCrawlTarget, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
-import { reserveHostedGrowthUsageInTx } from '@/app/plans/accountPlanEntitlement';
+import { reserveHostedGrowthUsageInTx, type HostedGrowthMetric } from '@/app/plans/accountPlanEntitlement';
 import { addSettledHostedUsageBucketInTx, MAX_HOSTED_USAGE_BUCKET_UNITS, settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
@@ -114,7 +114,7 @@ type ParsedCloudGrowthSettlement = Readonly<{
     ownerKind: 'account' | 'team';
     ownerId: string;
     period: string;
-    metric: NonNullable<ReturnType<typeof selectVerifiedCloudGrowthJob>>['metric'];
+    metric: HostedGrowthMetric;
     reservedDelta: number;
     settledDelta: number;
     crawlUsedPages: number | null;

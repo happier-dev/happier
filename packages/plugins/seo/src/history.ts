@@ -157,8 +157,8 @@ export async function diffCrawl(siteId: string, crawlId: string, db: DaemonDatab
 
 export async function diffCloudCrawl(siteId: string, crawlId: string,
     service: CloudHistoryReader & Pick<NonNullable<PluginAccountActionContext['services']['growthPlacement']>, 'countSiteRows'>,
-    signal: AbortSignal, after = '') {
-    const crawls = await cloudCrawlHeaders(service, siteId, signal);
+    signal: AbortSignal, after = '', retainedCrawls?: Awaited<ReturnType<typeof cloudCrawlHeaders>>) {
+    const crawls = retainedCrawls ?? await cloudCrawlHeaders(service, siteId, signal);
     const selection = crawls.find(({ row }) => row.id === crawlId);
     if (!selection) throw new PluginError({ code: 'seo_crawl_not_found' });
     const previous = previousSuccessfulCloudCrawl(crawls, crawlId, selection.row.started_at);

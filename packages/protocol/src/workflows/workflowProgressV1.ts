@@ -302,7 +302,7 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Content-free refusal recorded by the existing Run terminal writer. */
   errorCode: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   revision: z.number().check(z.int(), z.nonnegative(), z.int()),
-  machineId: WorkflowMachineIdV1Schema,
+  machineId: z.nullable(WorkflowMachineIdV1Schema),
   workflowCustodyState: z.nullable(WorkflowRunCustodyStateV1Schema),
   originDeliveryAckRevision: z.nullable(z.number().check(z.int(), z.nonnegative(), z.int())),
   availability: WorkflowRunAvailabilityV1Schema,

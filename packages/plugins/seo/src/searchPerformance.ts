@@ -108,7 +108,7 @@ export async function syncBing(input: ReturnType<typeof searchSyncInput.parse>,
     return { source: input.source, dailyRows: observation.daily.length, dimensionRows: observation.dimensions.length };
 }
 
-function searchProperty(site: Site, source: Source) {
+function searchProperty(site: Pick<Site, 'gscProperty' | 'bingProperty'>, source: Source) {
     return source === 'gsc' ? site.gscProperty : site.bingProperty && httpUrl(site.bingProperty)?.href || null;
 }
 
@@ -129,7 +129,7 @@ async function listNativeGscRows(service: GrowthPlacement, siteId: string, kind:
 }
 
 /** Read the transferred observations and overlay native Cloud GSC observations by their storage identity. */
-export async function readCloudSearchHistory(service: GrowthPlacement, site: Site, source: Source, signal: AbortSignal) {
+export async function readCloudSearchHistory(service: Pick<GrowthPlacement, 'listSiteRows'>, site: Pick<Site, 'id' | 'gscProperty' | 'bingProperty'>, source: Source, signal: AbortSignal) {
     const property = searchProperty(site, source);
     const transfer = (table: 'search_daily' | 'search_dimensions') =>
         listCloudHistory(service, site.id, 'seoHistory', signal, transferPrefix(table, site.id, source));

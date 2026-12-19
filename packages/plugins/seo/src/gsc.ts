@@ -357,6 +357,22 @@ export async function readDeploySearchEvidence(
         client ??= searchClient(site, connectedAccount, context);
         return (await client)(groupBy, window);
     };
+    return deploySearchEvidence(latestFinalDate, search);
+}
+
+export async function readCloudDeploySearchEvidence(
+    service: Parameters<typeof readCloudSearchHistory>[0], site: Parameters<typeof readCloudSearchHistory>[1], signal: AbortSignal,
+) {
+    const { daily, dimensions } = await readCloudSearchHistory(service, site, 'gsc', signal);
+    const latestFinalDate = daily.at(-1)?.date ?? null;
+    const search = async (_groupBy: Dimension[], window: Window): Promise<SearchRow[]> => dimensions.flatMap(row =>
+        row.dimension === 'page' && row.windowStart === window.startDate && row.windowEnd === window.endDate
+            && row.ctr !== null && row.position !== null
+            ? [{ keys: [row.key], clicks: row.clicks, impressions: row.impressions, ctr: row.ctr, position: row.position }] : []);
+    return deploySearchEvidence(latestFinalDate, search);
+}
+
+function deploySearchEvidence(latestFinalDate: string | null, search: Parameters<typeof readDeployPageComparison>[2]) {
     return async (observedAt: number, urls: readonly string[]) => {
         const comparison = await readDeployPageComparison({ startedAt: observedAt, deploymentObservedAt: observedAt }, latestFinalDate, search);
         if (!comparison) return { status: 'awaiting_final_data' as const };

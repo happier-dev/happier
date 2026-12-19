@@ -313,6 +313,62 @@ it('keeps Cloud Social placement on the Automation while authoring from a Machin
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
 });
 
+it('keeps Cloud Learning schedules separate from each other and the Machine Workflow', async () => {
+  const f = fixture();
+  const automation = f.deps.automations;
+  const workflow = 'plugin:happier.seo/seo-deploy-impact-learning';
+  let machineOffline = false;
+  const actions = createWorkflowTriggerActions({
+    ...f.deps,
+    async resolveWorkflow(ref) {
+      if (machineOffline) throw Object.assign(new Error('Selected Machine is offline'), { code: 'source_unavailable' });
+      const resolved = await resolveWorkflowDefinitionRefV1(ref, {
+        readPluginWorkflows: async () => [{ workflow, pluginId: 'happier.seo', version: '1',
+          title: 'Deploy impact', definition }],
+      });
+      if (resolved) return resolved;
+      throw new Error('Unexpected Workflow source');
+    },
+    automations: { ...automation, async create(input, ...args) {
+      const saved = await automation.create(input, ...args);
+      if (input.cloudGrowth?.jobKind !== 'workflow_template') return saved;
+      const hosted = { ...saved, hostedWorkflow: true as const };
+      f.rows.set(saved.id, hosted);
+      return hosted;
+    } },
+  });
+  const add = (siteId: string, authoringProject?: typeof project) => actions.add({ workflow,
+    ...(authoringProject ? { project: authoringProject } : {}), trigger, inputs: { siteId },
+    cloudGrowth: { jobKind: 'workflow_template', workflow, siteId } });
+  const first = await add('first-site', project);
+  const second = await add('second-site');
+  const machine = await actions.add({ workflow, project, trigger, inputs: { siteId: 'machine-site' } });
+  expect(new Set([first.set.automationId, second.set.automationId, machine.set.automationId]).size).toBe(3);
+  expect([...f.rows.values()].map(row => ({ assignments: row.assignments.map(a => a.machineId),
+    triggers: row.triggers.length }))).toEqual([
+    { assignments: [], triggers: 1 }, { assignments: [], triggers: 1 },
+    { assignments: [project.machineId], triggers: 1 },
+  ]);
+  machineOffline = true;
+  const { sets } = await actions.list({ workflow });
+  expect(sets).toEqual(expect.arrayContaining([
+    expect.objectContaining({ automationId: first.set.automationId, hostedWorkflow: true, health: 'available',
+      context: expect.objectContaining({ inputs: { siteId: 'first-site' } }), placements: [] }),
+    expect.objectContaining({ automationId: second.set.automationId, hostedWorkflow: true, health: 'available',
+      context: expect.objectContaining({ inputs: { siteId: 'second-site' } }), placements: [] }),
+    expect.objectContaining({ automationId: machine.set.automationId, health: 'source_unavailable' }),
+  ]));
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const paused = await actions.update({ automationId: first.set.automationId, expectedRevision: first.set.revision,
+    patch: { enabled: false } }, caller);
+  expect(paused.set).toMatchObject({ automationId: first.set.automationId, enabled: false, placements: [],
+    triggers: [expect.objectContaining({ id: first.triggerId })] });
+  const resumed = await actions.update({ automationId: first.set.automationId, expectedRevision: paused.set.revision,
+    patch: { enabled: true } }, caller);
+  expect(resumed.set).toMatchObject({ automationId: first.set.automationId, enabled: true, placements: [],
+    triggers: [expect.objectContaining({ id: first.triggerId })] });
+});
+
 it('preserves the typed placement refusal before saving a hosted trigger with a content-reading child', async () => {
   const child = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
     { kind: 'action', id: 'private-status', actionId: 'session.status.get',

@@ -142,6 +142,18 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
             }) || signal.aborted) return;
             cancelHeartbeat = armDeadlineTimer(Date.now() + CLOUD_AUTOMATION_LEASE_MS / 2,
                 () => { void heartbeat(); }, { unref: true });
+            if (claim.jobKind === 'workflow_template') {
+                const { executeCloudGrowthLearning } = await import('@/app/growth/verifiedCloudGrowthJobs');
+                const identity = { runId: claim.runId, workerId, attempt: claim.attempt };
+                const result = await executeCloudGrowthLearning({ occurrence: claim.occurrence,
+                    requesterAccountId: claim.requesterAccountId, invokedAtMs: claim.causeScheduledFor, signal })
+                    .then(output => ({ ok: true as const, output }), error => growthFailure(error, signal));
+                if (signal.aborted) return;
+                await settleCloudAutomationRun(result.ok
+                    ? { ...identity, outcome: { kind: 'succeeded' }, workflowOutput: result.output }
+                    : { ...identity, outcome: { kind: 'failed', errorCode: result.error } });
+                return;
+            }
             if (claim.jobKind === 'seo_crawl') {
                 const [
                     { reconcileStoppedCloudSeoCrawlPages, recordCloudSeoCrawlPageProgress, reserveCloudGrowthOccurrenceUsage },

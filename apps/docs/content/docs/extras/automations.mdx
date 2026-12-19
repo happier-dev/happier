@@ -701,6 +701,11 @@ If processing was delayed and later reconnects have erased the Machine's
 presence at the scheduled time, the occurrence is also marked **Missed**, with
 a reason explaining that the due-time presence is unavailable.
 
+In the 0.3 development source, Cloud Learning checks the Account’s plan when
+each occurrence is admitted. If the plan no longer includes Cloud Learning,
+Run history records that occurrence as **Skipped**. A later occurrence can run
+when the Account has an eligible plan again.
+
 ### Plugin events
 
 This is the one that makes workflows more than a scheduler. A plugin declares

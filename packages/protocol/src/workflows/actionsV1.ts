@@ -569,6 +569,18 @@ const WorkflowRunAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strict
   revision: zMini.optional(WorkflowArtifactRevisionV1Schema),
   savedBy: zMini.optional(zMini.nullable(WorkflowDefinitionSavedByV1Schema)),
 }));
+const WorkflowRunAcceptedCloudContextV1Schema = lazyZodSchema(() => z.strictObject({
+  startedBy: WorkflowRunStartedByV1Schema,
+  source: WorkflowRunAcceptedAutomationSourceV1Schema,
+  metadata: z.optional(WorkflowDefinitionMetadataV1Schema),
+  inputs: WorkflowInputsV1Schema,
+  machineId: z.null(),
+  executionTarget: z.null(),
+  workspaceTarget: z.null(),
+  roleOverrides: z.optional(WorkflowRoleOverridesV1Schema),
+  materializedLeaves: z.array(WorkflowMaterializedLeafV1Schema),
+  frozenChildren: WorkflowFrozenChildrenV1Schema,
+}));
 export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
     z.ZodMiniObject<{
         startedBy: typeof WorkflowRunStartedByV1Schema;
@@ -599,6 +611,7 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
             discussion: z.ZodMiniOptional<typeof WorkflowDiscussionOriginV1Schema>;
         }, z.core.$strict>;
     }, z.core.$strict>,
+    typeof WorkflowRunAcceptedCloudContextV1Schema,
 ]> = lazyZodSchema(() => z.union([
   z.strictObject({
     startedBy: WorkflowRunStartedByV1Schema,
@@ -632,8 +645,9 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
       discussion: z.optional(WorkflowDiscussionOriginV1Schema),
     }),
   }),
+  WorkflowRunAcceptedCloudContextV1Schema,
 ]).check(z.superRefine((value, context) => {
-  if (value.workspaceTarget.project.machineId !== value.machineId) {
+  if (value.machineId !== null && value.workspaceTarget.project.machineId !== value.machineId) {
     context.addIssue({
       code: "custom",
       path: ['workspaceTarget', 'project', 'machineId'],

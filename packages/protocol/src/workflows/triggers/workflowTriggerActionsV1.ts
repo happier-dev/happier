@@ -354,7 +354,13 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     && value.deployment === undefined && environment !== undefined && isCloudDeploymentReceiptTriggerV1(value.trigger, environment);
   const cloudSchedule = value.trigger.kind === 'schedule'
     && (value.cloudGrowth?.jobKind !== 'social_publish' || value.trigger.schedule.kind === 'once');
-  if (value.cloudGrowth && ((!cloudSchedule && !hostedDeployment)
+  const learningTarget = value.cloudGrowth?.jobKind === 'workflow_template' ? value.cloudGrowth : undefined;
+  if (learningTarget) {
+    const learningReference = value.target?.kind === 'workflow' ? value.target.ref : value.workflow;
+    if (!cloudSchedule || learningTarget.workflow !== learningReference) {
+      ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Choose the Growth Learning Workflow used by this schedule' });
+    }
+  } else if (value.cloudGrowth && ((!cloudSchedule && !hostedDeployment)
     || value.target?.kind !== 'inline' || !value.project)) {
     ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Cloud Growth requires an inline schedule or eligible deployment receipt and an authoring project' });
   }
@@ -372,7 +378,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   const usesInvocationPlacement = (value.workflow !== undefined || value.target?.kind === 'workflow')
     && value.trigger.kind === 'action' && !('consentFor' in value.trigger)
     && value.actionApproval !== 'automatic' && value.deployment === undefined && value.deploymentPreview === undefined;
-  if (value.project === undefined && value.lifetimeSession === undefined && !usesInvocationPlacement
+  if (value.project === undefined && value.lifetimeSession === undefined && !usesInvocationPlacement && !learningTarget
     && readWorkflowTriggerSubjectProjectV1(value.trigger) === undefined) {
     ctx.addIssue({ code: 'custom', path: ['project'], message: 'Choose an execution project or Session lifetime' });
   }
@@ -516,6 +522,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   health: z.ZodMiniEnum<{ available: 'available'; source_unavailable: 'source_unavailable' }>;
   sourceUnavailableCode: z.ZodMiniOptional<ReturnType<typeof sourceUnavailableCodeSchema>>;
   observationOnly: z.ZodMiniOptional<typeof AutomationObservationOnlyDefinitionV1Schema>;
+  hostedWorkflow: typeof AutomationDefinitionDetailSchema.shape.hostedWorkflow;
   hostedDataViewArtifactId: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId;
   hostedDataViewDeliveryReview: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview;
   cloudGscSchedule: typeof AutomationDefinitionDetailSchema.shape.cloudGscSchedule;
@@ -567,6 +574,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   health: z.enum(['available', 'source_unavailable']),
   sourceUnavailableCode: z.optional(sourceUnavailableCodeSchema()),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
+  hostedWorkflow: AutomationDefinitionDetailSchema.shape.hostedWorkflow,
   hostedDataViewArtifactId: AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId,
   hostedDataViewDeliveryReview: AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview,
   cloudGscSchedule: AutomationDefinitionDetailSchema.shape.cloudGscSchedule,

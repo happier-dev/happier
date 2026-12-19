@@ -163,7 +163,7 @@ function MountedWorkflowRunReference(props: Readonly<{
         : reviewInvocationId ? createWorkflowInvocationRoute(runId, reviewInvocationId, props.serverId) : null;
     // A workflow written for this task has no source in the library; only it can be saved as one.
     const sourceless = summary?.sourceArtifactId === null;
-    const facts: HappierWorkUpdateCardFact[] = summary ? [{
+    const facts: HappierWorkUpdateCardFact[] = summary?.machineId != null ? [{
         id: 'machine',
         icon: <Icon name="laptop" size={FACT_ICON_SIZE} color={theme.colors.text.tertiary} />,
         label: <RunMachineLabel serverId={props.serverId} machineId={summary.machineId} />,

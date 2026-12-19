@@ -971,6 +971,7 @@ it('writes measured Search Console changes for an eligible deployment and expose
         // Keep the observations distinct under the fixed reporting clock.
         clock.mockReturnValue(now + 1);
         web.regress();
+        clock.mockReturnValue(now + 1);
         await action(SEO_ACTION_IDS.crawlRun, {
             siteId: site.id, deploymentId: 'eligible', deploymentObservedAt: now - 21 * 86_400_000,
         });
@@ -1038,6 +1039,95 @@ it('forwards the selected receipt revision through the registered Cloud IndexNow
     expect(retryIndexNow).toHaveBeenCalledExactlyOnceWith(site.id, {
         automationId: [...triggers.keys()][0], deploymentId, receiptRevision, host,
     }, { signal: expect.any(AbortSignal) });
+});
+
+it('uses the edited output of a completed Cloud deploy review in the next matching Project Session', async () => {
+    const web = await siteFixture();
+    const { site, host, services } = await hostFixture(web.baseUrl, {
+        siteOptions: { workspaceTarget: { machineId: 'history', directory: '/work/site' } },
+    });
+    let takeaways = 'Review the revised title before the next release.';
+    const manualTakeaways = 'Keep the newer Machine takeaways.';
+    let hostedFinishedAt = '2026-12-10T12:00:00Z';
+    const read = vi.fn(async (ref: string, input: JsonValue) => {
+        if (ref === 'workflow.trigger.list') {
+            expect(input).toEqual({ workflow: 'plugin:happier.seo/seo-deploy-impact-learning' });
+            return { sets: [
+                { automationId: 'different-site', hostedWorkflow: true, context: { inputs: { siteId: 'other-site' } } },
+                { automationId: 'machine-learning', context: { inputs: { siteId: site.id } } },
+                { automationId: 'site-learning', hostedWorkflow: true, enabled: false, context: { inputs: { siteId: site.id } } },
+            ] };
+        }
+        if (ref === 'workflow.run.list') {
+            expect(input).toEqual({ automationId: 'site-learning', origin: 'automation', states: ['succeeded'], limit: 1 });
+            return { runs: [{ id: 'completed-cloud-review', machineId: null, finishedAt: hostedFinishedAt }] };
+        }
+        if (ref === 'workflow.run.get') {
+            expect(input).toEqual({ runId: 'completed-cloud-review', includeUsage: false });
+            return { result: { status: 'written', artifactId: 'hosted-takeaways', changedPages: 2, insufficientSample: true } };
+        }
+        if (ref === 'artifact.list') {
+            expect(input).toEqual({ artifactIds: ['machine-takeaways'] });
+            return { items: [{ artifactId: 'machine-takeaways',
+                createdAt: Date.parse('2026-12-11T12:00:00Z'), updatedAt: Date.parse('2026-12-13T12:00:00Z') }] };
+        }
+        if (ref === 'artifact.get') {
+            if ((input as { artifactId: string }).artifactId === 'machine-takeaways') {
+                return { artifact: { createdAt: Date.parse('2026-12-11T12:00:00Z'), body: `# Deploy impact
+
+## Takeaways
+
+${manualTakeaways}` } };
+            }
+            expect(input).toEqual({ artifactId: 'hosted-takeaways' });
+            return { artifact: { createdAt: Date.parse('2026-12-10T12:00:00Z'), body: `# Deploy impact
+
+## Takeaways
+
+${takeaways}` } };
+        }
+        return services.actions.execute(ref, input);
+    });
+    const hook = host.registration('hooks', 'seo-project-context')!;
+    const resolveFor = (projectId: string) => hook({
+        payload: { sessionId: 'session', agentId: 'agent', runtimeFamily: 'hostSession',
+            declaredToolIds: [], declaredPromptAssetIds: [] },
+    }, {
+        session: { id: 'session' }, requesterAccount: placement.requesterAccount, signal: new AbortController().signal,
+        services: { ...services, actions: { ...services.actions, execute: read }, sessions: { get: async () => ({
+            summary: async () => ({ id: 'session', projectId, machineId: 'history', serverId: 'server' }),
+        }) } },
+    } as unknown as PluginInvocationContext);
+
+    await expect(resolveFor('other-project')).resolves.toEqual({});
+    expect(read.mock.calls.filter(([id]) => id.startsWith('workflow.') || id.startsWith('artifact.'))).toHaveLength(0);
+    await expect(resolveFor('project')).resolves.toMatchObject({
+        additionalInstructions: expect.stringContaining(takeaways),
+    });
+    expect(read.mock.calls.filter(([id]) => id === 'artifact.list')).toHaveLength(0);
+    takeaways = 'Keep the edited heading and compare conversions separately.';
+    await expect(resolveFor('project')).resolves.toMatchObject({
+        additionalInstructions: expect.stringContaining(takeaways),
+    });
+    await services.storage.account.collection({ id: 'sites' }).put({ ...site, latestLearningArtifactId: 'machine-takeaways' });
+    read.mockClear();
+    const reopened = await resolveFor('project');
+    expect(reopened).toMatchObject({ additionalInstructions: expect.stringContaining(manualTakeaways) });
+    expect(reopened).not.toMatchObject({ additionalInstructions: expect.stringContaining(takeaways) });
+    expect(read.mock.calls.filter(([id]) => id.startsWith('artifact.'))).toEqual([
+        ['artifact.list', { artifactIds: ['machine-takeaways'] }, { signal: expect.any(AbortSignal) }],
+        ['artifact.get', { artifactId: 'machine-takeaways' }, { signal: expect.any(AbortSignal) }],
+    ]);
+
+    hostedFinishedAt = '2026-12-12T12:00:00Z';
+    read.mockClear();
+    await expect(resolveFor('project')).resolves.toMatchObject({
+        additionalInstructions: expect.stringContaining(takeaways),
+    });
+    expect(read.mock.calls.filter(([id]) => id.startsWith('artifact.'))).toEqual([
+        ['artifact.list', { artifactIds: ['machine-takeaways'] }, { signal: expect.any(AbortSignal) }],
+        ['artifact.get', { artifactId: 'hosted-takeaways' }, { signal: expect.any(AbortSignal) }],
+    ]);
 });
 
 it('registers a typed no-send baseline and consumes an accepted IndexNow result on replay', async () => {

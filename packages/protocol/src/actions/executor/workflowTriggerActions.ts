@@ -1014,6 +1014,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     // such a Workflow by what it runs. A 0.2 Automation or a named observation keeps its own name.
     const name = workflowTriggerDisplayNameV1({ name: row.name });
     return { automationId: row.id, ...(name === undefined ? {} : { name }), updatedAt: row.updatedAt,
+      ...(row.hostedWorkflow ? { hostedWorkflow: row.hostedWorkflow } : {}),
       ...(row.hostedDataViewArtifactId === undefined ? {} : { hostedDataViewArtifactId: row.hostedDataViewArtifactId }),
       ...(row.scheduleOccurrences === undefined ? {} : {
         missedSchedules: missedSchedules ?? readMissedSchedules(row, Date.now()),
@@ -1094,6 +1095,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         return { set: { ...base, health: 'source_unavailable', legacy: { ...base.legacy, lockedReason: 'review_required' } } };
       }
       const value = reviewed ?? await opened(row, true);
+      if (row.hostedWorkflow) return { set: { ...base, health: 'available',
+        target: value.target, context: value.context, placements: [] } };
       // Source selection already resolved this reference. Still open through the Account codec before disclosure.
       if (options?.sourceUnavailable) refuse('source_unavailable');
       const targetProject = reviewed?.project ?? (row.assignments.length !== 1 ? undefined : project(row, value.context));
@@ -1556,7 +1559,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       if ('scope' in input && input.scope === 'account_source_unavailable') {
         const summaries = await automationRows(deps.automations.list, { scope: 'account_saved' });
-        const refs = [...new Set(summaries.flatMap(row => row.workflowDefinitionId ? [row.workflowDefinitionId] : []))];
+        const refs = [...new Set(summaries.flatMap(row => row.workflowDefinitionId && !row.hostedWorkflow ? [row.workflowDefinitionId] : []))];
         const pluginRefs = new Set(refs.filter(ref => parseWorkflowDefinitionRefV1(ref)?.kind === 'plugin'));
         const sources = await Promise.allSettled(refs.filter(ref => !pluginRefs.has(ref)).map(async ref => {
           try {
@@ -1582,6 +1585,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         }
         const resolveWorkflow = cacheWorkflowSources(deps.resolveWorkflow);
         const projected = await Promise.allSettled([...new Map(rows.map(row => [row.id, row])).values()]
+          .filter(row => !row.hostedWorkflow)
           .map(row => projectedDefinition(row, undefined, undefined, {
             caller, resolveWorkflow,
             sourceUnavailable: typeof row.workflowDefinitionId === 'string' && missing.has(row.workflowDefinitionId),
@@ -1611,7 +1615,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       let batchedRefs: ReadonlySet<string> | null = null;
       if (!authorizeExactScopes && deps.resolveWorkflows) {
         const uniqueRefs = [...new Set(uniqueRows.flatMap(row => {
-          if (!row.workflowDefinitionId) return [];
+          if (!row.workflowDefinitionId || row.hostedWorkflow) return [];
           if (deploymentBackupEnvironment && (!row.enabled || !row.triggers.some(trigger => trigger.enabled))) return [];
           return [row.workflowDefinitionId];
         }))];
@@ -1751,8 +1755,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const context = triggerContext({ ...input, ...(scope?.onComplete === undefined ? {} : { onComplete: scope.onComplete }) }, target, targetProject, caller);
       const triggerId = AutomationTriggerIdSchema.parse(deps.newId('trigger'));
       const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
-      const existing = target.kind === 'workflow' && !privateGsc && !('armingIssuer' in input && input.armingIssuer) ? (await scopedRows(deps.automations, scope?.sessionId,
-        { workflowDefinitionId: target.ref })).filter(row => row.workflowDefinitionId === target.ref) : [];
+      const canAddToExistingSet = target.kind === 'workflow' && !privateGsc && input.cloudGrowth?.jobKind !== 'workflow_template'
+        && !('armingIssuer' in input && input.armingIssuer);
+      const existing = canAddToExistingSet ? (await scopedRows(deps.automations, scope?.sessionId,
+        { workflowDefinitionId: target.ref })).filter(row => row.workflowDefinitionId === target.ref && !row.hostedWorkflow) : [];
       const isSchedule = input.trigger.kind === 'schedule';
       const scheduleConsent = isSchedule ? readWorkflowOnceScheduleConsent(caller, parsed) : undefined;
       let incompatibleScheduleSet = false;
@@ -1988,18 +1994,26 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const target = nextTarget ?? current.target;
       const triggerEvents = await readInlineTriggerEvents(target, row.triggers.map(item =>
         item.id === input.triggerId && trigger !== undefined ? trigger : item));
-      if (input.armingCustody === undefined && !current.context.privateProvisionArm && row.executionRecipe?.v === 2 && caller?.authority === 'present_user'
-        && caller.actionCaller?.kind === 'host' && !isWorkflowTriggerAgentCallerV1(caller)
+      const retainedCloudEnablement = row.hostedWorkflow === true && enabled !== undefined
+        && Object.keys(input.patch).length === 1 && !input.confirmLegacyConversion;
+      if (input.armingCustody === undefined && !current.context.privateProvisionArm && row.executionRecipe?.v === 2
+        && (retainedCloudEnablement || (caller?.authority === 'present_user'
+          && caller.actionCaller?.kind === 'host' && !isWorkflowTriggerAgentCallerV1(caller)))
         && scope?.onComplete === undefined
         && !current.context.actionApprovals?.some(approval => input.triggerId === undefined
           || approval.triggerId === input.triggerId || disabledSiblings.has(approval.triggerId))
         && Object.keys(contextPatch).length === 0 && approvalProfileChoice === undefined
         && nextTarget === undefined && nextProject === undefined && deployment === undefined
         && actionApproval === undefined && registrationRepository === undefined && cloudGrowth === undefined) {
-        const placement = !usesInvocationPlacement && row.assignments.length === 1 && current.context.workspace
-          ? project(row, current.context) : undefined;
-        const admittedSource = await assertTargetAccess(current.target, { ...current.context }, triggerEvents, triggerWrites, caller, placement);
-        const prepared = await prepareTriggerProjection(current, row.scopeSessionId, admittedSource, resolveSelectedWorkflow(placement, caller));
+        let prepared: PreparedTriggerProjection;
+        if (retainedCloudEnablement) {
+          prepared = { fields: { health: 'available', target: current.target, context: current.context } };
+        } else {
+          const placement = !usesInvocationPlacement && row.assignments.length === 1 && current.context.workspace
+            ? project(row, current.context) : undefined;
+          const admittedSource = await assertTargetAccess(current.target, { ...current.context }, triggerEvents, triggerWrites, caller, placement);
+          prepared = await prepareTriggerProjection(current, row.scopeSessionId, admittedSource, resolveSelectedWorkflow(placement, caller));
+        }
         // The Automation owner advances the outer revision while retaining
         // the private recipe and complete placement census verbatim.
         return writeResult(await deps.automations.reconcile(row.id, {

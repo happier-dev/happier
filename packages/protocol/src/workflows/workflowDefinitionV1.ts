@@ -544,6 +544,26 @@ export const WorkflowAcceptedSnapshotV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type WorkflowAcceptedSnapshotV1 = z.infer<typeof WorkflowAcceptedSnapshotV1Schema>;
 
+/** Home admits a deployed template without a workspace or Machine assignment. */
+export const WorkflowAcceptedCloudSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+  ...workflowMaterializationFields(),
+  definition: WorkflowDefinitionV1Schema,
+  metadata: z.nullable(WorkflowDefinitionMetadataV1Schema),
+  inputs: WorkflowResolvedInputsV1Schema,
+  machineId: z.null(),
+  executionTarget: z.null(),
+  workspaceTarget: z.null(),
+  authorization: WorkflowAcceptedAuthorizationV1Schema,
+  source: WorkflowAcceptedAutomationSourceV1Schema,
+}));
+export type WorkflowAcceptedCloudSnapshotV1 = z.infer<typeof WorkflowAcceptedCloudSnapshotV1Schema>;
+
+export const WorkflowRunAcceptedContentV1Schema = lazyZodSchema(() => z.union([
+  WorkflowAcceptedSnapshotV1Schema,
+  WorkflowAcceptedCloudSnapshotV1Schema,
+]));
+export type WorkflowRunAcceptedContentV1 = z.infer<typeof WorkflowRunAcceptedContentV1Schema>;
+
 /**
  * The accepted facts a Run list row shows: names, starter, origin, place and
  * destinations. A stored read through this projection drops the frozen
@@ -564,8 +584,8 @@ export const WorkflowAcceptedSnapshotListingV1Schema = lazyZodSchema(() => z.obj
   }))),
   metadata: z.nullable(WorkflowDefinitionMetadataV1Schema),
   source: z.union([WorkflowAcceptedDirectSourceV1Schema, WorkflowAcceptedAutomationSourceV1Schema]),
-  machineId: preservedBoundedNfcString(191, 'Machine ids'),
-  workspaceTarget: WorkflowAcceptedWorkspaceTargetV1Schema,
+  machineId: z.nullable(preservedBoundedNfcString(191, 'Machine ids')),
+  workspaceTarget: z.nullable(WorkflowAcceptedWorkspaceTargetV1Schema),
   origin: z.optional(WorkflowAcceptedOriginV1Schema),
 }));
 export type WorkflowAcceptedSnapshotListingV1 = z.infer<typeof WorkflowAcceptedSnapshotListingV1Schema>;
@@ -584,8 +604,8 @@ export const WorkflowRunDisplaySummaryV1Schema = lazyZodSchema(() => z.strictObj
   }),
   metadata: z.nullable(WorkflowDefinitionMetadataV1Schema),
   source: z.union([WorkflowAcceptedDirectSourceV1Schema, WorkflowAcceptedAutomationSourceV1Schema]),
-  machineId: preservedBoundedNfcString(191, 'Machine ids'),
-  workspaceTarget: WorkflowAcceptedWorkspaceTargetV1Schema,
+  machineId: z.nullable(preservedBoundedNfcString(191, 'Machine ids')),
+  workspaceTarget: z.nullable(WorkflowAcceptedWorkspaceTargetV1Schema),
   origin: z.optional(WorkflowAcceptedOriginV1Schema),
   /**
    * The authored names a held step's row shows (Inbox attention), so an attention page reads this

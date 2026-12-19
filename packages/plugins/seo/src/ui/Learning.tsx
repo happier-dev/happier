@@ -17,7 +17,11 @@ import {
   usePluginHostApi,
   type AlwaysOnOffer,
 } from '@happier-dev/plugin-ui';
+import type { GrowthPlacementRecord } from '@happier-dev/plugin-sdk/protocol';
 import type { learnDeployImpact } from '../deployLearning.js';
+import { HOSTED_DEPLOY_LEARNING_WORKFLOW, readHostedDeployLearning, readHostedDeployLearningSchedules,
+  type HostedDeployLearningResult } from '../hostedDeployLearningRead.js';
+import type { Site } from '../sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { useSeoRead } from './useSeoRead.js';
 
@@ -61,8 +65,7 @@ export function teamSeatLine(
 }
 
 /**
- * What Always-On would add, as information only. The deploy review always runs on the site's Machine, so there is
- * nothing to choose here; the plan prices come from the Home's catalog through `resolveAlwaysOnOffer`.
+ * The plan prices come from the Home's catalog through `resolveAlwaysOnOffer`.
  */
 function AlwaysOnNote(
   props: Readonly<{ offer: Exclude<AlwaysOnOffer, { kind: 'unavailable' }>; seatLine: string | null; machineName: string }>,
@@ -81,7 +84,7 @@ function AlwaysOnNote(
   return (
     <ItemGroup
       title={title}
-      description={`Deploy reviews run on ${props.machineName} today, while it is online.`}
+      description={`Run a review now on ${props.machineName}, or schedule reviews in Cloud for a site stored there.`}
       testID="seo-learning-always-on"
     >
       <Stack gap="xsmall">
@@ -136,7 +139,7 @@ export function SeoLearning(props: SeoLearningProps) {
       >
         {props.reviewAction}
         {result.kind === 'none' ? (
-          <Text variant="meta" tone="secondary" value="No run yet." />
+          props.takeaways ? null : <Text variant="meta" tone="secondary" value="No run yet." />
         ) : result.kind === 'noEligibleDeploys' ? (
           <Text
             variant="meta"
@@ -165,7 +168,7 @@ export function SeoLearning(props: SeoLearningProps) {
         {props.takeaways ? (
           <Item
             title={props.takeaways.title}
-            subtitle="Editable takeaways · the next run reads your edits"
+            subtitle="Editable takeaways for your Project Sessions"
             accessory={
               <Button
                 title="Open"
@@ -181,14 +184,63 @@ export function SeoLearning(props: SeoLearningProps) {
   );
 }
 
-export function SeoSiteLearning({ siteId, machineName, connectedAccount, latestLearningArtifactId }: Readonly<{
-  siteId: string;
+export function SeoSiteLearning({ site, machineName, connectedAccount }: Readonly<{
+  site: Site;
   machineName: string;
   connectedAccount: NonNullable<Parameters<typeof learnDeployImpact>[0]['connectedAccount']> | null;
-  latestLearningArtifactId?: string;
 }>) {
+  const { id: siteId, latestLearningArtifactId, workspaceTarget, gscProperty } = site;
   const host = usePluginHostApi();
-  const [result, setResult] = useState<SeoLearningResult>({ kind: 'none' });
+  const [manualResult, setManualResult] = useState<SeoLearningResult>({ kind: 'none' });
+  const [schedulesRead, retrySchedules] = useSeoRead(
+    signal => readHostedDeployLearningSchedules(new Set([siteId]), (id, input, options) => host.executeAction(id, input, options), signal),
+    [host, siteId], true,
+  );
+  const schedules = schedulesRead.kind === 'ready' ? schedulesRead.value : null;
+  const savedSchedule = schedules?.find(({ set }) => set.enabled)?.set ?? schedules?.[0]?.set;
+  const [hostedRead, retryHostedRead] = useSeoRead(
+    schedules ? async signal => (await readHostedDeployLearning(schedules,
+      (id, input, options) => host.executeAction(id, input, options), signal,
+      new Map([[siteId, latestLearningArtifactId]]))).get(siteId) : null,
+    [host, siteId, schedules, latestLearningArtifactId], true,
+  );
+  const [placementRead, retryPlacement] = useSeoRead(
+    schedules && !savedSchedule ? signal => host.executeAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.sitePlacement },
+      { siteId }, { signal }) as Promise<{ placement: GrowthPlacementRecord | null }> : null,
+    [host, siteId], true,
+  );
+  const [choosingCadence, setChoosingCadence] = useState(false);
+  const [cadence, setCadence] = useState<'biweekly' | 'monthly' | null>(null);
+  const addSchedule = useExecutePluginAction('workflow.trigger.add');
+  const updateSchedule = useExecutePluginAction('workflow.trigger.update');
+  const pendingSchedule = addSchedule.execution.status === 'pending' || updateSchedule.execution.status === 'pending';
+  const scheduleFailure = addSchedule.execution.status === 'error' || addSchedule.execution.status === 'outcomeUnknown'
+    ? addSchedule.execution : updateSchedule.execution.status === 'error' || updateSchedule.execution.status === 'outcomeUnknown'
+      ? updateSchedule.execution : null;
+
+  async function enableSchedule() {
+    if (!cadence) return;
+    const workflow = HOSTED_DEPLOY_LEARNING_WORKFLOW;
+    const saved = await addSchedule.execute({
+      workflow, ...(workspaceTarget ? { project: workspaceTarget } : {}), inputs: { siteId },
+      cloudGrowth: { jobKind: 'workflow_template', workflow, siteId, ...(gscProperty ? { gscProperty } : {}) },
+      trigger: { kind: 'schedule', enabled: true, schedule: cadence === 'biweekly'
+        ? { kind: 'interval', everyMs: 14 * 86_400_000, scheduleExpr: null, timezone: null }
+        : { kind: 'cron', scheduleExpr: '0 0 1 * *', everyMs: null, timezone: 'UTC' } },
+    });
+    if (saved.status === 'success') {
+      setChoosingCadence(false);
+      setCadence(null);
+      retrySchedules();
+    }
+  }
+
+  async function setScheduleEnabled(enabled: boolean) {
+    if (!savedSchedule) return;
+    const saved = await updateSchedule.execute({ automationId: savedSchedule.automationId, expectedRevision: savedSchedule.revision,
+      patch: { enabled } });
+    if (saved.status === 'success') retrySchedules();
+  }
   const [planRead] = useSeoRead(
     signal => host.executeAction('account.plan.get', {}, { signal }) as Promise<
       Parameters<typeof resolveAlwaysOnOffer>[0]['plan']
@@ -204,13 +256,17 @@ export function SeoSiteLearning({ siteId, machineName, connectedAccount, latestL
     if (outcome.status !== 'success') return;
     const value = outcome.result as Awaited<ReturnType<typeof learnDeployImpact>>;
     if ('status' in value && value.status === 'written') {
-      setResult({ kind: 'written', changedPages: value.changedPages, insufficientSample: value.insufficientSample,
+      setManualResult({ kind: 'written', changedPages: value.changedPages, insufficientSample: value.insufficientSample,
         artifactId: value.artifactId });
     } else if ('status' in value && value.status === 'no_eligible_deploys') {
-      setResult({ kind: 'noEligibleDeploys' });
+      setManualResult({ kind: 'noEligibleDeploys' });
     }
   }
 
+  const hostedResult: HostedDeployLearningResult | undefined = hostedRead.kind === 'ready' ? hostedRead.value : undefined;
+  const result: SeoLearningResult = manualResult.kind !== 'none' ? manualResult
+    : hostedResult?.status === 'written' ? { ...hostedResult, kind: 'written' }
+      : hostedResult?.status === 'no_eligible_deploys' ? { kind: 'noEligibleDeploys' } : { kind: 'none' };
   const artifactId = (result.kind === 'written' ? result.artifactId : undefined) ?? latestLearningArtifactId;
   return (
     <SeoLearning
@@ -228,6 +284,21 @@ export function SeoSiteLearning({ siteId, machineName, connectedAccount, latestL
       reviewAction={
         <Stack gap="small" align="flex-start">
           <Button title="Run deploy review" onPress={runReview} busy={review.execution.status === 'pending'} />
+          {savedSchedule ? <Toggle label="Deploy impact learning" value={savedSchedule.enabled}
+            disabled={pendingSchedule} onChange={setScheduleEnabled} /> : null}
+          {schedules && !savedSchedule && placementRead.kind === 'ready' && placementRead.value.placement?.placement.kind === 'cloud'
+            ? choosingCadence ? <Stack gap="small" align="flex-start">
+              <Button title="Every two weeks" variant={cadence === 'biweekly' ? 'primary' : 'secondary'}
+                onPress={() => setCadence('biweekly')} disabled={pendingSchedule} />
+              <Button title="Monthly on the first" variant={cadence === 'monthly' ? 'primary' : 'secondary'}
+                onPress={() => setCadence('monthly')} disabled={pendingSchedule} />
+              <Button title="Enable deploy reviews" onPress={enableSchedule} disabled={!cadence} busy={pendingSchedule} />
+            </Stack> : <Button title="Schedule deploy reviews" variant="secondary" onPress={() => setChoosingCadence(true)} /> : null}
+          {schedulesRead.kind === 'failed' ? <ErrorState title={schedulesRead.message} details={schedulesRead.code} onRetry={retrySchedules} /> : null}
+          {schedules && !savedSchedule && placementRead.kind === 'failed'
+            ? <ErrorState title={placementRead.message} details={placementRead.code} onRetry={retryPlacement} /> : null}
+          {scheduleFailure ? <ErrorState title={scheduleFailure.message} details={scheduleFailure.code} /> : null}
+          {hostedRead.kind === 'failed' ? <ErrorState title={hostedRead.message} details={hostedRead.code} onRetry={retryHostedRead} /> : null}
           {review.execution.status === 'error' || review.execution.status === 'outcomeUnknown'
             ? <ErrorState title={review.execution.message} details={review.execution.code} />
             : null}

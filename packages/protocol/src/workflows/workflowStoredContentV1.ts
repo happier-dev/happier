@@ -10,7 +10,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { StoredContentEnvelopeV1Schema } from '../automations/automationStoredContentEnvelopeV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
-import { WorkflowAcceptedSnapshotListingV1Schema, WorkflowAcceptedSnapshotV1Schema, WorkflowRunDisplaySummaryV1Schema, workflowRunStepNameKeyV1, type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunDisplaySummaryV1 } from './workflowDefinitionV1.js';
+import { WorkflowAcceptedSnapshotListingV1Schema, WorkflowRunAcceptedContentV1Schema, WorkflowRunDisplaySummaryV1Schema, workflowRunStepNameKeyV1, type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowRunDisplaySummaryV1 } from './workflowDefinitionV1.js';
 import { deriveWorkflowDestinationsV1 } from './workflowDestinationsV1.js';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowBlock } from './workflowV1.js';
 import {
@@ -78,7 +78,7 @@ export type WorkflowFinalResultStoredBindingV1 = z.infer<typeof WorkflowFinalRes
 
 const WorkflowAcceptedSnapshotStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), binding: WorkflowAcceptedSnapshotStoredBindingV1Schema,
-  content: WorkflowAcceptedSnapshotV1Schema,
+  content: WorkflowRunAcceptedContentV1Schema,
 }));
 // Run lists read the same authenticated payload through the listed facts only.
 const WorkflowAcceptedSnapshotListingStoredPayloadV1Schema = lazyZodSchema(() => z.strictObject({
@@ -296,21 +296,30 @@ function openWorkflowStoredEnvelopeV1(params: Readonly<{
 
 export function sealWorkflowAcceptedSnapshotStoredEnvelopeV1(params: Readonly<{
   binding: WorkflowAcceptedSnapshotStoredBindingV1;
-  acceptedSnapshot: z.infer<typeof WorkflowAcceptedSnapshotV1Schema>;
+  acceptedSnapshot: WorkflowRunAcceptedContentV1;
 }> & WorkflowStoredEnvelopeSealModeV1): WorkflowStoredContentEnvelopeV1 {
   return sealWorkflowStoredEnvelopeV1({
     ...params, payload: { v: 2, binding: params.binding, content: params.acceptedSnapshot },
   });
 }
-export function openWorkflowAcceptedSnapshotStoredEnvelopeV1(params: Readonly<{
+export function openWorkflowRunAcceptedContentStoredEnvelopeV1(params: Readonly<{
   mode: 'plain' | 'e2ee'; binding: WorkflowAcceptedSnapshotStoredBindingV1;
   envelope: unknown; runDataKey?: Uint8Array;
-}>): Readonly<{ kind: 'available'; content: z.infer<typeof WorkflowAcceptedSnapshotV1Schema> }> | WorkflowStoredContentOpenFailureV1 {
+}>): Readonly<{ kind: 'available'; content: WorkflowRunAcceptedContentV1 }> | WorkflowStoredContentOpenFailureV1 {
   const opened = openWorkflowStoredEnvelopeV1(params);
   if (opened.kind !== 'available') return opened;
   return opened.payload.purpose === 'accepted_snapshot'
     ? { kind: 'available' as const, content: opened.payload.payload.content }
     : { kind: 'contentInvalid' as const };
+}
+
+/** Machine execution and replay consume only Machine-admitted snapshots. */
+export function openWorkflowAcceptedSnapshotStoredEnvelopeV1(
+  params: Parameters<typeof openWorkflowRunAcceptedContentStoredEnvelopeV1>[0],
+): Readonly<{ kind: 'available'; content: WorkflowAcceptedSnapshotV1 }> | WorkflowStoredContentOpenFailureV1 {
+  const opened = openWorkflowRunAcceptedContentStoredEnvelopeV1(params);
+  if (opened.kind !== 'available') return opened;
+  return opened.content.machineId === null ? { kind: 'contentInvalid' } : { kind: 'available', content: opened.content };
 }
 
 /** Run lists: the authenticated accepted facts a row shows, without admitting the frozen program. */
@@ -327,7 +336,7 @@ export function openWorkflowAcceptedSnapshotListingStoredEnvelopeV1(params: Read
 
 /** The row facts a Run list shows, derived once from the admitted snapshot. */
 /** Every named step and lane the frozen program can hold, keyed as `authoredContext` resolves an invocation path. */
-function projectWorkflowRunStepNamesV1(snapshot: WorkflowAcceptedSnapshotV1): NonNullable<WorkflowRunDisplaySummaryV1['stepNames']> {
+function projectWorkflowRunStepNamesV1(snapshot: WorkflowRunAcceptedContentV1): NonNullable<WorkflowRunDisplaySummaryV1['stepNames']> {
   const steps: Record<string, { kind: string; name: string }> = {};
   const lanes: Record<string, string> = {};
   const visit = (blocks: readonly WorkflowBlock[], chain: readonly string[], refs: ReadonlySet<string>) => {
@@ -348,12 +357,12 @@ function projectWorkflowRunStepNamesV1(snapshot: WorkflowAcceptedSnapshotV1): No
   return { steps, lanes };
 }
 
-export function projectWorkflowRunDisplaySummaryV1(snapshot: WorkflowAcceptedSnapshotV1): WorkflowRunDisplaySummaryV1 {
+export function projectWorkflowRunDisplaySummaryV1(snapshot: WorkflowRunAcceptedContentV1): WorkflowRunDisplaySummaryV1 {
   const listed = WorkflowAcceptedSnapshotListingV1Schema.parse(snapshot);
   return WorkflowRunDisplaySummaryV1Schema.parse({
     stepNames: projectWorkflowRunStepNamesV1(snapshot),
     targetSessionIds: listed.targetSessionIds ?? deriveWorkflowDestinationsV1({ definition: snapshot.definition,
-      materializedLeaves: snapshot.materializedLeaves, originSessionId: snapshot.origin?.originSessionId }).targetSessionIds,
+      materializedLeaves: snapshot.materializedLeaves, originSessionId: 'origin' in snapshot ? snapshot.origin?.originSessionId : undefined }).targetSessionIds,
     startedBy: listed.startedBy, authoredDefinition: listed.authoredDefinition, metadata: listed.metadata,
     source: listed.source, machineId: listed.machineId, workspaceTarget: listed.workspaceTarget,
     ...(listed.origin ? { origin: listed.origin } : {}),
@@ -385,7 +394,7 @@ export function openWorkflowRunDisplaySummaryStoredEnvelopeV1(params: Readonly<{
  * `displayProjectionV1`).
  */
 export function sealWorkflowRunAcceptedEnvelopesV1(params: Readonly<{
-  accountId: string; runId: string; acceptedSnapshot: WorkflowAcceptedSnapshotV1;
+  accountId: string; runId: string; acceptedSnapshot: WorkflowRunAcceptedContentV1;
 }> & WorkflowStoredEnvelopeSealModeV1): Readonly<{ acceptedEnvelope: string; displayEnvelope: string; hasCleanup: boolean }> {
   const { accountId, runId, acceptedSnapshot } = params;
   const hasCleanup = [acceptedSnapshot.authoredDefinition, ...Object.values(acceptedSnapshot.frozenChildren)]

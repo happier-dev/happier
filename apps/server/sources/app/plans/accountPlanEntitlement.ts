@@ -1047,7 +1047,7 @@ export async function admitHostedHomeCreationInTx(
     return checkFiniteAllowance(hosted.allowances.hostedHomesMax, currentHostedHomesCount, 1, 'hosted_homes_limit');
 }
 
-type HostedGrowthMetric = Extract<HostedUsageBucketMetric, `growth_${string}`>;
+export type HostedGrowthMetric = Extract<HostedUsageBucketMetric, `growth_${string}`>;
 
 const GROWTH_LIMIT_KEY_BY_METRIC = {
     growth_crawl_pages: 'growthCrawlPagesPerMonth',

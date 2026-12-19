@@ -44,7 +44,8 @@ export function canStartWorkflowRunAgain(params: Readonly<{
      */
     machineReachable?: boolean;
 }>): boolean {
-    return params.machineReachable !== false && params.canEdit && params.hasAcceptedContext && isTerminalWorkflowRunState(params.run.state)
+    return params.run.machineId !== null && params.machineReachable !== false
+        && params.canEdit && params.hasAcceptedContext && isTerminalWorkflowRunState(params.run.state)
         && !isWorkflowRunStopPending({ ...params.run, cancelRequested: params.cancelRequested });
 }
 

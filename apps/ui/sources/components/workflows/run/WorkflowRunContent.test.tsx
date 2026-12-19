@@ -3411,6 +3411,15 @@ describe('WorkflowRunContent', () => {
    * exact id stays available beside the name; an unnamed Machine keeps
    * showing its id rather than a blank.
    */
+  it('keeps the Cloud Run identity visible without rendering a Machine row', async () => {
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ id: 'cloud-run', state: 'succeeded', machineId: null }),
+    });
+    await openTechnicalDetails(screen);
+    expect(screen.getTextContent()).toContain('cloud-run');
+    expect(screen.findByTestId('workflow-run-machine')).toBeNull();
+  });
+
   it('names the frozen Machine in technical details and keeps its exact id', async () => {
     const named = await renderContent({ machineName: 'Mac Studio' });
     await openTechnicalDetails(named);

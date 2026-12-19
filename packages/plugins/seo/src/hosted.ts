@@ -21,3 +21,6 @@ export { cloudCrawlRows, createCrawlRecord } from './crawlRepository.js';
 export { hostedIndexNowReceiptId, hostedIndexNowReceiptRow, readHostedIndexNowReceipt } from './indexNow.js';
 export { submitHostedDeployIndexNow } from './hostedIndexNow.js';
 export { projectHostedCriticalRegressionNotice, readHostedDeployComparison, type HostedDeployComparison } from './history.js';
+
+export { readCloudDeployLearningDocument } from './deployLearning.js';
+export { deployImpactLearning, SEO_DEPLOY_IMPACT_LEARNING } from './workflow.js';

@@ -22,7 +22,7 @@ import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from
 import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
 
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1, type WorkflowRunExecutionSeedV1,
-  type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, workflowRunStepNameKeyV1 } from '../../workflows/workflowDefinitionV1.js';
+  type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, workflowRunStepNameKeyV1 } from '../../workflows/workflowDefinitionV1.js';
 import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type WorkflowDiscussionOriginV1 } from '../../workflows/workflowDestinationsV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
@@ -37,7 +37,7 @@ import { WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, Workflo
   type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1 } from '../../workflows/actionsV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
-import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
+import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from '../../workflows/workflowValidationV1.js';
 import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewArtifactV1.js';
@@ -444,7 +444,7 @@ function projectAcceptedOrigin(
     ...(origin.discussion ? { discussion: origin.discussion } : {}) } : publicOrigin;
 }
 
-function projectAcceptedContext(accepted: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>) {
+function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1) {
   const source = accepted.source;
   return WorkflowRunAcceptedContextV1Schema.parse('origin' in accepted
     ? {
@@ -476,7 +476,7 @@ function projectAcceptedContext(accepted: ReturnType<typeof WorkflowAcceptedSnap
 
 function assertRunResourceRestriction(
   context: Pick<RunArgs['context'], 'externalActionTarget'>,
-  resource: Readonly<{ machineId: string; project?: NonNullable<WorkflowMachineTarget['project']> }>,
+  resource: Readonly<{ machineId: string | null; project?: NonNullable<WorkflowMachineTarget['project']> }>,
   normalizeAbsolutePath: WorkflowAccountRunActionDeps['normalizeAbsolutePath'],
 ): void {
   const target = context.externalActionTarget;
@@ -924,7 +924,7 @@ export async function resolveWorkflowCombinedRunPlacementV1(
 
 /** Nested definitions own their local block ids. Branch scope preserves the authored lane. */
 function authoredStepContext(
-  { definition: root, frozenChildren }: WorkflowAcceptedSnapshotV1,
+  { definition: root, frozenChildren }: WorkflowRunAcceptedContentV1,
   path: WorkflowProgressEnvelopeV1['invocationPath'],
 ) {
   let definition: WorkflowDefinitionV1 | undefined = root;
@@ -1119,7 +1119,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       commit: async input => WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema.parse(await deps.storage.execute({ operation: 'run-key.commit', ...input }, signal ? { signal } : {})),
       ...(signal ? { signal } : {}),
     });
-  const readAccepted = async (
+  const readAcceptedContent = async (
     runId: string,
     signal?: AbortSignal,
     publisherMachineId?: string,
@@ -1134,11 +1134,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const enc = resolved.encryption;
     const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.acceptedEnvelope);
     if (!envelope) throw workflowError('content_unavailable');
-    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+    const opened = openWorkflowRunAcceptedContentStoredEnvelopeV1({
       ...openMode(enc), binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, envelope,
     });
     if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
     return { accountId, enc, snapshot, accepted: opened.content };
+  };
+  const readAccepted = async (...args: Parameters<typeof readAcceptedContent>) => {
+    const { accepted, ...opened } = await readAcceptedContent(...args);
+    if (accepted.machineId === null) throw workflowError('target_unavailable');
+    return { ...opened, accepted };
   };
   const openAccepted: typeof readAccepted = async (...args) => {
     const opened = await readAccepted(...args);
@@ -3819,18 +3824,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 accepted = summary.content;
                 stepNames = summary.content.stepNames;
               }
-              let program: WorkflowAcceptedSnapshotV1 | undefined;
+              let program: WorkflowRunAcceptedContentV1 | undefined;
               const openProgram = () => {
                 if (program) return program;
                 if (!acceptedOpen) throw workflowError('content_unavailable');
-                const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1(acceptedOpen);
+                const opened = openWorkflowRunAcceptedContentStoredEnvelopeV1(acceptedOpen);
                 if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
                 return program = opened.content;
               };
               origin = projectAcceptedOrigin(accepted.origin, run.origin) ?? run.origin;
               supportsAnotherRoundByRunId[run.id] = supportsWorkflowAnotherRoundV1(accepted.authoredDefinition);
               assertRunResourceRestriction(args.context, { machineId: accepted.machineId,
-                project: accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+                project: accepted.workspaceTarget?.project }, deps.normalizeAbsolutePath);
               matchesResource = true;
               if (hasHeldProjection) {
                 // Summarized rows name the hold without opening the frozen program.
@@ -3871,10 +3876,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               if (underSessionIds !== null) matchesUnder ||= targetSessionIds.some(id => underSessionIds.has(id));
               startedBy = accepted.startedBy;
               sourceSavedBy = readWorkflowRunSourceSavedByV1(accepted) ?? undefined;
-              const project = accepted.workspaceTarget.project;
-              where = { machineId: project.machineId, directory: project.directory,
-                ...(accepted.workspaceTarget.sessionPlacement === undefined ? {} : { sessionPlacement: accepted.workspaceTarget.sessionPlacement }),
-                ...(project.workspaceRefId ? { workspaceRefId: project.workspaceRefId } : {}) };
+              const workspaceTarget = accepted.workspaceTarget;
+              where = workspaceTarget ? { machineId: workspaceTarget.project.machineId, directory: workspaceTarget.project.directory,
+                ...(workspaceTarget.sessionPlacement === undefined ? {} : { sessionPlacement: workspaceTarget.sessionPlacement }),
+                ...(workspaceTarget.project.workspaceRefId ? { workspaceRefId: workspaceTarget.project.workspaceRefId } : {}) } : undefined;
               // Names come from this already-opened snapshot, never a mutable
               // definition lookup. Unnamed Runs use the frozen authored step.
               const displayMetadata = readWorkflowRunDisplayMetadataV1(accepted, () => accepted.authoredDefinition);
@@ -3990,14 +3995,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     if (args.actionId === 'workflow.run.get') {
       const wantsUsage = args.input.includeUsage !== false;
-      const { accountId, enc, snapshot, accepted } = await openAccepted(
+      const { accountId, enc, snapshot, accepted } = await readAcceptedContent(
         args.input.runId,
         args.context.signal,
         undefined,
         undefined,
         { projectionOnly: true, includeUsage: wantsUsage },
       );
-      assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+      assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget?.project }, deps.normalizeAbsolutePath);
+      await prepareRunRecipients(args.input.runId, enc, snapshot.keyCensus, args.context.signal);
       let checkpoint = null;
       if (snapshot.checkpointEnvelope) {
         const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.checkpointEnvelope);
@@ -4027,7 +4033,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const heldStep = snapshot.heldProgress === undefined ? undefined
         : projectHeldStep(snapshot.heldProgress, args.input.runId, accountId, enc, path => authoredStepContext(accepted, path));
       return WorkflowActionOutputSchemasV1[args.actionId].parse({
-        run: { ...snapshot.run, origin: projectAcceptedOrigin(accepted.origin, snapshot.run.origin), stepProgress, stepProgressCurrentness, startWaitReason,
+        run: { ...snapshot.run, origin: projectAcceptedOrigin('origin' in accepted ? accepted.origin : undefined, snapshot.run.origin), stepProgress, stepProgressCurrentness, startWaitReason,
           ...(heldStep === undefined ? {} : { heldStep }) },
         callerAccess: projectRunCallerAccess(snapshot.keyCensus),
         definition: accepted.definition,

@@ -675,7 +675,7 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
     const machineMembers = React.useMemo(() => {
         const byKey = new Map(members.filter(member => member.available && member.ref.kind === 'machine').map(member => [member.key, member]));
         if (homes.activeServerId) for (const row of runRows) {
-            if (!row.summary) continue;
+            if (row.summary?.machineId == null) continue;
             const ref = { kind: 'machine', qualifiedId: { serverId: homes.activeServerId, id: row.summary.machineId } } as const;
             const key = buildWorkBoardItemKeyV1(ref);
             if (!byKey.has(key)) byKey.set(key, { key, ref, picked: false, sourced: true, available: true });

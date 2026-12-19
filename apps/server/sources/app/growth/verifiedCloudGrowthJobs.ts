@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { AutomationCloudGscCredentialSchema, AutomationCloudSeoCrawlTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { WorkflowAcceptedCloudSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { CloudWorkflowTemplateOutput } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
+import { AutomationCloudGrowthLearningTargetSchema, AutomationCloudGscCredentialSchema, AutomationCloudSeoCrawlTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
+import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/scheduled-posts';
 
 import { MAX_HOSTED_USAGE_BUCKET_UNITS } from '@/app/plans/hostedUsageBucket';
 
@@ -18,6 +24,82 @@ const gscSyncInput = z.strictObject({
     gscProperty: z.string().min(1),
     secret: AutomationCloudGscCredentialSchema,
 });
+
+export async function readCloudGrowthLearningTemplate(input: unknown, workflow: unknown) {
+    const target = AutomationCloudGrowthLearningTargetSchema.safeParse(input);
+    if (!target.success || target.data.workflow !== workflow) return null;
+    const source = parseWorkflowDefinitionRefV1(target.data.workflow);
+    if (source?.kind !== 'plugin') return null;
+    const { pluginId, localId } = source.contribution;
+    if (pluginId === SOCIAL_PLUGIN_ID && target.data.gscProperty === undefined) {
+        const { creatorWorkflows, SOCIAL_WEEKLY_LEARNING } = await import('@happier-dev/plugins-social/scheduled-posts');
+        return localId === SOCIAL_WEEKLY_LEARNING
+            ? { kind: 'social' as const, target: target.data, workflow: creatorWorkflows[SOCIAL_WEEKLY_LEARNING] } : null;
+    }
+    if (pluginId === SEO_PLUGIN_ID && target.data.siteId !== null && target.data.campaign === undefined) {
+        const { deployImpactLearning, SEO_DEPLOY_IMPACT_LEARNING } = await import('@happier-dev/plugins-seo/hosted');
+        return localId === SEO_DEPLOY_IMPACT_LEARNING
+            ? { kind: 'seo' as const, target: { ...target.data, siteId: target.data.siteId }, workflow: deployImpactLearning } : null;
+    }
+    return null;
+}
+
+export async function freezeCloudGrowthLearningOccurrence(input: Readonly<{
+    automationId: string; workflow: unknown; target: unknown;
+}>) {
+    const entry = await readCloudGrowthLearningTemplate(input.target, input.workflow);
+    if (!entry) return null;
+    const { target } = entry;
+    const { prepareCloudWorkflowTemplate } = await import('@/app/workflows/settleCloudWorkflowTemplateOutput');
+    const accepted = prepareCloudWorkflowTemplate({ automationId: input.automationId, workflow: entry.workflow,
+        inputs: { ...(target.siteId === null ? {} : { siteId: target.siteId }),
+            ...(target.campaign === undefined ? {} : { campaign: target.campaign }),
+            ...(target.gscProperty === undefined ? {} : { gscProperty: target.gscProperty }) } });
+    return accepted ? { kind: entry.kind, target, ...accepted } : null;
+}
+
+export const CloudGrowthLearningOccurrenceSchema = z.strictObject({
+    kind: z.enum(['social', 'seo']), target: AutomationCloudGrowthLearningTargetSchema,
+    accepted: WorkflowAcceptedCloudSnapshotV1Schema, blockId: z.string().min(1),
+});
+
+export async function executeCloudGrowthLearning(input: Readonly<{
+    occurrence: z.infer<typeof CloudGrowthLearningOccurrenceSchema>;
+    requesterAccountId: string; invokedAtMs: number; signal: AbortSignal;
+}>): Promise<CloudWorkflowTemplateOutput> {
+    const { occurrence: { kind, target, accepted, blockId }, requesterAccountId, invokedAtMs, signal } = input;
+    const { createHostedGrowthStore } = await import('./growthStore');
+    const store = createHostedGrowthStore(requesterAccountId);
+    signal.throwIfAborted();
+    if (kind === 'social') {
+        const { readWeeklyLearningDocument } = await import('@happier-dev/plugins-social/scheduled-posts');
+        const document = await readWeeklyLearningDocument({ campaign: target.campaign }, {
+            invokedAtMs, signal,
+            async readPage(cursor) {
+                const page = await store.listScheduledSocialPosts({ take: 100, ...(cursor ? { afterId: cursor } : {}) });
+                return { rows: page.rows.filter(row => row.value.teamId == null
+                    && (target.siteId === null || target.siteId === row.value.siteId)), nextCursor: page.nextAfterId ?? null };
+            },
+            // Publish credentials authorize publication. A hosted review has no separate metrics grant.
+            async readMetrics() { return []; },
+        });
+        if (!('posts' in document)) throw new Error('Retained Social evidence unexpectedly requested approval');
+        return { accepted, blockId, document, result: { posts: document.posts } };
+    }
+    if (target.siteId === null) throw new Error('Admitted deploy learning has no site');
+    const { readCloudDeployLearningDocument } = await import('@happier-dev/plugins-seo/hosted');
+    const document = await readCloudDeployLearningDocument({ siteId: target.siteId, gscProperty: target.gscProperty,
+        invokedAtMs, signal, history: {
+            listSiteRows: (siteId, rowKind, page) => store.listSiteRows(siteId, rowKind, page),
+            async countSiteRows(siteId, rowKind, idPrefix) {
+                const count = await store.countPlacedSiteRows(siteId, rowKind, idPrefix);
+                if (count === null) throw new PluginError({ code: 'growth_placement_unavailable' });
+                return count;
+            },
+        } });
+    return document ? { accepted, blockId, document, result: { status: 'written', changedPages: document.changedPages,
+        insufficientSample: document.insufficientSample } } : { accepted, blockId, result: { status: 'no_eligible_deploys' } };
+}
 
 // Only Home's deployed imports can enter this registry. Cloud scheduling of
 // the credentialed jobs requires their occurrence-bound custody producers.
@@ -40,6 +122,7 @@ const verifiedCloud = {
                 http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
         },
     },
+    workflow_template: { input: AutomationCloudGrowthLearningTargetSchema },
     social_publish: {
         input: z.strictObject({ kind: z.literal('social_publish'), scheduledPostId: z.string().min(1) }),
         metric: 'growth_social_jobs',

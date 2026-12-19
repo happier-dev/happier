@@ -19,7 +19,7 @@ export function useSaveRunAsWorkflow(params: Readonly<{
         definition: WorkflowDefinitionV1 | null;
         acceptedContext: WorkflowRunAcceptedContextV1 | null;
     }>) => {
-        if (run === null || definition === null || acceptedContext === null) return;
+        if (run === null || definition === null || acceptedContext?.workspaceTarget == null) return;
         if (accountLifetime === null || !accountLifetime.isCurrent() || !isCurrent()) return;
         const seedId = storeWorkflowReviewedRunSeed(buildWorkflowReviewedRunSeed({ run, definition, acceptedContext }),
             serverId ? accountLifetime : undefined);

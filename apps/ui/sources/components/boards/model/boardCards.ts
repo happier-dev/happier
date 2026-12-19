@@ -122,6 +122,7 @@ function readMachineSessionContribution(serverId: string, row: SessionListRender
 }
 
 function readRunMachine(ref: BoardItemRefV1, summary: WorkflowRunSummaryV1, facts: BoardCardFacts) {
+    if (summary.machineId === null) return { machine: undefined, managedMachine: undefined, context: {} };
     const machineRef = { kind: 'machine', qualifiedId: { serverId: ref.qualifiedId.serverId, id: summary.machineId } } as const;
     const machine = facts.machine(machineRef);
     const managedMachine = facts.managedMachine?.(machineRef);

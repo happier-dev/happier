@@ -68,6 +68,7 @@ import { AUTOMATION_RUN_TERMINAL_STATES } from "@/app/automations/automationType
 import { automationRunCauseSelect, automationRunWithoutExecutionWhere } from "@/app/automations/automationPersistenceSelect";
 import { decodeAutomationRunCause, isAutomationCauseRow } from "@/app/automations/automationRunCauseCodec";
 import { automationRunCancellationSelect, cancelAutomationRunRowTx } from "@/app/automations/automationRunCancellation";
+import { cancelCloudAutomationRunInTx } from "@/app/automations/automationCloudClaimService";
 import { applyAutomationRunTerminalEffectsTx, failAutomationRunWithoutContentInTx } from "@/app/automations/automationRunSucceeded";
 import { tryClaimAutomationRunInTx } from '@/app/automations/automationRunClaim';
 import { readRetainedAutomationRunExecutionInputForWorkflowAdmission, validateAutomationStoredContentEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
@@ -147,6 +148,7 @@ const workflowRunProjectionSelect = {
     revision: true,
     attempt: true,
     claimedByMachineId: true,
+    cloudJobKind: true,
     workflowCustodyState: true,
     workflowHasCleanup: true,
     originDeliveryAckRevision: true,
@@ -239,8 +241,8 @@ export function projectWorkflowRunSummary(row: WorkflowRunRow, viewerAccountId: 
 }
 
 function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId): WorkflowRunSummaryV1 {
-    const machineId = row.assignments[0]?.machineId;
-    if (!machineId) throw new WorkflowRunServiceError("content_unavailable");
+    const machineId = row.assignments[0]?.machineId ?? null;
+    if (!machineId && row.cloudJobKind !== 'workflow_template') throw new WorkflowRunServiceError("content_unavailable");
     const state = row.state as WorkflowRunState;
     const failureUnseen = workflowRunFailureUnseen(row, viewerAccountId);
     const invocationAttentionRequired = state !== 'cancelled' && row.invocationAttentionRequired;
@@ -4148,6 +4150,16 @@ export async function cancelWorkflowRunTx(
         },
     });
     if (!current) throw new WorkflowRunServiceError("currentness_conflict");
+    if (current.cloudJobKind === 'workflow_template') {
+        const cancelled = await cancelCloudAutomationRunInTx(tx, {
+            runId: params.runId, accountId: params.accountId, now: new Date(),
+        });
+        if (!cancelled) throw new WorkflowRunServiceError("currentness_conflict");
+        const row = await tx.automationRun.findUniqueOrThrow({
+            where: { id: params.runId }, select: workflowRunProjectionSelect,
+        });
+        return { row, intent: "cancelled" as const };
+    }
     if (current.cloudJobKind !== null) throw new WorkflowRunServiceError("target_unavailable");
     if (current.workflowCustodyState === null) {
         if (!isAutomationCauseRow(current)) throw new WorkflowRunServiceError("currentness_conflict");

@@ -8,17 +8,23 @@ import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
-import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { openSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
+import { cloudCrawlRows, createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
+import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
+import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { openWorkflowFinalResultStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import {
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
     PrivateBrokerDataViewRunV1Schema,
@@ -41,6 +47,7 @@ import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { growthPlacementRoutes } from '@/app/api/routes/growthPlacementRoutes';
 import { GROWTH_MEDIA_DELIVERY_PATH } from '@/app/growth/growthMediaDelivery';
@@ -331,6 +338,284 @@ describe('Growth worker SQLite execution', () => {
                 workerId: run.claimedByWorkerId!, attempt: run.attempt }, 1)).toBe(true);
             expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 1 });
         } finally { harness.restoreEnv(); }
+    });
+
+    it('does not admit the next Cloud Learning occurrence after the Account loses its plan', async () => {
+        const owner = await account('pro');
+        const now = new Date();
+        const everyMs = 86_400_000;
+        const automationId = randomUUID();
+        const workflow = formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: {
+            pluginId: 'happier.social', localId: 'social-weekly-learning',
+        } });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            await worker.stop();
+            const response = await app.inject({
+                method: 'POST', url: '/v3/automations', headers: { 'x-test-user-id': owner.id },
+                payload: {
+                    automationId, name: 'Weekly Social', enabled: true, assignments: [], workflowDefinitionId: workflow,
+                    cloudGrowth: { jobKind: 'workflow_template', siteId: null, workflow },
+                    triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                        schedule: { kind: 'interval', everyMs, scheduleExpr: null, timezone: null } } }],
+                    executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
+                        workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
+                    } } },
+                },
+            });
+            expect(response.statusCode, response.body).toBeLessThan(300);
+            let due = new Date(response.json().triggers[0].nextRunAt);
+            expect(due.getTime()).toBeGreaterThan(now.getTime());
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(due.getTime() + 1);
+            await runAutomationScheduleWorkerPass({ now: new Date() });
+            const first = await db.automationRun.findFirstOrThrow({ where: { automationId } });
+            expect(first.state).toBe('queued');
+            worker = execution.startGrowthWorker({ env });
+            expect((await waitSeoRun(first.id)).state).toBe('succeeded');
+            await worker.stop();
+
+            await db.account.update({ where: { id: owner.id }, data: { plan: null } });
+            due = new Date(due.getTime() + everyMs);
+            vi.setSystemTime(due.getTime() + 1);
+            await runAutomationScheduleWorkerPass({ now: new Date() });
+            const runs = await db.automationRun.findMany({ where: { automationId, id: { not: first.id } } });
+            expect(runs).toHaveLength(1);
+            const occurrence = runs[0]!;
+            worker = execution.startGrowthWorker({ env });
+            const settled = await waitSeoRun(occurrence.id);
+            expect({ state: settled.state, errorCode: settled.errorCode, attempt: settled.attempt }).toEqual({
+                state: 'skipped', errorCode: 'growth_plan_required', attempt: 0,
+            });
+            expect(occurrence).toMatchObject({ state: 'skipped', errorCode: 'growth_plan_required' });
+        });
+    });
+
+    it.each([
+        { pluginId: 'happier.social', localId: 'social-weekly-learning', needsSite: false },
+        { pluginId: 'happier.seo', localId: 'seo-deploy-impact-learning', needsSite: true },
+    ].flatMap(template => (['plain', 'e2ee'] as const).map(mode => ({ ...template, mode }))))(
+        'runs an opted-in $localId ($mode) while every Machine is offline and reopens its editable output', async template => {
+        const owner = await account('pro');
+        const rotated = template.mode === 'e2ee' ? await createRotatedE2eeAccount({ existingAccountId: owner.id }) : null;
+        const ownerEncryption = rotated ? {
+            witness: { mode: 'e2ee' as const },
+            material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+                material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot } }),
+        } : null;
+        const runCrypto = async (stored: { keyCensus: Parameters<typeof resolveWorkflowRunDataKeyV1>[0]['census'] }) => {
+            if (!ownerEncryption) return { mode: 'plain' as const };
+            const opened = await resolveWorkflowRunDataKeyV1({ census: stored.keyCensus, encryption: ownerEncryption });
+            if (opened.kind !== 'available') throw new Error('The Account could not open the admitted Workflow Run key');
+            return opened.encryption.runCrypto;
+        };
+        const other = await account('pro');
+        const ownerHeaders = { 'x-test-user-id': owner.id };
+        const otherHeaders = { 'x-test-user-id': other.id };
+        const site = template.needsSite ? await cloudSite(owner.id) : null;
+        const now = new Date();
+        const workflow = formatWorkflowDefinitionRefV1({
+            kind: 'plugin', contribution: { pluginId: template.pluginId, localId: template.localId },
+        });
+        if (site) {
+            const origin = 'https://synthetic.example';
+            const observedAt = now.getTime() - 21 * 86_400_000;
+            const evidence = ['synthetic-prior', 'synthetic-release'].flatMap((deploymentId, index) => {
+                const timestamp = observedAt - (index === 0 ? 14 * 86_400_000 : 0);
+                const pages = ['compared', 'sparse', 'unchanged'].map(path => ({
+                    url: `${origin}/${path}`, title: path === 'unchanged' ? path : `${path} ${deploymentId}`,
+                    statusCode: 200, fetchError: null, redirectUrl: null, metaDescription: null,
+                    canonicalUrl: null, h1: null, robotsMeta: null, inSitemap: false, ogTitle: null,
+                    ogDescription: null, ogImage: null, schemaTypes: [], jsonLd: 'absent' as const,
+                    canonicalStatus: null, ttfbMs: null, fetchedAt: timestamp,
+                }));
+                const crawl = createCrawlRecord(randomUUID(), {
+                    trigger: 'deployment', startedAt: timestamp, finishedAt: timestamp, servingUrl: origin,
+                    environmentId: null, deploymentId, deploymentObservedAt: timestamp, receiptRevision: 1, commitSha: null,
+                }, { state: 'succeeded', failureCode: null, discovery: 'links', sitemapStatus: 'absent',
+                    truncated: false, robots: null, llms: null, pages, links: new Map() });
+                const rows = cloudCrawlRows(crawl);
+                const id = randomUUID();
+                const url = `${origin}/compared`;
+                const lab: GrowthRow = { kind: 'seoHistory', id: JSON.stringify([4, 'cwv_lab_runs', id]), value: {
+                    table: 'cwv_lab_runs', row: { site_id: site.siteId, id, url, source: 'psi', strategy: 'mobile',
+                        deploy_id: deploymentId, observed_at: timestamp, value: JSON.stringify({
+                            id, url, source: 'psi', strategy: 'mobile', deployId: deploymentId, observedAt: timestamp,
+                            metrics: { lcp: index === 0 ? 2000 : 1600, tbt: null, cls: null, fcp: null, si: null, ttfb: null, score: null },
+                            lcpElement: null, diagnostics: [], payloadSummary: { auditCount: 1, version: null }, diff: null,
+                        }) },
+                } };
+                return [...rows, lab];
+            });
+            expect(await site.store.writeSiteRows(site.siteId, 1, evidence)).toEqual({ ok: true });
+        }
+        await withAuthenticatedTestApp(app => { automationRoutes(app); artifactsRoutes(app); }, async app => {
+            await worker.stop();
+            const scheduledAt = now.getTime() + 60_000;
+            const workflowInputs = { workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' as const },
+                ...(site ? { inputs: { siteId: site.siteId } } : {}) };
+            const workflowContent = rotated ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: now.getTime() }),
+                kind: 'automation_template_payload', material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot },
+                payload: workflowInputs, randomBytes,
+            }) } : { t: 'plain' as const, v: workflowInputs };
+            const create = async (enabled: boolean) => {
+                const automationId = randomUUID();
+                const saved = await app.inject({
+                    method: 'POST', url: '/v3/automations', headers: ownerHeaders,
+                    payload: {
+                        automationId, name: template.localId, enabled, assignments: [], workflowDefinitionId: workflow,
+                        cloudGrowth: { jobKind: 'workflow_template', siteId: site?.siteId ?? null, workflow },
+                        triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                            schedule: { kind: 'once', scheduledAt } } }],
+                        executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent },
+                    },
+                });
+                expect(saved.statusCode, saved.body).toBeLessThan(300);
+                return automationId;
+            };
+            const setEnabled = async (id: string, enabled: boolean) => {
+                const read = await app.inject({ method: 'GET', url: `/v3/automations/${id}`, headers: ownerHeaders });
+                expect(read.statusCode, read.body).toBe(200);
+                const current = read.json();
+                const saved = await app.inject({
+                    method: 'PUT', url: `/v3/automations/${id}`, headers: ownerHeaders,
+                    payload: {
+                        expectedTemplateVersion: current.templateVersion, name: current.name,
+                        description: current.description ?? null, enabled, assignments: [],
+                        removedTriggers: [], triggers: current.triggers.map(({ id: triggerId, revision }: { id: string; revision: number }) =>
+                            ({ kind: 'existing', triggerId, expectedRevision: revision })),
+                    },
+                });
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toMatchObject({ id, enabled, assignments: [],
+                    triggers: current.triggers.map(({ id }: { id: string }) => expect.objectContaining({ id })) });
+            };
+            // Keep reactivation in one case so a reactivation refusal does not mask
+            // the encrypted settlement or the retained SEO evidence.
+            const resumeSavedSchedule = template.mode === 'plain' && !template.needsSite;
+            const enabled = await create(!resumeSavedSchedule);
+            if (resumeSavedSchedule) await setEnabled(enabled, true);
+            const disabled = await create(true);
+            await setEnabled(disabled, false);
+            const cancelled = await create(true);
+            expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
+            await runAutomationScheduleWorkerPass({ now });
+            expect(await db.automationRun.count({ where: { accountId: owner.id } })).toBe(0);
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(scheduledAt + 1);
+            let run;
+            let admittedEnvelope: string | undefined;
+            try {
+                await runAutomationScheduleWorkerPass({ now: new Date() });
+                run = await db.automationRun.findFirstOrThrow({ where: { automationId: enabled } });
+                const toCancel = await db.automationRun.findFirstOrThrow({ where: { automationId: cancelled } });
+                const readStorage = (payload: Record<string, unknown>, headers = ownerHeaders) => app.inject({
+                    method: 'POST', url: '/v3/automations/runs/workflow-storage', headers, payload,
+                });
+                if (rotated) {
+                    const readRunStatus = (automationId: string, runId: string, headers = ownerHeaders) => app.inject({
+                        method: 'GET', url: `/v3/automations/${automationId}/runs/${runId}`, headers,
+                    });
+                    const queued = await readRunStatus(enabled, run.id);
+                    expect(queued.statusCode, queued.body).toBe(200);
+                    expect(queued.json()).toMatchObject({ id: run.id, state: 'queued',
+                        triggerEvidenceEnvelope: null, executionInputEnvelope: null, resultEnvelope: null });
+                    expect(queued.json()).not.toHaveProperty('workflowRun');
+                    expect((await readRunStatus(enabled, run.id, otherHeaders)).statusCode).toBe(404);
+                    expect((await readStorage({ operation: 'get', runId: run.id })).statusCode).toBe(404);
+                    const stop = await app.inject({ method: 'POST', url: `/v3/automations/runs/${toCancel.id}/cancel`,
+                        headers: ownerHeaders });
+                    expect(stop.statusCode, stop.body).toBe(200);
+                    expect(stop.json().run).toMatchObject({ id: toCancel.id, state: 'cancelled' });
+                    const stopped = await readRunStatus(cancelled, toCancel.id);
+                    expect(stopped.statusCode, stopped.body).toBe(200);
+                    expect(stopped.json()).toMatchObject({ id: toCancel.id, state: 'cancelled', resultEnvelope: null });
+                } else {
+                    const queued = await readStorage({ operation: 'get', runId: run.id });
+                    expect(queued.statusCode, queued.body).toBe(200);
+                    const admitted = queued.json();
+                    expect(admitted.run).toMatchObject({ id: run.id, state: 'queued', machineId: null });
+                    const acceptedEnvelope: string = admitted.acceptedEnvelope;
+                    admittedEnvelope = acceptedEnvelope;
+                    expect(openWorkflowRunAcceptedContentStoredEnvelopeV1({ ...await runCrypto(admitted),
+                        binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner.id, runId: run.id },
+                        envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+                    })).toMatchObject({ kind: 'available', content: { machineId: null, source: { automationId: enabled } } });
+                    const list = await readStorage({ operation: 'list', request: { runId: run.id }, pageByteLimit: 65536 });
+                    expect(list.statusCode, list.body).toBe(200);
+                    expect(list.json().runs).toEqual([expect.objectContaining({ id: run.id, state: 'queued' })]);
+                    const stop = await readStorage({ operation: 'cancel', runId: toCancel.id, expectedRevision: toCancel.revision });
+                    expect(stop.statusCode, stop.body).toBe(200);
+                    expect(stop.json().run).toMatchObject({ id: toCancel.id, state: 'cancelled' });
+                    const stopped = await readStorage({ operation: 'get', runId: toCancel.id });
+                    expect(stopped.statusCode, stopped.body).toBe(200);
+                    expect(stopped.json()).toMatchObject({ run: { id: toCancel.id, state: 'cancelled' }, resultEnvelope: null });
+                    expect((await readStorage({ operation: 'get', runId: toCancel.id }, otherHeaders)).statusCode).toBe(404);
+                }
+                worker = execution.startGrowthWorker({ env });
+                expect(await waitSeoRun(run.id)).toMatchObject({ state: 'succeeded' });
+            } finally {
+                vi.useRealTimers();
+            }
+            expect(await db.automationRun.count({ where: { automationId: disabled } })).toBe(0);
+            const readRun = (headers = ownerHeaders) => app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+                headers, payload: { operation: 'get', runId: run.id } });
+            const runResponse = await readRun();
+            expect(runResponse.statusCode, runResponse.body).toBe(200);
+            expect((await readRun(otherHeaders)).statusCode).toBe(404);
+            if (admittedEnvelope !== undefined) expect(runResponse.json().acceptedEnvelope).toBe(admittedEnvelope);
+            expect(openWorkflowRunAcceptedContentStoredEnvelopeV1({ ...await runCrypto(runResponse.json()),
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner.id, runId: run.id },
+                envelope: parseWorkflowStoredContentEnvelopeV1(runResponse.json().acceptedEnvelope),
+            })).toMatchObject({ kind: 'available', content: { machineId: null, source: { automationId: enabled } } });
+            const output = openWorkflowFinalResultStoredEnvelopeV1({ ...await runCrypto(runResponse.json()),
+                binding: { v: 1, purpose: 'final_result', accountId: owner.id, runId: run.id },
+                envelope: parseWorkflowStoredContentEnvelopeV1(runResponse.json().resultEnvelope),
+            });
+            if (output.kind !== 'available' || output.content.result.kind !== 'json') {
+                throw new Error('The due Workflow did not return a readable result');
+            }
+            const result = output.content.result.value;
+            expect(result).toHaveProperty('artifactId', expect.any(String));
+            if (result === null || typeof result !== 'object' || !('artifactId' in result) || typeof result.artifactId !== 'string') {
+                throw new Error('The Workflow result did not link its Artifact');
+            }
+            const artifactUrl = `/v1/artifacts/${result.artifactId}`;
+            const requestArtifact = (headers = ownerHeaders) => app.inject({ method: 'GET', url: artifactUrl, headers });
+            const first = await requestArtifact();
+            expect(first.statusCode, first.body).toBe(200);
+            const { body, bodyVersion, dataEncryptionKey } = first.json();
+            const artifactKey = rotated ? await openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(dataEncryptionKey), recipient: rotated.currentRecipient, purpose: 'artifact', kem: await loadXWingDraft11(),
+            }) : null;
+            if (rotated && !artifactKey) throw new Error('The Account could not open the new Artifact');
+            const openBody = async (stored: string) => {
+                if (!artifactKey) return decodePlainArtifactStoredContent(stored);
+                const opened = await openSessionDataKeyBundleV0(decodeBase64(stored), artifactKey);
+                if (opened.status !== 'authenticated') throw new Error('The Artifact body did not authenticate');
+                return opened.value;
+            };
+            expect(await openBody(body)).toMatchObject({
+                body: expect.stringContaining(site ? 'synthetic-release' : 'Weekly Social takeaways'),
+            });
+            if (site) {
+                const saved = await openBody(body);
+                expect(saved).toMatchObject({ body: expect.stringContaining('Lab vitals LCP 2000 → 1600') });
+                expect(saved).toMatchObject({ body: expect.stringContaining('https://synthetic.example/sparse') });
+                expect(saved).not.toMatchObject({ body: expect.stringContaining('https://synthetic.example/unchanged') });
+                expect(result).toMatchObject({ changedPages: 2, insufficientSample: false });
+            }
+            expect((await requestArtifact(otherHeaders)).statusCode).toBe(404);
+            const edit = 'Reviewed takeaways for the next draft.';
+            const edited = await app.inject({ method: 'POST', url: artifactUrl, headers: ownerHeaders,
+                payload: { expectedBodyVersion: bodyVersion, body: artifactKey
+                    ? encodeBase64(await sealSessionDataKeyBundleV0({ body: edit }, artifactKey))
+                    : encodePlainArtifactStoredContent({ body: edit }) },
+            });
+            expect(edited.statusCode, edited.body).toBe(200);
+            expect(await openBody((await requestArtifact()).json().body)).toEqual({ body: edit });
+            expect((await readRun()).json().resultEnvelope).toBe(runResponse.json().resultEnvelope);
+        });
     });
 
     it('runs a scheduled Cloud SEO Automation on demand and exposes its stored rows', async () => {

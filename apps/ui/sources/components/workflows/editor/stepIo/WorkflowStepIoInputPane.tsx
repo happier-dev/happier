@@ -123,7 +123,7 @@ function readInputValue(params: Readonly<{
       return undefined;
     }
     case 'workspace': {
-      const project = runDetail?.acceptedContext.workspaceTarget.project;
+      const project = runDetail?.acceptedContext.workspaceTarget?.project;
       if (!project) return undefined;
       if (reference.field === 'directory') return project.directory;
       if (reference.field === 'checkoutRootPath') return project.checkoutRootPath;

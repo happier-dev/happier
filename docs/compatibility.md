@@ -498,6 +498,25 @@ manual Cloud Runs use the currently selected post. Load matching 0.3 Social,
 Automation and Growth worker code before writing version 3 rows. The inspected
 `../0.2` basis `6b38678be9e` has no Social scheduled-post collection.
 
+## Hosted Growth Learning (unreleased 0.3)
+
+Load matching Home, Growth worker, Protocol, SDK and client readers before the
+first hosted Learning schedule. The closed Automation and Workflow trigger reads
+carry optional `hostedWorkflow: true` for these schedules. Older 0.3 development
+readers reject that field. The inspected 0.2 frontier `f0ead7ccca8` has no
+hosted Growth Learning schedule or result contract.
+
+Home applies the existing Growth plan decision when admitting each Cloud
+Learning occurrence. A plan refusal records a terminal skipped Run with the plan
+cause and no claim attempt. A later plan change applies at the next admission.
+
+The existing Cloud occurrence holds the admitted template and disclosed inputs.
+On encrypted Accounts, the Automation ID and Run status remain available while
+Workflow content is absent. Successful settlement creates the recipient-only
+Workflow result and linked Artifact under the original Run ID. Both use the
+existing encrypted storage formats and stay readable when the Machine sleeps.
+There is no schema migration or new table.
+
 ## Session reverse Action routing (unreleased 0.3)
 
 The fixed Session reverse-RPC method replaces per-Session method names in place.
