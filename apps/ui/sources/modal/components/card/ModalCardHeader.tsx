@@ -3,6 +3,7 @@ import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_BALANCED_TEXT_WRAP, HAPPIER_MODAL_HEADER_METRICS, HappierModalHeader, type HappierModalHeaderTextRender, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
 
+import { useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -156,14 +157,14 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
 /**
  * A scrolled question head's way back and close, pinned to the sheet: the head stands under the grabber's zone and
  * these keep the places `HappierModalHeader` gives them there. Once the body has scrolled under them, each stands on a
- * round of the sheet's solid paint, so the rows passing beneath never meet the glyph. Its glass paint would not hide
- * them: on dark that is a hair over the sheet's blurred backdrop, which the round does not have.
+ * round of the sheet's own paint, so the rows passing beneath never meet the glyph.
  */
 function ModalCardHeaderControls(props: Readonly<{ leading: React.ReactNode; close: React.ReactNode; compact: boolean; scrolled: boolean }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
+    const sheetPaint = useGlassSurfaceColor(theme.colors.edge.floatingFill, 'floating', false);
     const metrics = HAPPIER_MODAL_HEADER_METRICS.question;
-    const ground = props.scrolled ? <View testID="modal-card-header-control-ground" style={[styles.controlGround, { backgroundColor: theme.colors.edge.floatingFill }]} /> : null;
+    const ground = props.scrolled ? <View testID="modal-card-header-control-ground" style={[styles.controlGround, { backgroundColor: sheetPaint }]} /> : null;
     return (
         <View testID="modal-card-header-controls" style={[styles.controls, {
             paddingTop: SHEET_GRABBER_ZONE_PX + (props.compact ? metrics.compact.closeTopPx : metrics.closeInsetPx),

@@ -448,14 +448,9 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
                     surfaceChrome === 'theme' ? styles.themedSurfaceClip : styles.modalClipSurface,
                     fillContainer ? { flex: 1, minHeight: 0 } : { maxHeight },
                 ]}>
-                <View style={[
-                    fillContainer ? SCROLL_VIEWPORT_FRAME_FILL_STYLE : SCROLL_VIEWPORT_FRAME_STYLE,
-                    !insideSheet && !solidSurface && theme.dark && { backgroundColor: theme.colors.edge.floatingFill },
-                ]}>
-                    <FloatingOverlaySheetContext.Provider value={false}>
-                        <FloatingOverlayPhonePanelContext.Provider value={false}>{surfaceContent}</FloatingOverlayPhonePanelContext.Provider>
-                    </FloatingOverlaySheetContext.Provider>
-                </View>
+                <FloatingOverlaySheetContext.Provider value={false}>
+                    <FloatingOverlayPhonePanelContext.Provider value={false}>{surfaceContent}</FloatingOverlayPhonePanelContext.Provider>
+                </FloatingOverlaySheetContext.Provider>
                 {insideSheet ? null : <SurfaceRim role="floating" radius={OVERLAY_BORDER_RADIUS} border="modal" />}
             </GlassSurface>
         </Animated.View>
