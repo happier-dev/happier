@@ -12,7 +12,7 @@ import { InsightsSetup } from '../../../../../../packages/plugins/database-workb
 import { createWorkbenchInstance, workbenchTargetKey } from '../../../../../../packages/plugins/database-workbench/src/ui/workbench';
 import { createCanonicalPluginReactNativeHostApiAdapter } from '@/components/plugins/reactNative/hostApi';
 import { DeploymentProposedServiceEditReview } from '@/components/projects/deployments/DeploymentProposedServiceEditReview';
-import { parseDeploymentProposedServiceEditRouteParam } from '@/components/projects/deployments/deploymentNavigation';
+import { readDeploymentProposedServiceEditDraft } from '@/components/projects/deployments/deploymentNavigation';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -89,7 +89,7 @@ it('opens the existing Environment review for the selected database on Enable af
         await vi.waitFor(() => expect(navigate).toHaveBeenCalledOnce());
         const [[route]] = navigate.mock.calls;
         expect(route.params.deploymentEnvironment).toBe(environment.id);
-        const proposedEdit = parseDeploymentProposedServiceEditRouteParam(route.params.deploymentServiceEdit);
+        const proposedEdit = readDeploymentProposedServiceEditDraft({ draftId: route.params.deploymentServiceEditDraftId, serverId: environment.serverId, environmentId: environment.id });
         expect(proposedEdit).toEqual({ expectedRevision: 17, redeploy: true,
             edit: { service: 'ledger-db', change: { kind: 'postgresSharedPreloadLibraries', add: ['pg_stat_statements'] } } });
         if (!proposedEdit) throw new Error('Expected the proposed edit from the Workbench');

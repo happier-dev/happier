@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import YAML from 'yaml';
 import {
   DeploymentEnvironmentContentPatchV1Schema,
   DeploymentEnvironmentProposedServiceEditV1Schema,
@@ -73,6 +74,110 @@ describe('DeploymentServiceDefinitionEditV1', () => {
       expect(stringCommand.changed).toBe(true);
       expect(stringCommand.document).toContain('max_connections=100');
       expect(stringCommand.document).toContain('shared_preload_libraries=pg_stat_statements');
+    }
+  });
+
+  it('preserves quoted shared_preload_libraries arguments with whitespace and refuses unsupported or unbalanced shell forms', async () => {
+    const edit = DeploymentServiceDefinitionEditV1Schema.parse({
+      service: 'database',
+      change: { kind: 'postgresSharedPreloadLibraries', add: ['pg_stat_statements'] },
+    });
+
+    const singleQuoted = await applyDeploymentServiceDefinitionEditV1(
+      "services:\n  database:\n    image: postgres:17\n    command: \"postgres -c 'shared_preload_libraries=pgaudit, auto_explain'\"\n",
+      edit,
+    );
+    expect(singleQuoted.ok).toBe(true);
+    if (singleQuoted.ok) {
+      expect(singleQuoted.changed).toBe(true);
+      const parsed = YAML.parse(singleQuoted.document) as { services: { database: { command: string } } };
+      expect(parsed.services.database.command).toBe("postgres -c 'shared_preload_libraries=pgaudit,auto_explain,pg_stat_statements'");
+    }
+
+    const doubleQuoted = await applyDeploymentServiceDefinitionEditV1(
+      'services:\n  database:\n    image: postgres:17\n    command: \'postgres -c "shared_preload_libraries=pgaudit, auto_explain"\'\n',
+      edit,
+    );
+    expect(doubleQuoted.ok).toBe(true);
+    if (doubleQuoted.ok) {
+      expect(doubleQuoted.changed).toBe(true);
+      const parsed = YAML.parse(doubleQuoted.document) as { services: { database: { command: string } } };
+      expect(parsed.services.database.command).toBe('postgres -c "shared_preload_libraries=pgaudit,auto_explain,pg_stat_statements"');
+    }
+
+    const unbalancedQuote = await applyDeploymentServiceDefinitionEditV1(
+      "services:\n  database:\n    image: postgres:17\n    command: \"postgres -c 'shared_preload_libraries=pgaudit, auto_explain\"\n",
+      edit,
+    );
+    expect(unbalancedQuote).toEqual({ ok: false, error: 'deployment_invalid', reason: 'invalid_compose' });
+
+    const unsupportedShellForm = await applyDeploymentServiceDefinitionEditV1(
+      'services:\n  database:\n    image: postgres:17\n    command: postgres -c shared_preload_libraries=pgaudit && echo ready\n',
+      edit,
+    );
+    expect(unsupportedShellForm).toEqual({ ok: false, error: 'deployment_invalid', reason: 'invalid_compose' });
+  });
+
+  it('keeps anchored and aliased environment edits confined to the named service without mutating sibling services', async () => {
+    const edit = DeploymentServiceDefinitionEditV1Schema.parse({
+      service: 'database',
+      change: {
+        kind: 'composeService',
+        environment: { PG_EXTRA: 'enabled' },
+      },
+    });
+
+    const anchoredSharedEnv = [
+      'services:',
+      '  database:',
+      '    image: postgres:17',
+      '    environment: &shared_env',
+      '      POSTGRES_DB: app',
+      '  replica:',
+      '    image: postgres:17',
+      '    environment: *shared_env',
+      '  analytics:',
+      '    image: postgres:17',
+      '    environment:',
+      '      <<: *shared_env',
+      '      REPLICA_MODE: "1"',
+      '',
+    ].join('\n');
+
+    const result = await applyDeploymentServiceDefinitionEditV1(anchoredSharedEnv, edit);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.changed).toBe(true);
+      const parsed = YAML.parse(result.document, { merge: true }) as {
+        services: Record<string, { environment: Record<string, string> }>;
+      };
+      expect(parsed.services.database.environment).toEqual({ POSTGRES_DB: 'app', PG_EXTRA: 'enabled' });
+      expect(parsed.services.replica.environment).toEqual({ POSTGRES_DB: 'app' });
+      expect(parsed.services.analytics.environment).toEqual({ POSTGRES_DB: 'app', REPLICA_MODE: '1' });
+    }
+
+    const aliasFromExtension = [
+      'x-shared-env: &shared_env',
+      '  POSTGRES_DB: app',
+      'services:',
+      '  database:',
+      '    image: postgres:17',
+      '    environment: *shared_env',
+      '  replica:',
+      '    image: postgres:17',
+      '    environment: *shared_env',
+      '',
+    ].join('\n');
+
+    const aliasResult = await applyDeploymentServiceDefinitionEditV1(aliasFromExtension, edit);
+    expect(aliasResult.ok).toBe(true);
+    if (aliasResult.ok) {
+      expect(aliasResult.changed).toBe(true);
+      const parsed = YAML.parse(aliasResult.document, { merge: true }) as {
+        services: Record<string, { environment: Record<string, string> }>;
+      };
+      expect(parsed.services.database.environment).toEqual({ POSTGRES_DB: 'app', PG_EXTRA: 'enabled' });
+      expect(parsed.services.replica.environment).toEqual({ POSTGRES_DB: 'app' });
     }
   });
 

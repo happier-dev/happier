@@ -7,6 +7,11 @@ vi.mock(
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
 );
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import {
+  buildDeploymentEnvironmentHref,
+  consumeDeploymentProposedServiceEditDraft,
+  readDeploymentProposedServiceEditDraft,
+} from '@/components/projects/deployments/deploymentNavigation';
 import { createPluginSurfaceOpenDeploymentHandler } from './pluginSurfaceOpenDeployment';
 
 const lifetime = {
@@ -117,7 +122,7 @@ describe('openDeployment host navigation', () => {
     ).toBe(true);
   });
 
-  it('forwards a proposedServiceEdit when expectedRevision matches and refuses with deployment_conflict when stale', async () => {
+  it('forwards a proposedServiceEdit via an opaque scoped draft ID without exposing private values in the route and refuses with deployment_conflict when stale', async () => {
     const proposedServiceEdit = {
       expectedRevision: readResult.environment.revision,
       edit: {
@@ -139,9 +144,36 @@ describe('openDeployment host navigation', () => {
         projectSourceId: 'source-checkout',
         serverId: 'home',
         deploymentEnvironment: 'env-preview-142',
-        deploymentServiceEdit: JSON.stringify(proposedServiceEdit),
+        deploymentServiceEditDraftId: expect.any(String),
       },
     });
+    const matchingRoute = matching.navigate.mock.calls[0]![0];
+    const matchingDraftId = matchingRoute.params.deploymentServiceEditDraftId as string;
+    expect(matchingDraftId.length).toBeGreaterThan(0);
+    expect(JSON.stringify(matchingRoute)).not.toContain('pg_stat_statements');
+    expect(JSON.stringify(matchingRoute)).not.toContain('deploymentServiceEdit"');
+    expect(
+      readDeploymentProposedServiceEditDraft({
+        draftId: matchingDraftId,
+        serverId: 'home',
+        environmentId: 'env-preview-142',
+      }),
+    ).toEqual(proposedServiceEdit);
+    expect(
+      readDeploymentProposedServiceEditDraft({
+        draftId: matchingDraftId,
+        serverId: 'other-home',
+        environmentId: 'env-preview-142',
+      }),
+    ).toBeNull();
+    expect(
+      readDeploymentProposedServiceEditDraft({
+        draftId: matchingDraftId,
+        serverId: 'home',
+        environmentId: 'env-other',
+      }),
+    ).toBeNull();
+    consumeDeploymentProposedServiceEditDraft(matchingDraftId);
 
     const stale = harness();
     expect(
@@ -171,8 +203,67 @@ describe('openDeployment host navigation', () => {
         projectSourceId: 'source-checkout',
         serverId: 'home',
         deploymentEnvironment: 'env-preview-142',
-        deploymentServiceEdit: JSON.stringify(proposedServiceEdit),
+        deploymentServiceEditDraftId: expect.any(String),
       },
     });
+    const inferredDraftId = inferredRevision.navigate.mock.calls[0]![0].params.deploymentServiceEditDraftId as string;
+    expect(
+      readDeploymentProposedServiceEditDraft({
+        draftId: inferredDraftId,
+        serverId: 'home',
+        environmentId: 'env-preview-142',
+      }),
+    ).toEqual(proposedServiceEdit);
+    consumeDeploymentProposedServiceEditDraft(inferredDraftId);
+  });
+
+  it('keeps private composeService environment secrets completely absent from navigated route params and hrefs', async () => {
+    const secretValue = 'super-secret-value-123';
+    const proposedServiceEdit = {
+      expectedRevision: readResult.environment.revision,
+      edit: {
+        service: 'database',
+        change: {
+          kind: 'composeService' as const,
+          environment: { SECRET_TOKEN: secretValue },
+        },
+      },
+      redeploy: false,
+    };
+    const { open, navigate } = harness();
+    expect(
+      await open({
+        environmentId: 'env-preview-142',
+        proposedServiceEdit,
+      }),
+    ).toBeNull();
+
+    const route = navigate.mock.calls[0]![0];
+    const draftId = route.params.deploymentServiceEditDraftId as string;
+    expect(typeof draftId).toBe('string');
+    expect(draftId.length).toBeGreaterThan(0);
+
+    const serializedRoute = JSON.stringify(route);
+    expect(serializedRoute).not.toContain(secretValue);
+    expect(serializedRoute).not.toContain('SECRET_TOKEN');
+
+    const href = buildDeploymentEnvironmentHref({
+      serverId: 'home',
+      projectSourceId: 'source-checkout',
+      environmentId: 'env-preview-142',
+      proposedServiceEditDraftId: draftId,
+    });
+    expect(href).toContain(`deploymentServiceEditDraftId=${encodeURIComponent(draftId)}`);
+    expect(href).not.toContain(secretValue);
+    expect(href).not.toContain('SECRET_TOKEN');
+
+    expect(
+      readDeploymentProposedServiceEditDraft({
+        draftId,
+        serverId: 'home',
+        environmentId: 'env-preview-142',
+      }),
+    ).toEqual(proposedServiceEdit);
+    consumeDeploymentProposedServiceEditDraft(draftId);
   });
 });

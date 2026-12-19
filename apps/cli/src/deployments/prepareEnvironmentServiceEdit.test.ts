@@ -1,4 +1,5 @@
 import axios from 'axios';
+import YAML from 'yaml';
 import { x25519 } from '@noble/curves/ed25519';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -279,5 +280,96 @@ describe('Environment update single-service definition edit', () => {
     expect(body.definition.contentRevision).toBe(6);
     expect(body.definition.document).toContain('shared_preload_libraries=pg_stat_statements');
     expect(body.definition.document).toContain('edoburu/pgbouncer:v1.25.2-p0');
+  });
+
+  it('preserves quoted shared_preload_libraries with whitespace and refuses unbalanced commands through host CAS apply', async () => {
+    const quotedDoc = "services:\n  database:\n    image: postgres:17\n    command: \"postgres -c 'shared_preload_libraries=pgaudit, auto_explain'\"\n";
+    const { detail, created, updates, artifacts, host, deps } = await createServiceEditHarness('plain', 4, quotedDoc);
+    const result = await deps.deploymentAction!('deployments.environments.update', {
+      serverId: 'home',
+      environmentId: detail.environment.id,
+      expectedRevision: 4,
+      contentArtifactId: detail.environment.contentArtifactId,
+      contentHeaderVersion: detail.environment.contentHeaderVersion,
+      contentBodyVersion: detail.environment.contentBodyVersion,
+      patch: {
+        serviceEdit: {
+          service: 'database',
+          change: { kind: 'postgresSharedPreloadLibraries', add: ['pg_stat_statements'] },
+        },
+      },
+    }, {});
+    expect(result).toMatchObject({ ok: true, environmentId: detail.environment.id, revision: 5 });
+    expect(created.size).toBe(1);
+    expect(updates).toHaveLength(1);
+    const opened = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()][0]!, {
+      prepareRecipients: false,
+      includeSharedAudience: false,
+    }));
+    const body = parseInlineBody(opened);
+    const parsed = YAML.parse(body.definition.document) as { services: { database: { command: string } } };
+    expect(parsed.services.database.command).toBe("postgres -c 'shared_preload_libraries=pgaudit,auto_explain,pg_stat_statements'");
+
+    const unbalancedDoc = "services:\n  database:\n    image: postgres:17\n    command: \"postgres -c 'shared_preload_libraries=pgaudit, auto_explain\"\n";
+    const bad = await createServiceEditHarness('plain', 4, unbalancedDoc);
+    const refused = await bad.deps.deploymentAction!('deployments.environments.update', {
+      serverId: 'home',
+      environmentId: bad.detail.environment.id,
+      expectedRevision: 4,
+      contentArtifactId: bad.detail.environment.contentArtifactId,
+      contentHeaderVersion: bad.detail.environment.contentHeaderVersion,
+      contentBodyVersion: bad.detail.environment.contentBodyVersion,
+      patch: {
+        serviceEdit: {
+          service: 'database',
+          change: { kind: 'postgresSharedPreloadLibraries', add: ['pg_stat_statements'] },
+        },
+      },
+    }, {});
+    expect(refused).toMatchObject({ ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' });
+    expect(bad.created.size).toBe(0);
+    expect(bad.updates).toHaveLength(0);
+  });
+
+  it('does not mutate sibling services sharing an anchored environment during host CAS apply', async () => {
+    const anchoredDoc = [
+      'services:',
+      '  database:',
+      '    image: postgres:17',
+      '    environment: &shared_env',
+      '      POSTGRES_DB: app',
+      '  replica:',
+      '    image: postgres:17',
+      '    environment: *shared_env',
+      '',
+    ].join('\n');
+    const { detail, created, updates, artifacts, host, deps } = await createServiceEditHarness('plain', 4, anchoredDoc);
+    const result = await deps.deploymentAction!('deployments.environments.update', {
+      serverId: 'home',
+      environmentId: detail.environment.id,
+      expectedRevision: 4,
+      contentArtifactId: detail.environment.contentArtifactId,
+      contentHeaderVersion: detail.environment.contentHeaderVersion,
+      contentBodyVersion: detail.environment.contentBodyVersion,
+      patch: {
+        serviceEdit: {
+          service: 'database',
+          change: { kind: 'composeService', environment: { PG_EXTRA: 'enabled' } },
+        },
+      },
+    }, {});
+    expect(result).toMatchObject({ ok: true, environmentId: detail.environment.id, revision: 5 });
+    expect(created.size).toBe(1);
+    expect(updates).toHaveLength(1);
+    const opened = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()][0]!, {
+      prepareRecipients: false,
+      includeSharedAudience: false,
+    }));
+    const body = parseInlineBody(opened);
+    const parsed = YAML.parse(body.definition.document, { merge: true }) as {
+      services: Record<string, { environment: Record<string, string> }>;
+    };
+    expect(parsed.services.database.environment).toEqual({ POSTGRES_DB: 'app', PG_EXTRA: 'enabled' });
+    expect(parsed.services.replica.environment).toEqual({ POSTGRES_DB: 'app' });
   });
 });

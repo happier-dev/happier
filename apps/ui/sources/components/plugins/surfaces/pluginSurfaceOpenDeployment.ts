@@ -5,7 +5,11 @@ import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plu
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
+import {
+  consumeDeploymentProposedServiceEditDraft,
+  deploymentEnvironmentRoute,
+  storeDeploymentProposedServiceEditDraft,
+} from '@/components/projects/deployments/deploymentNavigation';
 import {
   createPluginSurfaceHostApiError,
   type PluginSurfaceHostApiMethodHandler,
@@ -105,27 +109,39 @@ export function createPluginSurfaceOpenDeploymentHandler(
           ...(proposedEdit.redeploy === undefined ? {} : { redeploy: proposedEdit.redeploy }),
         }
       : undefined;
+    const proposedServiceEditDraftId = pinnedProposedServiceEdit
+      ? storeDeploymentProposedServiceEditDraft({
+          serverId,
+          environmentId: detail.environment.id,
+          proposedServiceEdit: pinnedProposedServiceEdit,
+        })
+      : undefined;
     const destination = resolveDeploymentEnvironmentDestinationV1({
       tab: payload.data.tab,
       section: payload.data.section,
     });
-    input.navigate(
-      deploymentEnvironmentRoute({
-        serverId,
-        projectSourceId: detail.environment.projectSourceId,
-        environmentId: detail.environment.id,
-        ...(payload.data.receiptId
-          ? { deploymentId: payload.data.receiptId }
-          : {}),
-        ...(destination.tab === 'overview' ? {} : { tab: destination.tab }),
-        ...(destination.section === null
-          ? {}
-          : { section: destination.section }),
-        ...(pinnedProposedServiceEdit
-          ? { proposedServiceEdit: pinnedProposedServiceEdit }
-          : {}),
-      }),
-    );
+    try {
+      input.navigate(
+        deploymentEnvironmentRoute({
+          serverId,
+          projectSourceId: detail.environment.projectSourceId,
+          environmentId: detail.environment.id,
+          ...(payload.data.receiptId
+            ? { deploymentId: payload.data.receiptId }
+            : {}),
+          ...(destination.tab === 'overview' ? {} : { tab: destination.tab }),
+          ...(destination.section === null
+            ? {}
+            : { section: destination.section }),
+          ...(proposedServiceEditDraftId
+            ? { proposedServiceEditDraftId }
+            : {}),
+        }),
+      );
+    } catch (error) {
+      consumeDeploymentProposedServiceEditDraft(proposedServiceEditDraftId);
+      throw error;
+    }
     return null;
   };
 }

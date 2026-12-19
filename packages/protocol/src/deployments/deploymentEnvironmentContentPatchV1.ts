@@ -113,17 +113,132 @@ function mergePostgresPreloadIntoCommandArray(args: readonly string[], add: read
     return { next, changed: true };
 }
 
-function mergePostgresPreloadIntoCommandString(command: string, add: readonly string[]): { next: string; changed: boolean } {
-    const preloadPattern = /((?:-c\s+|--)?shared_preload_libraries=)('[^']*'|"[^"]*"|\S*)/u;
-    const match = preloadPattern.exec(command);
-    if (match) {
+type CommandStringToken = Readonly<{
+    start: number;
+    end: number;
+    raw: string;
+    unquoted: string;
+    hasUnescapedExpansion: boolean;
+}>;
+
+const UNSUPPORTED_UNQUOTED_SHELL_CHARS = new Set(['\n', '\r', ';', '|', '&', '<', '>', '(', ')', '`']);
+
+function tokenizePostgresCommandString(command: string): readonly CommandStringToken[] | null {
+    const tokens: CommandStringToken[] = [];
+    let i = 0;
+    while (i < command.length) {
+        while (i < command.length && (command[i] === ' ' || command[i] === '\t')) i += 1;
+        if (i >= command.length) break;
+        if (UNSUPPORTED_UNQUOTED_SHELL_CHARS.has(command[i]!)) return null;
+
+        const start = i;
+        let unquoted = '';
+        let quoteState: null | "'" | '"' = null;
+        let hasUnescapedExpansion = false;
+
+        while (i < command.length) {
+            const ch = command[i]!;
+            if (quoteState === null) {
+                if (ch === ' ' || ch === '\t') break;
+                if (UNSUPPORTED_UNQUOTED_SHELL_CHARS.has(ch)) return null;
+                if (ch === "'" || ch === '"') {
+                    quoteState = ch;
+                    i += 1;
+                } else if (ch === '\\') {
+                    if (i + 1 >= command.length) return null;
+                    unquoted += command[i + 1]!;
+                    i += 2;
+                } else {
+                    if (ch === '$') {
+                        if (command[i + 1] === '(') return null;
+                        hasUnescapedExpansion = true;
+                    }
+                    unquoted += ch;
+                    i += 1;
+                }
+            } else if (quoteState === "'") {
+                if (ch === "'") {
+                    quoteState = null;
+                    i += 1;
+                } else {
+                    unquoted += ch;
+                    i += 1;
+                }
+            } else {
+                if (ch === '"') {
+                    quoteState = null;
+                    i += 1;
+                } else if (ch === '\\') {
+                    if (i + 1 >= command.length) return null;
+                    const next = command[i + 1]!;
+                    unquoted += next === '"' || next === '\\' || next === '$' || next === '`' ? next : `\\${next}`;
+                    i += 2;
+                } else {
+                    if (ch === '`') return null;
+                    if (ch === '$') {
+                        if (command[i + 1] === '(') return null;
+                        hasUnescapedExpansion = true;
+                    }
+                    unquoted += ch;
+                    i += 1;
+                }
+            }
+        }
+
+        if (quoteState !== null) return null;
+        tokens.push({
+            start,
+            end: i,
+            raw: command.slice(start, i),
+            unquoted,
+            hasUnescapedExpansion,
+        });
+    }
+    return tokens;
+}
+
+function formatUpdatedPreloadToken(rawToken: string, updatedUnquoted: string): string | null {
+    const isWholeSingleQuoted = rawToken.length >= 2
+        && rawToken.startsWith("'")
+        && rawToken.endsWith("'")
+        && !rawToken.slice(1, -1).includes("'");
+    if (isWholeSingleQuoted) {
+        return updatedUnquoted.includes("'") ? null : `'${updatedUnquoted}'`;
+    }
+    const isWholeDoubleQuoted = rawToken.length >= 2
+        && rawToken.startsWith('"')
+        && rawToken.endsWith('"')
+        && !rawToken.slice(1, -1).replace(/\\./gu, '').includes('"');
+    if (isWholeDoubleQuoted) {
+        return /["$`]/u.test(updatedUnquoted) ? null : `"${updatedUnquoted}"`;
+    }
+    if (!/[\s'"\\;|&<>()$`]/u.test(updatedUnquoted)) {
+        return updatedUnquoted;
+    }
+    return updatedUnquoted.includes("'") ? null : `'${updatedUnquoted}'`;
+}
+
+function mergePostgresPreloadIntoCommandString(
+    command: string,
+    add: readonly string[],
+): Readonly<{ ok: true; next: string; changed: boolean }> | Readonly<{ ok: false }> {
+    const tokens = tokenizePostgresCommandString(command);
+    if (tokens === null) return { ok: false };
+
+    const preloadPrefix = /^((?:-c|--)?shared_preload_libraries=)(.*)$/u;
+    for (const token of tokens) {
+        const match = preloadPrefix.exec(token.unquoted);
+        if (!match) continue;
+        if (token.hasUnescapedExpansion) return { ok: false };
         const merged = mergeSharedPreloadLibrariesValue(match[2]!, add);
-        if (!merged.changed) return { next: command, changed: false };
-        const replaced = `${command.slice(0, match.index)}${match[1]!}${merged.value}${command.slice(match.index + match[0].length)}`;
-        return { next: replaced, changed: true };
+        if (!merged.changed) return { ok: true, next: command, changed: false };
+        const formatted = formatUpdatedPreloadToken(token.raw, `${match[1]!}${merged.value}`);
+        if (formatted === null) return { ok: false };
+        const replaced = `${command.slice(0, token.start)}${formatted}${command.slice(token.end)}`;
+        return { ok: true, next: replaced, changed: true };
     }
     const base = command.trimEnd();
-    return { next: `${base ? `${base} ` : 'postgres '}-c shared_preload_libraries=${add.join(',')}`, changed: true };
+    return { ok: true, next: `${base ? `${base} ` : 'postgres '}-c shared_preload_libraries=${add.join(',')}`, changed: true };
 }
 
 /**
@@ -176,6 +291,9 @@ export async function applyDeploymentServiceDefinitionEditV1(
             changed = true;
         } else if (typeof currentCommand === 'string') {
             const merged = mergePostgresPreloadIntoCommandString(currentCommand, edit.change.add);
+            if (!merged.ok) {
+                return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
+            }
             if (merged.changed) {
                 serviceNode.set('command', merged.next);
                 changed = true;
@@ -212,32 +330,106 @@ export async function applyDeploymentServiceDefinitionEditV1(
             if (envNode === undefined) {
                 serviceNode.set('environment', { ...edit.change.environment });
                 changed = true;
-            } else if (api.isMap(envNode)) {
-                for (const [key, value] of Object.entries(edit.change.environment)) {
-                    if (envNode.get(key) !== value) {
-                        envNode.set(key, value);
-                        changed = true;
-                    }
-                }
-            } else if (api.isSeq(envNode)) {
-                for (const [key, value] of Object.entries(edit.change.environment)) {
-                    const existingIndex = envNode.items.findIndex((_, index) => {
-                        const entry = envNode.get(index);
-                        return typeof entry === 'string' && (entry === key || entry.startsWith(`${key}=`));
+            } else {
+                const envAnchor = api.isNode(envNode) && typeof envNode.anchor === 'string' && envNode.anchor.length > 0
+                    ? envNode.anchor : null;
+                const hasMergeKey = api.isMap(envNode) && envNode.items.some(
+                    pair => api.isScalar(pair.key) && pair.key.value === '<<',
+                );
+                const relocateAnchorToRemainingAlias = (anchorName: string, originalNode: unknown): void => {
+                    let aliasCount = 0;
+                    api.visit(doc, {
+                        Alias(_key, node) {
+                            if (node.source === anchorName) aliasCount += 1;
+                        },
                     });
-                    const nextEntry = `${key}=${value}`;
-                    if (existingIndex >= 0) {
-                        if (envNode.get(existingIndex) !== nextEntry) {
-                            envNode.set(existingIndex, nextEntry);
+                    if (aliasCount === 0) return;
+                    if (aliasCount === 1 && api.isNode(originalNode)) {
+                        delete originalNode.anchor;
+                    }
+                    let relocated = false;
+                    api.visit(doc, {
+                        Alias(_key, node) {
+                            if (relocated || node.source !== anchorName) return undefined;
+                            relocated = true;
+                            return originalNode as never;
+                        },
+                    });
+                };
+
+                if (envAnchor !== null || api.isAlias(envNode) || hasMergeKey) {
+                    const resolvedNode = api.isAlias(envNode) ? envNode.resolve(doc) : envNode;
+                    if (!resolvedNode || (!api.isMap(resolvedNode) && !api.isSeq(resolvedNode))) {
+                        return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
+                    }
+                    const resolvedValue = resolvedNode.toJSON();
+                    if (Array.isArray(resolvedValue)) {
+                        const nextEntries = [...resolvedValue];
+                        let envChanged = false;
+                        for (const [key, value] of Object.entries(edit.change.environment)) {
+                            const existingIndex = nextEntries.findIndex(
+                                entry => typeof entry === 'string' && (entry === key || entry.startsWith(`${key}=`)),
+                            );
+                            const nextEntry = `${key}=${value}`;
+                            if (existingIndex >= 0) {
+                                if (nextEntries[existingIndex] !== nextEntry) {
+                                    nextEntries[existingIndex] = nextEntry;
+                                    envChanged = true;
+                                }
+                            } else {
+                                nextEntries.push(nextEntry);
+                                envChanged = true;
+                            }
+                        }
+                        if (envChanged) {
+                            serviceNode.set('environment', doc.createNode(nextEntries));
+                            if (envAnchor !== null) relocateAnchorToRemainingAlias(envAnchor, envNode);
+                            changed = true;
+                        }
+                    } else if (resolvedValue !== null && typeof resolvedValue === 'object') {
+                        const nextMap: Record<string, unknown> = { ...(resolvedValue as Record<string, unknown>) };
+                        let envChanged = false;
+                        for (const [key, value] of Object.entries(edit.change.environment)) {
+                            if (nextMap[key] !== value) {
+                                nextMap[key] = value;
+                                envChanged = true;
+                            }
+                        }
+                        if (envChanged) {
+                            serviceNode.set('environment', doc.createNode(nextMap));
+                            if (envAnchor !== null) relocateAnchorToRemainingAlias(envAnchor, envNode);
                             changed = true;
                         }
                     } else {
-                        envNode.add(nextEntry);
-                        changed = true;
+                        return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
                     }
+                } else if (api.isMap(envNode)) {
+                    for (const [key, value] of Object.entries(edit.change.environment)) {
+                        if (envNode.get(key) !== value) {
+                            envNode.set(key, value);
+                            changed = true;
+                        }
+                    }
+                } else if (api.isSeq(envNode)) {
+                    for (const [key, value] of Object.entries(edit.change.environment)) {
+                        const existingIndex = envNode.items.findIndex((_, index) => {
+                            const entry = envNode.get(index);
+                            return typeof entry === 'string' && (entry === key || entry.startsWith(`${key}=`));
+                        });
+                        const nextEntry = `${key}=${value}`;
+                        if (existingIndex >= 0) {
+                            if (envNode.get(existingIndex) !== nextEntry) {
+                                envNode.set(existingIndex, nextEntry);
+                                changed = true;
+                            }
+                        } else {
+                            envNode.add(nextEntry);
+                            changed = true;
+                        }
+                    }
+                } else {
+                    return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
                 }
-            } else {
-                return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
             }
         }
     }

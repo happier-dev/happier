@@ -62,7 +62,8 @@ import {
   buildDeploymentEnvironmentHref,
   DEPLOYMENT_NEW_REPOSITORY_DRAFT,
   ENVIRONMENT_AUTOMATIONS_DESTINATION,
-  parseDeploymentProposedServiceEditRouteParam,
+  consumeDeploymentProposedServiceEditDraft,
+  readDeploymentProposedServiceEditDraft,
 } from './deploymentNavigation';
 import { useDeploymentProjectRoute, type useDeploymentProject } from './useDeploymentProject';
 import { useDeploymentCollection } from './useDeploymentReads';
@@ -324,7 +325,7 @@ const ProjectDeploymentsPage = React.memo(
         deploymentService: next.database ?? undefined,
         deploymentDetachTarget: undefined,
         // Another Environment opens on its Overview.
-        ...(sameEnvironment ? {} : { deploymentTab: undefined, deploymentSection: undefined }),
+        ...(sameEnvironment ? {} : { deploymentTab: undefined, deploymentSection: undefined, deploymentServiceEditDraftId: undefined }),
       });
     }, [router]);
     const navigateEnvironment = React.useCallback((next: DeploymentEnvironmentDestinationV1) => {
@@ -475,14 +476,23 @@ const ProjectDeploymentsPage = React.memo(
       (database: string) => setSelection({ environmentId, deploymentId: null, database }),
       [environmentId, setSelection],
     );
-    const routeServiceEditRaw = readProjectRouteStringParam(params.deploymentServiceEdit);
+    const routeServiceEditDraftId = readProjectRouteStringParam(params.deploymentServiceEditDraftId);
     const routeProposedServiceEdit = React.useMemo(
-      () => parseDeploymentProposedServiceEditRouteParam(routeServiceEditRaw),
-      [routeServiceEditRaw],
+      () => environmentId && routeServiceEditDraftId
+        ? readDeploymentProposedServiceEditDraft({
+            draftId: routeServiceEditDraftId,
+            serverId: props.serverId,
+            environmentId,
+          })
+        : null,
+      [environmentId, props.serverId, routeServiceEditDraftId],
     );
     const dismissProposedServiceEdit = React.useCallback(
-      () => router.setParams({ deploymentServiceEdit: undefined }),
-      [router],
+      () => {
+        consumeDeploymentProposedServiceEditDraft(routeServiceEditDraftId);
+        router.setParams({ deploymentServiceEditDraftId: undefined });
+      },
+      [routeServiceEditDraftId, router],
     );
     const detachReview = React.useMemo(
       () => routeDetachTarget

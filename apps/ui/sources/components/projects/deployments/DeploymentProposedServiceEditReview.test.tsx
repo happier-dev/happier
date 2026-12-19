@@ -3,6 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { renderScreen } from '@/dev/testkit';
+import {
+  consumeDeploymentProposedServiceEditDraft,
+  deploymentEnvironmentRoute,
+  readDeploymentProposedServiceEditDraft,
+  storeDeploymentProposedServiceEditDraft,
+} from './deploymentNavigation';
 import { DeploymentProposedServiceEditReview } from './DeploymentProposedServiceEditReview';
 
 function makeDetail(revision = 4) {
@@ -171,5 +177,79 @@ describe('DeploymentProposedServiceEditReview', () => {
     expect(text).not.toContain('deployment_invalid');
     expect(updateEnvironment).not.toHaveBeenCalled();
     expect(onDeploy).not.toHaveBeenCalled();
+  });
+
+  it('delivers a private composeService environment secret through the scoped draft store without putting it in route params', async () => {
+    const detail = makeDetail(4);
+    const secretValue = 'super-secret-value-123';
+    const proposedSecretEdit = {
+      expectedRevision: 4,
+      edit: {
+        service: 'database',
+        change: {
+          kind: 'composeService' as const,
+          environment: { SECRET_TOKEN: secretValue },
+        },
+      },
+      redeploy: false,
+    };
+    const draftId = storeDeploymentProposedServiceEditDraft({
+      serverId: detail.environment.serverId,
+      environmentId: detail.environment.id,
+      proposedServiceEdit: proposedSecretEdit,
+    });
+    const route = deploymentEnvironmentRoute({
+      serverId: detail.environment.serverId,
+      projectSourceId: detail.environment.projectSourceId,
+      environmentId: detail.environment.id,
+      proposedServiceEditDraftId: draftId,
+    });
+    expect(JSON.stringify(route)).not.toContain(secretValue);
+    expect(JSON.stringify(route)).not.toContain('SECRET_TOKEN');
+
+    const resolvedEdit = readDeploymentProposedServiceEditDraft({
+      draftId: route.params.deploymentServiceEditDraftId!,
+      serverId: detail.environment.serverId,
+      environmentId: detail.environment.id,
+    });
+    expect(resolvedEdit).toEqual(proposedSecretEdit);
+
+    const updateEnvironment = vi.fn(async () => ({ ok: true as const, environmentId: detail.environment.id, revision: 5 }));
+    const onDeploy = vi.fn(async () => {});
+    const onDismiss = vi.fn(() => consumeDeploymentProposedServiceEditDraft(draftId));
+    const review = { request: vi.fn(), pendingId: null, open: vi.fn() };
+
+    const screen = await renderScreen(
+      <DeploymentProposedServiceEditReview
+        detail={detail}
+        proposedEdit={resolvedEdit!}
+        updateEnvironment={updateEnvironment}
+        onDeploy={onDeploy}
+        review={review}
+        machine="Server A"
+        onDismiss={onDismiss}
+      />,
+    );
+
+    await vi.waitFor(() => {
+      expect(screen.findByTestId('project-deployments.environment.proposedServiceEdit.confirm')).toBeTruthy();
+    });
+    await screen.pressByTestIdAsync('project-deployments.environment.proposedServiceEdit.confirm');
+
+    await vi.waitFor(() => {
+      expect(updateEnvironment).toHaveBeenCalledTimes(1);
+    });
+    expect(updateEnvironment).toHaveBeenCalledWith(
+      expect.objectContaining({ id: detail.environment.id, revision: 4 }),
+      { serviceEdit: proposedSecretEdit.edit },
+    );
+    expect(onDeploy).not.toHaveBeenCalled();
+    expect(
+      readDeploymentProposedServiceEditDraft({
+        draftId,
+        serverId: detail.environment.serverId,
+        environmentId: detail.environment.id,
+      }),
+    ).toBeNull();
   });
 });
