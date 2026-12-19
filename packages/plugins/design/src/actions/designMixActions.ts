@@ -242,7 +242,7 @@ export const designMixActions = {
             const basis = { ...destination, artifact: { ...destination.artifact, revision: input.destination.revision } };
             const saved = await save(context, basis, prepared.work);
             return { kind: 'applied', ...saved, frameRevision: prepared.frame.frameRevision, mappings: prepared.mappings };
-        }, { confirmInUi: true }),
+        }, { invokingUi: true, confirmInUi: true }),
         confirmVerb: 'Apply',
         confirmation: { title: 'Apply this Design mix?', body: 'Save the selected layers or propose them in a shared Team work.', confirmLabel: 'Apply' },
     },

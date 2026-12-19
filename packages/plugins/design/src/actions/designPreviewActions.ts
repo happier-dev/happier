@@ -98,7 +98,7 @@ export const designPreviewActions = {
                 else homePreviews.push({ artifactId, frozenAt: updatedAt });
             }
             return { previews: homePreviews, ...(cloudPreviews.length ? { cloudPreviews } : {}) };
-        }),
+        }, { invokingUi: true }),
     [ids.previewPublish]: {
         ...defineDesignAccountAction(ids.previewPublish, 'Publish Design preview', publishInput, true, async (input, context) => {
             const { existingPreviewRef, cloudDestination, unsplashPhotoDelivery = 'embedded' } = input;
@@ -167,7 +167,7 @@ export const designPreviewActions = {
                 { expectedRevision: 'absent', signal });
             const created = await createDesignSnapshotArtifact(context, header, snapshot, media, artifactId);
             return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision };
-        }, { confirmInUi: true, settings: true }),
+        }, { invokingUi: true, confirmInUi: true, settings: true }),
         confirmVerb: 'Publish',
         confirmation: { title: 'Publish this Design preview?', body: 'Save a frozen copy of this version so you can create a public link.',
             confirmLabel: 'Publish', variant: { when: { op: 'truthy' as const, path: 'existingPreviewRef.artifactId' },

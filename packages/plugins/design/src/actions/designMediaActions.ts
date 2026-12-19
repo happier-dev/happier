@@ -114,7 +114,7 @@ export const designMediaActions = {
                 return { ...saved, assetIds: [asset.assetId] };
             }
             return addArtifactMedia(context, await openWork(context, input.ref), input.expectedRevision, async () => ({ assets: [asset], faces: [] }));
-        }),
+        }, { invokingUi: true }),
     // The Studio's selected checkout can differ from the Machine hosting the mounted page.
     [DESIGN_ACTION_IDS.assetsImportRepoFolder]: defineDesignAccountAction(
         DESIGN_ACTION_IDS.assetsImportRepoFolder, 'Import a repository folder into Design', importRepoFolder, true,

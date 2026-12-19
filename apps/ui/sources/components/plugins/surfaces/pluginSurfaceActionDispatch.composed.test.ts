@@ -13652,6 +13652,219 @@ it('preserves GitHub Settings caller and admitted source for Account Triage crea
     }
 });
 
+describe('mounted Design browser Account placement', () => {
+    it.each(['no Machine', 'connected own Machine'] as const)(
+        'creates a Work through the real Artifact owner with %s', async inventory => {
+        const { plugin } = await import('../../../../../../packages/plugins/design/src/manifest');
+        const { designActions } = await import('../../../../../../packages/plugins/design/src/actions/designActions');
+        const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
+        const { createStarterDesignWork } = await import('../../../../../../packages/plugins/design/src/ui/native/designNativeActions');
+        const { ArtifactActionOutputSchemasV1 } = await import('@happier-dev/protocol/artifacts/artifactActionsV1');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createUiArtifactAction } = await import('@/sync/ops/actions/artifactActionDeps');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const serverId = await homes.addHome({ name: 'Design creator', serverUrl: 'https://design-creator.test',
+            accountId: 'test-account', currentAccount: true, accountEncryptionMode: 'plain' });
+        const lifetime = clientAccountLifetime(serverId);
+        const account = await captureLazyActionAccountContext(serverId);
+        const localId = DESIGN_ACTION_IDS.create;
+        const declaration = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions.find(action => action.id === localId));
+        if (declaration.execution.target !== 'account') throw new Error('Expected the shipped Account create Action');
+        const target = declaration.execution.account;
+        const entry = `react-native/${target.artifactId}/entry.cjs.bundle`;
+        // Reuse the shipped declaration and handler. Only executable loading and
+        // Home HTTP are substituted; placement, admission and Artifact writes stay real.
+        const activation = createClientActionActivation({ pluginId: DESIGN_PLUGIN_ID, pluginVersion: plugin.manifest.version, localId,
+            accountPlacement: true, accountLifetime: lifetime, accountActionDeclaration: declaration,
+            confirmationWhen: declaration.confirmationWhen, dangerLevel: declaration.dangerLevel,
+            readOnly: declaration.readOnly, inputSchema: declaration.inputSchema,
+            accountHandler: designActions[localId].run,
+            artifactGraph: PluginUiArtifactsManifestEntryV2Schema.parse({ ...CLIENT_ACTION_ARTIFACT_GRAPH,
+                artifactId: target.artifactId, executable: { exports: [target.exportName] }, entry,
+                files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: entry })),
+            }),
+        });
+        // This fixture isolates placement. Give only the nested Artifact write
+        // the Account's existing per-Action permission and keep the real owner.
+        const actionsSettings = normalizeActionsSettingsV1({ v: 1,
+            approvalWaivedSurfaces: { 'artifact.create': ['plugin'] },
+        });
+        const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({
+            artifactAction: createUiArtifactAction(account),
+            readActionsSettings: () => actionsSettings,
+        })));
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-home-native' };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+            callerBinding: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
+                occurrenceId: activation.action.occurrenceId, pluginVersion: plugin.manifest.version },
+            actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction: resolveExactClientAction(activation.action),
+            hostAction: { execute, context: { serverId, runtimeAccountId: lifetime.scope.accountId, authority: 'present_user' } },
+        });
+        nestedActionConfirmation.onShow = approve => approve();
+        try {
+            await publishMachineInventoryForTest(lifetime.scope, inventory === 'no Machine' ? [] : [
+                createHydratedPlainMachineFixture({ id: 'design-creators-own-machine', accountId: lifetime.scope.accountId,
+                    machine: { activeAt: Date.now() } }),
+            ]);
+            expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result))
+                .toEqual([{ ok: true }]);
+            const carrier = await physicalHostApiCarrier('react-native', host, lifetime.isCurrent, 'plain', requestSurface, true);
+            try {
+                // The native HTTP host is the same-fixture positive control. The
+                // browser must retain the exact mounted create intent without a daemon.
+                for (const httpHost of ['native', 'browser'] as const) {
+                    accountBrowserRelay.enabled = httpHost === 'browser';
+                    const outcome = await settleComposed(carrier.api.executeAction({ pluginId: DESIGN_PLUGIN_ID, localId }, {
+                        title: 'Untitled design', work: createStarterDesignWork(),
+                    }));
+                    expect(outcome, `${httpHost}: ${JSON.stringify(outcome)}`).toMatchObject({ settled: 'fulfilled' });
+                    if (outcome.settled !== 'fulfilled') throw new Error('Design create did not settle successfully');
+                    const created = ArtifactActionOutputSchemasV1['artifact.create'].parse(outcome.result);
+                    const artifact = await account.readArtifact(created.artifactId);
+                    expect(artifact).toMatchObject({ isDecrypted: true, ownerAccountId: lifetime.scope.accountId,
+                        header: { title: 'Untitled design' } });
+                    if (!artifact?.isDecrypted || typeof artifact.body !== 'string') throw new Error('Created Work is unavailable');
+                    expect(JSON.parse(artifact.body)).toMatchObject({ roots: ['page-1'], frames: { 'frame-1': { frameId: 'frame-1' } } });
+                    expect(homes.artifacts(serverId).read(created.artifactId)?.bodyVersion).toBe(created.revision.bodyVersion);
+                }
+            } finally { await carrier.dispose(); }
+        } finally {
+            accountBrowserRelay.enabled = false;
+            nestedActionConfirmation.onShow = null;
+            host.dispose?.(); await activation.composition.unload(); account.dispose(); lifetime.retire(); await homes.reset();
+        }
+    });
+});
+
+describe('mounted Design exact repo Machine placement', () => {
+    it.each(['online', 'offline'] as const)('reads the selected repo Machine when it is %s and another own Machine is first', async availability => {
+        const { plugin } = await import('../../../../../../packages/plugins/design/src/manifest');
+        const { designActions } = await import('../../../../../../packages/plugins/design/src/actions/designActions');
+        const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
+        const { DesignRepoReadResultSchema } = await import('../../../../../../packages/plugins/design/src/actions/designRepoContracts');
+        const { createStarterDesignWork } = await import('../../../../../../packages/plugins/design/src/ui/native/designNativeActions');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { resolveUiAccountActionFallbackMachineId } = await import('@/sync/ops/actions/accountActionDeps');
+        const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(rpcHomes.get('server-client-action')!.id));
+        const previous = getStorage().getState();
+        const localId = DESIGN_ACTION_IDS.layers;
+        const declaration = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions.find(action => action.id === localId));
+        const repoDeclaration = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions.find(action => action.id === DESIGN_ACTION_IDS.repoRead));
+        if (declaration.execution.target !== 'account') throw new Error('Expected the shipped mixed Account Action');
+        const target = declaration.execution.account;
+        const entry = `react-native/${target.artifactId}/entry.cjs.bundle`;
+        const activation = createClientActionActivation({ pluginId: DESIGN_PLUGIN_ID, pluginVersion: plugin.manifest.version, localId,
+            accountPlacement: true, accountLifetime: lifetime, accountActionDeclaration: declaration,
+            confirmationWhen: declaration.confirmationWhen, dangerLevel: declaration.dangerLevel,
+            readOnly: declaration.readOnly, inputSchema: declaration.inputSchema,
+            accountHandler: designActions[localId].run,
+            artifactGraph: PluginUiArtifactsManifestEntryV2Schema.parse({ ...CLIENT_ACTION_ARTIFACT_GRAPH,
+                artifactId: target.artifactId, executable: { exports: [target.exportName] }, entry,
+                files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: entry })),
+            }),
+        });
+        const firstMachineId = 'design-first-own-machine';
+        const selectedMachineId = 'design-selected-repo-machine';
+        const ref = { kind: 'repo' as const, workspaceId: 'selected-workspace', machineId: selectedMachineId,
+            path: '.happier/designs/selected/work.json' };
+        const repoReads: string[] = [];
+        clientActionSchemasByQualifiedId.set(`${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.repoRead}`, {
+            inputSchema: repoDeclaration.inputSchema,
+            ...(repoDeclaration.resultSchema ? { outputSchema: repoDeclaration.resultSchema } : {}),
+        });
+        const repoIdentity = { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.repoRead };
+        const projectionForMachine = (machineId: string) => {
+            const origin = clientActionExecutionOrigin(DESIGN_PLUGIN_ID);
+            const executionOrigin = { ...origin, materializationRef: { ...origin.materializationRef, machineId } };
+            const occurrenceId = `design-repo-${machineId}`;
+            const action = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(repoIdentity),
+                title: repoDeclaration.title, scopes: repoDeclaration.scopes, surfaces: repoDeclaration.surfaces,
+                execution: repoDeclaration.execution, dangerLevel: repoDeclaration.dangerLevel, readOnly: repoDeclaration.readOnly,
+                occurrenceId, executionOrigin });
+            return PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+                installedPackagesById: { [DESIGN_PLUGIN_ID]: { id: DESIGN_PLUGIN_ID, displayName: 'Design', version: plugin.manifest.version,
+                    enabled: true, source: { kind: 'local', locator: '/plugins/design' }, occurrenceId, executionOrigin,
+                    declaresContributionPoints: false } },
+                actionsById: { [buildQualifiedPluginContributionKey(repoIdentity)]: action }, familiesById: {},
+            });
+        };
+        // Build and validate the network fixtures before dispatch so a malformed
+        // reply fails as fixture setup, rather than as an unavailable Machine.
+        const projections = new Map([
+            [firstMachineId, projectionForMachine(firstMachineId)],
+            [selectedMachineId, projectionForMachine(selectedMachineId)],
+        ]);
+        // Only physical daemon projection/RPC replies are substituted. The
+        // shipped mixed handler still chooses and invokes the real nested repo Action.
+        daemonRpc.mockImplementation(async (request: { method: string; machineId: string; payload?: unknown }) => {
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                const projection = projections.get(request.machineId);
+                if (!projection) throw new Error('Unexpected Machine projection request: ' + request.machineId);
+                return { protocolVersion: 1, projection };
+            }
+            if (request.method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) return answerActionSchemasRead(request);
+            const invocation = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse({ machineId: request.machineId,
+                ...(request.payload as Record<string, unknown>) });
+            expect(invocation.qualifiedActionId).toBe(`${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.repoRead}`);
+            expect(invocation.input).toMatchObject({ ref, includeAssets: false });
+            repoReads.push(request.machineId);
+            const work = createStarterDesignWork();
+            work.frames['frame-1']!.stylesheet = request.machineId === selectedMachineId ? '.selected-machine { color: blue; }' : '.wrong-first-machine { color: red; }';
+            return { ok: true, result: DesignRepoReadResultSchema.parse({ ref, title: request.machineId,
+                work, diagnostics: [], repoSaveBasis: { manifestHash: 'b'.repeat(64), files: {} } }) };
+        });
+        const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({})));
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-home-native' };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+            callerBinding: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
+                occurrenceId: activation.action.occurrenceId, pluginVersion: plugin.manifest.version },
+            actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction: resolveExactClientAction(activation.action),
+            hostAction: { execute, context: { serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId, authority: 'present_user' } },
+        });
+        try {
+            await publishMachineInventoryForTest(lifetime.scope, [
+                createHydratedPlainMachineFixture({ id: firstMachineId, accountId: lifetime.scope.accountId,
+                    machine: { createdAt: 2, activeAt: Date.now() } }),
+                createHydratedPlainMachineFixture({ id: selectedMachineId, accountId: lifetime.scope.accountId,
+                    machine: { createdAt: 1, active: availability === 'online', activeAt: Date.now(), presenceProtocolVersion: 1 } }),
+            ]);
+            expect(resolveUiAccountActionFallbackMachineId(lifetime.scope)).toBe(firstMachineId);
+            expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result)).toEqual([{ ok: true }]);
+            const carrier = await physicalHostApiCarrier('react-native', host, lifetime.isCurrent, 'plain', requestSurface, true);
+            try {
+                for (const httpHost of ['native', 'browser'] as const) {
+                    accountBrowserRelay.enabled = httpHost === 'browser';
+                    repoReads.length = 0;
+                    const outcome = await settleComposed(carrier.api.executeAction({ pluginId: DESIGN_PLUGIN_ID, localId }, { ref, frameId: 'frame-1' }));
+                    if (availability === 'offline') {
+                        expect(outcome, `${httpHost}: ${JSON.stringify(outcome)}`).toMatchObject({ settled: 'rejected', code: 'source_unavailable' });
+                        expect(repoReads).toEqual([]);
+                    } else {
+                        expect(outcome, `${httpHost}: ${JSON.stringify(outcome)}`).toMatchObject({ settled: 'fulfilled', result: {
+                            repoSaveBasis: { manifestHash: 'b'.repeat(64) }, frame: { frameId: 'frame-1', stylesheet: '.selected-machine { color: blue; }' },
+                        } });
+                        expect(repoReads).toEqual([selectedMachineId]);
+                    }
+                }
+            } finally { await carrier.dispose(); }
+        } finally {
+            accountBrowserRelay.enabled = false;
+            host.dispose?.(); await activation.composition.unload(); lifetime.retire();
+            getStorage().setState({ profileScope: previous.profileScope, machines: previous.machines,
+                machineRecordsByServerId: previous.machineRecordsByServerId, machineDisplayById: previous.machineDisplayById,
+                machinePresenceById: previous.machinePresenceById, machinePresenceByServerId: previous.machinePresenceByServerId,
+                machineListByServerId: previous.machineListByServerId, machineListStatusByServerId: previous.machineListStatusByServerId });
+        }
+    });
+});
+
 describe('mounted person-only Action admission', () => {
     it.each([
         ['account', false], ['account', true], ['client', false], ['client', true],

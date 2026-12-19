@@ -18,5 +18,5 @@ export const designFigmaImportActions = {
             context.signal.throwIfAborted();
             const saved = await createDesignWork(context, { title: title ?? imported.title, projectKey, projectSourceId, work: imported.work });
             return { ...saved, designSystem: imported.designSystem, diagnostics: imported.diagnostics };
-        }),
+        }, { invokingUi: true }),
 };

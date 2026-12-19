@@ -213,10 +213,10 @@ export const designCommentActions = {
                     ...(cursor === undefined ? {} : { cursor }) });
                 const result = await context.services.actions.execute(request.actionId, request.input, { signal: context.signal });
                 return projectNativeJsonValueForTransport(result);
-            }),
+            }, { invokingUi: true }),
     },
     [ids.commentsReply]: {
-        ...defineDesignAccountAction(ids.commentsReply, 'Post a Design comment', CanvasCommentReplyInputV1Schema, true, writeComment),
+        ...defineDesignAccountAction(ids.commentsReply, 'Post a Design comment', CanvasCommentReplyInputV1Schema, true, writeComment, { invokingUi: true }),
         confirmation: { title: 'Post this comment?', body: 'Share it in the Design discussion.', confirmLabel: 'Post' },
     },
     [ids.commentsAskAgent]: {

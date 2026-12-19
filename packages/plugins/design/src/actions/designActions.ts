@@ -464,6 +464,7 @@ export function designActionJsonSchema(input: z.core.$ZodType): PluginJsonSchema
 export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localId: string, title: string, input: Schema, write: boolean,
     run: (input: z.output<Schema>, context: PluginAccountActionContext) => JsonValue | Promise<JsonValue>,
     options: {
+        invokingUi?: true;
         settings?: boolean;
         returnsContent?: DesignAccountAction['returnsContent'];
         personOnly?: boolean;
@@ -476,7 +477,9 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
     const surfaces: DesignAccountAction['surfaces'] = options.surfaces
         ?? (options.confirmInUi ? [...userAndAgentSurfaces] : [...userAndAgentSurfaces, 'plugin']);
     return {
-        title, execution: accountExecution, scopes: ['global'], readOnly: !write,
+        title,
+        execution: options.invokingUi ? { ...accountExecution, invokingUi: true } : accountExecution,
+        scopes: ['global'], readOnly: !write,
         dangerLevel: write ? 'writesRemote' : 'safe',
         ...(!write ? { returnsContent: options.returnsContent ?? 'none' } : {}),
         ...(surfaces.includes('cli') ? { cli: { path: ['design', ...localId.split('/')] } } : {}),
@@ -538,12 +541,12 @@ export const designActions = {
         projectKey: z.optional(designId), cursor: z.optional(designId),
     }), false, async ({ projectKey, cursor }, context) => completed(await context.services.actions.execute('artifact.list', {
         kind: DESIGN_WORK_ARTIFACT_KIND_V1, ...(projectKey ? { projectKey } : {}), ...(cursor ? { cursor } : {}),
-    }, { signal: context.signal }))),
+    }, { signal: context.signal })), { invokingUi: true }),
     [ids.systemList]: action(ids.systemList, 'List Design systems', z.strictObject({
         cursor: z.optional(designId),
     }), false, async ({ cursor }, context) => completed(await context.services.actions.execute('artifact.list', {
         kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, ...(cursor ? { cursor } : {}),
-    }, { signal: context.signal }))),
+    }, { signal: context.signal })), { invokingUi: true }),
     [ids.create]: action(ids.create, 'Create Design work', z.union([
         z.strictObject({ ...workCreation, work: DesignWorkV1Schema.optional() }),
         z.strictObject({ ...workCreation, images: z.array(imageUpload).min(1) }),
@@ -553,7 +556,7 @@ export const designActions = {
         return createDesignWork(context, { ...placement,
             ...prepareDesignImageWork(placement.title, images.map(({ data, ...item }) => ({ ...item, bytes: decodeBase64(data) }))),
         });
-    }),
+    }, { invokingUi: true }),
     [ids.storeAdopt]: action(ids.storeAdopt, 'Use published Design', z.strictObject(storeDesign), true, async ({ kind, source }, context) => {
         const result = completed(await context.services.actions.execute(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind, ...source },
             { signal: context.signal }));
@@ -563,7 +566,7 @@ export const designActions = {
             title,
             storeLineage: { source, baseContentHash: computeSha256HexDigest(bytes) },
         }, snapshot, media);
-    }),
+    }, { invokingUi: true }),
     [ids.listRepo]: action(ids.listRepo, 'List repository Designs', DesignRepoCheckoutAddressSchema, false, async (input, context) =>
         DesignRepoListResultSchema.parse(await executeRepoAction(context, ids.repoList, input.machineId, input))),
     [ids.copyToRepo]: action(ids.copyToRepo, 'Save Design copy to repository', z.strictObject({
@@ -631,7 +634,7 @@ export const designActions = {
             const { artifact } = basis;
             return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
                 breakpoints: mergedBreakpoints, breakpointProjection };
-        }, { settings: true, returnsContent: 'files' }),
+        }, { invokingUi: true, settings: true, returnsContent: 'files' }),
         resultSchema: { type: 'object' } satisfies PluginJsonSchema,
     },
     [ids.update]: action(ids.update, 'Update Design work', z.strictObject({
@@ -656,7 +659,7 @@ export const designActions = {
         }
         return save(context, placed, { ...rest, ...(breakpoints ? { breakpoints } : {}),
             ...(input.parameters === undefined ? {} : { parameters: input.parameters }) }, input.title);
-    }),
+    }, { invokingUi: true }),
     [ids.templateApply]: action(ids.templateApply, 'Apply Design template', DesignParameterBatchInputSchema.extend({
         ref, revision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(), title: z.string().min(1),
         confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
@@ -696,7 +699,7 @@ export const designActions = {
             }
         }));
         return { works: settled.flatMap(row => row.work ? [row.work] : []), outcomes: settled.map(row => row.outcome) };
-    }),
+    }, { invokingUi: true }),
     [ids.duplicate]: action(ids.duplicate, 'Duplicate Design work', z.strictObject({
         ref: designArtifactRef, title: z.string().min(1), revision: revision.optional(), destination: z.literal('personal').optional(),
     }), true, async (input, context) => {
@@ -711,14 +714,14 @@ export const designActions = {
         return createDesignWork(context, { title: input.title, work, media,
             ...(typeof projectKey === 'string' ? { projectKey } : {}),
             ...(typeof projectSourceId === 'string' ? { projectSourceId } : {}) });
-    }),
+    }, { invokingUi: true }),
     [ids.pages]: action(ids.pages, 'Update Design pages', z.strictObject({
         ...mutation, roots: z.array(designId), nodes: z.record(designId, DesignPageNodeV1Schema),
     }), true, async (input, context) => {
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         const frames = Object.fromEntries(Object.entries(basis.work.frames).filter(([id]) => input.nodes[id]?.kind === 'frame'));
         return save(context, basis, { ...basis.work, roots: input.roots, nodes: input.nodes, frames });
-    }),
+    }, { invokingUi: true }),
     [ids.frame]: action(ids.frame, 'Put Design frame', z.union([
         z.strictObject({
             ...mutation, frame: DesignFrameV1Schema.omit({ frameRevision: true }), title: z.string(),
@@ -765,10 +768,10 @@ export const designActions = {
         work.frames[id] = { ...input.frame, frameRevision: Math.max(nextWorkRevision(basis),
             (work.frames[id]?.frameRevision ?? 0) + 1) };
         return save(context, basis, work);
-    }, { settings: true }),
+    }, { invokingUi: true, settings: true }),
     [ids.layout]: action(ids.layout, 'Update frame layout', z.strictObject({
         ...frameMutation, styles: z.record(z.string(), z.union([z.string(), z.null()])),
-    }), true, (input, context) => mutateFrame(context, input, [{ op: 'set_frame_styles', styles: input.styles }])),
+    }), true, (input, context) => mutateFrame(context, input, [{ op: 'set_frame_styles', styles: input.styles }]), { invokingUi: true }),
     [ids.viewports]: action(ids.viewports, 'Update Design viewports', z.strictObject({
         ...mutation, viewports: z.array(DesignViewportV1Schema),
     }), true, async (input, context) => {
@@ -779,7 +782,7 @@ export const designActions = {
         return save(context, basis, { ...advanceDesignFrameRevisions(basis.work, nextWorkRevision(basis),
             frame => frame.viewportId !== undefined && changed.has(frame.viewportId)),
             viewports: input.viewports });
-    }),
+    }, { invokingUi: true }),
     [ids.modes]: action(ids.modes, 'Update Design modes', z.strictObject({
         ...mutation, themeModes: DesignTokenModesV1Schema,
     }), true, async (input, context) => {
@@ -789,11 +792,11 @@ export const designActions = {
         return save(context, basis, { ...advanceDesignFrameRevisions(basis.work, nextWorkRevision(basis),
             frame => frame.modeId !== undefined && changed.has(frame.modeId)),
             themeModes: input.themeModes });
-    }),
+    }, { invokingUi: true }),
     [ids.layers]: action(ids.layers, 'Read frame layers', z.strictObject(frameAddress), false, async (input, context) => {
         const basis = await openWork(context, input.ref, { includeAssets: false });
         return { ...readSourceBasis(basis), frame: frameOf(basis.work, input.frameId) };
-    }, { returnsContent: 'files' }),
+    }, { invokingUi: true, returnsContent: 'files' }),
     [ids.find]: action(ids.find, 'Find frame layers', z.strictObject({
         ...frameAddress, selector: z.string().min(1),
     }), false, async (input, context) => {
@@ -803,7 +806,7 @@ export const designActions = {
         try { layerIds = findDesignLayers(frame.layerTree, input.selector); }
         catch { fail('design_invalid_edit', 'The layer selector is invalid or unsupported.'); }
         return { layerIds, ...readSourceBasis(basis), frameRevision: frame.frameRevision };
-    }),
+    }, { invokingUi: true }),
     [ids.edit]: action(ids.edit, 'Edit frame layers', z.union([
         z.strictObject({
             ...frameMutation, mutationId: designId, operations: DesignLayerEditBatchV1Schema, allowLocked: z.boolean().optional(),
@@ -840,7 +843,7 @@ export const designActions = {
         return { ...await mutateFrame(context, input, input.operations, input.allowLocked, 'image' in input ? input.image : undefined,
             'source' in input ? { source: input.source, pickedImage: input.pickedImage } : undefined),
             mutationId: input.mutationId, verdict: 'committed' };
-    }, { confirmUnlock: true }),
+    }, { invokingUi: true, confirmUnlock: true }),
     [ids.selection]: action(ids.selection, 'Read selected layers', z.strictObject({
         ...frameAddress, layerIds: z.array(designId),
     }), false, async (input, context) => {
@@ -848,12 +851,12 @@ export const designActions = {
         const frame = frameOf(basis.work, input.frameId);
         return { ...readSourceBasis(basis), frameRevision: frame.frameRevision,
             layers: input.layerIds.flatMap(id => frame.layerTree.nodes[id] ? [{ id, layer: frame.layerTree.nodes[id]! }] : []) };
-    }, { returnsContent: 'files' }),
+    }, { invokingUi: true, returnsContent: 'files' }),
     [ids.tokens]: action(ids.tokens, 'Read Design tokens', z.strictObject({ ref }), false, async (input, context) => {
         const source = await openDesignExportSource(context, input.ref);
         const modes = source.kind === 'system' ? source.system.tokenModes : source.tokenModes;
         return { modes, css: projectDesignTokensCss(modes) };
-    }, { returnsContent: 'files' }),
+    }, { invokingUi: true, returnsContent: 'files' }),
     [ids.setTokens]: action(ids.setTokens, 'Set Design tokens', z.strictObject({
         ...mutation, modeId: designId, tokens: DesignTokensV1Schema,
     }), true, async (input, context) => {
@@ -878,7 +881,7 @@ export const designActions = {
         }
         const basis = decodeDesignWorkContent(artifact, bytes, { prepareSnapshotRewrite: true });
         return save(context, basis, setDesignWorkModeTokens(basis.work, input.modeId, input.tokens, artifact.revision.bodyVersion + 1));
-    }),
+    }, { invokingUi: true }),
     [ids.code]: action(ids.code, 'Read Design code', z.union([
         z.strictObject({ ref, format: z.literal('design-md') }),
         z.strictObject({ ...designCodeFrameAddress, format: z.enum(['react-inline', 'react-tailwind']) }),
@@ -890,9 +893,9 @@ export const designActions = {
         }
         const { format, code } = await readDesignFrameCode(input, context);
         return { format, code };
-    }, { settings: true, returnsContent: 'files' }),
+    }, { invokingUi: true, settings: true, returnsContent: 'files' }),
     [ids.settings]: action(ids.settings, 'Read Design preferences', z.strictObject({}), false,
-        async (_, context) => ({ preferences: await readDesignSettings(context) }), { settings: true }),
+        async (_, context) => ({ preferences: await readDesignSettings(context) }), { invokingUi: true, settings: true }),
     [ids.updateSettings]: action(ids.updateSettings, 'Save Design preferences', z.strictObject({
         breakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)), alwaysIncludePersonalBreakpoints: z.boolean().optional(),
         redesignSessionId: DesignPreferencesSchema.shape.redesignSessionId.unwrap().nullable().optional(),
@@ -909,7 +912,7 @@ export const designActions = {
             await tx.set(settingsKey, preferences, { expectedVersion: entry?.version ?? 'absent', signal: context.signal });
         }
         return { preferences };
-    }, { signal: context.signal }), { settings: true }),
+    }, { signal: context.signal }), { invokingUi: true, settings: true }),
     [ids.restore]: action(ids.restore, 'Restore Design version', z.union([
         z.strictObject({ ...artifactMutation, bodyVersion: positive }),
         z.strictObject({ ...artifactMutation, store: z.strictObject(storeDesign) }),
@@ -951,7 +954,7 @@ export const designActions = {
         const restored = restoreDesignWork(basis.work, historical.work, basis.artifact.revision.bodyVersion + 1);
         return save(context, { ...basis, media: historical.media }, restored);
     }, {
-        confirmInUi: true,
+        invokingUi: true, confirmInUi: true,
         confirmVerb: 'Restore',
         confirmation: {
             title: 'Restore Design version?',

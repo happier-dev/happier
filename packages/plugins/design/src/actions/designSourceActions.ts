@@ -273,7 +273,7 @@ export const designSourceActions = {
             }, options));
             if (!result.ok) unavailable(result.error, 'The Design System could not be attached.');
             return { sourceId: result.source.id, revision: result.source.revision, source: result.source };
-        }, { confirmInUi: true }),
+        }, { invokingUi: true, confirmInUi: true }),
         confirmVerb: 'Attach',
         confirmation: { title: 'Attach Design System?', body: 'Use the selected revision for new Sessions in this Project.', confirmLabel: 'Attach' },
     },
