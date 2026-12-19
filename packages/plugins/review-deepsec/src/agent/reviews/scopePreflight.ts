@@ -39,7 +39,7 @@ export async function preflightDeepSecReviewScope(params: Readonly<{
     status = await params.actions.execute('scm.status.snapshot', {
       cwd: params.cwd, includeWorktreeStatus: false,
       // Facts omit working-copy status. Committed captures need the full tracked-change inventory.
-      ...(workingTree ? { detail: 'facts' } : {}),
+      ...(workingTree ? { detail: 'facts', worktreeComparison: { v: 1, id: comparison.id } } : {}),
     }, { signal: params.signal });
   } catch (error) {
     if (isPluginError(error)) throw error;
@@ -52,7 +52,7 @@ export async function preflightDeepSecReviewScope(params: Readonly<{
   const snapshot = status.snapshot;
   if (snapshot.repo.rootPath !== scope.repositoryRoot) throw unsupported();
   if (workingTree) {
-    if (comparison.endpoints.before !== snapshot.branch.headOid) throw unsupported();
+    if (status.worktreeComparisonMatches !== true) throw unsupported();
   } else {
     const before = comparison?.endpoints.before ?? scope.revisionRange?.baseOid;
     const after = comparison?.endpoints.after ?? scope.revisionRange?.headOid;

@@ -75,13 +75,15 @@ describe('host reads in the canonical Resource store', () => {
       expect(reads).toBe(1);
       const baseline = entry.getSnapshot().value;
       release();
+      expect(entry.getSnapshot()).toMatchObject({ value: baseline, freshness: 'stale' });
       release = entry.subscribe(() => {}, true);
-      expect(entry.getSnapshot()).toMatchObject({ value: baseline, subscription: 'establishing' });
+      expect(entry.getSnapshot()).toMatchObject({ value: baseline, freshness: 'stale', subscription: 'establishing' });
       expect(reads, 'a retained live remount waits for existing digest admission instead of rereading').toBe(1);
       admit!();
       await vi.waitFor(() => expect(entry.getSnapshot().subscription).toBe('live'));
       expect(reads).toBe(1);
       expect(entry.getSnapshot().value).toBe(baseline);
+      expect(entry.getSnapshot().freshness).toBe('fresh');
       release();
       current = content('changed-while-hidden');
       release = entry.subscribe(() => {}, true);

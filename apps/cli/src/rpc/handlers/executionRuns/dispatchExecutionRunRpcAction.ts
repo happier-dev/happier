@@ -920,7 +920,12 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? await readObservedRun(parsed.runId, sessionId, opts, false)
         : admittedRun;
       if (!run) return executionRunNotFound();
-      const response = await projectExecutionRunGetResponse(run, parsed.includeStructured === true, parsed.includeLatestToolResult !== false);
+      const projected = await projectExecutionRunGetResponse(run, parsed.includeStructured === true, parsed.includeLatestToolResult !== false);
+      const attention = projected.run.attention;
+      const questionRequestIds = attention?.kind === 'user_action_required' ? attention.requestIds : attention?.questionRequestIds;
+      const questionOffers = sessionId === null && parsed.includeStructured === true && questionRequestIds?.length
+        ? params.manager.projectDetachedQuestionOffers(run, questionRequestIds) : [];
+      const response = questionOffers.length ? { ...projected, questionOffers } : projected;
       if (!observedInputTurn) return response;
       const projectedTurns = response.run.inputTurns;
       return {

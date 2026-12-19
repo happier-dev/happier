@@ -39,7 +39,7 @@ import { registerSessionListingRoutes } from '@/app/api/routes/session/registerS
 import { registerSessionOrganizationRoutes } from '@/app/api/routes/session/registerSessionOrganizationRoutes';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerReviewHumanRoutes } from './reviewHumanRoutes';
-import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { inTx } from '@/storage/inTx';
 import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { setTeamPolicyInTx } from '@/app/teams/policy';
@@ -59,7 +59,7 @@ import { AutomationStoredWorkflowDefinitionRecipeV2Schema, AutomationTriggerIdSc
 import { createPullRequestReviewWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/repositoryReview';
@@ -181,6 +181,54 @@ describe('Review read Actions through authenticated HTTP', () => {
         });
     });
 
+    it('previews the exact Review creation audience from an agent Session without asking for approval', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Audience preview Team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId: origin, requestKey: randomUUID(), name: 'Audience preview Project',
+            owner: { kind: 'team', teamId: team.id }, audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const projectSourceId = source.source.id;
+        const preview = async (accountId: string) => {
+            const session = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}' } });
+            const token = await auth.createToken(accountId, undefined, {
+                signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+            });
+            const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
+            return (sourceId = projectSourceId) => executor.execute(
+                REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1,
+                { projectSourceId: sourceId }, {
+                    serverId: origin, surface: 'agent', authority: 'account_automation',
+                    actionCaller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+                },
+            );
+        };
+        const ownerPreview = await preview(owner.id);
+        const outsiderPreview = await preview(outsider.id);
+
+        expect(await ownerPreview()).toEqual({ ok: true, result: { teams: [] } });
+        expect(await inTx(tx => setTeamPolicyInTx(tx, { actorAccountId: owner.id, teamId: team.id,
+            reviewCreationPolicy: 'team_required' }))).toMatchObject({ ok: true });
+        expect(await ownerPreview()).toEqual({ ok: true, result: { teams: [{ teamId: team.id,
+            name: team.name, accessLevel: 'edit', requiredByTeamPolicy: true }] } });
+        const absent = await ownerPreview(randomUUID());
+        expect(absent).toMatchObject({ ok: false, errorCode: 'source_unavailable', details: { error: 'source_unavailable' } });
+        expect(await outsiderPreview()).toEqual(absent);
+
+        await makeShareEligibleForTest(owner.id, outsider.id);
+        expect(await inTx(tx => updateProjectSourceInTx(tx, owner.id, {
+            serverId: origin, sourceId: projectSourceId, expectedRevision: source.source.revision,
+            patch: { audience: [{ principal: { kind: 'account', accountId: outsider.id }, level: 'view' }] },
+        }))).toMatchObject({ ok: true });
+        const ineligible = await outsiderPreview();
+        expect(ineligible).toMatchObject({ ok: false, errorCode: 'subject_ineligible', details: { error: 'subject_ineligible' } });
+        expect(ineligible).not.toHaveProperty('result');
+        expect(ineligible).not.toHaveProperty('details.teams');
+    });
+
     it('serves a full Review page and its continuation through authenticated HTTP', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -202,6 +250,104 @@ describe('Review read Actions through authenticated HTTP', () => {
         expect(second.items).toHaveLength(1);
         expect(second.cursor).toBeNull();
         expect(new Set([...first.items, ...second.items].map(row => row.reviewId))).toEqual(new Set(ids));
+    });
+
+    it.each(['plain', 'e2ee'] as const)('seals captured PR identities at Start and keeps the original title on a new round (%s)', async encryptionMode => {
+        const rotated = encryptionMode === 'e2ee' ? await createRotatedE2eeAccount() : null;
+        const accountId = rotated?.accountId ?? (await db.account.create({ data: { encryptionMode } })).id;
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const encryption = rotated ? { type: 'dataKey' as const, publicKey: rotated.retiredContent.publicKey,
+            machineKey: rotated.retiredContent.secretKey, contentRoot: rotated.rotatedRoot } : null;
+        const freshStore = () => createCredentialedAccountArtifactStore({ token, encryption });
+        const freshRecords = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(freshStore()));
+        const title = 'Rename the settings panel';
+        const errorCode = 'resource_forbidden';
+        const desktop = { providerId: 'github', repository: 'acme/desktop', number: 17 };
+        const web = { providerId: 'github', repository: 'acme/web', number: 29 };
+        const machineId = randomUUID();
+        const target = { kind: 'machine', machineId, project: { machineId, directory: harness.baseDir } } as const;
+        const context = { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true,
+            callerPermissionMode: 'read-only', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } as const;
+        const desktopStart = { id: '1'.repeat(64), head: 'a'.repeat(40), title };
+        const webStart = { id: '2'.repeat(64), head: 'b'.repeat(40), title };
+        const desktopReplay = { id: '3'.repeat(64), head: 'd'.repeat(40), title: 'The PR title changed after Start' };
+        let desktopCapture = desktopStart;
+        const capturedIds: string[] = [];
+
+        await runWithServerHttpBaseUrl(origin, async () => {
+            const executor = createActionExecutor({
+                ...createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }),
+                reviewRecords: freshRecords,
+                // The remote Machine supplies SCM and Run responses. Action admission and Home writes run normally.
+                scmActionExecute: async ({ actionId, input, context: captureContext }) => {
+                    expect(actionId).toBe('scm.diffSummary.capture');
+                    expect(captureContext.externalActionTarget).toEqual(target);
+                    const capture = ScmComparisonCaptureInputSchema.parse(input);
+                    expect(capture).toMatchObject({ cwd: harness.baseDir, projection: { kind: 'index' } });
+                    expect(capture.comparisonId).toBeUndefined();
+                    const locator = capture.source?.kind === 'pullRequest' ? capture.source.locator : undefined;
+                    if (locator?.repository !== desktop.repository && locator?.repository !== web.repository) {
+                        throw new Error('Expected the Review’s selected PR');
+                    }
+                    const observation = locator.repository === desktop.repository ? desktopCapture : webStart;
+                    const base = 'c'.repeat(40);
+                    const source = { kind: 'pullRequest' as const, locator: {
+                        ...(locator.repository === desktop.repository ? desktop : web), baseOid: base, headOid: observation.head,
+                    } };
+                    expect(locator).toEqual(locator.repository === desktop.repository ? desktop : web);
+                    const comparison = ScmComparisonSchema.parse({ id: observation.id, source,
+                        repository: { rootPath: harness.baseDir }, endpoints: { before: base, after: observation.head },
+                        pullRequest: { baseOid: base, title: observation.title }, inventory: { state: 'complete', files: [], reasons: [] } });
+                    capturedIds.push(comparison.id);
+                    return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison,
+                        metadata: { source: comparison.source, sourceKey: comparison.id } });
+                },
+                reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex', enabled: true }] }),
+                executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
+                executionRunStart: async () => ({ ok: false, errorCode, error: 'Reviewer launch refused',
+                    details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } }),
+            });
+            const start = async (locator: typeof desktop, reviewers: Parameters<typeof readReviewStartActionResultV1>[1]['reviewers']) => {
+                const result = await executor.execute('review.start', { target: { kind: 'detached' }, cwd: harness.baseDir,
+                    source: { kind: 'pullRequest', locator }, instructions: 'Review the PR.', reviewers },
+                { ...context, externalActionTarget: target });
+                expect(result).toMatchObject({ ok: true });
+                if (!result.ok) throw new Error(result.error);
+                const receipt = readReviewStartActionResultV1(result.result, { reviewers });
+                if (receipt.kind !== 'native' || !receipt.reviewRound) throw new Error('Expected the admitted Review');
+                return receipt.reviewRound.reviewId;
+            };
+            const desktopId = await start(desktop, [{ kind: 'person', principal: { kind: 'account', accountId }, required: true }]);
+            const webId = await start(web, [{ kind: 'engine', engineId: 'codex' }]);
+            const reviewIds = [desktopId, webId];
+            const authorization = { authorization: `Bearer ${token}` };
+            const list = await app.inject({ method: 'POST', url: '/v1/reviews/list', headers: authorization, payload: { reviewIds } });
+            expect(list.statusCode).toBe(200);
+            expect(new Map(ReviewListResponseV1Schema.parse(list.json()).items.map(row => [row.reviewId, row.state])))
+                .toEqual(new Map([[desktopId, 'completed'], [webId, 'failed']]));
+            const detail = await app.inject({ method: 'POST', url: '/v1/reviews/get', headers: authorization, payload: { reviewId: webId } });
+            expect(detail.statusCode).toBe(200);
+            for (const response of [list, detail]) {
+                expect(response.body).not.toContain(title);
+                expect(response.body).not.toContain(errorCode);
+                expect(response.body).not.toContain(desktop.repository);
+                expect(response.body).not.toContain(web.repository);
+            }
+            expect((await freshRecords().read(webId))?.rounds[0]?.reviewerOutcomes?.[0]?.reason?.errorCode).toBe(errorCode);
+            desktopCapture = desktopReplay;
+            expect(await executor.execute('review.new_round', { reviewId: desktopId }, context)).toMatchObject({
+                ok: true, result: { reviewRound: { reviewId: desktopId, roundOrdinal: 2 }, comparisonId: desktopReplay.id },
+            });
+            expect(capturedIds).toEqual([desktopStart.id, webStart.id, desktopReplay.id]);
+            const reopened = await freshRecords().read(desktopId);
+            expect(reopened?.rounds.map(round => round.comparisonId)).toEqual([desktopStart.id, desktopReplay.id]);
+            expect(reopened?.rounds[1]).toMatchObject({ reviewedHead: desktopReplay.head,
+                comparisonCapture: { target, input: { comparisonId: desktopReplay.id } } });
+            const headers = await freshStore().readHeaders(reviewIds, { prepareRecipients: false });
+            expect(headers.map(header => header.status === 'fulfilled' ? header.value?.header.title : header.reason)).toEqual([
+                'Rename the settings panel · acme/desktop #17', 'Rename the settings panel · acme/web #29',
+            ]);
+        });
     });
 
     it('consumes retained Account PR occurrences through production holds and actual Review HTTP starts', async () => {

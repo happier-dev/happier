@@ -1,6 +1,7 @@
-import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
-import { describe, expect, it } from 'vitest';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
+import { computeCanonicalDomainSeparatedKeyedDigest } from '../../crypto/canonicalDigest.js';
 import { createActionExecutor } from '../../actions/actionExecutor.js';
 import { ActionsSettingsV1Schema } from '../../actions/actionSettings.js';
 import type { ApprovalRequest } from '../../approvals/approvalRequestV1.js';
@@ -9,7 +10,7 @@ import {
   deriveReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRequestV1Schema,
   ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPreparedRecordV1,
 } from './mutation.js';
-import { openStoredReviewCommentV1, splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, type StoredReviewCommentV1 } from './content.js';
+import { openStoredReviewCommentV1, REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, type StoredReviewCommentV1 } from './content.js';
 import { ReviewCommentActionOutputSchemasV1, type ReviewCommentActionIdV1 } from './actions.js';
 import type { ReviewCommentV1 } from './v1.js';
 
@@ -50,6 +51,71 @@ describe('canonical Review Comment client transport', () => {
       request: async () => ({ items, cursor: null }) });
     expect(ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(result).items.map(item => item.id)).toEqual(['first', 'last']);
     expect(peak).toBe(items.length);
+  });
+
+  it('fetches the first Review page before opening its deferred context and refuses mismatched context or continuation', async () => {
+    const reviewId = 'review-deferred';
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) };
+    const split = splitReviewCommentV1({ v: 1, id: 'comment', accountId: context.accountId, reviewId,
+      anchor: create.anchor, snapshot: create.snapshot, body: 'Private finding', bodyVersion: 1, edits: [],
+      author: actor, state: 'open', flags: {}, dispositions: {}, threadId: 'comment', transitions: [],
+      createdAt: 1, updatedAt: 1, serverRevision: 1, metadata: { severity: 'error' } });
+    const stored = { v: 1, structural: split.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({
+      ...split, mode: 'e2ee', material, writePolicy: context.writePolicy!,
+      randomBytes: length => new Uint8Array(length).fill(88),
+    }) };
+    const open = vi.fn(async (envelope: StoredReviewCommentV1['sensitiveEnvelope']) => {
+      if (envelope.t !== 'encrypted') throw new Error('Expected encrypted fixture');
+      return openAccountScopedBlobCiphertext({ kind: 'review_comment_sensitive', material, ciphertext: envelope.c })?.value;
+    });
+    const resource = { reviewId, mode: 'e2ee' as const, open,
+      seal: async () => { throw new Error('Unexpected comment write'); },
+      commitment: (purpose: string, input: string) => computeCanonicalDomainSeparatedKeyedDigest(material.machineKey,
+        REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [reviewId, purpose, input]),
+    };
+    const boundContext: ReviewCommentTransportContextV1 = { accountId: context.accountId, mode: resource.mode, material: null, resource };
+    let releaseContext!: (value: ReviewCommentTransportContextV1) => void;
+    const deferred = new Promise<ReviewCommentTransportContextV1>(resolve => { releaseContext = resolve; });
+    const resolveContext = vi.fn(() => deferred);
+    const queries: Record<string, unknown>[] = [];
+    const read = (
+      resolve: (id: string | undefined) => Promise<ReviewCommentTransportContextV1>,
+      filePath = 'a.ts',
+      cursor?: string,
+    ) => executeReviewCommentTransportV1({
+      actionId: 'reviews.comments.list', input: { reviewId, filePath, severity: 'error', cursor },
+      actor, resolveContext: resolve, randomBytes: length => new Uint8Array(length),
+      request: async ({ query }) => {
+        queries.push(query ?? {});
+        return { items: [stored], cursor: 'next-page' };
+      },
+    });
+    const pending = read(resolveContext);
+    try {
+      expect(queries).toHaveLength(1);
+      expect(queries[0]).toMatchObject({ reviewId, stored: true });
+      expect(queries[0]).not.toHaveProperty('filePath');
+      expect(queries[0]).not.toHaveProperty('severity');
+      await vi.waitFor(() => expect(resolveContext).toHaveBeenCalledExactlyOnceWith(reviewId));
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      releaseContext(boundContext);
+      await pending.catch(() => {});
+    }
+    const first = ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(await pending);
+    expect(first.items).toMatchObject([{ id: 'comment', body: 'Private finding' }]);
+    expect(first.cursor).toEqual(expect.any(String));
+    expect(open).toHaveBeenCalledTimes(1);
+
+    await expect(read(async () => ({ ...boundContext, resource: { ...resource, reviewId: 'another-review' } })))
+      .rejects.toMatchObject({ code: 'review_comment_content_binding_mismatch' });
+    expect(queries).toHaveLength(2);
+    expect(open).toHaveBeenCalledTimes(1);
+
+    await expect(read(async () => boundContext, 'other.ts', first.cursor!))
+      .rejects.toMatchObject({ code: 'review_comment_invalid_filter' });
+    expect(queries).toHaveLength(2);
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it('seals all batch findings and their event envelopes concurrently with ordered per-item results', async () => {

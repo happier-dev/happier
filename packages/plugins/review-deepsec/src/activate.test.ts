@@ -271,7 +271,7 @@ describe('activate', () => {
     let maximumActive = 0;
     let nativeFiles = '';
     const fixture = createRuntimeContext({
-      scmSnapshot: async () => { await pending; return liveCheckoutSnapshot(); },
+      scmSnapshot: async () => { await pending; return { ...liveCheckoutSnapshot(), worktreeComparisonMatches: true }; },
       stat: async () => {
         active++;
         maximumActive = Math.max(maximumActive, active);
@@ -1178,7 +1178,8 @@ describe('activate', () => {
       const nativeFiles: string[] = [];
       const fixture = createRuntimeContext({
         // Unrelated untracked files do not change a committed capture's selected tracked bytes.
-        scmSnapshot: async () => liveCheckoutSnapshot('? unrelated.ts\0'),
+        scmSnapshot: async () => ({ ...liveCheckoutSnapshot('? unrelated.ts\0'),
+          ...(subject === 'working-tree' ? { worktreeComparisonMatches: true } : {}) }),
         async run(request) {
           const listIndex = request.args?.indexOf('--files-from') ?? -1;
           if (listIndex < 0 || !request.args?.[listIndex + 1]) throw new Error('Expected host-selected native file list');
@@ -1205,7 +1206,8 @@ describe('activate', () => {
       expect(fixture.run.mock.calls[0]?.[0].args).toContain('--no-ignore');
       expect(fixture.scm).toHaveBeenCalledTimes(subject === 'ordinary' ? 0 : 1);
       if (subject !== 'ordinary') expect(fixture.scm).toHaveBeenCalledWith('scm.status.snapshot',
-        { cwd: '/repo', ...(subject === 'working-tree' ? { detail: 'facts' } : {}), includeWorktreeStatus: false },
+        { cwd: '/repo', ...(subject === 'working-tree' ? { detail: 'facts', worktreeComparison: { v: 1, id: 'captured-live' } } : {}),
+          includeWorktreeStatus: false },
         expect.objectContaining({ signal: expect.any(AbortSignal) }));
     },
   );

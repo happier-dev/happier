@@ -15344,6 +15344,7 @@ const it: ReviewWalkthroughTranslations = {
         reviewNewCommits: 'Rivedi i nuovi commit',
         reviewAllChanges: 'Rivedi tutte le modifiche',
         newCommitsNone: ({ from }) => `Nessun nuovo commit da ${from}`,
+        newCommitsNoScopedChanges: 'I nuovi commit non modificano alcun file nell’ambito di questa revisione.',
         newCommitsBaselineUnavailable: 'Il commit revisionato è sconosciuto, quindi è possibile solo una revisione completa',
         newCommitsRewritten: ({ from }) => `Il branch è stato riscritto da ${from}, quindi è possibile solo una revisione completa`,
         runningSince: ({ time }) => `In corso da ${time}`,

@@ -89,14 +89,16 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   const findingResource = useLivePluginResourceProjection({ hostRead: 'reviews.comments.list', input: { reviewId } }, findingsProjection, select,
     { enabled: !hostDrawsFindings });
   const detail = detailResource.value;
-  const window = findingResource.value.value;
+  const findings = findingResource.value;
+  const visibleDetail = detail.freshness === 'fresh' ? detail.value : undefined;
+  const window = findings.freshness === 'fresh' ? findings.value : undefined;
   const [opened, setOpened] = React.useState<string | null>(null);
   // One refresh for both reads: the page's refresh and this card's own Retry.
   const refresh = React.useCallback(async () => {
     await Promise.all([detailResource.refresh(), findingResource.refresh()]);
   }, [detailResource.refresh, findingResource.refresh]);
   React.useImperativeHandle(ref, () => ({ refresh }), [refresh]);
-  const reviewGlance = projectHappierReviewGlance(undefined, detail.value ? { ...detail.value.review, needsYou: detail.value.human.needsYou } : null, {
+  const reviewGlance = projectHappierReviewGlance(undefined, visibleDetail ? { ...visibleDetail.review, needsYou: visibleDetail.human.needsYou } : null, {
     requestedFromYou: text('happier.plugin-ui.review.glance.requestedFromYou', 'Review requested from you'),
     running: text('happier.plugin-ui.review.glance.running', 'Reviewing…'),
     failed: text('happier.plugin-ui.review.glance.failed', 'The review couldn’t finish'),
@@ -110,12 +112,12 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   });
   // The verdict stays the Review's own (lab pr-moved: "3 pending · 1 blocker"); whether it still describes the pull
   // request is the head's quiet word on the right, from the one current/moved/unknown decision (PRHEAD).
-  const range = roundOrdinal === undefined ? detail.value?.roundRange : publication.range;
+  const range = roundOrdinal === undefined ? visibleDetail?.roundRange : publication.range;
   const displayedRange = range ? formatHappierReviewRange(range.baseOid, range.headOid) : null;
-  const roundStatus = roundOrdinal === undefined || !detail.value ? null
+  const roundStatus = roundOrdinal === undefined || !visibleDetail ? null
     : publication.status === 'moved' ? text('happier.plugin-ui.review.status.moved', 'For an older commit')
       : publication.status === 'unknown' ? text('happier.plugin-ui.review.status.headUnknown', 'Reviewed commit unknown')
-        : publication.roundOrdinal !== detail.value.review.currentRoundOrdinal
+        : publication.roundOrdinal !== visibleDetail.review.currentRoundOrdinal
           ? text('happier.plugin-ui.review.glance.round', 'Review round {round}', { round: publication.roundOrdinal })
           : displayedRange && text('happier.plugin-ui.review.status.range', 'New commits · {range}', { range: displayedRange });
   const glance = reviewGlance;
@@ -147,14 +149,11 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
     catch { await host.notify(text('happier.plugin-ui.action.error.failed', 'The action failed.'), { severity: 'error' }); }
   };
   const retry = () => { void refresh(); };
-  // A Review whose detail or findings didn't load says so once, with Retry, instead of a summary it can't stand behind
-  // ("Every finding is decided · 1 finding" over an empty list). Last-known findings stay, with the line under them.
-  const findingsFailed = Boolean(findingResource.value.error || window?.status === 'failed');
-  const failed = (Boolean(detail.error) && qualityGlance === null) || (findingsFailed && !window?.rows.length);
-  // The window's typed reason also explains a withdrawal when Review detail refused at the same time.
-  const failureState = () => window?.failure
-    ? <ActionFailureState failure={window.failure} layout="centered" onRetry={retry} />
-    : <ErrorState title={unavailable} onRetry={retry} />;
+  // The findings owner's settled failure and Retry survive while the current verdict and rows are being read.
+  const failure = findings.value?.failure;
+  const findingsFailed = Boolean(findings.error || findings.value?.status === 'failed');
+  const showSummary = qualityGlance !== null && (!findingsFailed || Boolean(window?.rows.length));
+  const showFailure = Boolean(detail.error || findingsFailed || window?.unavailableFindings.length);
   const row = window?.rows.find(value => value.rowId === opened);
   const findingsOrdinal = publication.status === 'current' ? publication.roundOrdinal : roundOrdinal;
   const observedHead = pullRequest?.observedHead;
@@ -171,7 +170,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   return <HappierPageSheet colors={palette} rowDividers={false}>
     <Stack gap="small" style={{ paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
       paddingVertical: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx }}>
-      {failed ? failureState() : qualityGlance === null ? <LoadingState /> : <>
+      {showSummary ? <>
         <HappierReviewSummary heading={text('happier.plugin-ui.review.heading', 'Review')} subject={null}
           revision={reviewedAt ? { label: text('happier.plugin-ui.review.at', 'at'),
             value: /^[0-9a-f]{40,64}$/i.test(reviewedAt) ? reviewedAt.slice(0, 7) : reviewedAt } : null}
@@ -187,7 +186,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
             variant="plain" size="small" onPress={openReview} /> : undefined}
           actions={<Button title={text('happier.plugin-ui.review.open', 'Open review')} size="small" onPress={openReview}
             // The Review owner's needsYou: a requested verdict or a finding still to decide (Triage's header reads the same).
-            variant={leadsPage === true && detail.value?.human.needsYou.needsYou === true ? 'primary' : 'secondary'} />} />
+            variant={leadsPage === true && visibleDetail?.human.needsYou.needsYou === true ? 'primary' : 'secondary'} />} />
         {!hostFindings && row && decision ? <HappierReviewFinding rowId={row.rowId} finding={row.finding}
           accessibilityLabel={row.finding.title}
           severityLabel={severityWord(row.finding.severity)} location={formatHappierReviewFindingLocation(row.finding)}
@@ -214,9 +213,11 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
                   {typeof comment.body === 'string' ? <Markdown value={comment.body} /> : null}</Stack>)}
             </Stack>} />
         </HappierReviewFinding> : null}
-        {!hostDrawsFindings && findingResource.value.pending === 'initial' ? <LoadingState /> : null}
-        {detail.error || findingsFailed || window?.unavailableFindings.length ? failureState() : null}
-      </>}
+        {!hostDrawsFindings && !window && !findingsFailed ? <LoadingState /> : null}
+      </> : showFailure ? null : <LoadingState />}
+      {showFailure && (failure
+        ? <ActionFailureState failure={failure} layout="centered" onRetry={retry} />
+        : <ErrorState title={unavailable} onRetry={retry} />)}
     </Stack>
   </HappierPageSheet>;
 });

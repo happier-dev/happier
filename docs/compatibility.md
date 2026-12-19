@@ -13025,6 +13025,16 @@ matching App, Protocol, SDK and Design artifact builds under the unpublished
 direct cut because earlier strict context readers reject the unknown field.
 Stored data and released 0.2 formats keep their existing contracts.
 
+In unreleased 0.3, the open Execution Run Get response can carry optional
+`questionOffers` for pending questions on an admitted detached Run when the
+caller requests structured output. Each offer is closed and uses the existing
+transient question schema. The prompt and choice prose use the Run's transcript
+redaction. The request and answer IDs identify the existing interaction.
+Completion still uses the Run permission response Action and its admission.
+Earlier open readers accept the extra field, and new readers accept its
+omission. List, Wait, attention pushes, and retained records keep their
+existing payloads.
+
 In unreleased 0.3, the closed V1 plugin UI `openSurface` request accepts an
 optional `backLocation`. The App validates it within the opened page and
 uses a distinct location as the first Back step. Workspace and Environment

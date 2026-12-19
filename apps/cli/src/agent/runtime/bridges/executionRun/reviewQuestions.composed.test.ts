@@ -3,10 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunPermissionRespondInputSchema, type ExecutionRunPermissionRespondActionInput } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { buildSessionUserActionAnswerMap, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerItems } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { AgentExecutionRunRuntimeContextV1, AgentExecutionRunConversationEventV1, AgentRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { registerSessionTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import type { AgentState } from '@/api/types';
 import { reloadConfiguration } from '@/configuration';
@@ -21,8 +23,11 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 
+const reviewQuestionSecret = 'detached-review-fixture-secret';
 const backendId = 'acme.review/agents/default';
 const agent: ResolvedAgentContribution = {
     id: backendId, pluginId: 'acme.review', provenance: 'external', source: { kind: 'path' },
@@ -95,14 +100,15 @@ describe('native Run clarification through the Run and Action owners', () => {
                 async send(input: { delivery: { turnId: string } }) {
                     listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
                     void (async () => {
+                    if (completion === 'claudeChoice') registerSessionTranscriptSecret(reviewQuestionSecret);
                     decisions.push(await context.services.interactions.askQuestions({ kind: 'questions', title: 'Review scope',
                         questions: completion === 'freeText'
                             ? [{ id: 'scope', prompt: 'Which files should I review?', type: 'singleChoice', required: true,
                                 choices: [{ id: 'src', label: 'Source' }], allowCustom: true, allowNote: true }]
                             : completion === 'claudeChoice'
-                                ? [{ id: 'adulthood-age', prompt: 'Does adulthood begin at 18 or 21 for this review?',
+                                ? [{ id: 'adulthood-age', prompt: `Does adulthood begin at 18 or 21 for review ${reviewQuestionSecret}?`,
                                     type: 'singleChoice', required: true, allowCustom: true,
-                                    choices: [{ id: 'choice-1', label: '18' }, { id: 'choice-2', label: '21' }] }]
+                                    choices: [{ id: 'choice-1', label: '18' }, { id: 'choice-2', label: `21 (${reviewQuestionSecret})` }] }]
                                 : [{ id: 'scope', prompt: 'Which files should I review?', type: 'text', required: true }] }));
                     if (isReview) {
                         decisions.push(await context.services.interactions.requestApproval({ kind: 'approval', title: 'Write workspace',
@@ -199,6 +205,47 @@ describe('native Run clarification through the Run and Action owners', () => {
                 await expect(manager.getForRequest(started.runId, null, requester)).resolves.toMatchObject({ runId: started.runId });
                 await expect(manager.getForRequest(started.runId, null, { ...requester, accountId: 'account' })).resolves.toBeNull();
             }
+            const readOfferedAnswer = async (): Promise<ExecutionRunPermissionRespondActionInput> => {
+                const { executionRunGet, executionRunList } = createExecutionRunRpcActionDeps({
+                    manager,
+                    context: { sessionId: null, cwd: directory },
+                    policy: resolveExecutionRunPolicy({}),
+                    isExecutionRunsEnabled: () => true,
+                });
+                const readQuestion = (accountId: string, includeStructured: boolean) => executionRunGet!(
+                    null,
+                    { runId: started.runId, includeStructured },
+                    { requesterWorkAttributionV1: { ...requester, accountId } },
+                );
+                await expect(readQuestion('account', true)).resolves.toMatchObject({
+                    ok: false, errorCode: 'execution_run_not_found',
+                });
+                expect(ExecutionRunGetResponseSchema.parse(await readQuestion(requester.accountId, false))).not.toHaveProperty('questionOffers');
+                await expect(executionRunList!(null, {}, { requesterWorkAttributionV1: requester })).resolves.toMatchObject({
+                    runs: [expect.not.objectContaining({ questionOffers: expect.anything() })],
+                });
+                const reopened = ExecutionRunGetResponseSchema.parse(await readQuestion(requester.accountId, true));
+                expect(reopened).toMatchObject({
+                    run: { runId: started.runId, attention: { requestIds: [requestId] } },
+                    questionOffers: [{
+                        requestId,
+                        questions: [{
+                            id: 'adulthood-age',
+                            prompt: `Does adulthood begin at 18 or 21 for review ${TRANSCRIPT_SECRET_REDACTED}?`,
+                            type: 'singleChoice',
+                            choices: [
+                                { id: 'choice-1', label: '18' },
+                                { id: 'choice-2', label: `21 (${TRANSCRIPT_SECRET_REDACTED})` },
+                            ],
+                        }],
+                    }],
+                });
+                const offer = reopened.questionOffers?.[0];
+                const question = offer?.questions[0];
+                const choice = question?.type === 'singleChoice' ? question.choices[1] : undefined;
+                if (!offer || !question || !choice) throw new Error('The pending question did not offer its second choice');
+                return { runId: reopened.run.runId, requestId: offer.requestId, answers: { [question.id]: [choice.id] } };
+            };
             const executor = createActionExecutor({ executionRunCheckProtocolV2: async () => ({ ok: true }),
                 executionRunGet: async (_session, input) => ({ run: manager.getPublic(input.runId) }),
                 executionRunPermissionRespond: input => manager.completePermissionRequest(input.runId, ExecutionRunPermissionRespondInputSchema.parse(input)),
@@ -226,8 +273,7 @@ describe('native Run clarification through the Run and Action owners', () => {
                             ? { scope: { freeText: 'src and tests', note: 'Include regressions' } } : undefined) }),
                 }, { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account' })
                 : answerDetachedQuestion({ runId, requestId: questionId,
-                    ...(reject ? { approved: false } : { answers: completion === 'claudeChoice'
-                        ? { 'adulthood-age': ['18'] } : { scope: completion === 'freeText' ? [] : ['src'] }, ...(completion === 'freeText'
+                    ...(reject ? { approved: false } : { answers: { scope: completion === 'freeText' ? [] : ['src'] }, ...(completion === 'freeText'
                         ? { answerDetails: { scope: { freeText: 'src and tests', note: 'Include regressions' } } } : {}) }) });
             if (completion === 'stop') {
                 await manager.stop(started.runId);
@@ -260,7 +306,9 @@ describe('native Run clarification through the Run and Action owners', () => {
                 expect(readPendingIds(started.runId)).toEqual([requestId]);
                 expect(decisions).toEqual([]);
             }
-            const answered = await answerQuestion(started.runId, requestId, completion === 'reject');
+            const answered = completion === 'claudeChoice'
+                ? await answerDetachedQuestion(await readOfferedAnswer())
+                : await answerQuestion(started.runId, requestId, completion === 'reject');
             expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
             if (runClass === 'bounded') {
                 await manager.waitForTerminal(started.runId);
@@ -273,7 +321,7 @@ describe('native Run clarification through the Run and Action owners', () => {
             await vi.waitFor(() => expect(decisions).toHaveLength(isReview ? 3 : 1));
             expect(decisions[0]).toMatchObject(completion === 'reject' ? { status: 'userCancelled' }
                 : completion === 'claudeChoice' ? { status: 'answered', answers: {
-                    'adulthood-age': { kind: 'singleChoice', answer: { kind: 'choice', choiceId: 'choice-1' } },
+                    'adulthood-age': { kind: 'singleChoice', answer: { kind: 'choice', choiceId: 'choice-2' } },
                 } }
                 : { status: 'answered', answers: { scope: completion === 'freeText'
                     ? { kind: 'singleChoice', answer: { kind: 'custom', value: 'src and tests' }, note: 'Include regressions' }

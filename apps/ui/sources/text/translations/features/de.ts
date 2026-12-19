@@ -15340,6 +15340,7 @@ const de: ReviewWalkthroughTranslations = {
         reviewNewCommits: 'Neue Commits prüfen',
         reviewAllChanges: 'Alle Änderungen prüfen',
         newCommitsNone: ({ from }) => `Keine neuen Commits seit ${from}`,
+        newCommitsNoScopedChanges: 'Die neuen Commits ändern keine Dateien im Umfang dieses Reviews.',
         newCommitsBaselineUnavailable: 'Der geprüfte Commit ist unbekannt, daher ist nur ein vollständiges Review möglich',
         newCommitsRewritten: ({ from }) => `Der Branch wurde seit ${from} umgeschrieben, daher ist nur ein vollständiges Review möglich`,
         runningSince: ({ time }) => `Läuft seit ${time}`,

@@ -1,3 +1,4 @@
+import { REVIEW_HUMAN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsReviewHumanV1';
 import { ReviewHumanErrorCodeV1Schema, ReviewHumanGetInputV1Schema, ReviewReviewersSetInputV1Schema, ReviewVerdictSubmitInputV1Schema, type ReviewHumanErrorCodeV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { z } from 'zod/mini';
 import type { Fastify } from '@/app/api/types';
@@ -21,7 +22,10 @@ function sendError(reply: { code(status: number): { send(body: { error: string }
 
 export function registerReviewHumanRoutes(app: Fastify) {
     const params = z.strictObject({ reviewId: z.string() });
-    app.get('/v1/reviews/:reviewId/human', { onSend: httpEntityTagOnSend, preHandler: app.authenticate, attachValidation: true, schema: { params } }, async (request, reply) => {
+    app.get('/v1/reviews/:reviewId/human', {
+        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: REVIEW_HUMAN_ACTION_IDS_V1.get },
+        onSend: httpEntityTagOnSend, preHandler: app.authenticate, attachValidation: true, schema: { params },
+    }, async (request, reply) => {
         const parsed = ReviewHumanGetInputV1Schema.safeParse({ reviewId: request.params.reviewId });
         if (!parsed.success) return reply.code(400).send({ error: 'review_invalid_request' });
         try {
@@ -32,7 +36,10 @@ export function registerReviewHumanRoutes(app: Fastify) {
             }));
         } catch (error) { return sendError(reply, error); }
     });
-    app.post('/v1/reviews/:reviewId/reviewers', { preHandler: app.authenticate, attachValidation: true, schema: { params } }, async (request, reply) => {
+    app.post('/v1/reviews/:reviewId/reviewers', {
+        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: REVIEW_HUMAN_ACTION_IDS_V1.setReviewers },
+        preHandler: app.authenticate, attachValidation: true, schema: { params },
+    }, async (request, reply) => {
         const parsed = ReviewReviewersSetInputV1Schema.safeParse(request.body !== null && typeof request.body === 'object'
             ? { ...request.body, reviewId: request.params.reviewId } : { reviewId: request.params.reviewId });
         if (!parsed.success) return reply.code(400).send({ error: 'review_invalid_request' });

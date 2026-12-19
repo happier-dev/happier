@@ -1,4 +1,13 @@
+import { copyFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+
+/** Give the fixture Agent an executable name distinct from managed runtimes. */
+export async function writeFirstConversationAgentExecutable(directory: string, name: string): Promise<string> {
+  const executable = join(directory, process.platform === 'win32' ? `${name}.exe` : name);
+  await copyFile(process.execPath, executable);
+  return executable;
+}
 
 /** Substitute the native Agent only; first input and reply still cross the
  * real SDK Session, parent queue, Exec admission and transcript owners. */
@@ -11,8 +20,7 @@ export function createFirstConversationAgentFixture(promptMarker: string, option
   workspaceRead?: Readonly<{ relativePath: string; text: string }>;
   /** Native startup is exercised before the parent admits any first input. */
   nativeStartupExec?: true;
-  /** `executablePath`: the JavaScript runtime that runs the fixture Agent (default this process's).
-   * A built bundle denies path-only runtimes by name (`node`), so bundle-mode harnesses pass a copy. */
+  /** Use the fixture executable for real Runner launches. The SystemTool owner denies managed runtime names. */
   nativeAcp?: Readonly<{
     source: string;
     executablePath?: string;

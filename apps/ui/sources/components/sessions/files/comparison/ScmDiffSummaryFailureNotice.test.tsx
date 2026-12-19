@@ -54,6 +54,32 @@ describe('ScmDiffSummaryFailureNotice', () => {
         expect(screen.getTextContent().split('walkthrough.notice.chooseModel')).toHaveLength(2);
     });
 
+    it('explains that the selected Agent is unavailable when Generate returns a model failure', async () => {
+        const output = ScmDiffSummaryGenerateOutputSchema.parse({ success: false, errorCode: 'MODEL_UNAVAILABLE',
+            error: 'Diff-summary model is unavailable', nextAction: 'chooseModel',
+            outputs: { walkthrough: { state: 'failed', reasonCode: 'execution_run_target_unavailable' } } });
+        const state = applyScmDiffSummaryEvent(createInitialScmDiffSummaryState(), { type: 'request_started',
+            key: 'agent-refused', sessionId: 'session', actionId: 'scm.diffSummary.generate',
+            input: { cwd: '/repo', source: { kind: 'workingTree' }, outputs: ['walkthrough'] },
+            structuredOutput: output, runId: null, requestedAtMs: 1, intent: 'generate' });
+        const view = selectScmDiffSummaryViewModel(state, 'agent-refused', 'walkthrough');
+        expect(view.status).toBe('failed');
+        if (!view.error) throw new Error('Expected the typed Agent refusal');
+        const screen = await renderScreen(<ScmDiffSummaryFailureNotice testID="proposal" failure={view.error} onChooseModel={() => {}} />);
+        expect(screen.getTextContent()).toContain('newSession.agentUnavailable');
+        expect(screen.findByTestId('proposal-choose-model')).not.toBeNull();
+    });
+
+    it('keeps a Run target failure outside model admission as a generation failure', async () => {
+        const output = ScmDiffSummaryGenerateOutputSchema.parse({ success: false, errorCode: 'SUMMARY_FAILED',
+            error: 'Diff-summary Run failed', outputs: { walkthrough: { state: 'failed', reasonCode: 'execution_run_target_unavailable' } } });
+        const state = applyScmDiffSummaryEvent(createInitialScmDiffSummaryState(), { type: 'request_started',
+            key: 'run-refused', sessionId: 'session', actionId: 'scm.diffSummary.generate',
+            input: { cwd: '/repo', source: { kind: 'workingTree' }, outputs: ['walkthrough'] },
+            structuredOutput: output, runId: null, requestedAtMs: 1, intent: 'generate' });
+        expect(selectScmDiffSummaryViewModel(state, 'run-refused', 'walkthrough').error).toMatchObject(SCM_DIFF_SUMMARY_GENERIC_FAILURE);
+    });
+
     it('never leaves an action the person cannot press as an unfinished clause', async () => {
         const unpressable = await renderScreen(<ScmDiffSummaryFailureNotice testID="proposal" failure={MODEL_UNAVAILABLE} />);
         expect(unpressable.findByTestId('proposal-choose-model')).toBeNull();

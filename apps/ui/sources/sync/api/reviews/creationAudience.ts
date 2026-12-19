@@ -1,11 +1,11 @@
 import {
-  REVIEW_CREATION_AUDIENCE_PATH_V1,
   ReviewCreationAudienceErrorV1Schema,
   ReviewCreationAudienceV1Schema,
   type ReviewCreationAudienceV1,
 } from '@happier-dev/protocol/reviews/reviewCreationAudienceV1';
+import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 
 export type ReviewCreationAudienceReadResult =
   | Readonly<{ kind: 'completed'; value: ReviewCreationAudienceV1 }>
@@ -21,25 +21,17 @@ export async function readReviewCreationAudience(
   projectSourceId: string,
   signal: AbortSignal,
 ): Promise<ReviewCreationAudienceReadResult> {
-  const transport = await captureActionAccountTransport(scope, signal);
-  try {
-    const response = await transport.request(REVIEW_CREATION_AUDIENCE_PATH_V1, {
-      method: 'POST',
-      signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ projectSourceId }),
-    });
-    if (!response.ok) {
-      const refusal = ReviewCreationAudienceErrorV1Schema.safeParse(await response.json().catch(() => null));
-      return refusal.success ? { kind: 'refused', code: refusal.data.error } : { kind: 'unavailable' };
-    }
-    const parsed = ReviewCreationAudienceV1Schema.safeParse(
-      await response.json(),
-    );
-    return parsed.success
-      ? { kind: 'completed', value: parsed.data }
-      : { kind: 'unavailable' };
-  } finally {
-    transport.dispose();
+  const actionId = REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1;
+  const execute = scopedHomeActionExecutor(scope, {
+    hostActionApprovalLifetime: { actionId, signal, surface: 'ui' },
+  });
+  const result = await execute(actionId, { projectSourceId }, {
+    surface: 'ui', authority: 'present_user', serverId: scope.serverId, signal,
+  });
+  if (!result.ok) {
+    const refusal = ReviewCreationAudienceErrorV1Schema.safeParse({ error: result.errorCode });
+    return refusal.success ? { kind: 'refused', code: refusal.data.error } : { kind: 'unavailable' };
   }
+  const preview = ReviewCreationAudienceV1Schema.safeParse(result.result);
+  return preview.success ? { kind: 'completed', value: preview.data } : { kind: 'unavailable' };
 }

@@ -683,14 +683,18 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
       })
     : null;
   if (
-    executionPlacement === 'account' && spec.serverTransport?.method === 'GET' && spec.sideEffectClass === 'read'
+    executionPlacement === 'account'
     && !inputSessionId && !params.context?.externalActionTarget
     && operand?.kind === 'rejected' && !operand.execution.ok && operand.execution.errorCode === 'target_required'
     && (spec.safetyForInput?.(placementInput) ?? spec.safety) === 'safe'
     && resolveCliApiTokenForSdk(params.credentials.token) === params.credentials.token
+    && (
+      (spec.serverTransport?.method === 'GET' && spec.sideEffectClass === 'read')
+      || (await import('@happier-dev/protocol/actions/homeDomainActionFamily')).isHomeClearInputActionSpecV1(spec)
+    )
   ) {
-    // Home admits unaddressed bearer reads. Protected SDK calls still need
-    // their existing target to bind the encrypted request.
+    // Home admits unaddressed bearer reads and clear-input Actions. Protected
+    // SDK calls still need their existing target to bind the encrypted request.
     return { kind: 'ready', input: params.input };
   }
   const requestedMachineId = params.machineId ?? (operand?.kind === 'ready' ? operand.machineId : undefined);

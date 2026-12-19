@@ -2850,6 +2850,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "new-round",
       "get",
       "history",
+      "creation-audience",
       "start",
       "import",
       "apply",

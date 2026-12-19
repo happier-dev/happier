@@ -59,6 +59,7 @@ function resolveExecutionRunCanonicalBackendTargetKey(
  * Lowers public identity to the runtime routing spelling, not executable
  * admission. The retained daemon snapshot admits the actual contribution;
  * a Session runner need not own an installed-plugin catalog to name it.
+ * A host supplying its catalog can only lower an installed identity it projects.
  */
 export function resolveExecutionRunRuntimeBackendTarget(
   backendTarget: BackendTargetRefV1 | BackendTargetRefV2Input,
@@ -79,6 +80,7 @@ export function resolveExecutionRunRuntimeBackendTarget(
       // The Protocol compatibility owner knows bundled and configured refs.
       return convertBackendTargetRefV2ToV1(readBackendTargetRefV2(requestedAgentTarget));
     } catch {
+      if (catalog) return null;
       // External Agents use exactly the projection owner's qualified spelling;
       // a bare localId is never an executable alias or an authority grant.
       return { kind: 'builtInAgent', agentId: resolveContributedAgentRoutingId({

@@ -15289,6 +15289,7 @@ const ja: ReviewWalkthroughTranslations = {
         reviewNewCommits: '新しいコミットをレビュー',
         reviewAllChanges: 'すべての変更をレビュー',
         newCommitsNone: ({ from }) => `${from} 以降の新しいコミットはありません`,
+        newCommitsNoScopedChanges: '新しいコミットには、このレビューの対象範囲内のファイルへの変更がありません。',
         newCommitsBaselineUnavailable: 'レビューしたコミットが不明なため、全体のレビューのみ実行できます',
         newCommitsRewritten: ({ from }) => `${from} 以降にブランチが書き換えられたため、全体のレビューのみ実行できます`,
         runningSince: ({ time }) => `${time} から実行中`,

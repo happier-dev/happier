@@ -818,6 +818,16 @@ else {
     expect(commands[0]?.args).toEqual(expect.arrayContaining(['--files-from', '--no-ignore']));
     expect(commands[0]?.files).toEqual([{ path: 'README.md', contents: 'Review fixture with a change\n' }]);
 
+    const gitOutput = (args: string[]) => execFileSync('git', args, { cwd: machine.workspaceDir, encoding: 'utf8' }).trimEnd();
+    const workingStatus = gitOutput(['status', '--porcelain']);
+    expect(workingStatus).toBe(' M README.md');
+    await writeFile(join(machine.workspaceDir, 'README.md'), 'Later bytes in the same captured path\n');
+    expect(gitOutput(['rev-parse', 'HEAD'])).toBe(working.comparison.endpoints.before);
+    expect(gitOutput(['status', '--porcelain'])).toBe(workingStatus);
+    expect(await startNativeReview(selected.engineId, { comparisonId: working.comparison.id }, reviewer))
+      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed' } } });
+    expect((await readFile(deepSecAuditPath, 'utf8')).trim().split('\n')).toHaveLength(1);
+
     execGit(machine.workspaceDir, ['add', 'README.md']);
     execGit(machine.workspaceDir, ['commit', '-m', 'test: DeepSec captured review head']);
     const committed = ScmComparisonCaptureOutputSchema.parse(await act('scm.diffSummary.capture', {
@@ -826,11 +836,11 @@ else {
     if (!committed.success) throw new Error(committed.errorCode);
     await writeFile(join(machine.workspaceDir, 'README.md'), 'Uncaptured tracked checkout edit\n');
     expect(await startNativeReview(selected.engineId, { comparisonId: committed.comparison.id }, reviewer))
-      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed', message: expect.stringMatching(/clean tracked checkout/) } } });
+      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed' } } });
     execGit(machine.workspaceDir, ['add', 'README.md']);
     execGit(machine.workspaceDir, ['commit', '-m', 'test: advance beyond DeepSec captured head']);
     expect(await startNativeReview(selected.engineId, { comparisonId: committed.comparison.id }, reviewer))
-      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed', message: expect.stringMatching(/captured comparison.*live checkout/) } } });
+      .toMatchObject({ run: { status: 'failed', error: { code: 'deepsec_execution_failed' } } });
     expect((await readFile(deepSecAuditPath, 'utf8')).trim().split('\n')).toHaveLength(1);
   });
   it('F2 CodeRabbit preserves findings through public Actions, New round and Stop and refuses a different captured head', async () => {

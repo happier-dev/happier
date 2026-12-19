@@ -79,6 +79,7 @@ const FindingRow = React.memo(function FindingRow(props: Readonly<{
 export const ReviewFindingsList = React.memo(function ReviewFindingsList(
   props: Readonly<{
     rows: readonly ReviewFindingsListRow[];
+    embedded?: boolean;
     /** `selection` is set while selecting: the row draws its check in its glyph's place and pressing it selects. */
     renderRow: (rowId: string, divided: boolean, selection?: ReviewFindingsRowSelection) => React.ReactNode;
     /**
@@ -100,7 +101,7 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
   }>,
 ): React.ReactElement | null {
   const [filter, setFilter] = React.useState<DecisionFilter>('all');
-  const commands = useCurrentUiContextLocalCommands([{
+  const commands = useCurrentUiContextLocalCommands(props.embedded ? [] : [{
     key: 'review.detail.filter_findings', title: t('runPage.review.findings'),
     description: 'Filter findings with {filter: all | undecided | accept | fixed | reject | defer}.',
     invoke: input => {
@@ -181,7 +182,10 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
         presentation="pills"
         tabs={tabs}
         activeTabId={active}
-        onSelectTab={filter => { void commands.invoke('review.detail.filter_findings', { filter }); }}
+        onSelectTab={filter => {
+          if (props.embedded) setFilter(filter);
+          else void commands.invoke('review.detail.filter_findings', { filter });
+        }}
         segmentSizing="content"
         testIDPrefix="review-findings:filters"
         accessibilityLabel={t('runPage.review.findings')}

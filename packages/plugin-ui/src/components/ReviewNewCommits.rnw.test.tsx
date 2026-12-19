@@ -88,12 +88,12 @@ describe('HappierReviewNewCommits', () => {
     }
   });
 
-  it('says there is nothing new to review when the heads are equal, with no round to start', () => {
-    const { view, button } = renderOffer('no_new_commits');
+  it.each(['no_new_commits', 'no_changes_in_scope'] as const)('shows the %s refusal without starting a round', refusal => {
+    const { view, button } = renderOffer(refusal);
     try {
       expect(
         view.container.querySelector(
-          '[data-testid="review-new-commits:refusal:no_new_commits"]',
+          `[data-testid="review-new-commits:refusal:${refusal}"]`,
         ),
       ).not.toBeNull();
       expect(button('review-new-commits:new-commits')).toBeNull();

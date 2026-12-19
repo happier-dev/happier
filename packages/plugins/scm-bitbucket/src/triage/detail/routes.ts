@@ -36,17 +36,20 @@ export type BitbucketDetailRouteInputV1 = Readonly<{
   entryId: string;
 }>;
 
+function repositoryPath(input: Pick<BitbucketDetailRouteInputV1, 'workspaceUuid' | 'repositorySlug'>): string {
+  const workspace = encodeBitbucketPathSegment(input.workspaceUuid);
+  const repository = encodeBitbucketPathSegment(input.repositorySlug);
+  return `${BITBUCKET_CLOUD_API_BASE_URL}/repositories/${workspace}/${repository}`;
+}
+
 function pullRequestPath(input: BitbucketDetailRouteInputV1, suffix: string): string {
   // The entry-id grammar has one owner. A second copy here is a second answer to which segments
   // may reach a Bitbucket URL, and the copy that drifted would be the one guarding a route.
   if (!isBitbucketEntryId(input.entryId)) {
     throw new Error('bitbucket_detail_entry_id_invalid');
   }
-  const workspace = encodeBitbucketPathSegment(input.workspaceUuid);
-  const repository = encodeBitbucketPathSegment(input.repositorySlug);
   const entry = encodeBitbucketPathSegment(input.entryId);
-  return `${BITBUCKET_CLOUD_API_BASE_URL}/repositories/${workspace}/${repository}`
-    + `/pullrequests/${entry}${suffix}`;
+  return `${repositoryPath(input)}/pullrequests/${entry}${suffix}`;
 }
 
 /**
@@ -84,6 +87,16 @@ export function buildBitbucketOverviewUrl(input: BitbucketDetailRouteInputV1): s
 /** The documented 302-to-raw-text diff resource. */
 export function buildBitbucketDiffUrl(input: BitbucketDetailRouteInputV1): string {
   return pullRequestPath(input, '/diff');
+}
+
+/** The repository topic diff orders full revisions as source (head), then destination (base). */
+export function buildBitbucketRepositoryTopicDiffUrl(
+  input: Pick<BitbucketDetailRouteInputV1, 'workspaceUuid' | 'repositorySlug'>,
+  revisions: Readonly<{ headRevision: string; baseRevision: string }>,
+): string | null {
+  const fullCommitHash = /^[a-f0-9]{40}$/iu;
+  if (!fullCommitHash.test(revisions.headRevision) || !fullCommitHash.test(revisions.baseRevision)) return null;
+  return `${repositoryPath(input)}/diff/${revisions.headRevision}..${revisions.baseRevision}?topic=true`;
 }
 
 /** The JSON file summary paired with the raw diff. */

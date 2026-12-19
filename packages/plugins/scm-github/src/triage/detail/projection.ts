@@ -7,7 +7,10 @@ import {
   projectTriageDisplayTextV1,
   type TriageBoundedTextV1,
 } from '@happier-dev/triage-protocol/v1';
-import type { TriageReviewPublicationHeadLineSpanV1 } from '@happier-dev/triage-sources/runtime';
+import {
+  projectTriageReviewPublicationHeadLineSpanV1,
+  type TriageReviewPublicationHeadLineSpanV1,
+} from '@happier-dev/triage-sources/runtime';
 
 import type { GithubCheckObservationV1, GithubCheckActionsTargetV1 } from '../checks.js';
 import type { GithubPatchEvidenceV1 } from './contracts.js';
@@ -639,9 +642,9 @@ function projectPatchEvidence(
       beforeRemaining = header[1] === undefined ? 1 : Number(header[1]);
       afterRemaining = header[3] === undefined ? 1 : Number(header[3]);
       if (headSpans !== undefined && afterRemaining > 0) {
-        const startLine = Number(header[2]);
-        valid = valid && startLine > 0 && Number.isSafeInteger(startLine + afterRemaining);
-        headSpans.push({ startLine, lineCount: afterRemaining });
+        const span = projectTriageReviewPublicationHeadLineSpanV1(Number(header[2]), afterRemaining);
+        if (span === null) valid = false;
+        else headSpans.push(span);
       }
       hasHunk = true;
     } else if (line.startsWith('+') && hasHunk) { added += 1; afterRemaining -= 1; }

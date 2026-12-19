@@ -32,6 +32,7 @@ import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeE
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useReviewDetail } from '../useReviewDetail';
+import { openedReviewDetailContent } from '@/sync/engine/reviews/detail';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { ReviewReadFailure } from '../ReviewReadFailure';
@@ -420,6 +421,29 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
   const detail = useReviewDetail(reviewId, { scope,
     includeRecord: needsRecord, openedContent: props.openedContent });
   const artifact = needsRecord ? detail.data?.artifact ?? props.artifact : props.artifact;
+  const record = React.useMemo((): ReviewArtifactV1 | null => {
+    if (needsRecord) return detail.data?.record ?? null;
+    if (typeof artifact?.body !== 'string') return null;
+    try {
+      return openReviewArtifactV1({ artifactId: artifact.id, header: artifact.rawHeader ?? artifact.header ?? {}, body: artifact.body });
+    } catch {
+      return null;
+    }
+  }, [needsRecord, detail.data?.record, artifact?.body, artifact?.header, artifact?.id, artifact?.rawHeader]);
+  const [tab, setTab] = React.useState<ReviewDetailTabId>('findings');
+  const presented = useLayoutPresentationActive();
+  const commentServerId = detail.scope?.serverId;
+  const commentAccountId = detail.scope?.accountId;
+  const pendingContent = React.useMemo(() => needsRecord && commentServerId && commentAccountId && reviewId
+    ? openedReviewDetailContent({ serverId: commentServerId, accountId: commentAccountId }, reviewId)
+    : undefined, [needsRecord, commentServerId, commentAccountId, reviewId]);
+  const openingRecord = needsRecord && (detail.status === 'idle' || detail.status === 'loading');
+  const comments = useReviewComments({
+    scope: detail.scope,
+    reviewId: record?.reviewId ?? (openingRecord ? reviewId : null),
+    openedContent: props.openedContent ?? pendingContent,
+    enabled: presented && tab !== 'runs',
+  });
   // A link can name a Home this device doesn't know, is signed out of or can't read: that Home settles, never loads.
   if (props.serverId !== undefined && resolution.kind !== 'bound' && resolution.kind !== 'resolving') {
     return <UnboundSessionHomeScopeCard resolution={resolution} serverId={props.serverId} testIDPrefix="review-detail" />;
@@ -436,6 +460,7 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
   }
   return <ServerCredentialAccountScopeBindingProvider serverId={detail.scope?.serverId ?? null} state={detail.bindingState}>
     <OpenedReviewDetailHost {...props} artifact={artifact} detail={detail}
+    record={record} tab={tab} setTab={setTab} presented={presented} comments={comments}
     bodyState={typeof artifact.body === 'string' ? 'ready' : detail.status === 'error' ? 'failed'
       : detail.data ? 'missing' : props.bodyState ?? 'loading'} onRetry={props.onRetry ?? detail.refresh} />
   </ServerCredentialAccountScopeBindingProvider>;
@@ -444,20 +469,16 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
 function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 'bodyState' | 'onRetry'> & Readonly<{
   artifact: DecryptedArtifact;
   detail: ReturnType<typeof useReviewDetail>;
+  record: ReviewArtifactV1 | null;
+  tab: ReviewDetailTabId;
+  setTab: (tab: ReviewDetailTabId) => void;
+  presented: boolean;
+  comments: ReturnType<typeof useReviewComments>;
   bodyState: 'ready' | 'loading' | 'missing' | 'failed';
   onRetry: () => void;
 }>): React.ReactElement {
-  const { artifact } = props;
+  const { artifact, record, detail, tab, setTab, presented, comments } = props;
   const router = useRouter();
-  const record = React.useMemo((): ReviewArtifactV1 | null => {
-    if (typeof artifact.body !== 'string') return null;
-    try {
-      return openReviewArtifactV1({ artifactId: artifact.id, header: artifact.rawHeader ?? artifact.header ?? {}, body: artifact.body });
-    } catch {
-      return null;
-    }
-  }, [artifact.body, artifact.header, artifact.id, artifact.rawHeader]);
-  const { detail } = props;
   const scope = detail.scope;
   const noticeServerIds = React.useMemo(() => {
     const id = artifact.sourceServerId ?? scope?.serverId;
@@ -476,7 +497,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const [selected, setSelected] = React.useState<number | null>(null);
   const selectedRound = selected ?? props.roundOrdinal ?? lastOrdinal;
   const embedded = props.presentation === 'embedded';
-  const [tab, setTab] = React.useState<ReviewDetailTabId>('findings');
   const [openFinding, setOpenFinding] = React.useState<string | null>(props.focusThreadId ?? null);
   const [changesView, setChangesView] = React.useState<'files' | 'walkthrough'>('files');
   const [submitOpen, setSubmitOpen] = React.useState(false);
@@ -485,8 +505,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const canEdit = readArtifactAccessCapabilities(artifact.access).canEdit;
   const [changesReviewer, setChangesReviewer] = React.useState<Readonly<{ key: string; engineId: string | null }>>({ key: selectionKey, engineId: null });
   const selectedChangesReviewer = changesReviewer.key === selectionKey ? changesReviewer.engineId : null;
-  const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canEdit });
-  useListSelectionBarPresence(canEdit ? selectionStore : null);
+  const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canEdit && !embedded });
+  useListSelectionBarPresence(canEdit && !embedded ? selectionStore : null);
   // Selection is a mode behind Select (lab `detail-bulk`): rows show only their status glyph until it starts.
   const selecting = React.useSyncExternalStore(selectionStore.subscribe, () => {
     const selection = selectionStore.getSnapshot();
@@ -495,7 +515,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const requester = reviewRequesterPrincipal(record?.requestedBy, scope?.serverId);
   const requesterAccountId = requester?.accountId ?? null;
   const principals = React.useMemo(() => humanPrincipals(human, requesterAccountId, scope?.accountId ?? null), [human, requesterAccountId, scope?.accountId]);
-  const { names } = useSharePrincipalNames(!personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null);
+  const { names } = useSharePrincipalNames(!embedded && !personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null);
   const humanActions = useReviewHumanActions(scope, human);
   const round = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
   const qualityAggregation = useSetting('reviewQualityAggregation');
@@ -514,14 +534,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     { id: 'runs', count: (round ? reviewRoundReviewerRowCount(round) : 0) || null },
     { id: 'activity' },
   ], [round]);
-  const activeTab = tabs.some(item => item.id === tab) ? tab : tabs[0]!.id;
-  const presented = useLayoutPresentationActive();
-  const comments = useReviewComments({ scope, reviewId: record?.reviewId ?? null,
-    openedContent: props.openedContent ?? detail.data?.openedContent,
-    enabled: presented && activeTab !== 'runs' });
+  const activeTab = tab;
   const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
-  // Share and Delete are the Artifact owner's operations, as on every other Artifact page (plan 04 D parity).
-  const operations = useArtifactOperations(artifact, props.onDeleted, props.addressedScope);
   const audienceResource = React.useMemo(() => ({ artifactId: artifact.id, header: {}, ownerAccountId: artifact.ownerAccountId,
     access: artifact.access, ...(artifact.publicAudience ? { publicAudience: artifact.publicAudience } : {}) }),
   [artifact.access, artifact.id, artifact.ownerAccountId, artifact.publicAudience]);
@@ -646,7 +660,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const roundComments = React.useMemo(() => selectedChangesReviewer === null ? allRoundComments
     : filterReviewChangesComments(allRoundComments, { roundOrdinal: selectedRound, reviewerId: selectedChangesReviewer }),
   [allRoundComments, selectedChangesReviewer, selectedRound]);
-  const viewCommands = useCurrentUiContextLocalCommands([
+  const viewCommands = useCurrentUiContextLocalCommands(embedded ? [] : [
     { key: 'review.detail.tab', title: t('runPage.review.findings'), description: 'Open a Review tab with {tab: findings | changes | runs | activity}.', invoke: input => {
       if (!isJsonObject(input)) return false;
       const next = tabs.find(item => item.id === input.tab);
@@ -695,8 +709,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const toggleFinding = React.useCallback((commentId: string) => {
     if (pushedFindingId === commentId) return;
     if (phone && openedFindingRef.current !== commentId) { router.push(artifactViewRoute(artifact.id, { thread: commentId }) as never); return; }
-    void viewCommands.invoke('review.detail.open_finding', { commentId: openedFindingRef.current === commentId ? null : commentId });
-  }, [artifact.id, phone, pushedFindingId, router, viewCommands]);
+    const next = openedFindingRef.current === commentId ? null : commentId;
+    if (embedded) {
+      // The embedded row supplies its own mounted finding ID. This is local expansion.
+      setOpenFinding(next);
+      return;
+    }
+    void viewCommands.invoke('review.detail.open_finding', { commentId: next });
+  }, [artifact.id, embedded, phone, pushedFindingId, router, viewCommands]);
   React.useEffect(() => { setOpenFinding(props.focusThreadId ?? null); }, [artifact.id, props.focusThreadId]);
   const submitVerdict = humanActions.submitVerdict;
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {
@@ -858,7 +878,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
             canAct={canEdit} onAnswer={findings.setReplyToQuestion} />
         </ItemGroup> : null}
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={findingsFollowOverview || findings.questions.length > 0} />
-          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} followsSection={findingsFollowOverview || findings.questions.length > 0} hasMore={comments.cursor != null}
+          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} embedded={embedded} followsSection={findingsFollowOverview || findings.questions.length > 0} hasMore={comments.cursor != null}
               selection={listSelection}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
@@ -940,8 +960,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const bulkBar = canEdit ? <ReviewFindingBulkBar store={selectionStore} pending={comments.pending}
     scope={scope} onDecide={findings.onDecideMany} onCreateTask={findings.createTask} /> : null;
   return (
-    <ReviewPagePluginContent reviewId={artifact.id} serverId={artifact.sourceServerId ?? scope?.serverId ?? null}
-      accountLifetime={detail.lifetime} selection={props.pluginPageSelection}>{menu => {
+    <ReviewArtifactPageContent artifact={artifact} addressedScope={props.addressedScope} onDeleted={props.onDeleted}
+      reviewId={artifact.id} serverId={artifact.sourceServerId ?? scope?.serverId ?? null}
+      accountLifetime={detail.lifetime} selection={props.pluginPageSelection}>{(menu, operations) => {
     const headerMenu: readonly PageHeaderMenuAction[] = [...(canSubmit && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
         disabled: implementAction.disabled, onSelect: implementFindings }] : []),
         ...(newRoundAction && primaryAction !== newRoundAction ? [{ id: 'new-round', testID: 'review-detail:new-round',
@@ -1045,8 +1066,20 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     {activeTab === 'findings' ? bulkBar : null}
     {runningWorkflowRunId && canEdit ? <ReviewRunStop runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction} /> : null}
     </View>
-    ); }}</ReviewPagePluginContent>
+    ); }}</ReviewArtifactPageContent>
   );
+}
+
+// The full page alone owns Artifact sharing and deletion.
+function ReviewArtifactPageContent(props: Omit<React.ComponentProps<typeof ReviewPagePluginContent>, 'children'> & Readonly<{
+  artifact: DecryptedArtifact;
+  addressedScope?: ServerAccountScope;
+  onDeleted?: (artifactId: string) => void;
+  children: (menu: readonly PageHeaderMenuAction[], operations: ReturnType<typeof useArtifactOperations>) => React.ReactNode;
+}>) {
+  const { artifact, addressedScope, onDeleted, children, ...page } = props;
+  const operations = useArtifactOperations(artifact, onDeleted, addressedScope);
+  return <ReviewPagePluginContent {...page}>{menu => children(menu, operations)}</ReviewPagePluginContent>;
 }
 
 function ReviewFindingBulkBar(props: Readonly<{

@@ -727,12 +727,10 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
   });
 
   it('follows the provider raw-diff redirect, keeps diffstat, and truncates the result by Action bytes', async () => {
-    const redirected = 'https://api.bitbucket.org/2.0/repositories/x/y/diff/main..feature';
     const oversized = `diff --git a/a.ts b/a.ts\n${'"\\\n'.repeat(4_000_000)}🚀`;
     const seam = harness((url) => {
       if (url.endsWith('/pullrequests/42/diff')) {
-        // HttpService follows the provider redirect and returns its final resource.
-        return { bodyBytes: oversized, finalUrl: redirected };
+        return { bodyBytes: oversized };
       }
       if (url.includes('/pullrequests/42/diffstat')) {
         return envelope([{

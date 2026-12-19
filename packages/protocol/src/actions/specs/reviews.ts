@@ -1,6 +1,7 @@
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../actionIdsReviewHumanV1.js';
 import { ReviewHumanGetInputV1Schema, ReviewHumanActionStateV1Schema, ReviewReviewersSetInputV1Schema, ReviewVerdictActionInputV1Schema, ReviewVerdictSubmitInputV1Schema } from '../../reviews/reviewHumanV1.js';
 import { ReviewListRequestV1Schema, ReviewListResponseV1Schema, ReviewGetRequestV1Schema, ReviewGetResponseV1Schema, ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema } from '../../reviews/reviewListV1.js';
+import { REVIEW_CREATION_AUDIENCE_PATH_V1, ReviewCreationAudienceRequestV1Schema, ReviewCreationAudienceV1Schema } from '../../reviews/reviewCreationAudienceV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -20,7 +21,7 @@ import { ReviewPrepareRoundInputV1Schema, ReviewPreparedRoundV1Schema, ReviewSet
   ReviewNewRoundInputV1Schema, ReviewNewRoundResultV1Schema } from '../../reviews/reviewRoundActionsV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewArtifactV1.js';
 import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
-import { REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
+import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
 
 const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({
   engineId: ReviewEngineIdSchema,
@@ -51,6 +52,7 @@ function createReviewActionSpecs(): readonly [
   PreNormalizedActionSpec & { readonly id: 'reviews.list'; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewListRequestV1Schema; readonly outputSchema: typeof ReviewListResponseV1Schema },
   PreNormalizedActionSpec & { readonly id: 'review.get'; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewGetRequestV1Schema; readonly outputSchema: typeof ReviewGetResponseV1Schema },
   PreNormalizedActionSpec & { readonly id: 'review.history.list'; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewHistoryRequestV1Schema; readonly outputSchema: typeof ReviewHistoryResponseV1Schema },
+  PreNormalizedActionSpec & { readonly id: typeof REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1; readonly approval: { readonly result: 'required' }; readonly requiredAuthority: 'account_automation'; readonly inputSchema: typeof ReviewCreationAudienceRequestV1Schema; readonly outputSchema: typeof ReviewCreationAudienceV1Schema },
   PreNormalizedActionSpec & { readonly id: 'review.start'; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewStartInputSchema; readonly outputSchema: typeof StrictJsonValueSchema },
   PreNormalizedActionSpec & { readonly id: typeof REVIEW_IMPORT_ACTION_ID_V1; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewImportInputSchema; readonly outputSchema: typeof StrictJsonValueSchema },
   PreNormalizedActionSpec & { readonly id: 'review.apply'; readonly approval: { readonly result: 'optional'; readonly flow: 'deferred' }; readonly inputSchema: typeof ReviewFindingsApplyInputV1Schema; readonly outputSchema: typeof ReviewFindingsApplyResultV1Schema },
@@ -166,6 +168,17 @@ function createReviewActionSpecs(): readonly [
     inputHints: { fields: [{ path: 'reviewId', title: 'Review', widget: 'text', required: true },
       { path: 'workflowId', title: 'Workflow', widget: 'text', required: true }] },
     inputSchema: ReviewHistoryRequestV1Schema, outputSchema: ReviewHistoryResponseV1Schema,
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'account', requiredAuthority: 'account_automation',
+    approval: { result: 'required' }, title: 'Preview Review audience', safety: 'safe', sideEffectClass: 'read',
+    description: 'Read the Team audience a new Review would receive for the selected Project Source.',
+    placements: [], surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
+    bindings: { mcpToolName: 'review_creation_audience_preview', voiceClientToolName: 'review_creation_audience_preview' },
+    serverTransport: { method: 'POST', path: REVIEW_CREATION_AUDIENCE_PATH_V1 },
+    cli: { acceptsServerId: true, commands: [{ path: ['review', 'creation-audience', 'preview'], visibility: 'canonical' }] },
+    inputHints: { fields: [{ path: 'projectSourceId', title: 'Project source', widget: 'text', required: true }] },
+    inputSchema: ReviewCreationAudienceRequestV1Schema, outputSchema: ReviewCreationAudienceV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'review.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},

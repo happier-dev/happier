@@ -122,6 +122,7 @@ export const SIDE_QUESTION_PROMOTE_ACTION_ID = 'side_question.promote' as const;
 export const SIDE_QUESTION_START_ACTION_ID = 'subagents.side_question.start' as const;
 export const SESSION_SUBAGENTS_GET_ACTION_ID = 'sessions.subagents.get' as const;
 export const SESSION_SUBAGENTS_CONTROL_ACTION_ID = 'sessions.subagents.control' as const;
+export const REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 = 'review.creation_audience.preview' as const;
 export const REVIEW_ENGINES_LIST_ACTION_ID_V1 = 'review.engines.list' as const;
 export const REVIEW_START_ACTION_ID_V1 = 'review.start' as const;
 export const REVIEW_IMPORT_ACTION_ID_V1 = 'review.import' as const;
@@ -957,7 +958,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     SIDE_QUESTION_START_ACTION_ID,
     'voice_agent.start',
   ],
-  review_reads: ['reviews.list', 'review.get', 'review.history.list'],
+  review_reads: ['reviews.list', 'review.get', 'review.history.list', REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1],
   review_comments: [
     REVIEW_COMMENT_CREATE_ACTION_ID_V1,
     'reviews.comments.list',

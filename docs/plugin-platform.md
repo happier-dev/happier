@@ -3470,6 +3470,15 @@ notifies a selector only when its selected value changes by `Object.is`.
 Freshness, pending work, errors and subscription state remain separate snapshot
 dimensions available to the selector. Disabled bodies acquire nothing; typed
 projection does not add a second reader, watch or polling lifecycle.
+When the last live observer releases a watched snapshot, the store keeps its
+bytes and marks them stale. On resume, a matching admitted identity or digest
+restores freshness without a duplicate read. A changed or unknown baseline
+waits for the existing read. Review counts and finding rows wait for that
+confirmation before appearing as current.
+In 0.3 development source, Resource hooks in a retained `Tabs` panel release
+their read and watch demand while the panel is hidden. On return they resume
+through the same Resource entry and reconcile with its retained value. Other
+active consumers can keep the shared entry live.
 In unreleased 0.3 source, a same-process host producer can supply its reconciled
 immutable content identity to this same store. The store then compares that
 identity without requesting transport bytes or a digest; the typed producer

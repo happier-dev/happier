@@ -83,6 +83,8 @@ export { shouldCompleteTriagePostMutation, completeTriagePostMutationIfNeeded } 
 export { executeTriageReviewWorkspaceActionV1 } from './invocation/reviewWorkspace.js';
 export {
   isTriageReviewPublicationHeadAnchorCoveredV1,
+  projectTriageReviewPublicationHeadLineSpanV1,
+  projectTriageReviewPublicationHeadLineSpansV1,
   readTriageReviewPublicationHeadAnchorV1,
   type TriageReviewPublicationHeadAnchorV1,
   type TriageReviewPublicationHeadLineSpanV1,

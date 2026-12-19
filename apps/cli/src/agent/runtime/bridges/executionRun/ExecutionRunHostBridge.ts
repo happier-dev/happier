@@ -172,7 +172,7 @@ import { readExecutionRunParentSessionPermissionResponseTarget } from '@/agent/e
 import { buildRunScopedExecutionPermissionRequestId } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
-import { normalizeStructuredQuestionPermissionAnswers } from '@/agent/permissions/structuredQuestionAnswers';
+import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions } from '@/agent/permissions/structuredQuestionAnswers';
 import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
 import { createExecutionRunCodedError, createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode, markExecutionRunStartPreparationFailure } from './errors';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
@@ -185,12 +185,12 @@ import type {
 import { runWithExecutionRunTranscriptCustody, createExecutionRunTranscriptProjection } from './messages/sessionStateEmission';
 import { createExecutionRunTranscriptCustodyError, isExecutionRunTranscriptCustodyError } from './executionRunTranscriptPublisher';
 import { logger } from '@/ui/logger';
-import { runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/runPermissionModePromptLoop';
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { projectExecutionRunPublicState, readBackendExecutionRunTurnInFlight, type ExecutionRunPublicStateUpdateOptions } from './publicState';
-import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunQuestionOfferSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
   LaunchSecretReferenceOverlayError,
   attachLaunchSecretReferenceOverlayProviderError,
@@ -2417,6 +2417,30 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(questionRequestIds.length > 0 && !onlyQuestions ? { questionRequestIds } : {}),
       ...(requests.length === pending.length ? { requests } : {}),
     };
+  }
+
+  projectDetachedQuestionOffers(run: ExecutionRunState, requestIds: readonly string[]): ReturnType<ExecutionRunHostBridgeContract['projectDetachedQuestionOffers']> {
+    const controller = this.controllers.get(run.runId);
+    const store = controller?.kind === 'backend' ? controller.currentInputPermissionRequestStore?.store : undefined;
+    if (!store?.readOutstandingRequest) return [];
+    return runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(run.runId), () => requestIds.flatMap(requestId => {
+      const request = store.readOutstandingRequest?.(requestId);
+      if (!request) return [];
+      const questions = readStructuredQuestionPermissionQuestions(request).map(question => {
+        const prompt = redactTranscriptSecrets(question.prompt);
+        if (question.type === 'text') return { ...question, prompt };
+        return { ...question, prompt, choices: question.choices.map(choice => ({
+          ...choice, label: redactTranscriptSecrets(choice.label),
+          ...(choice.description === undefined ? {} : { description: redactTranscriptSecrets(choice.description) }),
+        })) };
+      });
+      // A legacy answer key may be the prompt or choice text itself. A masked key
+      // would no longer address the original question, so omit that whole form.
+      if (questions.some(question => redactTranscriptSecrets(question.id) !== question.id
+        || (question.type !== 'text' && question.choices.some(choice => redactTranscriptSecrets(choice.id) !== choice.id)))) return [];
+      const offer = ExecutionRunQuestionOfferSchema.safeParse({ requestId, questions });
+      return offer.success ? [offer.data] : [];
+    }));
   }
 
   projectPublicState(run: ExecutionRunState): ExecutionRunPublicState {

@@ -17,7 +17,7 @@ import { gitlabDetailTabDeclaration } from '../ui/detail/tabDeclarations.js';
  */
 
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import type { ActionConfirmationInputField, PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
+import type { ActionConfirmationInputField, ActionInputHints, PluginActionInvocationSurfaceV2 } from '@happier-dev/plugin-sdk/actions';
 import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   TriageSourceDescriptorV1Schema,
@@ -276,10 +276,11 @@ const sourceOperations = TriageSourcesContributionProtocolV1.operations;
  * carries no account at all: producing account references is what it performs,
  * and its published input has no position a binding could name.
  */
-const INSTANCE_ACCOUNT_BINDINGS = Object.freeze([Object.freeze({
+const INSTANCE_ACCOUNT_BINDING = Object.freeze({
   path: 'instance.binding.account',
   purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE,
-})]);
+});
+const INSTANCE_ACCOUNT_BINDINGS = Object.freeze([INSTANCE_ACCOUNT_BINDING]);
 
 export const GITLAB_REVIEW_WORKSPACE_EXECUTION = { target: 'daemon' } as const;
 
@@ -299,6 +300,7 @@ type TriageActionDeclaration = Readonly<{
   operation?: typeof TRIAGE_REVIEW_WORKSPACE_OPERATION_V1;
   confirmation?: Readonly<{ title: string; confirmLabel: string; inputFields: readonly ActionConfirmationInputField[] }>;
   confirmationWhen?: Readonly<{ presentUserUi: false }>;
+  inputHints?: ActionInputHints;
   inputSchema: PluginJsonSchema;
   resultSchema: PluginJsonSchema;
   hostAccess: readonly string[];
@@ -360,6 +362,10 @@ function declareOperationAction(input: Readonly<{
     ...(input.role === 'prepareReviewWorkspace' || input.role === 'verifyReviewWorkspace'
       ? { operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1 } : {}),
     ...(input.role === 'prepareReviewWorkspace' ? {
+      inputHints: { fields: [{
+        path: INSTANCE_ACCOUNT_BINDING.path, title: 'GitLab account', widget: 'select',
+        required: true, connectedAccountOptions: true,
+      }] } satisfies ActionInputHints,
       confirmation: {
         title: 'Prepare GitLab review workspace',
         confirmLabel: 'Prepare workspace',

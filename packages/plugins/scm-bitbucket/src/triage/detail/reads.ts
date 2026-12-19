@@ -229,6 +229,7 @@ export async function readBitbucketRawDiff(
   }
   const result = await dependencies.client.requestRawDiff({
     url,
+    redirect: 'follow',
     ...(dependencies.signal === undefined ? {} : { signal: dependencies.signal }),
   });
   return result.ok

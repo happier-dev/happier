@@ -30,7 +30,7 @@ export function formatHappierReviewRange(from: string, to: string): string {
 
 /**
  * A moved pull request's one offer (lab pr-moved): what moved, then Review new commits and Review all changes as
- * equal choices. A refused range says why and offers only Review all changes; equal heads start nothing.
+ * equal choices. A refused range says why and offers only Review all changes; equal heads and ranges outside this Review’s scope start nothing.
  */
 export function HappierReviewNewCommits(
   props: HappierReviewNewCommitsProps,
@@ -39,7 +39,7 @@ export function HappierReviewNewCommits(
   const range = props.reviewedHead ? formatHappierReviewRange(props.reviewedHead, props.observedHead) : null;
   const refusal = props.refusal ?? (range === null ? 'baseline_unavailable' : null);
   const allChanges =
-    refusal === 'no_new_commits' ? null : (
+    refusal === 'no_new_commits' || refusal === 'no_changes_in_scope' ? null : (
       <Button
         testID="review-new-commits:all-changes"
         variant="plain"
@@ -93,6 +93,7 @@ export function HappierReviewNewCommits(
 
 const REFUSAL_FALLBACK = {
   no_new_commits: 'No new commits since {from}',
+  no_changes_in_scope: 'The new commits don’t change any files in this review’s scope.',
   baseline_unavailable:
     'The reviewed commit isn’t known, so only a full review can run',
   baseline_not_ancestor:

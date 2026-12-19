@@ -51,6 +51,7 @@ import { ProviderAgentTargetKeySchema } from '../../providers/ids.js';
 import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { ReviewFindingsV2Schema } from '../../messages/structured/reviewFindingsV2.js';
+import { InteractionTransientQuestionV1Schema } from '../../plugins/interactions/transientV1.js';
 import { readSessionRuntimeIssueCode, SessionRuntimeIssueV1Schema } from '../../sessions/control/runtimeIssueV1.js';
 import { projectSessionRuntimeIssueMetadataV1 } from '../../sessions/control/runtimeIssueMetadataV1.js';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../../teams/credentials/sessionBindingRejectionV1.js';
@@ -400,6 +401,11 @@ export const ExecutionRunGetRequestSchema = lazyZodSchema(() => z.looseObject({
 }));
 export type ExecutionRunGetRequest = z.infer<typeof ExecutionRunGetRequestSchema>;
 
+export const ExecutionRunQuestionOfferSchema = lazyZodSchema(() => z.strictObject({
+  requestId: z.string().check(z.minLength(1)),
+  questions: z.array(InteractionTransientQuestionV1Schema).check(z.minLength(1)),
+}));
+
 export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
     run: typeof ExecutionRunPublicStateSchema;
     latestToolResult: z.ZodMiniOptional<z.ZodMiniUnknown>;
@@ -408,11 +414,13 @@ export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
         payload: z.ZodMiniUnknown;
     }, z.core.$loose>>;
     reviewFindings: z.ZodMiniOptional<typeof ReviewFindingsV2Schema>;
+    questionOffers: z.ZodMiniOptional<z.ZodMiniArray<typeof ExecutionRunQuestionOfferSchema>>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   run: ExecutionRunPublicStateSchema,
   latestToolResult: z.optional(z.unknown()),
   structuredMeta: z.optional(z.looseObject({ kind: z.string(), payload: z.unknown() })),
   reviewFindings: z.optional(ReviewFindingsV2Schema),
+  questionOffers: z.optional(z.array(ExecutionRunQuestionOfferSchema)),
 }));
 export type ExecutionRunGetResponse = z.infer<typeof ExecutionRunGetResponseSchema>;
 

@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readReviewDetail } from '@/sync/api/reviews/detail';
@@ -74,6 +75,30 @@ export function observeReviewDetail(scope: ServerAccountScope, reviewId: string,
         release();
     };
 }
+/** The first native comment list can start while this mounted Review's Artifact codec is opening. */
+export function openedReviewDetailContent(scope: ServerAccountScope, reviewId: string): OpenedArtifactViewContent {
+    const target = targetFor(scope, reviewId);
+    return {
+        scope, artifactId: reviewId,
+        read: async signal => {
+            const status = getReviewDetailSnapshot(target.key).status;
+            if (status === 'loading' || status === 'refreshing') await loader.readIfNeeded(target, signal);
+            signal?.throwIfAborted();
+            const snapshot = getReviewDetailSnapshot(target.key);
+            const content = snapshot.data?.openedContent;
+            if (content) return content.read(signal);
+            const failure = snapshot.error ?? snapshot.data?.recordFailure;
+            if (failure?.code) {
+                throw createActionExecuteFailureError({
+                    ok: false, errorCode: failure.code, error: failure.code, details: failure.details,
+                    requestId: failure.requestId, effectAttempted: failure.effectAttempted, failureCause: failure.failureCause,
+                });
+            }
+            return null;
+        },
+    };
+}
+
 export function refreshReviewDetail(scope: ServerAccountScope, reviewId: string): Promise<void> {
     return loader.refresh(targetFor(scope, reviewId));
 }

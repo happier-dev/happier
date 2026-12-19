@@ -15249,6 +15249,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         reviewNewCommits: '審查新提交',
         reviewAllChanges: '審查所有變更',
         newCommitsNone: ({ from }) => `${from} 之後沒有新提交`,
+        newCommitsNoScopedChanges: '新提交未變更本次審查範圍內的任何檔案。',
         newCommitsBaselineUnavailable: '審查的提交未知，只能進行完整審查',
         newCommitsRewritten: ({ from }) => `${from} 之後分支已被改寫，只能進行完整審查`,
         runningSince: ({ time }) => `自 ${time} 起執行中`,

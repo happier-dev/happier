@@ -15369,6 +15369,7 @@ const pl: ReviewWalkthroughTranslations = {
         reviewNewCommits: 'Przejrzyj nowe commity',
         reviewAllChanges: 'Przejrzyj wszystkie zmiany',
         newCommitsNone: ({ from }) => `Brak nowych commitów od ${from}`,
+        newCommitsNoScopedChanges: 'Nowe commity nie zmieniają żadnych plików w zakresie tego przeglądu.',
         newCommitsBaselineUnavailable: 'Przejrzany commit jest nieznany, więc możliwy jest tylko pełny przegląd',
         newCommitsRewritten: ({ from }) => `Gałąź została przepisana od ${from}, więc możliwy jest tylko pełny przegląd`,
         runningSince: ({ time }) => `Trwa od ${time}`,

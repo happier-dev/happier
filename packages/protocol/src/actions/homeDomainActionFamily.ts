@@ -1,3 +1,4 @@
+import { ReviewCreationAudienceErrorV1Schema } from '../reviews/reviewCreationAudienceV1.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
 import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, REVIEW_GET_HEADER_ARTIFACT_QUERY_V1, REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetHttpResponseV1Schema, ReviewGetRequestV1Schema } from '../reviews/reviewListV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -239,6 +240,7 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   SessionLeavingKeepPinRefusalV1Schema,
   CustomerReferralFailureV1Schema,
   ReviewHumanErrorV1Schema,
+  ReviewCreationAudienceErrorV1Schema,
   ReviewCommentReadErrorV1Schema,
   AccountAvatarUpdateErrorV1Schema,
   AccountUsernameUpdateErrorV1Schema,

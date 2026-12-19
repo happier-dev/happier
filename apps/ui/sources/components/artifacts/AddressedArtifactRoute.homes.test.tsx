@@ -17,6 +17,7 @@ import {
 } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
 const navigation = vi.hoisted(() => ({ params: {} as Record<string, string> }));
 // Hoisted: the testkit's own imports load the credential store, which must see the web platform to read browser storage.
@@ -134,9 +135,10 @@ async function createHome(name: string, contentOf: ContentOf, owner = ACCOUNT[na
     return Response.json({}, { status: 404 });
   } });
   const store = (next: Content, version: number): DecryptedArtifact => {
-    const artifact: DecryptedArtifact = { id: ID, sourceServerId: fixture.scope.serverId, title: String(next.header.title), isDecrypted: true,
-      header: next.header, rawHeader: next.header, body: next.body, ownerAccountId: owner, access: 'owner', storageMode: 'plain',
-      headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version };
+    const title = String(next.header.title);
+    const artifact = { id: ID, sourceServerId: fixture.scope.serverId, title, isDecrypted: true,
+      header: { ...next.header, title }, rawHeader: next.header, body: next.body, ownerAccountId: owner, access: 'owner', storageMode: 'plain',
+      headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version } satisfies DecryptedArtifact;
     fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, owner));
     return artifact;
   };
@@ -378,7 +380,7 @@ describe('The body of a document on another Home', () => {
     expect(first.getTextContent()).not.toContain('current-home');
     await first.unmount();
 
-    other.store(widget(home => ({ kind: 'declarative', document: { version: 1, root: { kind: 'text', text: `Redrawn on ${home}` } } }))('other-home'), 2);
+    other.store(widget(home => ({ kind: 'declarative', document: { version: 1, root: { kind: 'text', text: `Redrawn on ${home}` } } }))('other-home', serverId), 2);
     const second = await openLink(current, serverId);
     await vi.waitFor(() => expect(second.getTextContent()).toContain('Redrawn on other-home'), WAIT);
     // The page's own read opened the definition; the widget reads no second copy, on either Home.
@@ -401,7 +403,8 @@ describe('The body of a document on another Home', () => {
       const instance = React.useMemo(() => ({ v: 1 as const, id: 'other-home-area', definition: { kind: 'artifact' as const, artifactId: ID },
         bindings: {} }), []);
       return <WidgetSurface scope={scope} instance={instance} descriptor={null} providedContext={EMPTY_CONTEXT}
-        presentation="content" appRuntime={runtime} accountLifetime={props.lifetime} testID="other-home-area" />;
+        presentation="content" appRuntime={runtime} accountLifetime={props.lifetime}
+        recordRevision={stableJsonStringify(instance)} testID="other-home-area" />;
     }
     function Area() {
       const { binding } = useServerCredentialAccountScopeBinding(serverId);

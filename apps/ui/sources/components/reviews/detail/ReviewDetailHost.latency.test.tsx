@@ -63,13 +63,64 @@ it('explains a body read refusal when opening a Review by id and opens its recov
     } finally { await screen.unmount(); }
 });
 
+it.each(['metadata', 'body'] as const)('preserves the typed %s failure in a cold comments window', async refusedRead => {
+    const artifact = reviewArtifact(`cold-${refusedRead}-refused-review`);
+    const detailGate = createDeferred<void>();
+    let commentsRequested = false;
+    const { buildReviewCommentFixture, storePlainReviewCommentFixture } = await import('@/dev/testkit/fixtures/reviewComments');
+    const stored = storePlainReviewCommentFixture(buildReviewCommentFixture({ reviewId: artifact.id, accountId: 'alice' }));
+    const refuseRead = () => Response.json({ error: 'database_transaction_conflict_exhausted', statusCode: 503 }, { status: 503 });
+    fixture = await createSessionFilesViewFixture({ request: async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/reviews/get') {
+            await detailGate.promise;
+            return refusedRead === 'metadata' ? refuseRead() : Response.json({ ...detailResponse(artifact), contentArtifact: undefined });
+        }
+        if (path === `/v1/artifacts/${artifact.id}`) return refuseRead();
+        if (path === '/v1/reviews/comments') {
+            commentsRequested = true;
+            return Response.json({ items: [stored], cursor: 'next' });
+        }
+        return null;
+    } });
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { observeReviewDetail, openedReviewDetailContent } = await import('@/sync/engine/reviews/detail');
+    const { reviewDetailKey, subscribeReviewDetail } = await import('@/sync/store/domains/reviews/detail');
+    const { createReviewCommentExecutor, loadReviewRunComments, readReviewRunComments, subscribeReviewRunComments } =
+        await import('@/sync/domains/reviews/comments/reviewRunComments');
+    const target = { scope: { serverId: fixture.scope.serverId, accountId: 'alice' }, reviewId: artifact.id };
+    const stopSnapshot = subscribeReviewDetail(reviewDetailKey(target.scope, target.reviewId), () => {});
+    const stopDetail = observeReviewDetail(target.scope, target.reviewId, { includeRecord: true });
+    const stopComments = subscribeReviewRunComments(target, () => {});
+    try {
+        const pending = loadReviewRunComments({ ...target,
+            execute: createReviewCommentExecutor(target.scope, openedReviewDetailContent(target.scope, target.reviewId)) });
+        await waitForHomeGovernance(() => expect(commentsRequested).toBe(true));
+        detailGate.resolve();
+        await expect(pending).rejects.toMatchObject({ errorCode: 'database_transaction_conflict_exhausted' });
+        expect(readReviewRunComments(target)).toMatchObject({
+            status: 'failed', comments: [], cursor: null,
+            failure: { errorCode: 'database_transaction_conflict_exhausted' },
+        });
+    } finally {
+        detailGate.resolve();
+        stopComments();
+        stopDetail();
+        stopSnapshot();
+    }
+});
+
 it('opens a known Review from one bundled detail read without a standalone Artifact body read', async () => {
     const artifact = reviewArtifact('bundled-review-latency');
+    const detailResponseGate = createDeferred<void>();
     const requests: { path: string; search: string; body: unknown }[] = [];
     fixture = await createSessionFilesViewFixture({ request: async (url, init) => {
         const { pathname: path, search } = new URL(String(url));
         requests.push({ path, search, body: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
-        if (path === '/v1/reviews/get') return Response.json(detailResponse(artifact));
+        if (path === '/v1/reviews/get') {
+            await detailResponseGate.promise;
+            return Response.json(detailResponse(artifact));
+        }
         if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
         return null;
     } });
@@ -80,6 +131,10 @@ it('opens a known Review from one bundled detail read without a standalone Artif
         const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { getReviewDetailSnapshot, reviewDetailKey } = await import('@/sync/store/domains/reviews/detail');
         const key = reviewDetailKey({ serverId: fixture.scope.serverId, accountId: 'alice' }, artifact.id);
+        await waitForHomeGovernance(() => expect(requests.filter(request =>
+            request.path === '/v1/reviews/get' || request.path === '/v1/reviews/comments').map(request => request.path).sort())
+            .toEqual(['/v1/reviews/comments', '/v1/reviews/get']));
+        detailResponseGate.resolve();
         await waitForHomeGovernance(() => expect(['ready', 'error']).toContain(getReviewDetailSnapshot(key).status));
         expect(getReviewDetailSnapshot(key).error).toBeNull();
         expect(screen.findByTestId('review-detail:tab:changes')).not.toBeNull();
@@ -87,7 +142,7 @@ it('opens a known Review from one bundled detail read without a standalone Artif
             .toEqual([{ search: '?includeContentArtifact=true', body: { reviewId: artifact.id } }]);
         expect(requests.filter(request => request.path === '/v1/artifacts/read'
             || request.path === `/v1/artifacts/${artifact.id}`)).toEqual([]);
-    } finally { await screen.unmount(); }
+    } finally { detailResponseGate.resolve(); await screen.unmount(); }
 });
 
 it('lets the reader open Changes from its ready record while person metadata is still pending', async () => {

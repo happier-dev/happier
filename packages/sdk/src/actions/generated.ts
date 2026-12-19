@@ -3407,6 +3407,9 @@ export type GeneratedActions = Readonly<{
   }> ;
   readonly review: Readonly<{
     readonly apply: (input: PublicActionInputById["review.apply"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.apply">>;
+    readonly creationAudience: Readonly<{
+      readonly preview: (input: PublicActionInputById["review.creation_audience.preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.creation_audience.preview">>;
+    }> ;
     readonly engines: Readonly<{
       readonly list: (input: PublicActionInputById["review.engines.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.engines.list">>;
     }> ;
@@ -7101,6 +7104,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     get review() {
       return (namespaces["review"] ??= {
         apply: (input: PublicActionInputById["review.apply"], options?: ActionExecutionOptions) => execute("review.apply", input, options),
+        creationAudience: {
+          preview: (input: PublicActionInputById["review.creation_audience.preview"], options?: ActionExecutionOptions) => execute("review.creation_audience.preview", input, options),
+        },
         engines: {
           list: (input: PublicActionInputById["review.engines.list"], options?: ActionExecutionOptions) => execute("review.engines.list", input, options),
         },

@@ -6,6 +6,8 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { ReviewCommentListRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentTransitionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
+import { reviewCommentTransitionAllowedV1 } from '@happier-dev/protocol/reviews/comments/mutation';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { buildReviewCommentFixture, flushHookEffects, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
@@ -20,6 +22,8 @@ import {
 } from '@/sync/domains/reviews/comments/reviewRunComments';
 
 import { ReviewCommentsSessionSurface } from './ReviewCommentsSessionSurface';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { ReviewCommentCard } from './ReviewCommentCard';
 import { ReviewCommentsList } from './ReviewCommentsList';
 import { ReviewCommentsPanel } from './ReviewCommentsPanel';
 
@@ -585,6 +589,108 @@ describe('ReviewCommentsSessionSurface', () => {
             expect(current.serverRevision).toBe(state === 'open' ? 4 : 5);
             expect(execute).toHaveBeenCalledWith('session.message.send', expect.objectContaining({ sessionId: 'chosen-session', message: expect.stringContaining('reviews.comments.setDisposition') }), expect.any(Object));
         }
+    });
+
+    it.each([
+        { state: 'open', receipt: { status: 'accepted', localId: 'delegation' }, reopenedState: 'delegated' },
+        { state: 'proposed', receipt: { status: 'held', localId: 'delegation', code: 'autonomous_check_in' }, reopenedState: 'delegated' },
+        { state: 'proposed', receipt: { status: 'rejected', code: 'session_input_target_unavailable' }, reopenedState: 'proposed' },
+        { state: 'pending_review', receipt: { status: 'outcomeUnknown', localId: 'delegation', code: 'session_input_admission_identity_mismatch' }, reopenedState: 'pending_review' },
+        { state: 'open', receipt: { status: 'failed', localId: 'delegation', code: 'resume_failed',
+            admissionResult: { status: 'accepted', localId: 'delegation' } }, reopenedState: 'open' },
+        { state: 'proposed', receipt: { status: 'outer-unknown', code: 'outcome_unknown' }, reopenedState: 'proposed' },
+    ] as const)('settles manual delegation from the Send receipt ($receipt.status)', async ({ state, receipt, reopenedState }) => {
+        let persisted = comment({ sessionId: 'chosen-session', state, serverRevision: 3 });
+        const statesAtSend: ReviewCommentV1['state'][] = [];
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            sessionSendMessage: async () => {
+                statesAtSend.push(persisted.state);
+                if (receipt.status === 'outer-unknown') {
+                    throw createActionExecuteFailureError({ ok: false, errorCode: receipt.code, error: receipt.code, effectAttempted: true });
+                }
+                return receipt;
+            },
+            reviewCommentAction: async ({ actionId, input }) => {
+                if (actionId === 'reviews.comments.list') return { items: [persisted], cursor: null };
+                if (actionId !== 'reviews.comments.transition') throw new Error(`unexpected action ${actionId}`);
+                const request = ReviewCommentTransitionRequestV1Schema.parse(input);
+                expect(request.expectedState).toBe(persisted.state);
+                expect(request.expectedServerRevision).toBe(persisted.serverRevision);
+                expect(reviewCommentTransitionAllowedV1(persisted.state, request.toState)).toBe(true);
+                persisted = { ...persisted, state: request.toState, serverRevision: persisted.serverRevision + 1 };
+                return { comment: persisted };
+            },
+        }));
+        const execute = async (actionId: ActionId, input: unknown) => {
+            const result = await executor.execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            return result.result;
+        };
+        const surface = <ReviewCommentsSessionSurface scope={RUN.scope} sessionId="chosen-session" execute={execute} />;
+        const screen = await renderScreen(surface);
+        await vi.waitFor(() => expect(screen.findHostByTestId('review-comment-comment-1')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-comment-comment-1-more');
+        await settleMenu();
+        await screen.pressByTestIdAsync('review-comment-comment-1-delegate');
+        await settleMenu();
+
+        expect.soft(statesAtSend).toEqual([state]);
+        if (receipt.status !== 'accepted' && receipt.status !== 'held') {
+            expect.soft(screen.findAllByType(SurfaceStateCard).some(card => card.props.diagnosticCode === receipt.code)).toBe(true);
+            const retry = screen.findByTestId('review-comments-mutation-error-retry');
+            if (receipt.status === 'failed' || receipt.status === 'outer-unknown') {
+                expect.soft(retry).toBeNull();
+            } else {
+                expect.soft(retry).not.toBeNull();
+            }
+            if (receipt.status !== 'rejected') {
+                expect.soft(screen.getTextContent()).toContain('files.reviewComments.durable.delegationCheckSession');
+            }
+        }
+        await screen.unmount();
+        resetReviewRunCommentsForTests();
+        const reopened = await renderScreen(surface);
+        await vi.waitFor(() => expect(reopened.findAllByType(ReviewCommentCard)).toHaveLength(1));
+        expect(reopened.findAllByType(ReviewCommentCard)[0]?.props.comment.state).toBe(reopenedState);
+        expect(statesAtSend).toEqual([state]);
+    });
+
+    it('refreshes a comment that changed after Send admission without sending twice', async () => {
+        let persisted = comment({ sessionId: 'chosen-session', state: 'open', serverRevision: 3 });
+        const send = vi.fn(async () => {
+            persisted = { ...persisted, body: 'Edited while Send was admitted', serverRevision: 4 };
+            return { status: 'accepted' as const, localId: 'delegation' };
+        });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            sessionSendMessage: send,
+            reviewCommentAction: async ({ actionId, input }) => {
+                if (actionId === 'reviews.comments.list') return { items: [persisted], cursor: null };
+                if (actionId !== 'reviews.comments.transition') throw new Error(`unexpected action ${actionId}`);
+                const request = ReviewCommentTransitionRequestV1Schema.parse(input);
+                if (request.expectedServerRevision !== persisted.serverRevision) {
+                    throw createActionExecuteFailureError({ ok: false, errorCode: 'review_comment_conflict', error: 'Comment revision changed' });
+                }
+                persisted = { ...persisted, state: request.toState, serverRevision: persisted.serverRevision + 1 };
+                return { comment: persisted };
+            },
+        }));
+        const execute = async (actionId: ActionId, input: unknown) => {
+            const result = await executor.execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            return result.result;
+        };
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} sessionId="chosen-session" execute={execute} />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('review-comment-comment-1')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-comment-comment-1-more');
+        await settleMenu();
+        await screen.pressByTestIdAsync('review-comment-comment-1-delegate');
+        await settleMenu();
+        expect(screen.findAllByType(SurfaceStateCard).some(card => card.props.diagnosticCode === 'review_comment_conflict')).toBe(true);
+        expect(screen.findByTestId('review-comments-mutation-error-retry')).toBeNull();
+        await screen.pressByTestIdAsync('review-comments-mutation-error-refresh');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Edited while Send was admitted'));
+        expect(persisted.state).toBe('open');
+        expect(send).toHaveBeenCalledOnce();
     });
 
     it('renders durable active/history comments and preserves last-known rows only while refresh is pending', async () => {

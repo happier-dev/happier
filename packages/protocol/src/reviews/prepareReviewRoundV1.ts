@@ -1,4 +1,4 @@
-import { ScmComparisonSourceSchema, ScmRevisionRangeV1Schema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
+import { formatScmPullRequestAddress, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
 import type { ScmLogListRequest, ScmLogListResponse } from '../scm/index.js';
 import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '../scm/diffSummary.js';
 import { RpcError } from '../rpc/errors.js';
@@ -154,7 +154,7 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
         readPullRequestHead: readPullRequestHead && (request => readPullRequestHead(request, retained.target)),
         readHistory: readHistory && (request => readHistory(request, retained.target)),
       });
-      if (!captured.scopeInventory.files.length) refuseNewCommits('no_new_commits');
+      if (!captured.scopeInventory.files.length) refuseNewCommits('no_changes_in_scope');
       comparison = captured.comparison;
     } else {
       comparison = await captureComparison(pullRequest ? { ...input, source: livePullRequestSource(pullRequest) } : input);
@@ -206,12 +206,15 @@ export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmC
   admittedCwd?: string): string {
   const pullRequest = input.scmPullRequestReviewScope?.pullRequest;
   const knownTitle = readRecord(pullRequest).title;
-  if (typeof knownTitle === 'string' && knownTitle.trim()) return knownTitle.trim();
+  const explicitTitle = typeof knownTitle === 'string' ? knownTitle.trim() : '';
   const source = comparison?.source ?? captureSource;
-  const capturedTitle = comparison?.pullRequest?.title?.trim();
-  if (source?.kind === 'pullRequest' && capturedTitle) return capturedTitle;
+  if (source?.kind === 'pullRequest') {
+    const title = explicitTitle || comparison?.pullRequest?.title?.trim();
+    const address = formatScmPullRequestAddress(source.locator);
+    return title ? `${title} · ${address}` : address;
+  }
+  if (explicitTitle) return explicitTitle;
   switch (source?.kind) {
-    case 'pullRequest': return `${source.locator.repository}#${source.locator.number}`;
     case 'branch': return shortReviewRefV1(source.head);
     case 'commit': return shortReviewRefV1(source.commit);
     case 'revisionRange': return `${shortReviewRefV1(source.baseOid)} → ${shortReviewRefV1(source.headOid)}`;
@@ -296,7 +299,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     const diagnostic = scmReviewScope.diagnostics[0];
     throw new RpcError(diagnostic?.message ?? 'The selected review scope is unavailable.', diagnostic?.code ?? 'scm_status_unavailable');
   }
-  if (newCommits && !scmReviewScope?.selectedPaths.length) refuseNewCommits('no_new_commits');
+  if (newCommits && !scmReviewScope?.selectedPaths.length) refuseNewCommits('no_changes_in_scope');
   const { projection: _projection, ...retainedCaptureInput } = comparisonCapture ?? {};
   const roster = reviewReviewerIdsForStartV1(input.reviewInput);
   const retried = isNewRound ? readRetriedReviewerIds(input.previousRoundContext, roster) : undefined;

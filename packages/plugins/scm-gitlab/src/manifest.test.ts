@@ -179,13 +179,16 @@ describe('GitLab plugin manifest', () => {
     const action = actions.get(GITLAB_TRIAGE_ACTION_IDS.prepareReviewWorkspace);
     const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
 
-    // Review preparation uses the protocol role and its instructions UI; it is
-    // not exposed as an agent tool or a second SCM dispatch surface.
+    // Review preparation uses the same protocol role for the picker and an
+    // authorized agent supplying the structured account selection.
     expect(contribution?.operations?.prepareReviewWorkspace)
       .toBe(GITLAB_TRIAGE_ACTION_IDS.prepareReviewWorkspace);
     expect(action).toMatchObject({
       dangerLevel: 'writesLocal',
       surfaces: ['plugin', 'ui', 'agent'],
+      inputHints: { fields: [expect.objectContaining({
+        path: INSTANCE_ACCOUNT_BINDING.path, widget: 'select', required: true, connectedAccountOptions: true,
+      })] },
       hostAccess: [
         GITLAB_CLOUD_NETWORK_HOST_ACCESS_ID,
         GITLAB_ACCOUNT_NETWORK_HOST_ACCESS_ID,

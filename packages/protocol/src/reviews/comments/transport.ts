@@ -120,7 +120,7 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
     resolveContext: (reviewId: string | undefined) => Promise<ReviewCommentTransportContextV1>;
 }> | Readonly<{
     actionId: 'reviews.comments.list';
-    /** Resolve an ID-only read from its authorized stored binding, before opening private content. */
+    /** Resolve the crypto for the scoped page or for a row from an unscoped page. */
     resolveContext: (reviewId: string | undefined) => Promise<ReviewCommentTransportContextV1>;
 }>)): Promise<unknown> {
     if (params.actionId === 'reviews.comments.get') {
@@ -153,20 +153,27 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
             }
             return resolved;
         };
-        const context = await resolveContext(parsed.reviewId);
-        assertInputContext(context, parsed.reviewId);
         const { allPages, filePath: _file, folderPath: _folder, severity: _severity, findingSeverity: _findingSeverity, taxonomyIds: _taxonomy, cursor: _cursor, ...publicFilters } = parsed;
-        const filterKey = digest(context, 'list-filters', canonicalReviewCommentListFilters(parsed));
-        const matches = createReviewCommentListPredicate(parsed);
-        let serverCursor = decodeCursor(parsed.cursor, filterKey);
-        const items: ReviewCommentV1[] = [];
-        do {
-            const page = parseClassic(z.strictObject({ items: z.array(sourceSchema), cursor: z.nullable(z.string().check(z.minLength(1))) }), await params.request({ method: 'get', path: '/v1/reviews/comments', query: {
+        const readPage = async (serverCursor?: string) =>
+            parseClassic(z.strictObject({ items: z.array(sourceSchema), cursor: z.nullable(z.string().check(z.minLength(1))) }), await params.request({ method: 'get', path: '/v1/reviews/comments', query: {
                     ...publicFilters, limit: parsed.limit, stored: true,
                     ...(parsed.commentIds !== undefined ? { commentIds: JSON.stringify(parsed.commentIds) } : {}),
                     ...(publicFilters.workspace ? { workspace: JSON.stringify(publicFilters.workspace) } : {}),
                     ...(serverCursor ? { cursor: serverCursor } : {}),
                 } }));
+        // A scoped first page has only public filters. Its signed read may start before its codec is ready.
+        // Continuations still validate the private-filter binding before sending a request.
+        let first = 'resolveContext' in params && parsed.reviewId !== undefined && parsed.cursor === undefined
+            ? await readPage() : undefined;
+        const context = await resolveContext(parsed.reviewId);
+        assertInputContext(context, parsed.reviewId);
+        const filterKey = digest(context, 'list-filters', canonicalReviewCommentListFilters(parsed));
+        const matches = createReviewCommentListPredicate(parsed);
+        let serverCursor = decodeCursor(parsed.cursor, filterKey);
+        const items: ReviewCommentV1[] = [];
+        do {
+            const page = first ?? await readPage(serverCursor);
+            first = undefined;
             const opened = await Promise.all(page.items.map(async (record) => {
                 const recordContext = await resolveContext(parsed.reviewId ?? record.structural.reviewId);
                 if ('resolveContext' in params) assertInputContext(recordContext, parsed.reviewId ?? record.structural.reviewId);

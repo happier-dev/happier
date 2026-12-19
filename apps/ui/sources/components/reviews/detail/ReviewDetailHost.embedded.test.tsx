@@ -29,6 +29,9 @@ const [
   import('./ReviewDetailView'),
   import('@/components/sessions/reviews/findings/ReviewFindingRow'),
 ]);
+const { CurrentUiContextCommandsProvider, useCurrentUiContextCommandInventory } =
+  await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 let fixture:
   | Awaited<ReturnType<typeof createSessionFilesViewFixture>>
   | undefined;
@@ -39,11 +42,7 @@ afterEach(async () => {
   fixture = undefined;
 });
 
-// FINALISE B3: a pull request's embedded Review decides, answers and pages through the Review page's own finding
-// composition, opened on the round the pull request is bound to. It mounts through the plugin presentation host's real
-// seam (a Review id and the host's Home, no Artifact in hand), so the record comes from the Review detail read over the
-// Home HTTP and Artifact boundary fixtures, as the Home serves them.
-it("embeds the bound round's findings with the Review page's decisions, paging and each reviewer's reason", async () => {
+async function setupBoundRound(namedReviewer = false) {
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query === '(pointer: fine)' || query === '(hover: hover)',
     addEventListener() {}, removeEventListener() {},
@@ -88,7 +87,10 @@ it("embeds the bound round's findings with the Review page's decisions, paging a
     review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'pull_request', sourceKind: 'direct',
       state: 'completed', currentRoundOrdinal: 2, startedAt: 1, finishedAt: 3, createdAt: 1, updatedAt: 3,
       counts: { total: 2, needsDecision: 2 } },
-    human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [],
+    human: { reviewId, roundOrdinal: 2, requests: namedReviewer ? [{
+      id: 'named-reviewer', roundOrdinal: 2, principal: { kind: 'account', accountId: 'invited-reviewer' },
+      required: false, needsAccess: false,
+    }] : [], verdicts: [],
       needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: true,
         requestedVerdict: false, pendingDecisions: true, canSubmitVerdict: false } },
   };
@@ -144,11 +146,21 @@ it("embeds the bound round's findings with the Review page's decisions, paging a
   fixture.artifacts.replaceStoredRow(storedRow);
   const host = createPluginUiPrivatePresentationHost(undefined, { markdownWorkspace: {
     target: { kind: 'session', sessionId: 'pull-request-page' }, serverId: fixture.scope.serverId } });
-  const screen = await fixture.render(
+  const embedded = (
     <PluginUiPresentationHostProviderInternal host={host}>
       {host.renderReviewRoundFindings!({ reviewId, roundOrdinal: 1 })}
-    </PluginUiPresentationHostProviderInternal>,
+    </PluginUiPresentationHostProviderInternal>
   );
+  return { view: fixture, embedded, reviewId, first, second, requests };
+}
+
+// FINALISE B3: a pull request's embedded Review decides, answers and pages through the Review page's own finding
+// composition, opened on the round the pull request is bound to. It mounts through the plugin presentation host's real
+// seam (a Review id and the host's Home, no Artifact in hand), so the record comes from the Review detail read over the
+// Home HTTP and Artifact boundary fixtures, as the Home serves them.
+it("embeds the bound round's findings with the Review page's decisions, paging and each reviewer's reason", async () => {
+  const { view, embedded, reviewId, first, second, requests } = await setupBoundRound();
+  const screen = await view.render(embedded);
   const textOf = (testID: string) => screen.findByTestId(testID)?.findAll((node) => typeof node.type === 'string')
     .flatMap((node) => node.children).filter((child): child is string => typeof child === 'string').join('') ?? '';
   try {
@@ -188,13 +200,74 @@ it("embeds the bound round's findings with the Review page's decisions, paging a
     await screen.unmount();
   }
   // Control: the Review page itself makes the audience read this probe looks for, so the zero above is a real zero.
-  const page = await fixture.render(<ReviewDetailHost reviewId={reviewId} serverId={fixture.scope.serverId} />);
+  const page = await view.render(<ReviewDetailHost reviewId={reviewId} serverId={view.scope.serverId} />);
   try {
     await vi.waitFor(() => {
       expect(requests.some((request) => request.includes('/access/grants'))).toBe(true);
       expect(page.findHostByTestId('review-findings:select-mode')).not.toBeNull();
     },
       { timeout: 10_000 });
+  } finally {
+    await page.unmount();
+  }
+});
+
+function CaptureReviewCommands(props: Readonly<{
+  serverId: string;
+  children: React.ReactNode;
+  capture: (inventory: ReturnType<typeof useCurrentUiContextCommandInventory>) => void;
+}>) {
+  const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+  return <CurrentUiContextCommandsProvider authority={binding}>
+    <CaptureReviewCommandInventory capture={props.capture} />
+    {props.children}
+  </CurrentUiContextCommandsProvider>;
+}
+
+function CaptureReviewCommandInventory({ capture }: Readonly<{ capture: (inventory: ReturnType<typeof useCurrentUiContextCommandInventory>) => void }>) {
+  const inventory = useCurrentUiContextCommandInventory();
+  React.useEffect(() => capture(inventory), [capture, inventory]);
+  return null;
+}
+
+it('keeps page commands and People reads out of an embedded pull request Review', async () => {
+  const { view, embedded, reviewId, first, second, requests } = await setupBoundRound(true);
+  let inventory: ReturnType<typeof useCurrentUiContextCommandInventory> | undefined;
+  const capture = (current: ReturnType<typeof useCurrentUiContextCommandInventory>) => { inventory = current; };
+  const pageOnlyCommandKeys = () => inventory?.read().flatMap(({ command }) =>
+    command.kind === 'hostLocal' && command.key?.startsWith('review.detail.') ? [command.key] : []) ?? [];
+  const isAudienceOrPeopleRead = (request: string) => request.includes('/access/grants')
+    || request.includes('/v1/session-access/principals/resolve');
+  const screen = await view.render(<CaptureReviewCommands serverId={view.scope.serverId} capture={capture}>
+    {embedded}
+  </CaptureReviewCommands>);
+  try {
+    await vi.waitFor(() => {
+      const rows = screen.findAllByType(ReviewFindingRow);
+      expect(rows.map((row) => row.props.rowId)).toEqual([first.id, second.id]);
+      expect(rows[0]?.props.decisionEditable).toBe(true);
+    }, { timeout: 10_000 });
+    expect(pageOnlyCommandKeys()).toEqual([]);
+    await screen.pressByTestIdAsync('review-findings:filter:undecided');
+    expect(screen.findHostByTestId('review-findings:filter:undecided')?.props.accessibilityState.checked).toBe(true);
+    await screen.pressByTestIdAsync('review-findings:filter:all');
+    expect(screen.findHostByTestId('review-findings:filter:all')?.props.accessibilityState.checked).toBe(true);
+    expect(requests.filter(isAudienceOrPeopleRead)).toEqual([]);
+    expect(screen.findHostByTestId('review-findings:select-mode')).toBeNull();
+  } finally {
+    await screen.unmount();
+  }
+  const pageOpenedAt = requests.length;
+  const page = await view.render(<CaptureReviewCommands serverId={view.scope.serverId} capture={capture}>
+    <ReviewDetailHost reviewId={reviewId} serverId={view.scope.serverId} />
+  </CaptureReviewCommands>);
+  try {
+    await vi.waitFor(() => {
+      expect(pageOnlyCommandKeys()).toContain('review.detail.tab');
+      expect(pageOnlyCommandKeys()).toContain('review.detail.filter_findings');
+      expect(page.findHostByTestId('review-findings:select-mode')).not.toBeNull();
+      expect(requests.slice(pageOpenedAt).some((request) => request.includes('/v1/session-access/principals/resolve'))).toBe(true);
+    }, { timeout: 10_000 });
   } finally {
     await page.unmount();
   }

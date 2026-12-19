@@ -1,6 +1,7 @@
 import { createSessionDetailsTerminalTab } from '@/components/sessions/terminal/embeddedTerminalDocking';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
+import { formatScmPullRequestAddress } from '@happier-dev/protocol/scm/comparison';
 import { SCM_COMPARISON_VIEWS, type ScmComparisonView } from '@happier-dev/protocol/scm';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 
@@ -118,7 +119,7 @@ export function resolveSessionScmReviewComparisonLabel(comparison: SessionScmRev
         case 'branch': return t('scmComparison.scope.branch', { head: comparison.head, base: comparison.base });
         case 'commit': return t('scmComparison.scope.commit', { commit: comparison.commit.slice(0, 7) });
         case 'revisionRange': return `${comparison.baseOid.slice(0, 7)} → ${comparison.headOid.slice(0, 7)}`;
-        case 'pullRequest': return `${comparison.locator.repository} #${comparison.locator.number}`;
+        case 'pullRequest': return formatScmPullRequestAddress(comparison.locator);
     }
 }
 

@@ -67,6 +67,7 @@ function createUnusedExecutionRunBridge(
     getRunningCount: () => 0,
     getStructuredMeta: () => null,
     projectReviewFindings: async () => null,
+    projectDetachedQuestionOffers: () => [],
     getLatestToolResult: () => null,
     waitForTerminal: async () => unusedBridgeMethod(),
     waitForRunStateChange: async () => unusedBridgeMethod(),

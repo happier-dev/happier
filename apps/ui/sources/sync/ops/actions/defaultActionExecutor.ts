@@ -1689,44 +1689,49 @@ function deferActionPort<T>(create: () => T): () => T {
       isCurrent: async () => accountContext.credentialAuthorityKind === 'account' && accountContext.accountLifetime.isCurrent(),
     } } : {}) };
   };
-  const executeReviewCommentAction = (opened?: NonNullable<typeof opts>['openedReviewCommentListContent']) => createReviewCommentsHttpActionExecutor(accountContext ? {
-    request: accountContext.request,
-    readTransport: accountContext.readTransport,
-    accountId: accountContext.accountId,
-    serverId: accountContext.serverId,
-    credentials: accountContext.credentials,
-    principalScope: accountContext.prepareRequest ? null : `authority:${accountContext.credentialAuthorityKind}`,
-    resolveReviewResourceContext: async (reviewId, signal) => {
-      if (opened?.artifactId === reviewId && areServerAccountScopesEqual(opened.scope, accountContext.accountLifetime.scope)) {
-        const artifact = await opened.read(signal);
-        if (!artifact?.openAssociatedContent || !artifact.sealAssociatedContent || !artifact.associatedContentCommitment) {
-          throw Object.assign(new Error('review_comment_encryption_material_unavailable'), { code: 'review_comment_encryption_material_unavailable' });
+  const executeReviewCommentAction = (opened?: NonNullable<typeof opts>['openedReviewCommentListContent']) => {
+    const borrowed = opened && accountContext && areServerAccountScopesEqual(opened.scope, accountContext.accountLifetime.scope)
+      ? opened : undefined;
+    return createReviewCommentsHttpActionExecutor(accountContext ? {
+      request: accountContext.request,
+      readTransport: accountContext.readTransport,
+      accountId: accountContext.accountId,
+      serverId: accountContext.serverId,
+      credentials: accountContext.credentials,
+      principalScope: accountContext.prepareRequest ? null : `authority:${accountContext.credentialAuthorityKind}`,
+      openedReviewId: borrowed?.artifactId,
+      resolveReviewResourceContext: async (reviewId, signal) => {
+        if (borrowed?.artifactId === reviewId) {
+          const artifact = await borrowed.read(signal);
+          if (!artifact?.openAssociatedContent || !artifact.sealAssociatedContent || !artifact.associatedContentCommitment) {
+            throw Object.assign(new Error('review_comment_encryption_material_unavailable'), { code: 'review_comment_encryption_material_unavailable' });
+          }
+          return { accountId: accountContext.accountId, resource: {
+            reviewId, mode: artifact.storageMode, open: artifact.openAssociatedContent, seal: artifact.sealAssociatedContent,
+            commitment: (purpose, canonicalInput) => artifact.associatedContentCommitment!(
+              REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
+          } };
         }
+        const resource = await accountContext.resolveReviewResourceContext(reviewId, signal);
         return { accountId: accountContext.accountId, resource: {
-          reviewId, mode: artifact.storageMode, open: artifact.openAssociatedContent, seal: artifact.sealAssociatedContent,
-          commitment: (purpose, canonicalInput) => artifact.associatedContentCommitment!(
+          reviewId, mode: resource.mode, open: resource.open, seal: resource.seal,
+          commitment: (purpose, canonicalInput) => resource.associatedContentCommitment(
             REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
         } };
-      }
-      const resource = await accountContext.resolveReviewResourceContext(reviewId, signal);
-      return { accountId: accountContext.accountId, resource: {
-        reviewId, mode: resource.mode, open: resource.open, seal: resource.seal,
-        commitment: (purpose, canonicalInput) => resource.associatedContentCommitment(
-          REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
-      } };
-    },
-    resolveEventStorageContext: async (usage, signal) => {
-      const captured = usage === 'identity' ? await accountContext.resolveAccountEncryption(signal) : undefined;
-      const identity = captured?.identity;
-      const context = await resolveReviewCommentEventStorageContext(accountContext.accountId, accountContext.credentials, {
-        request: accountContext.request, readTransport: accountContext.readTransport,
-        serverId: accountContext.serverId, encryption: captured?.encryption, signal, usage,
-        ...(identity ? { readIdentity: async () => identity } : {}),
-      });
-      accountContext.assertCurrent();
-      return context;
-    },
-  } : undefined);
+      },
+      resolveEventStorageContext: async (usage, signal) => {
+        const captured = usage === 'identity' ? await accountContext.resolveAccountEncryption(signal) : undefined;
+        const identity = captured?.identity;
+        const context = await resolveReviewCommentEventStorageContext(accountContext.accountId, accountContext.credentials, {
+          request: accountContext.request, readTransport: accountContext.readTransport,
+          serverId: accountContext.serverId, encryption: captured?.encryption, signal, usage,
+          ...(identity ? { readIdentity: async () => identity } : {}),
+        });
+        accountContext.assertCurrent();
+        return context;
+      },
+    } : undefined);
+  };
   const executePluginPermissionGrantAction = createPluginPermissionGrantHttpActionExecutor(accountContext ? { request: accountContext.request } : undefined);
   const executePluginWebhookAction = createPluginWebhookEndpointHttpActionExecutor(accountContext ? { request: accountContext.request } : undefined);
   const approvalCoordinator = getSharedBlockingApprovalCoordinator();

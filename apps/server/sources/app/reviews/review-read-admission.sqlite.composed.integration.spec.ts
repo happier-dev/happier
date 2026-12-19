@@ -1,0 +1,143 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_HUMAN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsReviewHumanV1';
+import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+
+import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
+import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { auth } from '@/app/auth/auth';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+
+import { registerReviewReadRoutes } from './readRoutes';
+import { registerReviewHumanRoutes } from './reviewHumanRoutes';
+
+describe('Review Home route admission', () => {
+    let harness: LightSqliteHarness;
+    let app: ReturnType<typeof createAuthenticatedTestApp>;
+    let accountId: string;
+    const ownReviewId = randomUUID();
+    const foreignReviewId = randomUUID();
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'review-home-admission-', initAuth: true, initEncrypt: true });
+        ({ accountId } = await createRotatedE2eeAccount({ seed: 56 }));
+        const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
+        for (const [artifactId, ownerAccountId] of [[ownReviewId, accountId], [foreignReviewId, foreign.id]]) {
+            // The producer's retained Artifact and Review metadata. This journey reads metadata, without opening content.
+            await db.artifact.create({ data: { id: artifactId, accountId: ownerAccountId,
+                header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+                reviewMetadata: { create: { subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+                    currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } },
+            } });
+        }
+        app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerReviewReadRoutes(app);
+        registerReviewHumanRoutes(app);
+        registerRemoteMcpRoutes(app);
+        await app.ready();
+    }, 120_000);
+
+    afterAll(async () => {
+        await app?.close();
+        await harness?.close();
+    });
+
+    async function issueToken(scopedActions?: ActionId[]) {
+        const tokenId = randomUUID();
+        const { token } = await auth.createApiToken({
+            accountId, tokenId,
+            label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Reviews metadata'),
+            grant: scopedActions ? { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: scopedActions } } : API_TOKEN_FULL_GRANT_V1,
+        });
+        return { tokenId, headers: { authorization: `Bearer ${token}` } };
+    }
+
+    function direct(actionId: HomeDomainActionIdV1, input: unknown, headers: { authorization: string }) {
+        const { method, path, body } = bindHomeDomainActionHttpRequestV1(actionId, input);
+        return app.inject({ method: method as 'GET' | 'POST', url: path, headers, payload: body });
+    }
+
+    function remote(actionId: ActionId, input: unknown, headers: { authorization: string }) {
+        return app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp', headers, payload: {
+            jsonrpc: '2.0', id: 1, method: 'tools/call',
+            params: { name: ACTION_EXECUTE_TOOL_NAME, arguments: { actionId, input } },
+        } }));
+    }
+
+    async function remoteResult(actionId: ActionId, input: unknown, headers: { authorization: string }) {
+        const response = await remote(actionId, input, headers);
+        expect(response.statusCode, response.body).toBe(200);
+        const frame = readRemoteMcpTestResponse(response) as { result: { content: { text: string }[] } };
+        return JSON.parse(frame.result.content[0].text);
+    }
+
+    it('serves Review metadata to a PAT, hides a foreign Review, and refuses the revoked token', async () => {
+        const { tokenId, headers } = await issueToken();
+        const listed = await direct('reviews.list', {}, headers);
+        expect(listed.statusCode, listed.body).toBe(200);
+        expect(listed.json().items.map((item: { reviewId: string }) => item.reviewId)).toEqual([ownReviewId]);
+        const opened = await direct('review.get', { reviewId: ownReviewId }, headers);
+        expect(opened.statusCode, opened.body).toBe(200);
+        expect(opened.json()).toMatchObject({ review: { reviewId: ownReviewId } });
+        expect(opened.json()).not.toHaveProperty('contentArtifact');
+        const history = await direct('review.history.list', { reviewId: ownReviewId, findingIdentity: 'finding' }, headers);
+        expect(history.statusCode, history.body).toBe(200);
+        expect(history.json()).toEqual({ matches: [] });
+        const foreign = await direct('review.get', { reviewId: foreignReviewId }, headers);
+        expect(foreign.statusCode, foreign.body).toBe(404);
+        expect(foreign.json()).toEqual({ error: 'review_not_found' });
+        const revoked = await auth.revokeApiToken({ accountId, tokenId });
+        expect(revoked.revoked).toBe(true);
+        expect((await direct('review.get', { reviewId: ownReviewId }, headers)).statusCode).toBe(401);
+    });
+
+    it('admits requests to Review people routes and keeps verdict submission person-only', async () => {
+        const { get, setReviewers, submitVerdict } = REVIEW_HUMAN_ACTION_IDS_V1;
+        const { headers } = await issueToken();
+        const { headers: scoped } = await issueToken([get, setReviewers]);
+        const review = { reviewId: ownReviewId };
+        const target = { ...review, roundOrdinal: 1 };
+        const person = { kind: 'account', accountId } as const;
+        const requested = await direct(setReviewers, { ...target, reviewers: [{ principal: person, required: true }] }, headers);
+        expect(requested.statusCode, requested.body).toBe(200);
+        const facts = await direct(get, review, headers);
+        expect(facts.statusCode, facts.body).toBe(200);
+        expect(facts.json()).toMatchObject({ reviewId: ownReviewId, requests: [{ principal: person }] });
+        await expect(remoteResult(get, review, scoped)).resolves.toMatchObject({ reviewId: ownReviewId, requests: [{ principal: person }] });
+        await expect(remoteResult(setReviewers, { ...target, reviewers: [] }, scoped)).resolves.toMatchObject({ reviewId: ownReviewId, requests: [] });
+        const cleared = await direct(get, review, headers);
+        expect(cleared.statusCode, cleared.body).toBe(200);
+        expect(cleared.json()).toMatchObject({ reviewId: ownReviewId, requests: [] });
+        await expect(remoteResult(get, { reviewId: foreignReviewId }, scoped)).resolves.toMatchObject({ errorCode: 'review_not_found' });
+
+        const verdict = await direct(submitVerdict, { ...target, verdict: 'approve' }, headers);
+        expect(verdict.statusCode, verdict.body).toBe(403);
+        expect(verdict.json()).toEqual({ error: 'present_user_required' });
+    });
+
+    it('serves the same Review metadata to an admitted remote MCP requester and preserves typed refusals', async () => {
+        const { tokenId, headers } = await issueToken(['reviews.list', 'review.get', 'review.history.list']);
+        await expect(remoteResult('reviews.list', {}, headers)).resolves.toMatchObject({ items: [{ reviewId: ownReviewId }] });
+        await expect(remoteResult('review.get', { reviewId: ownReviewId }, headers))
+            .resolves.toMatchObject({ review: { reviewId: ownReviewId } });
+        await expect(remoteResult('review.history.list', { reviewId: ownReviewId, findingIdentity: 'finding' }, headers))
+            .resolves.toEqual({ matches: [] });
+        await expect(remoteResult('review.get', { reviewId: foreignReviewId }, headers))
+            .resolves.toMatchObject({ errorCode: 'review_not_found' });
+        const { headers: listOnly } = await issueToken(['reviews.list']);
+        await expect(remoteResult('review.get', { reviewId: ownReviewId }, listOnly))
+            .resolves.toMatchObject({ errorCode: 'credential_scope_denied' });
+        const rawScoped = await direct('review.get', { reviewId: ownReviewId }, headers);
+        expect(rawScoped.statusCode, rawScoped.body).toBe(403);
+        const revoked = await auth.revokeApiToken({ accountId, tokenId });
+        expect(revoked.revoked).toBe(true);
+        expect((await remote('review.get', { reviewId: ownReviewId }, headers)).statusCode).toBe(401);
+    });
+});

@@ -18,6 +18,7 @@ import type { PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import { PluginHostApiProviderInternal } from '../../../../../../packages/plugin-ui/src/hostApi/context';
 import { PluginUiProviderInternal } from '../../../../../../packages/plugin-ui/src/components/PluginUiProvider';
 import { HappierReviewSummaryHost } from '../../../../../../packages/plugin-ui/src/components/ReviewSummaryHost';
+import { Tabs } from '../../../../../../packages/plugin-ui/src/components/Tabs';
 import * as machineRpcModule from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
@@ -352,7 +353,7 @@ describe('mounted native and hosted host reads', () => {
             expect(home!.requests.filter(request => request.path.split('?')[0] === '/v1/reviews/comments')).toHaveLength(1);
         } finally { release?.dispose(); native.dispose(); }
     });
-    it.each(['current', 'moved', 'cold summary'] as const)('projects protected round evidence and decides %s from the bound PR Review', async scenario => {
+    it.each(['current', 'moved', 'cold summary', 'retained summary'] as const)('projects protected round evidence and decides %s from the bound PR Review', async scenario => {
         const status = scenario === 'moved' ? scenario : 'current';
         const reviewId = 'scored-pr-review';
         const observedHead = 'b'.repeat(40);
@@ -413,20 +414,105 @@ describe('mounted native and hosted host reads', () => {
             rawHeader: header,
             body: JSON.stringify({ v: 1, rounds }),
         }, 'account-a');
+        const makeFinding = (id: string, fingerprint: string, title: string) => storePlainReviewCommentFixture(
+            buildReviewCommentFixture({ id, reviewId, findingIdentity: fingerprint.repeat(64),
+                finding: { id, title, severity: 'high', category: 'correctness', summary: 'A persisted finding.' } }),
+        );
+        const firstFinding = makeFinding('first-finding', 'a', 'Check the old comparison');
+        const changedFindings = [makeFinding('changed-finding', 'b', 'Keep the refreshed socket'),
+            makeFinding('other-finding', 'c', 'Retain the new cursor')];
+        const releaseDetail = createDeferred<void>();
+        const releaseFindings = createDeferred<void>();
+        let changed = false;
         const { controller, native, lifetime } = await mount(async request => {
-            if (request.url.pathname === '/v1/reviews/get') return Response.json({
-                review: { reviewId, projectSourceId: null, workflowId: null, subjectKind,
-                    sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 2, startedAt: 3, finishedAt: 4,
-                    createdAt: 1, updatedAt: 4, counts: { total: 0, needsDecision: 0 } },
-                human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [],
-                    needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
-                        requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
-            });
+            const findingCount = scenario === 'retained summary' ? (changed ? changedFindings.length : 1) : 0;
+            if (request.url.pathname === '/v1/reviews/get') {
+                if (changed) await releaseDetail.promise;
+                return Response.json({
+                    review: { reviewId, projectSourceId: null, workflowId: null, subjectKind,
+                        sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 2, startedAt: 3, finishedAt: 4,
+                        createdAt: 1, updatedAt: 4 + findingCount, counts: { total: findingCount, needsDecision: findingCount } },
+                    human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [],
+                        needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
+                            requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
+                });
+            }
             if (request.url.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(request.body,
                 id => id === reviewId ? { ok: true, artifactId: id, artifact } : { ok: false, artifactId: id, error: 'not_found' });
+            if (request.url.pathname === '/v1/reviews/comments') {
+                if (changed) await releaseFindings.promise;
+                return Response.json({ items: scenario === 'retained summary' ? (changed ? changedFindings : [firstFinding]) : [], cursor: null });
+            }
             if (request.url.pathname === `/v1/artifacts/${reviewId}`) return Response.json(projectArtifactBoundaryReadRow(artifact));
             return undefined;
         }, true, resource, undefined, 'happier.scm.forge.github');
+        if (scenario === 'retained summary') {
+            const context = createPluginSurfaceContextFixture({ mount: { kind: 'destination',
+                destination: { pluginId: 'happier.scm.forge.github', localId: 'summary' }, container: 'appPage' }, target: { kind: 'app' } });
+            const panel = (selected: 'overview' | 'files') => (
+                <PluginUiProviderInternal hostApi={native.api} resourceStore={controller.resourceStore}
+                    accountLifetime={lifetime} mountedPluginId="happier.scm.forge.github" context={context}>
+                    <Tabs value={selected} onValueChange={() => {}} ariaLabel="Pull request" tabList="host">
+                        <Tabs.Item value="overview" title="Overview" retention="retain">
+                            <HappierReviewSummaryHost reviewId={reviewId} pullRequest={{ roundOrdinal: second.roundOrdinal, observedHead }} />
+                        </Tabs.Item>
+                        <Tabs.Item value="files" title="Files" />
+                    </Tabs>
+                </PluginUiProviderInternal>
+            );
+            const requests = home!.requests;
+            const count = (path: string) => requests.filter(request => request.url.pathname === path).length;
+            const reads = () => [count('/v1/reviews/get'), count('/v1/reviews/comments')];
+            let phase = 'mount';
+            onTestFailed(() => { console.info('[retained-pr-review]', { phase, reads: reads() }); });
+            let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+            try {
+                screen = await renderScreen(panel('overview'));
+                const mounted = screen;
+                phase = 'initial detail and finding';
+                await vi.waitFor(() => {
+                    expect(mounted.getTextContent()).toContain('1 finding to decide');
+                    expect(mounted.getTextContent()).toContain('Check the old comparison');
+                });
+                await flushHookEffects();
+                expect(reads()).toEqual([1, 1]);
+                phase = 'hide after the cold read';
+                await mounted.update(panel('files'));
+                expect(reads()).toEqual([1, 1]);
+                phase = 'render unchanged reveal';
+                await mounted.update(panel('overview'));
+                phase = 'settle unchanged reveal';
+                // Both native owners release their snapshots with the last listener. A sole reader must readmit them.
+                await expect.poll(() => mounted.getTextContent()).toContain('Check the old comparison');
+                await expect.poll(reads).toEqual([2, 2]);
+                await flushHookEffects();
+                await mounted.update(panel('files'));
+                phase = 'notify while hidden';
+                changed = true;
+                publishHomeAccountChange(lifetime.scope.serverId, [reviewId], { changeKinds: ['artifact'] });
+                await flushHookEffects();
+                expect(reads()).toEqual([2, 2]);
+                phase = 'first visible render with both responses held';
+                await mounted.update(panel('overview'));
+                expect(mounted.getTextContent(), 'first visible Review shows neither old verdict nor old finding')
+                    .not.toMatch(/1 finding to decide|Check the old comparison/);
+                await expect.poll(reads).toEqual([3, 3]);
+                phase = 'fresh detail with findings still held';
+                releaseDetail.resolve();
+                await vi.waitFor(() => expect(mounted.getTextContent()).toContain('2 findings to decide'));
+                expect(mounted.getTextContent()).not.toContain('Check the old comparison');
+                phase = 'fresh detail and findings';
+                releaseFindings.resolve();
+                await vi.waitFor(() => expect(mounted.getTextContent()).toContain('Keep the refreshed socket'));
+                expect(reads()).toEqual([3, 3]);
+            } finally {
+                releaseDetail.resolve();
+                releaseFindings.resolve();
+                await screen?.unmount();
+                native.dispose();
+            }
+            return;
+        }
         const { loadSavedScmDiffSummaryResult, retireScmDiffSummaryScope } = await import('@/sync/ops/scmDiffSummary/generate');
         if (scenario === 'cold summary') {
             // Hold the real saved-results network request. Round evidence and Findings are both ready on Home.

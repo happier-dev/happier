@@ -1,5 +1,7 @@
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
+import fastify from 'fastify';
+import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalRequestV1Schema, ARTIFACT_PLAIN_DATA_KEY_MARKER, deriveAccountMachineKeyFromRecoverySecret, encodePlainArtifactStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { ExternalActionRequestEnvelopeV2Schema, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
@@ -27,6 +29,49 @@ import { createCliActionExecutorFromCredentials } from './createCliActionExecuto
 
 describe('original CLI Account admission', () => {
     afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+    it.each([
+        { actionId: 'review.get', input: { reviewId: '064c13ac-4fdb-4cfd-8903-ea4ba1755a91' },
+            homeError: 'review_not_found', errorCode: 'review_not_found' },
+        { actionId: 'usage.prices.get', input: {}, homeError: 'credential_scope_denied', errorCode: 'credential_scope_denied' },
+        { actionId: 'deployments.environments.list', input: { serverId: 'srv_home' },
+            homeError: 'e2ee_machine_required', errorCode: 'e2ee_machine_required' },
+        { actionId: 'review.walkthrough', input: { target: { kind: 'detached' }, runId: 'run', comparisonId: 'comparison' },
+            homeError: null, errorCode: 'machine_offline' },
+    ] as const)('preserves the bare PAT outcome for $actionId without a Machine', async ({
+        actionId, input, homeError, errorCode,
+    }) => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-pat-home-placement-' }, async () => {
+            const token = 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43);
+            const app = fastify();
+            app.get('/v1/machines', async () => []);
+            app.post(`/v1/actions/${actionId}`, async request => {
+                expect(homeError).not.toBeNull();
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.body);
+                expect(envelope.target).toBeUndefined();
+                expect(envelope.input).toEqual(input);
+                expect(request.headers.authorization).toBe(`Bearer ${token}`);
+                return { v: 1, actionId, requestId: envelope.requestId,
+                    execution: { ok: false, errorCode: homeError, error: homeError } };
+            });
+
+            try {
+                const serverApiUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+                const executor = createCliActionExecutorFromCredentials({
+                    credentials: { token, encryption: null, credentialProvenance: 'api_token' },
+                    serverId: configuration.activeServerId,
+                    serverApiUrl,
+                    externalActionClient: true,
+                    actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+                });
+                expect(await executor.execute(actionId, input, { surface: 'cli' })).toMatchObject({
+                    ok: false, errorCode,
+                });
+            } finally {
+                await app.close();
+            }
+        });
+    });
 
     it.each([
         { actionId: 'machines.list', input: { refresh: true }, path: '/v1/machines',

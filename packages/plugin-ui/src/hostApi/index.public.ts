@@ -9,6 +9,7 @@ import type { ReviewPrRoundQualityV1, ReviewPublicationWalkthroughStopV1 } from 
 import type { ScmRevisionRangeV1 } from '@happier-dev/plugin-sdk/scm';
 
 import { usePluginHostApiResourceActive, usePluginHostApiResourceStore } from './context.js';
+import { useOptionalHappierTabPanelActivityInternal } from '../presentation/navigation/Tabs.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { usePluginHostReadiness, type PluginUiHostReadiness } from './readiness.public.js';
 import { reviewDetailProjection, reviewDetailResourceReference } from './reviewDetailProjection.js';
@@ -130,7 +131,9 @@ function usePluginResourceBinding(
   options?: PluginUiResourceOptions,
 ) {
   const resourceStore = usePluginHostApiResourceStore();
-  const active = usePluginHostApiResourceActive();
+  const surfaceActive = usePluginHostApiResourceActive();
+  const panelActivity = useOptionalHappierTabPanelActivityInternal();
+  const active = surfaceActive && (panelActivity?.active ?? true);
   const enabled = options?.enabled !== false;
   const machineBound = typeof resource === 'string' || !('hostRead' in resource);
   const readiness = usePluginHostReadiness(machineBound && (resourceStore.requiresMachine?.(resource) ?? true));

@@ -1276,6 +1276,12 @@ receives the typed value and independent freshness, pending, error and
 subscription dimensions; unchanged selections do not notify consumers.
 Set `enabled: false` for an undemanded body so it opens no read or watch.
 This hook uses the same Resource lifetime, not a separate reader or poller.
+In a hidden retained tab, the Resource hook releases its demand. A separately
+active consumer can keep the same watch open. If the last live observer leaves
+and the watch stops, the snapshot retains its value with `freshness: 'stale'`.
+On reveal, matching watch admission can make the retained value fresh again
+without another read. For a verdict or count that needs current data, read
+`freshness` before displaying the result.
 Check the installed Plugin UI inventory before targeting this source addition.
 
 Import the hooks and `PluginUiResourceProjection` from `@happier-dev/plugin-ui`

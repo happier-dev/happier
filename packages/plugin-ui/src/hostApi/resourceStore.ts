@@ -579,7 +579,12 @@ export function createPluginUiResourceStore(input: Readonly<{
     // zero-consumer pause must not rewrite it as `ended`, because a later
     // subscriber still has a useful read-through snapshot source.
     if (terminal && hadWatchLifecycle && !entry.disposed && !entry.watchUnsupported) {
-      publish(entry, { ...entry.snapshot, subscription: 'ended' });
+      const snapshot = entry.snapshot;
+      // A paused snapshot keeps its bytes, but the retired watch can no longer
+      // confirm them. Delivered pages have their own append-only lifecycle.
+      const freshness = input.client.delivery !== 'pages' && snapshot.freshness === 'fresh'
+        ? 'stale' : snapshot.freshness;
+      publish(entry, { ...snapshot, freshness, subscription: 'ended' });
     }
   }
 
@@ -940,22 +945,24 @@ export function createPluginUiResourceStore(input: Readonly<{
     }) ?? null;
   }
 
-  function startWatch(entry: MutableEntry, recovery?: Readonly<{ recoveredCode?: string; replacing?: boolean }>): void {
+  function startWatch(entry: MutableEntry, recovery?: Readonly<{ recoveredCode?: string; replacing?: boolean }>): boolean {
     if (
       !isEntryCurrent(entry)
       || entry.liveSubscriberCount === 0
       || entry.watch
       || entry.watchEstablishing
-    ) return;
-    if (entry.watchUnsupported || entry.watchFailureTerminal) return;
+    ) return false;
+    if (entry.watchUnsupported || entry.watchFailureTerminal) return false;
     clearWatchRecovery(entry);
     const watchResource = input.client.watchResource;
     if (!watchResource) {
       entry.watchUnsupported = true;
       publish(entry, { ...entry.snapshot, subscription: 'unsupported' });
-      return;
+      return false;
     }
-    const retainedBaseline = entry.snapshot.value !== undefined && entry.snapshot.freshness === 'fresh';
+    const baseline = entry.snapshot;
+    const retainedBaseline = baseline.value !== undefined && (baseline.freshness === 'fresh'
+      || (baseline.subscription === 'ended' && baseline.pending === 'idle' && baseline.error === undefined));
     entry.watchEstablishing = true;
     publish(entry, { ...entry.snapshot, subscription: 'establishing' });
     const controller = new AbortController();
@@ -979,23 +986,20 @@ export function createPluginUiResourceStore(input: Readonly<{
         }
         entry.watch = watch;
         entry.watchEstablishing = false;
+        // Watch admission can confirm a retained baseline by identity or
+        // digest. A newer read or refusal takes precedence over that baseline.
+        const { error: heldError, ...established } = entry.snapshot;
+        const snapshotAlreadyMatchesAdmission = !entry.reading
+          && (established.freshness === 'fresh' || (retainedBaseline && established.value === baseline.value
+            && established.pending === 'idle' && heldError === undefined))
+          && (watch.admittedIdentity !== undefined
+            ? contentIdentity(established.value) === watch.admittedIdentity
+            : watch.admittedDigest !== undefined && established.digest === watch.admittedDigest);
         // Fresh bytes carry an error only as a retained watch refusal; a live
         // watch retires it. Stale bytes keep theirs until a read admits.
-        const { error: heldError, ...established } = entry.snapshot;
-        publish(entry, { ...established, ...(heldError && entry.snapshot.freshness !== 'fresh' ? { error: heldError } : {}),
+        const freshness = snapshotAlreadyMatchesAdmission ? 'fresh' : established.freshness;
+        publish(entry, { ...established, freshness, ...(heldError && freshness !== 'fresh' ? { error: heldError } : {}),
           subscription: 'live' });
-        // Establishment is a level-triggered resync boundary. Re-read current
-        // bytes through the canonical authority. A contextual adapter carries
-        // the admitted daemon digest, so an already-fresh matching snapshot
-        // needs no duplicate read; generic Host APIs retain the unconditional
-        // re-sync because they do not expose that fact.
-        // A settled nonretryable baseline instead waits for a producer signal;
-        // successful watch admission cannot make that refused read current.
-        const snapshotAlreadyMatchesAdmission = !entry.reading
-          && entry.snapshot.freshness === 'fresh'
-          && (watch.admittedIdentity !== undefined
-            ? contentIdentity(entry.snapshot.value) === watch.admittedIdentity
-            : watch.admittedDigest !== undefined && entry.snapshot.digest === watch.admittedDigest);
         if (watch.initialSnapshot !== undefined) {
           admitContent(entry, watch.initialSnapshot, 'idle', 'read');
           settleRefreshWaiters(entry);
@@ -1059,6 +1063,7 @@ export function createPluginUiResourceStore(input: Readonly<{
         waitForWatchRecovery(entry, resourceError.code);
       },
     );
+    return retainedBaseline;
   }
 
   function createEntry(resource: PluginUiResourceReference, key: string): MutableEntry {
@@ -1119,17 +1124,14 @@ export function createPluginUiResourceStore(input: Readonly<{
               // snapshot. Start it before the baseline read so it cannot
               // miss a concurrent invalidation, but do not let a pending
               // admission suppress the mounted Resource's current bytes.
-              if (!resolvedEntry.watchUnsupported && !resolvedEntry.watchFailureTerminal) {
-                startWatch(resolvedEntry);
-              }
+              const waitsForBaselineAdmission = startWatch(resolvedEntry);
               // An admitted snapshot can wait for the watch's current digest.
               // Matching admission reuses its bytes; changed or generic watch
               // admission refreshes through startWatch's canonical read path.
               // Cold reads and unavailable watches still start independently.
               if ((input.client.delivery !== 'pages' || resolvedEntry.snapshot.value === undefined)
                 && !(resolvedEntry.deferInitialReadOnLiveWatch && resolvedEntry.snapshot.value === undefined && resolvedEntry.watchEstablishing)
-                && (resolvedEntry.snapshot.value === undefined || resolvedEntry.snapshot.freshness !== 'fresh'
-                  || !resolvedEntry.watchEstablishing)) {
+                && !waitsForBaselineAdmission) {
                 requestRead(resolvedEntry, resolvedEntry.snapshot.value === undefined ? 'initial' : 'refresh');
               }
             } else if (!resolvedEntry.reading && (input.client.delivery !== 'pages' || resolvedEntry.snapshot.value === undefined)) {

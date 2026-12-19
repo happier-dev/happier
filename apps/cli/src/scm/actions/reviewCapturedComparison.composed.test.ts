@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
-import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecutor, createWorkflowAccountRunActionOwner, createWorkflowActionExecutor } from '@happier-dev/protocol/actions';
+import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol';
@@ -12,6 +12,8 @@ import { isJsonObject, projectNativeJsonValueForTransport, StrictJsonValueSchema
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { collectWorkflowLeavesV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
+import { WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { PluginProcessOutput } from '@happier-dev/plugin-sdk/exec';
@@ -36,6 +38,7 @@ import { captureScmComparison, deleteCapturedScmComparison, readCapturedScmCompa
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { ReviewProfile } from '@/agent/executionRuns/profiles/review/ReviewProfile';
 import { resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
+import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createGitBackend } from '../../../../../packages/plugins/scm-git/src/backend';
 import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
@@ -183,13 +186,44 @@ describe('Review captured comparison transport', () => {
         expect(replayRun.snapshot.authoredDefinition).toEqual(initialRun.snapshot.authoredDefinition);
         return selectedPaths;
       };
-      const personReview = await prepareReviewRoundV1({ reviewInput, comparison: initial,
-        reviewStart: { reviewId: 'person-review', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [],
+      const personInput = ReviewStartInputSchema.parse({ ...reviewInput, reviewers: [
+        { kind: 'person', principal: { kind: 'account', accountId: 'requested-person' }, required: true },
+      ] });
+      const personReview = await prepareReviewRoundV1({ reviewInput: personInput, comparison: initial,
+        reviewStart: { reviewId: 'person-review', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: reviewReviewerIdsForStartV1(personInput),
           initialState: 'completed', comparisonId: initial.id, comparisonCapture: { input: { cwd, source, comparisonId: initial.id }, target } },
       }, { ...deps, startedAt: 1 });
       let pageRangeIndex = false;
       const firstRangePagePaths: string[] = [];
+      const accountId = 'account-1';
+      const priorWorkflowId = '11111111-1111-4111-8111-111111111111';
+      const storedRuns = new Map<string, ReturnType<typeof createWorkflowRunStorageTestkit>>();
+      const project = { machineId: target.machineId, directory: cwd };
+      const workflowOwner = createWorkflowAccountRunActionOwner({
+        resolveAccountId: async () => accountId,
+        resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        normalizeAbsolutePath: path => path,
+        prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: cwd } } }),
+        definitions: { get: async () => { throw new Error('Expected the accepted inline Workflow'); } },
+        randomBytes: () => { throw new Error('Plain Account requires no key'); },
+        resolveMaterializationContext: async () => ({ effects: {
+          resolveTargetAvailability: async () => true,
+          readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+        } }),
+        storage: { execute: async operation => {
+          if (typeof operation.runId !== 'string') throw new Error('Expected a Workflow Run ID');
+          let run = storedRuns.get(operation.runId);
+          if (!run) {
+            // Home storage retains the accepted program and the prior Run's terminal state.
+            run = createWorkflowRunStorageTestkit({ runId: operation.runId, accountId, machineId: target.machineId,
+              origin: { kind: 'direct' }, state: operation.runId === priorWorkflowId ? 'succeeded' : 'queued' });
+            storedRuns.set(operation.runId, run);
+          }
+          return await run.execute(operation);
+        } },
+      });
       const executor = createActionExecutor({ reviewRecords: () => records,
+        workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: workflowOwner }),
         resolveApiTokenGrantSessionMachineId: async () => target.machineId,
         scmActionExecute: async request => {
           if (request.actionId === 'scm.log.list') return deps.readHistory(ScmLogListRequestSchema.parse(request.input));
@@ -291,10 +325,70 @@ describe('Review captured comparison transport', () => {
       ]);
 
       await complete(full.reviewRound, 10);
+      const priorCapture = (await records.read(reviewId))?.rounds.at(-1)?.comparisonCapture;
+      if (!priorCapture || !full.comparison) throw new Error('Expected the completed PR capture');
+      const graph = buildReviewStepsWorkflowV1(reviewInput, full.reviewRound, full.comparison, priorCapture.input);
+      const startContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        externalActionTarget: { ...target, project }, bypassApprovals: true } as const;
+      const started = await executor.execute(WORKFLOW_RUN_START_ACTION_ID_V1, {
+        runId: priorWorkflowId, source: { kind: 'inline', definition: graph.definition }, inputs: graph.inputs,
+      }, startContext);
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { run: { id: priorWorkflowId } } });
+      const prepareReplay = async () => {
+        const replay = await executor.execute(REVIEW_NEW_ROUND_ACTION_ID_V1, {
+          runId: priorWorkflowId, scope: 'new_commits',
+        }, startContext);
+        if (!replay.ok) throw new Error(JSON.stringify(replay));
+        const { run: { id: runId } } = WorkflowRunStartResultV1Schema.parse(replay.result);
+        const stored = storedRuns.get(runId)?.acceptedEnvelope();
+        if (!stored) throw new Error('Expected the accepted replay');
+        const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, envelope: parseWorkflowStoredContentEnvelopeV1(stored) });
+        if (accepted.kind !== 'available') throw new Error('Expected to open the accepted replay');
+        const leaf = collectWorkflowLeavesV1(accepted.content.definition)
+          .find(block => block.kind === 'action' && block.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1);
+        if (leaf?.kind !== 'action') throw new Error('Expected the accepted Prepare leaf');
+        const runtime = { inputs: accepted.content.inputs,
+          resolveResult: async () => { throw new Error('Prepare is the first leaf'); },
+          resolveWorkspace: async () => { throw new Error('Unexpected workspace reference'); },
+        };
+        const input = Object.fromEntries(await Promise.all(Object.entries(leaf.input).map(async ([field, binding]) =>
+          [field, await resolveWorkflowActionFieldBinding(binding, runtime)] as const)));
+        return await executor.execute(REVIEW_PREPARE_ROUND_ACTION_ID_V1, input, { ...startContext,
+          actionCaller: { kind: 'workflowRun', runId, authorization: accepted.content.authorization } });
+      };
+
+      const retainedHead = previous;
+      git('commit', '--allow-empty', '-m', 'Advance the PR without changing any files');
+      liveHead = git('rev-parse', 'HEAD');
+      expect(liveHead).not.toBe(retainedHead);
+      const empty = await prepareReplay();
+      expect.soft(empty).toMatchObject({ ok: false, errorCode: 'no_changes_in_scope' });
+      const personEmpty = await executor.execute(REVIEW_NEW_ROUND_ACTION_ID_V1, {
+        reviewId: sealed.reviewId, scope: 'new_commits',
+      }, { surface: 'ui', authority: 'present_user', externalActionTarget: target, bypassApprovals: true });
+      expect.soft(personEmpty).toMatchObject({ ok: false, errorCode: 'no_changes_in_scope' });
+      const personAfterEmpty = await records.read(sealed.reviewId);
+      expect(personAfterEmpty?.rounds).toHaveLength(4);
+      expect(personAfterEmpty?.rounds.at(-1)?.reviewedHead).toBe(retainedHead);
+
       liveHead = await commit('outside-only.txt');
-      await expect(prepareReviewRoundV1(another(), { ...deps, startedAt: 11 }))
-        .rejects.toMatchObject({ rpcErrorCode: 'no_new_commits' });
-      expect((await records.read(reviewId))?.rounds).toHaveLength(4);
+      const outside = await prepareReplay();
+      expect.soft(outside).toMatchObject({ ok: false, errorCode: 'no_changes_in_scope' });
+      const afterOutsideOnly = await records.read(reviewId);
+      expect(afterOutsideOnly?.rounds).toHaveLength(4);
+      expect(afterOutsideOnly?.rounds.at(-1)?.reviewedHead).toBe(retainedHead);
+
+      liveHead = await commit('unchanged.txt');
+      const scoped = await prepareReplay();
+      if (!scoped.ok) throw new Error(JSON.stringify(scoped));
+      const afterScopedChange = ReviewPreparedRoundV1Schema.parse(scoped.result);
+      expect(afterScopedChange.scmReviewScope?.selectedPaths).toEqual(['unchanged.txt']);
+      expect(afterScopedChange.comparison?.source).toEqual({ kind: 'revisionRange', baseOid: retainedHead, headOid: liveHead });
+      expect((await records.read(reviewId))?.rounds.at(-1)).toMatchObject({
+        ordinal: 5, reviewedHead: liveHead, comparisonCapture: { input: { source: afterScopedChange.comparison?.source } },
+      });
+      await complete(afterScopedChange.reviewRound, 14);
       liveHead = await commit('first.txt', 'middle-excluded.txt', 'unchanged.txt');
       pageRangeIndex = true;
       const runGit = createHostScmCommandRunner({ isCurrent: () => true });
@@ -321,7 +415,7 @@ describe('Review captured comparison transport', () => {
       const later = await withGitOutput('complete', () => executor.execute('review.prepare_round', pagedRequest, pagedContext));
       expect(firstRangePagePaths).toEqual(['first.txt']);
       expect(later).toMatchObject({ ok: true, result: { scmReviewScope: { selectedPaths: ['first.txt', 'unchanged.txt'] } } });
-      expect((await records.read(reviewId))?.rounds.at(-1)).toMatchObject({ ordinal: 5, reviewedHead: liveHead });
+      expect((await records.read(reviewId))?.rounds.at(-1)).toMatchObject({ ordinal: 6, reviewedHead: liveHead });
       if (!later.ok) throw new Error(JSON.stringify(later));
       const admitted = ReviewPreparedRoundV1Schema.parse(later.result);
       expect.soft(admitted.comparison?.inventory.files.map(file => file.path)).toEqual(['first.txt']);
@@ -329,16 +423,16 @@ describe('Review captured comparison transport', () => {
       liveHead = a;
       expect(await executor.execute('review.prepare_round', pagedRequest, pagedContext)).toEqual(later);
       expect(firstRangePagePaths).toEqual(['first.txt']);
-      expect((await records.read(reviewId))?.rounds).toHaveLength(5);
+      expect((await records.read(reviewId))?.rounds).toHaveLength(6);
 
       liveHead = await commit('first.txt', 'unchanged.txt');
-      await complete(admitted.reviewRound, 13);
+      await complete(admitted.reviewRound, 15);
       pageRangeIndex = false;
       const partial = await withGitOutput('partial', () => executor.execute('review.prepare_round',
         { ...another(), reviewRound: admitted.reviewRound },
         { ...pagedContext, actionCaller: { kind: 'workflowRun', runId: 'damaged-inventory' } }));
       expect(partial).toMatchObject({ ok: false, errorCode: 'baseline_unavailable' });
-      expect((await records.read(reviewId))?.rounds).toHaveLength(5);
+      expect((await records.read(reviewId))?.rounds).toHaveLength(6);
     } finally {
       for (const comparisonId of captures) await deleteCapturedScmComparison({ cwd, sessionId, comparisonId });
       await rm(cwd, { recursive: true, force: true });

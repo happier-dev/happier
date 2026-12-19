@@ -15,7 +15,7 @@ describe('SCM diff-summary settings', () => {
         const catalogId = encodeScmDiffSummaryModelOverride({ backendTargetKey: CODEX_MODEL.agentTargetKey, modelId: CODEX_MODEL.modelId });
         expect(resolveScmDiffSummaryModelSelection({ runner: { v: 1, modelSelection: CODEX_MODEL }, catalogProfiles: [{ catalogId, title: 'Offered model',
             modelSelector: { backendTargetKey: CODEX_MODEL.agentTargetKey, modelId: CODEX_MODEL.modelId }, structuredOutput: 'supported' }] })).toMatchObject({
-            success: true, backendTarget: { kind: 'backend', backendId: 'codex' },
+            success: true, backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             modelSelector: { backendTargetKey: CODEX_MODEL.agentTargetKey, modelId: CODEX_MODEL.modelId },
         });
     });

@@ -35,6 +35,8 @@ import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/
 import type { ExecutionRunPermissionRespondInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 
+import type { ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
+
 export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams, 'backendTarget'> &
   Partial<Pick<ExecutionRunManagerStartParams, 'backendTarget'>>;
 export type ExecutionRunTaskCallerConstraints = Pick<ActionExecutorContext, 'callerInputConstraints' | 'externalActionCredential'>;
@@ -67,6 +69,7 @@ export interface ExecutionRunHostBridgeContract {
   deleteForRequest(runId: string, requester: RequesterWorkAttributionV1 | undefined): Promise<ExecutionRunHistoryDeleteResult>;
   hasAttachedRun(runId: string): boolean;
   projectPublicState(run: ExecutionRunState): ExecutionRunPublicState;
+  projectDetachedQuestionOffers(run: ExecutionRunState, requestIds: readonly string[]): NonNullable<ExecutionRunGetResponse['questionOffers']>;
   getRunningCount(): number;
   getStructuredMeta(runId: string): { kind: string; payload: unknown } | null;
   projectReviewFindings(run: ExecutionRunState): Promise<import('@happier-dev/protocol/messages/structured/reviewFindingsV2').ReviewFindingsV2 | null>;
