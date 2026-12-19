@@ -3935,6 +3935,7 @@
 | `./sessions` | `SessionAuthoringCheckoutCreationDraftV1Schema` | value | daemon |
 | `./sessions` | `SessionCapabilityNoticeV1` | type | daemon |
 | `./sessions` | `SessionCapabilityNoticeV1Schema` | value | any |
+| `./sessions` | `SessionComposerMessageAdmission` | type | any |
 | `./sessions` | `SessionEvent` | type | daemon |
 | `./sessions` | `SessionHandle` | type | daemon |
 | `./sessions` | `SessionId` | type | daemon |
@@ -4074,6 +4075,7 @@
 | `./sessions` | `readPendingLocalId` | value | any |
 | `./sessions` | `readProviderErrorDiagnosticFacts` | value | daemon |
 | `./sessions` | `readSessionAcceptedMachineWorkspace` | value | any |
+| `./sessions` | `readSessionComposerMessageAdmission` | value | any |
 | `./sessions` | `readSessionInputForgeEvidenceAttachmentV1` | value | any |
 | `./sessions` | `readSessionInputForgeEvidenceV1` | value | any |
 | `./sessions` | `readSessionModesMetadata` | value | daemon |
