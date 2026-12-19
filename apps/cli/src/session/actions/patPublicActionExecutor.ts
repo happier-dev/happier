@@ -744,6 +744,7 @@ export async function executePatPublicActionPlan(params: Readonly<{
       params.plan.input as PublicActionInputById[typeof publicActionId],
       {
         ...(params.plan.target ? { target: params.plan.target } : {}),
+        ...(params.context?.surface === 'mcp' ? { surface: params.context.surface } : {}),
         ...(params.context?.actionRequestId ? { requestId: params.context.actionRequestId } : {}),
         ...(signal ? { signal } : {}),
       },

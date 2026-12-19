@@ -1,5 +1,5 @@
 import type { FastifyRequest } from 'fastify';
-import type { ExternalActionServerPrincipalV1, ExternalActionExecutionAuthorizationBindingV1, ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalActionPatAdmissionSurfaceV1, type ExternalActionServerPrincipalV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { findActionSpec, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import { isSignedRootActionSpec } from '@happier-dev/protocol/actions/actionSpecNormalization';
 import { resolveCredentialActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -74,6 +74,7 @@ export function readExternalActionRequestPrincipal(
         credentialId: verified.credentialId,
         grant: verified.grant,
         authority: verified.authority,
+        ...(origin?.envelope ? { patSurface: readExternalActionPatAdmissionSurfaceV1(origin.envelope.surface) } : {}),
     };
 }
 

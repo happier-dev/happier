@@ -12,7 +12,7 @@ import { executeAdmittedHomeDomainAction, executeAdmittedWorkflowRunCancelAction
 import { executeHomeAccountRead, resolveHomeAccountRead } from './executeHomeAccountRead';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, readForeignSessionCollectorRelaySourceV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -1626,8 +1626,9 @@ export function registerExternalActionRoutes(
                             ...(target ? { target } : {}) }).ok) {
                             return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission', envelope.requestId);
                         }
+                        const surface = 'grant' in principal ? readExternalActionPatAdmissionSurfaceV1(principal.patSurface) : 'api';
                         const admission = await admitHeadlessAction({ actionId: publicAction.data,
-                            actionInput: input.data, principal, surface: 'api' });
+                            actionInput: input.data, principal, surface });
                         execution = !admission.ok
                             ? { ok: false as const, errorCode: admission.errorCode, error: admission.errorCode }
                             : read

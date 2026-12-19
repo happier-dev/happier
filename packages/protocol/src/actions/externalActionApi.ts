@@ -945,8 +945,18 @@ export function projectExternalActionWorkflowPreparationTargetV1(
     ? preparation.project : { ...authoredProject, machineId } };
 }
 
+const ExternalActionPatSurfaceV1Schema = lazyZodSchema(() => z.enum(['api', 'mcp']));
+
+/** Ordinary PAT requests and previously issued admissions omit the policy surface. */
+export function readExternalActionPatAdmissionSurfaceV1(
+  surface: z.infer<typeof ExternalActionPatSurfaceV1Schema> | undefined,
+): z.infer<typeof ExternalActionPatSurfaceV1Schema> {
+  return surface ?? 'api';
+}
+
 export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
     v: z.ZodMiniLiteral<1>;
+    surface: z.ZodMiniOptional<typeof ExternalActionPatSurfaceV1Schema>;
     requestId: z.ZodMiniOptional<typeof ExternalActionRequestIdV1Schema>;
     idempotencyKey: z.ZodMiniOptional<typeof AutomationManualIdempotencyKeyV1Schema>;
     target: z.ZodMiniOptional<typeof ExternalActionTargetV1Schema>;
@@ -963,6 +973,7 @@ export const ExternalActionRequestEnvelopeV1Schema: z.ZodMiniObject<{
     handoffAdmission: z.ZodMiniOptional<typeof ExternalActionHandoffAdmissionV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
+  surface: z.optional(ExternalActionPatSurfaceV1Schema),
   requestId: z.optional(ExternalActionRequestIdV1Schema),
   idempotencyKey: z.optional(AutomationManualIdempotencyKeyV1Schema),
   target: z.optional(ExternalActionTargetV1Schema),
@@ -1066,7 +1077,8 @@ const DeploymentStopReceiptV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(2), requestId: ExternalActionRequestIdV1Schema,
+  v: z.literal(2),
+  surface: z.optional(ExternalActionPatSurfaceV1Schema), requestId: ExternalActionRequestIdV1Schema,
   /** Requester-scoped access to one known operation opens with an invocation key. */
   requesterOperationRead: z.optional(z.literal(true)),
   telemetryCollectorCodec: z.optional(z.literal(true)),
@@ -1647,6 +1659,8 @@ export const ExternalActionApiTokenServerPrincipalV1Schema = lazyZodSchema(() =>
   principalId: ExternalActionServerPrincipalIdV1Schema,
   credentialId: ExternalActionServerPrincipalIdV1Schema,
   authority: z.literal('account_automation'),
+  /** Home-admitted policy surface, also retained in the execution binding. */
+  patSurface: z.optional(ExternalActionPatSurfaceV1Schema),
   grant: ApiTokenGrantV1Schema,
   workflowActionOrigin: z.optional(z.lazy((): typeof ExternalActionWorkflowOriginV1Schema => ExternalActionWorkflowOriginV1Schema)),
 }));

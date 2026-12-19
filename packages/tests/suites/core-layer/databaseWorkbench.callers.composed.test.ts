@@ -66,7 +66,7 @@ import { createTestAccountRecoveryAuth, createTestAuth } from '../../src/testkit
 import { startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startDeploymentProvidersHttp } from '../../src/testkit/deploymentProvidersHttp';
-import { connectStdioMcp, parseMcpActionExecuteResult } from '../../src/testkit/externalMcp';
+import { connectStdioMcp, parseMcpActionExecuteResult, type ExternalMcpClient } from '../../src/testkit/externalMcp';
 import { fetchJson } from '../../src/testkit/http';
 import { repoRootDir } from '../../src/testkit/paths';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
@@ -506,14 +506,15 @@ it('issues a Plain token with only the requested Neon Action and Machine', async
   }
 }, 0);
 
-it('stops the exact live PostgreSQL statement through the public Action API', async () => {
+it('honors standalone MCP Stop policy while the public API can stop and recover', async () => {
   const testDir = await mkdtemp(join(tmpdir(), 'happier-dbw-callers-stop-'));
   let fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>> | undefined;
   try {
     const home = await startDatabaseWorkbenchInsightsFixture({ testDir });
     fixture = home;
-    const { owner, machine, postgres, actionServerApiUrl: endpoint } = home;
-    const { target } = await home.connectDatabase(postgres.selectedDatabaseUrl, 'Public Stop fixture');
+    const { owner, machine, postgres, targets, actionServerApiUrl: endpoint } = home;
+    const target = targets.selected;
+    const cli = await owner.actionsFromEnrolledCli(machine);
     const machineTarget = { kind: 'machine', machineId: machine.target.machineId } as const;
     const statement = (sql: string) => DatabaseReadStatementInputV1Schema.parse({
       operation: 'statement.run', target, mode: 'read', statement: { sql, parameters: [] },
@@ -522,28 +523,75 @@ it('stops the exact live PostgreSQL statement through the public Action API', as
       const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(await readJson(
         endpoint, owner.auth.token, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId, label, encryption: { access } },
       ));
-      const sdk = connect({ endpoint, token: formatCredential(token) });
-      const requestId = randomUUID();
-      const queryTag = `DBW_API_STOP_${requestId.replaceAll('-', '')}`;
-      const queryMatch = `FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%${queryTag}%'`;
-      const activeCount = async () => Number(await postgres.sql('dbw_selected', `SELECT count(*) ${queryMatch}`));
-      const waiter = new AbortController();
-      const executing = sdk.actions.invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1,
-        statement(`SELECT pg_sleep(600) /* ${queryTag} */`), { target: machineTarget, requestId, signal: waiter.signal });
-      void executing.catch(() => undefined);
+      const credential = formatCredential(token);
+      const sdk = connect({ endpoint, token: credential });
+      const withRunningStatement = async (
+        stop: (operationId: string, activeCount: () => Promise<number>) => Promise<void>,
+      ) => {
+        const requestId = randomUUID();
+        const queryTag = `DBW_API_STOP_${requestId.replaceAll('-', '')}`;
+        const queryMatch = `FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%${queryTag}%'`;
+        const activeCount = async () => Number(await postgres.sql('dbw_selected', `SELECT count(*) ${queryMatch}`));
+        const waiter = new AbortController();
+        const executing = sdk.actions.invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+          statement(`SELECT pg_sleep(600) /* ${queryTag} */`), { target: machineTarget, requestId, signal: waiter.signal });
+        void executing.catch(() => undefined);
+        try {
+          await waitFor(async () => await activeCount() === 1, { context: 'API statement is active in PostgreSQL before Stop' });
+          const listed = ActionOperationListV1ResponseSchema.parse(await sdk.actions.execute(
+            ACTION_OPERATION_LIST_ACTION_ID_V1, machine.target, { target: machineTarget },
+          ));
+          const operations = listed.items.filter(operation => operation.requestId === requestId);
+          expect(operations).toHaveLength(1);
+          await stop(operations[0]!.operationId, activeCount);
+          await waitFor(async () => await activeCount() === 0, { context: 'Stop removed the exact native PostgreSQL statement' });
+        } finally {
+          try {
+            await postgres.sql('dbw_selected', `SELECT pg_cancel_backend(pid) ${queryMatch}`);
+          } finally {
+            waiter.abort();
+            await executing.catch(() => undefined);
+          }
+        }
+      };
+      const policy = { actionId: ACTION_OPERATION_CANCEL_ACTION_ID_V1, audience: 'mcp' } as const;
+      const setPolicy = async (mode: 'ask_first' | 'off' | 'default') => {
+        const changed = await cli.executeReviewed('actions.policy.set', { ...policy, mode });
+        expect(changed).toMatchObject({ ok: true, result: { ...policy, mode } });
+        expect(await cli.execute('actions.policy.get', policy))
+          .toMatchObject({ ok: true, result: { ...policy, mode } });
+      };
       try {
-        await waitFor(async () => await activeCount() === 1, { context: 'API statement is active in PostgreSQL before Stop' });
-        const listed = ActionOperationListV1ResponseSchema.parse(await sdk.actions.execute(
-          ACTION_OPERATION_LIST_ACTION_ID_V1, machine.target, { target: machineTarget },
-        ));
-        const operations = listed.items.filter(operation => operation.requestId === requestId);
-        expect(operations).toHaveLength(1);
-        const [operation] = operations;
-        if (!operation) throw new Error('Public API omitted the exact operation receipt');
-        await expect(sdk.actions.execute(ACTION_OPERATION_CANCEL_ACTION_ID_V1, {
-          ...machine.target, operationId: operation.operationId,
-        }, { target: machineTarget })).resolves.toEqual({ kind: 'requested' });
-        await waitFor(async () => await activeCount() === 0, { context: 'API Stop removed the exact native PostgreSQL statement' });
+        await setPolicy('off');
+        await withRunningStatement(async operationId => {
+          await expect(sdk.actions.execute(ACTION_OPERATION_CANCEL_ACTION_ID_V1, {
+            ...machine.target, operationId,
+          }, { target: machineTarget })).resolves.toEqual({ kind: 'requested' });
+        });
+        await withExternalPatMcpClient({ testDir, endpoint, sourceOptions: home.sourceOptions, token: credential }, async client => {
+          await withRunningStatement(async (operationId, activeCount) => {
+            const stopFromMcp = async () => parseMcpActionExecuteResult(await client.callTool({
+              name: ACTION_EXECUTE_TOOL_NAME,
+              arguments: { actionId: ACTION_OPERATION_CANCEL_ACTION_ID_V1,
+                input: { ...machine.target, operationId }, machineId: machine.target.machineId },
+            }));
+            await setPolicy('ask_first');
+            const ask = await stopFromMcp();
+            expect(ask).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+            if (!ask.ok) throw new Error(`Standalone MCP Stop refused (${ask.errorCode})`);
+            const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(ask.result);
+            expect(await owner.execute('approval.request.get', { artifactId }))
+              .toMatchObject({ ok: true, result: { artifactId, request: { actionId: policy.actionId, status: 'open' } } });
+            expect(await activeCount()).toBe(1);
+
+            await setPolicy('off');
+            expect(await stopFromMcp()).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+            expect(await activeCount()).toBe(1);
+
+            await setPolicy('default');
+            expect(await stopFromMcp()).toEqual({ ok: true, result: { kind: 'requested' } });
+          });
+        });
         const recovery = await sdk.actions.invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1,
           statement("SELECT 'after_stop' AS result"), { target: machineTarget });
         const accepted = ActionOperationAcceptedResultSchema.safeParse(recovery);
@@ -563,13 +611,7 @@ it('stops the exact live PostgreSQL statement through the public Action API', as
           ok: true, operation: 'statement.run', results: [{ rows: [{ cells: [{ type: 'text', value: 'after_stop' }] }] }],
         });
       } finally {
-        try {
-          await postgres.sql('dbw_selected', `SELECT pg_cancel_backend(pid) ${queryMatch}`);
-        } finally {
-          waiter.abort();
-          await executing.catch(() => undefined);
-          await sdk.close();
-        }
+        await sdk.close();
       }
     });
   } finally {
@@ -577,10 +619,9 @@ it('stops the exact live PostgreSQL statement through the public Action API', as
   }
 }, 0);
 
-async function checkExternalMcp(params: Readonly<{
-  testDir: string; endpoint: string; sourceOptions: string; token: string; input: unknown;
-  machineId: string; missingMachineId: string; expected: unknown;
-}>) {
+async function withExternalPatMcpClient(params: Readonly<{
+  testDir: string; endpoint: string; sourceOptions: string; token: string;
+}>, use: (client: ExternalMcpClient) => Promise<void>) {
   // Use the CLI's actual stdio protocol dependency and launch the public command
   // from a fresh Home directory with no signed-in terminal credential.
   const env = {
@@ -596,19 +637,28 @@ async function checkExternalMcp(params: Readonly<{
       env: { ...launch.env, ...env },
     });
     try {
-      const execute = async (machineId: string) => parseMcpActionExecuteResult(
-        await client.callTool({ name: ACTION_EXECUTE_TOOL_NAME, arguments: {
-          actionId: neonReadActionId, input: params.input, machineId,
-        } }),
-      );
-      expect.soft(await execute(params.machineId), 'External MCP selected Machine')
-        .toMatchObject({ ok: true, result: params.expected });
-      expect.soft(await execute(params.missingMachineId), 'External MCP typed placement refusal')
-        .toMatchObject({ ok: false, errorCode: 'target_not_local' });
+      await use(client);
     } finally {
       await client.close();
     }
   } finally {
     await launch.cleanup?.();
   }
+}
+
+async function checkExternalMcp(params: Readonly<{
+  testDir: string; endpoint: string; sourceOptions: string; token: string; input: unknown;
+  machineId: string; missingMachineId: string; expected: unknown;
+}>) {
+  await withExternalPatMcpClient(params, async client => {
+    const execute = async (machineId: string) => parseMcpActionExecuteResult(
+      await client.callTool({ name: ACTION_EXECUTE_TOOL_NAME, arguments: {
+        actionId: neonReadActionId, input: params.input, machineId,
+      } }),
+    );
+    expect.soft(await execute(params.machineId), 'External MCP selected Machine')
+      .toMatchObject({ ok: true, result: params.expected });
+    expect.soft(await execute(params.missingMachineId), 'External MCP typed placement refusal')
+      .toMatchObject({ ok: false, errorCode: 'target_not_local' });
+  });
 }

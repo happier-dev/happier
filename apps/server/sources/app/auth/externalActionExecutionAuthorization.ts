@@ -964,6 +964,7 @@ export function projectExternalActionBoundPrincipal(binding: ExternalActionExecu
     if ('authentication' in current) return null;
     return { accountId: binding.accountId, authority: 'account_automation', principalId: binding.principalId,
         credentialId: binding.credentialId, grant: binding.grant,
+        ...(binding.patSurface === undefined ? {} : { patSurface: binding.patSurface }),
         ...(binding.workflowActionOrigin ? { workflowActionOrigin: binding.workflowActionOrigin } : {}) };
 }
 

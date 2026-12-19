@@ -13139,6 +13139,12 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed public Action request accepts an optional `surface`
+of `api` or `mcp`. Standalone PAT MCP supplies `mcp` and Home records it on
+the admitted PAT context for policy evaluation. Earlier strict 0.3 development
+Homes return `invalid_envelope` for the extra field. Ordinary API requests omit
+it and keep the API policy. Home MCP uses its existing authenticated ingress.
+
 Unreleased 0.3 hosted Studio context can include the optional `postedGifRevision`
 presentation value. A changed value retires the rendered GIF resolution. An
 omitted value leaves the launch context without live GIF invalidation. Use

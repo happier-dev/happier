@@ -982,8 +982,10 @@ function createClient(
         code: transcriptAddress.errorCode, requestId,
       });
     }
+    const surfaceClaim = options.surface === 'mcp' ? { surface: options.surface } : {};
     const requestBody = {
       v: 1 as const,
+      ...surfaceClaim,
       ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
       ...(requestId === undefined ? {} : { requestId }),
       ...(effectiveTarget === undefined ? {} : { target: effectiveTarget }),
@@ -1163,11 +1165,11 @@ function createClient(
             const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
             invocationSecret = randomBytes(32);
             const invocationMaterial = { type: 'contentRoot' as const, contentRoot: invocationSecret };
-            const request = sealExternalActionRequestV2({
+            const request = { ...sealExternalActionRequestV2({
               projectMachineRuntimeDemand: (candidate, input, address) => candidate === actionId
                 ? projectActionSpecMachineRuntimeDemand(actionSpec, input, address) : undefined,
               binding, input: requestInput, material: invocationMaterial, writePolicy, randomBytes,
-            });
+            }), ...surfaceClaim };
             const projected = await requestJson({
               path: bindExternalActionExecutionAuthorizationHttpPathV1(actionId).slice(1), method: 'POST',
               body: JSON.stringify({ v: 1, recipient: 'session', envelope: request }),
@@ -1250,7 +1252,7 @@ function createClient(
               const apiTokenContentAccess = allowsApiTokenContentDelegation(contentDemand, usingAccountMaterial)
                 ? encryption.apiTokenContentAccess(usingAccountMaterial && writePolicy !== 'invocation' && writePolicy.writeRule === 'current')
                 : null;
-              protectedInvocation = { material, binding, request: sealExternalActionRequestV2({
+              const sealedRequest = sealExternalActionRequestV2({
                 projectMachineRuntimeDemand: (reqActionId, reqInput, reqTarget) => (
                   reqActionId === actionId
                     ? projectActionSpecMachineRuntimeDemand(actionSpec, reqInput, reqTarget)
@@ -1260,7 +1262,8 @@ function createClient(
                 ...(apiTokenContentAccess ? { apiTokenContentAccess } : {}),
                 ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
                 randomBytes: (length) => globalThis.crypto.getRandomValues(new Uint8Array(length)),
-              }) };
+              });
+              protectedInvocation = { material, binding, request: { ...sealedRequest, ...surfaceClaim } };
             } catch {
               throw new HappierTransportError('The encrypted Action request could not be prepared.', {
                 code: 'invalid_encrypted_envelope', requestId,

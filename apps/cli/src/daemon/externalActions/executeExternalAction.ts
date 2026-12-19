@@ -5,7 +5,7 @@ import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { projectExternalActionWorkflowSessionLeafContextV1, readForeignSessionCollectorRelaySourceV1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionWorkflowSessionLeafContextV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
@@ -908,9 +908,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const ownInvocation = envelope.data.managedCreationCodec ? requesterContext?.invocation : invocation;
   const pressedSend = requesterContext?.invocation?.presentUserSessionSend;
   const sessionCreationDefaults = managedSessionCreationTag ? controllerInvocation?.sessionCreationDefaults : ownInvocation?.sessionCreationDefaults;
+  const patAdmission = executionAuthorization?.success && 'credentialId' in executionAuthorization.data.binding
+    ? executionAuthorization.data.binding : apiTokenPrincipal;
   const actionSurface = sessionActionOrigin || workflowActionOrigin ? 'agent'
     : executionAuthorization?.success && executionAuthorization.data.binding.homeMcp ? 'mcp'
-      : apiTokenPrincipal ? 'api'
+      : patAdmission ? readExternalActionPatAdmissionSurfaceV1(patAdmission.patSurface)
         : resolveExternalActionAccountInvocationSurface(accountPrincipal?.authentication.kind, ownInvocation?.surface ?? input.surface);
   const placementContext = { actionCaller: sessionActionOrigin?.caller ?? invocation?.caller, surface: actionSurface };
   const reconciliation = reconcileExternalActionTarget({

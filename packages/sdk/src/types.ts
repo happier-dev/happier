@@ -1,4 +1,5 @@
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions';
+import type { ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type {
   PublicActionId,
@@ -14,6 +15,8 @@ export type ActionExecutionOptions = Readonly<{
   target?: ActionTarget;
   signal?: AbortSignal;
   requestId?: string;
+  /** The calling surface for this PAT Action. Omit for ordinary API calls. */
+  surface?: ExternalActionRequestEnvelope['surface'];
 }>;
 
 export type ActionExecute = <K extends PublicActionId>(
