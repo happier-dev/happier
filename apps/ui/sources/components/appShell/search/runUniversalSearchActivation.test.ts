@@ -78,4 +78,19 @@ describe('runUniversalSearchActivation', () => {
         expect(order).toEqual(['dismiss', 'activate', 'failure']);
         expect(presentFailure).toHaveBeenCalledOnce();
     });
+
+    it('passes the selected plugin result’s typed refusal to the presenter after dismissal', async () => {
+        const order: string[] = [];
+        const refusal = { ok: false as const, code: 'stale_surface', reason: 'plugin_action_generation_retired', requestId: 'request-1' };
+        const presentFailure = vi.fn(() => { order.push('failure'); });
+
+        await runUniversalSearchActivation({
+            dismiss: () => { order.push('dismiss'); },
+            activate: async () => { order.push('activate'); return refusal; },
+            presentFailure,
+        });
+
+        expect(order).toEqual(['dismiss', 'activate', 'failure']);
+        expect(presentFailure).toHaveBeenCalledExactlyOnceWith(refusal);
+    });
 });

@@ -1,3 +1,7 @@
+import type { PluginSearchActivationOutcome } from './pluginSearchProviderSections';
+
+type SearchActivationFailure = Extract<PluginSearchActivationOutcome, { ok: false }>;
+
 /**
  * The single surface-level activation order: commit happens in the option
  * callback, this helper validates that committed identity, then dismisses the
@@ -11,10 +15,10 @@ export async function runUniversalSearchActivation(input: Readonly<{
     prepare?(): boolean | Promise<boolean>;
     dismiss(): void;
     /** Null is a declined navigation, not a failed search. */
-    activate(): Promise<boolean | null>;
+    activate(): Promise<boolean | null | SearchActivationFailure>;
     /** Contributed commands borrow their current presentation across dismissal. */
     openWithDismissal?(dismiss: () => void): Promise<void>;
-    presentFailure(): void;
+    presentFailure(failure?: SearchActivationFailure): void;
 }>): Promise<void> {
     if (input.isCurrent?.() === false) return;
     try {
@@ -29,16 +33,17 @@ export async function runUniversalSearchActivation(input: Readonly<{
         input.presentFailure();
         return;
     }
-    let succeeded: boolean | null = false;
+    let outcome: boolean | null | SearchActivationFailure = false;
     try {
         if (input.openWithDismissal) {
             await input.openWithDismissal(input.dismiss);
             return;
         }
         input.dismiss();
-        succeeded = await input.activate();
+        outcome = await input.activate();
     } catch {
-        succeeded = false;
+        outcome = false;
     }
-    if (succeeded === false) input.presentFailure();
+    if (outcome === false) input.presentFailure();
+    else if (outcome && typeof outcome === 'object') input.presentFailure(outcome);
 }

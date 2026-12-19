@@ -1,4 +1,5 @@
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { openChatWithFindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
@@ -23,6 +24,7 @@ import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugi
 import type { Command } from '@/components/appShell/commandPalette/types';
 import { readCommandPaletteOptionCommand, type CommandPaletteOptionActions } from '@/components/appShell/commandPalette/buildCommandPaletteSelectionListSections';
 import { Modal } from '@/modal';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
@@ -185,7 +187,7 @@ const styles = StyleSheet.create(() => ({
     root: { flex: 1, minHeight: 0, width: '100%' },
 }));
 
-type PendingActivation = () => Promise<unknown>;
+type PendingActivation = () => Promise<PluginSearchActivationOutcome>;
 const MEMORY_SEARCH_CORPORA: readonly MemorySearchCorpusV1[] = ['documents', 'sessions', 'external_transcripts'];
 
 function useUniversalSearchDynamicCache(
@@ -1512,8 +1514,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     return outcome.ok ? true : outcome.reason === 'cancelled' ? null : false;
                 }
                 if (pluginActivation) {
-                    const outcome = await pluginActivation() as PluginSearchActivationOutcome;
-                    return outcome.ok;
+                    const outcome = await pluginActivation();
+                    return outcome.ok ? true : outcome;
                 }
                 if (command) {
                     if (commandIntent === 'assign') {
@@ -1526,7 +1528,18 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 }
                 return false;
             },
-            presentFailure: () => { Modal.alert(t('common.error'), t('errors.searchFailed')); },
+            presentFailure: (failure) => {
+                if (!failure) {
+                    Modal.alert(t('common.error'), t('errors.searchFailed'));
+                    return;
+                }
+                const details = 'details' in failure ? failure.details : undefined;
+                alertActionExecutionFailure({
+                    ...failure,
+                    errorCode: failure.code,
+                    details: { ...(isJsonObject(details) ? details : {}), reason: failure.reason },
+                }, { fallbackMessage: t('errors.searchFailed'), closedCodesOnly: true });
+            },
         });
     });
 
