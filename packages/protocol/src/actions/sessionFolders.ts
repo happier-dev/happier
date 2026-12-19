@@ -340,9 +340,11 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
   if (!folder) return fail('folder_not_found');
   const section = projectSessionSectionV1(folder);
   const siblingIdentity = await readSiblingIdentity(folder.parentFolderId === null ? section.project : null);
-  const ordered = siblingFolders(folders, folder.parentFolderId, section.project, siblingIdentity);
-  if (request.beforeFolderId !== null && !ordered.some(row => row.folderId === request.beforeFolderId)) return fail('folder_not_found');
   if (section.displayState.status === 'locked') return fail(section.displayState.reason);
+  // A locked root's Project is unknown. A known parent still establishes sibling identity.
+  const ordered = siblingFolders(folders, folder.parentFolderId, section.project, siblingIdentity)
+    .filter(row => row.parentFolderId !== null || !tree.get(row.folderId)?.projectLockedReason);
+  if (request.beforeFolderId !== null && !ordered.some(row => row.folderId === request.beforeFolderId)) return fail('folder_not_found');
   if (request.beforeFolderId === request.folderId) return { folderId: folder.folderId, sortKey: folder.sortKey };
   const siblings = ordered.filter(row => row.folderId !== request.folderId);
   const beforeIndex = request.beforeFolderId === null ? siblings.length : siblings.findIndex(row => row.folderId === request.beforeFolderId);

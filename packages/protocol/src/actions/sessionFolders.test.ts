@@ -294,16 +294,17 @@ describe('Session section Actions', () => {
     expect(await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'locked', beforeFolderId: null }, port)).toMatchObject({ ok: false, errorCode: 'invalid_stored_display' });
     expect(writes).toEqual([]);
   });
-  it('repairs a locked sibling\'s retained key without rewriting its unreadable definition', async () => {
+  it('repairs a locked nested sibling\'s retained key without rewriting its unreadable definition', async () => {
     const writes: Parameters<SessionSectionActionPortV1['upsertFolder']>[0][] = [];
-    const locked: SessionSectionFolderV1 = { folderId: 'locked', folderKey: 'locked', parentFolderId: null, parentFolderKey: null,
+    const locked: SessionSectionFolderV1 = { folderId: 'locked', folderKey: 'locked', parentFolderId: 'parent', parentFolderKey: 'parent',
       sortKey: null, display: null, displayState: { status: 'locked', reason: 'invalid_stored_display' },
       archivedAt: null, createdAt: 1, updatedAt: 1 };
     const named: SessionSectionFolderV1 = { ...locked, folderId: 'named', folderKey: 'named', sortKey: 'a0',
       display: { t: 'plain', v: { name: 'Named' } }, displayState: { status: 'available', value: { name: 'Named' } } };
+    const parent: SessionSectionFolderV1 = { ...named, folderId: 'parent', folderKey: 'parent', parentFolderId: null, parentFolderKey: null };
     const port: SessionSectionActionPortV1 = {
       assertCurrent: () => {}, allocateFolderId: () => 'unused',
-      readSnapshot: async () => ({ folders: [named, locked], folderAssignments: [] }),
+      readSnapshot: async () => ({ folders: [parent, named, locked], folderAssignments: [] }),
       upsertFolder: async request => { writes.push(request); return { ...named, sortKey: request.sortKey }; },
       deleteFolder: async () => { throw new Error('unexpected_delete'); },
       setAssignments: async () => { throw new Error('unexpected_assignment'); },
@@ -316,6 +317,43 @@ describe('Session section Actions', () => {
     expect(write).toMatchObject({ folderId: 'named', display: named.display });
     expect(write?.sortKeyRepairs).toEqual([{ folderId: 'locked', sortKey: expect.any(String) }]);
     expect(write!.sortKey! < write!.sortKeyRepairs![0]!.sortKey).toBe(true);
+  });
+  it('keeps an unreadable root out of the unscoped Folder repair', async () => {
+    const makeRoot = (folderId: string, sortKey: string | null, workspace?: { t: 'workspaceRef'; serverId: string; workspaceRefId: string }): SessionSectionFolderV1 => {
+      const display = { t: 'plain' as const, v: { name: folderId, ...(workspace ? { workspace } : {}) } };
+      return { folderId, folderKey: folderId, parentFolderId: null, parentFolderKey: null, sortKey, display,
+        displayState: openSessionOrganizationDisplayEnvelopeV1({ envelope: display }), archivedAt: null, createdAt: 1, updatedAt: 1 };
+    };
+    const first = makeRoot('general-first', 'a4');
+    const retained = makeRoot('general-retained', null);
+    const workspace = { t: 'workspaceRef' as const, serverId: 'home', workspaceRefId: 'project-a' };
+    const projectPeer = makeRoot('project-peer', 'a7', workspace);
+    const openedRoot = makeRoot('project-root', null, workspace);
+    const opaqueDisplay = { t: 'encrypted' as const, c: 'opaque-stored-display' };
+    const lockedRoot = { ...openedRoot, display: opaqueDisplay,
+      displayState: { status: 'locked' as const, reason: 'content_unreadable' as const } };
+    const folders = [first, retained, projectPeer, lockedRoot];
+    const port: SessionSectionActionPortV1 = {
+      assertCurrent: () => {}, allocateFolderId: () => 'unused',
+      readSnapshot: async () => ({ folders, folderAssignments: [] }),
+      upsertFolder: async request => {
+        const keys = new Map(request.sortKeyRepairs?.map(row => [row.folderId, row.sortKey]));
+        for (const [index, row] of folders.entries()) {
+          if (row.folderId === request.folderId) folders[index] = { ...row, sortKey: request.sortKey };
+          else if (keys.has(row.folderId)) folders[index] = { ...row, sortKey: keys.get(row.folderId)! };
+        }
+        return folders[0]!;
+      },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignments: async () => { throw new Error('unexpected_assignment'); },
+    };
+    expect(await executeSessionSectionActionV1('session.folders.reorder', { folderId: first.folderId, beforeFolderId: null }, port))
+      .toMatchObject({ folderId: first.folderId, sortKey: expect.any(String) });
+    expect(folders.slice(0, 2).map(projectSessionSectionV1).sort(compareSessionSectionOrderV1).map(row => row.sectionId))
+      .toEqual([retained.folderId, first.folderId]);
+    const reopened = { ...openedRoot, sortKey: folders[3]!.sortKey };
+    expect([reopened, folders[2]!].map(projectSessionSectionV1).sort(compareSessionSectionOrderV1).map(row => row.sectionId))
+      .toEqual([projectPeer.folderId, openedRoot.folderId]);
   });
   it('does not report an unknown member outcome when currentness refused before archive admission', async () => {
     let reads = 0;
