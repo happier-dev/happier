@@ -396,4 +396,15 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       code: 'auth_error',
     });
   });
+
+  it.each([
+    new Error('Provider rejected the turn', {
+      cause: { error: { code: 'model_not_found', message: 'private provider diagnostic' } },
+    }),
+    Object.assign(new Error('Private provider diagnostic'), { code: 'model_not_found' }),
+  ])('surfaces a model-not-found code without echoing raw diagnostics (%s)', (error) => {
+    expect(classifyPrimarySessionRuntimeIssue({ provider: 'claude', cause: 'session_error', error } as never)).toMatchObject({
+      sanitizedPreview: 'The requested model is not available. Choose another model and try again.',
+    });
+  });
 });

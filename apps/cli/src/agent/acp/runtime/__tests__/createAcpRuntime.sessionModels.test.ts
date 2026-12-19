@@ -841,3 +841,134 @@ describe('createAcpRuntime (session models)', () => {
     expect(lastSetConfig).toBeNull();
   });
 });
+
+describe('createAcpRuntime (session model fallback)', () => {
+  it('falls back to an offered model when the stored startup model is not in the observed catalog', async () => {
+    const selected: string[] = [];
+    const notices: string[] = [];
+    const models = {
+      currentModelId: 'offered',
+      availableModels: [{ id: 'offered', name: 'Offered' }],
+    };
+    const { session, getMetadata } = createSessionClientWithMetadata({
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, modelId: 'retired', updatedAt: 1 },
+      } as never,
+    });
+    const backend = createFakeAcpRuntimeBackend({
+      async startSession() {
+        backend.emit({ type: 'event', name: 'session_models_state', payload: models });
+        return { sessionId: 'sess_main' };
+      },
+      async setSessionModel(_sessionId: string, modelId: string) {
+        selected.push(modelId);
+      },
+    });
+    const runtime = createAcpRuntime({
+      provider: 'qwen',
+      directory: '/tmp',
+      session: {
+        ...session,
+        getMetadataSnapshot: getMetadata,
+        sendSessionEvent: (event: { type: string; message?: string }) => {
+          if (event.type === 'message' && event.message) notices.push(event.message);
+        },
+      } as never,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(selected).toEqual(['offered']);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatch(/retired[\s\S]*offered/i);
+  });
+
+  it('applies the stored startup model unchanged when the catalog offers it', async () => {
+    const selected: string[] = [];
+    const notices: string[] = [];
+    const models = {
+      currentModelId: 'offered',
+      availableModels: [
+        { id: 'offered', name: 'Offered' },
+        { id: 'retired', name: 'Still offered' },
+      ],
+    };
+    const { session, getMetadata } = createSessionClientWithMetadata({
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, modelId: 'retired', updatedAt: 1 },
+      } as never,
+    });
+    const backend = createFakeAcpRuntimeBackend({
+      async startSession() {
+        backend.emit({ type: 'event', name: 'session_models_state', payload: models });
+        return { sessionId: 'sess_main' };
+      },
+      async setSessionModel(_sessionId: string, modelId: string) {
+        selected.push(modelId);
+      },
+    });
+    const runtime = createAcpRuntime({
+      provider: 'qwen',
+      directory: '/tmp',
+      session: {
+        ...session,
+        getMetadataSnapshot: getMetadata,
+        sendSessionEvent: (event: { type: string; message?: string }) => {
+          if (event.type === 'message' && event.message) notices.push(event.message);
+        },
+      } as never,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(selected).toEqual(['retired']);
+    expect(notices).toHaveLength(0);
+  });
+
+  it('surfaces a stored model rejection when the runtime has no catalog to choose a replacement', async () => {
+    const selected: string[] = [];
+    const notices: string[] = [];
+    const runtime = createAcpRuntime({
+      provider: 'qwen',
+      directory: '/tmp',
+      session: {
+        ...createBasicSessionClient(),
+        sendSessionEvent: (event: { type: string; message?: string }) => {
+          if (event.type === 'message' && event.message) notices.push(event.message);
+        },
+      } as never,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      startupOverrides: { model: { modelId: 'retired' } },
+      ensureBackend: async () => createFakeAcpRuntimeBackend({
+        async setSessionModel(_sessionId: string, modelId: string) {
+          selected.push(modelId);
+          throw new Error('model not found: anthropic/private-model-detail');
+        },
+        async setSessionConfigOption() {
+          throw new Error('model not found: anthropic/private-model-detail');
+        },
+      } as never),
+    } as never);
+
+    await runtime.startOrLoad({ resumeId: null });
+
+    expect(selected).toEqual(['retired']);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toBe('Model not found: anthropic/private-model-detail');
+  });
+});

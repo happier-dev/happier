@@ -181,20 +181,31 @@ function readProviderProcessExitAfterSwitchDetails(error: unknown): SessionRunti
   };
 }
 
-function buildSafeModelNotFoundPreview(error: unknown): string | null {
-  const match = extractErrorTextParts(error)
-    .map((part) => /^model\s+not\s+found:\s*([^/\s]+)\/([^\s]+)\.?$/iu.exec(part.trim()))
-    .find((candidate): candidate is RegExpExecArray => candidate !== null);
-  if (!match) return null;
-
-  const provider = match[1]?.trim() ?? '';
-  const model = (match[2]?.trim() ?? '').replace(/\.+$/u, '');
-  if (!/^[a-z0-9_.-]+$/iu.test(provider)) return null;
-  if (!/^[a-z0-9_.:@/+~-]+$/iu.test(model)) return null;
-
-  const modelRef = `${provider}/${model}`;
-  if (modelRef.length > 180) return null;
-  return `Model not found: ${modelRef}`;
+export function buildSafeModelNotFoundPreview(error: unknown): string | null {
+  const pending = [error];
+  const visited = new Set<object>();
+  while (pending.length > 0) {
+    const value = pending.pop();
+    const record = readRecord(value);
+    if (record) {
+      if (visited.has(record)) continue;
+      visited.add(record);
+      pending.push(record.cause, record.error, record.data);
+    }
+    let modelNotFound = record?.code === 'model_not_found' || record?.name === 'ProviderModelNotFoundError';
+    for (const part of extractErrorTextParts(value)) {
+      const text = part.trim();
+      const qualifiedModel = /^model\s+not\s+found:\s*([a-z0-9_.-]+\/[a-z0-9_.:@/+~-]+)\.?$/iu.exec(text)?.[1];
+      if (qualifiedModel && qualifiedModel.length <= 180) {
+        return `Model not found: ${qualifiedModel.replace(/\.+$/u, '')}`;
+      }
+      modelNotFound ||= /\b(model_not_found|ProviderModelNotFoundError|model not found)\b/iu.test(text)
+        || /\bmodel\s+['"`]?[^\s'"`]+['"`]?\s+(?:was not found|not found|does not exist)\b/iu.test(text)
+        || (record?.type === 'not_found_error' && /^model:\s*\S/iu.test(text));
+    }
+    if (modelNotFound) return 'The requested model is not available. Choose another model and try again.';
+  }
+  return null;
 }
 
 function buildSafePiTerminalDiagnosticPreview(params: Readonly<{

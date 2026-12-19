@@ -80,6 +80,11 @@ import {
   type AcpSessionModelObservation,
 } from '@/agent/acp/runtime/sessionModelsState';
 import {
+  notifyUnavailableSessionModel,
+  resolveUnavailableSessionModel,
+} from '@/agent/runtime/session/models/resolveUnavailableSessionModel';
+import { buildSafeModelNotFoundPreview } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import {
   isAcpModeConfigOptionLike,
   resolveAcpModelConfigOption,
 } from '@/agent/acp/configOptionChoiceNormalization';
@@ -2593,7 +2598,60 @@ export function createAcpRuntime(params: {
           lastAppliedUpdatedAt: 0,
         });
     if (!pendingModel) return;
-    await applySessionModelControl(pendingModel.modelId);
+    const catalog = liveSessionModels ?? readStoredModels();
+    const offeredModels = catalog?.availableModels ?? null;
+    const publishFallbackNotice = (fallback: Readonly<{ requestedModelId: string; modelId: string }>): void => {
+      notifyUnavailableSessionModel({
+        provider: params.provider,
+        fallback,
+        sendSessionEvent: (event) => publishStatusMessage(event.message),
+      });
+    };
+    const applyFallbackModel = async (fallback: Readonly<{ requestedModelId: string; modelId: string }>): Promise<boolean> => {
+      try {
+        await applySessionModelControl(fallback.modelId);
+        publishFallbackNotice(fallback);
+        return true;
+      } catch (error) {
+        logger.warnFile(`[${params.provider}] Failed to apply an offered startup model`, error);
+        return false;
+      }
+    };
+
+    // A live catalog already proves the requested model is not offered (for example a retired
+    // model): skip the doomed request and fall back to an offered model before the first turn.
+    const catalogFallback = resolveUnavailableSessionModel({
+      requestedModelId: pendingModel.modelId,
+      offeredModels,
+      preferredModelId: catalog?.currentModelId,
+    });
+    if (catalogFallback) {
+      await applyFallbackModel(catalogFallback);
+      return;
+    }
+
+    try {
+      await applySessionModelControl(pendingModel.modelId);
+      return;
+    } catch (error) {
+      const modelNotFoundPreview = buildSafeModelNotFoundPreview(error);
+      if (!modelNotFoundPreview) {
+        logger.debug(`[${params.provider}] Failed to apply startup model override before pending drain (non-fatal)`, error);
+        return;
+      }
+      logger.warnFile(`[${params.provider}] Provider rejected the requested startup model`, error);
+      // A catalog observed after the rejection can still offer a fallback; otherwise the provider's
+      // rejection is the only evidence, so surface it rather than guessing at a replacement model.
+      const rejectionCatalog = liveSessionModels ?? readStoredModels();
+      const rejectionFallback = resolveUnavailableSessionModel({
+        requestedModelId: pendingModel.modelId,
+        offeredModels: rejectionCatalog?.availableModels ?? null,
+        preferredModelId: rejectionCatalog?.currentModelId,
+      });
+      if (!rejectionFallback || !await applyFallbackModel(rejectionFallback)) {
+        publishStatusMessage(modelNotFoundPreview);
+      }
+    }
   };
 
   const applyStartupModeOverride = async (): Promise<void> => {
