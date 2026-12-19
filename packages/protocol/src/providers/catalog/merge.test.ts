@@ -25,7 +25,14 @@ describe('provider catalog merge', () => {
     const probeState = applyProviderCatalogRefreshV1({ snapshot: null, staleProbeModels: [] }, {
       status: 'success', observedAt: 1, models,
     });
-    const { rows } = mergeProviderCatalogV1({ staticModels: [], manualModels: [], probeState });
+    const { rows } = mergeProviderCatalogV1({
+      staticModels: [
+        { id: 'text-only', name: 'Curated Text Model', contextWindowTokens: 32768 },
+        { id: 'empty-metadata', name: 'Curated Without Tool Evidence' },
+      ],
+      manualModels: [{ id: 'tool-model', addedAt: 1 }],
+      probeState,
+    });
     const eligibility = Object.fromEntries(rows.map(({ descriptor }) => [descriptor.id,
       resolveProviderModelCapabilityCompatibilityV1({ required: { toolRoundTrips: true }, model: descriptor })]));
     expect(eligibility).toEqual({
@@ -36,6 +43,9 @@ describe('provider catalog merge', () => {
       unreported: { incompatible: false, reasons: ['model_capability_toolRoundTrips_unknown'] },
     });
     expect(rows.find(({ descriptor }) => descriptor.id === 'tool-model')?.descriptor.capabilities?.imageInput).toBe('supported');
+    expect(rows.find(({ descriptor }) => descriptor.id === 'text-only')?.descriptor).toMatchObject({
+      name: 'Curated Text Model', contextWindowTokens: 32768,
+    });
   });
 
   it('projects exact gateway reasoning choices without inventing options or disabling mandatory reasoning', () => {

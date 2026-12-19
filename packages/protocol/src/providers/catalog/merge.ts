@@ -261,13 +261,21 @@ export function mergeProviderCatalogV1(input: Readonly<{
     const apiCapabilities = probe?.apiCapabilities ?? descriptor.apiCapabilities;
     const requestProtocols = probe?.requestProtocols ?? descriptor.requestProtocols;
     const imageInput = probe?.capabilities?.imageInput;
+    const observedToolRoundTrips = probe?.capabilities?.toolRoundTrips;
+    const toolRoundTrips = descriptor.capabilities?.toolRoundTrips;
+    const fillToolRoundTrips = observedToolRoundTrips !== undefined
+      && (toolRoundTrips === undefined || toolRoundTrips === 'unknown');
     rows.push({
       descriptor: { ...descriptor, ...(upstreamRef ? { upstreamRef } : {}),
         ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
         ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
         ...(apiCapabilities === undefined ? {} : { apiCapabilities }),
         ...(requestProtocols === undefined ? {} : { requestProtocols }),
-        ...(imageInput === undefined ? {} : { capabilities: { ...descriptor.capabilities, imageInput } }),
+        ...(imageInput !== undefined || fillToolRoundTrips ? { capabilities: {
+          ...descriptor.capabilities,
+          ...(imageInput === undefined ? {} : { imageInput }),
+          ...(fillToolRoundTrips ? { toolRoundTrips: observedToolRoundTrips } : {}),
+        } } : {}),
         name: manual?.name ?? resolveModelDisplayName(descriptor, modelNameCatalog) },
       sources: { manual: Boolean(manual), static: staticById.has(id), probe: probe !== undefined },
       confidence,
