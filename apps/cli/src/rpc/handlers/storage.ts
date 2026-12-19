@@ -1,9 +1,10 @@
-import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import type { StorageService, StorageServiceDeps, StorageOperationActor } from '@/storage/storageService';
 import { parkWatch } from '@/daemon/lifecycle/parkWatch';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createRpcCallError, RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { isPermissionError } from '@/storage/categories/filesystem';
 import {
     MachineStoragePathCapacityGetInputV1Schema, MachineStorageSummaryGetInputV1Schema, MachineStorageCategoryListInputV1Schema,
@@ -168,6 +169,8 @@ async function callStorageOwner<T>(invoke: () => Promise<T>, beforeDisclosure: (
 
 export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, options: DaemonStorageRoutes): void {
     options.reconcileTarget();
+    const register = (method: string, handler: RpcHandler<unknown, unknown>) =>
+        rpc.registerHandler(method, (raw, context) => handler(readMachineTargetedActionRpcInputV1(raw), context));
     const admission = (request: Readonly<{ serverId?: string; machineId: string }>, context?: RpcHandlerContext, manageOnly = false) =>
         bindMachineResourceRpcAdmission({ request, context, readTarget: options.target, manageOnly });
     async function readActor(access: ReturnType<typeof admission>, context?: RpcHandlerContext, effect = false): Promise<StorageOperationActor> {
@@ -187,7 +190,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
             assertCurrentAuthority: assertLocal,
         };
     }
-    rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_PATH_CAPACITY_GET, async (raw: unknown, context) => {
+    register(RPC_METHODS.DAEMON_STORAGE_PATH_CAPACITY_GET, async (raw, context) => {
         const request = MachineStoragePathCapacityGetInputV1Schema.parse(raw);
         const access = admission(request, context, true);
         return callStorageOwner(async () => {
@@ -195,7 +198,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
             return service.capacityForPath(request.path);
         }, access.assertCurrent);
     });
-    rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, async (raw: unknown, context) => {
+    register(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, async (raw, context) => {
         const request = MachineStorageSummaryGetInputV1Schema.parse(raw);
         const access = admission(request, context);
         const summary = await callStorageOwner(async () => {
@@ -209,7 +212,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         }, access.assertCurrent);
         return projectSummary(summary, access.canManage);
     });
-    rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, async (raw: unknown, context) => {
+    register(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, async (raw, context) => {
         const request = MachineStorageCategoryListInputV1Schema.parse(raw);
         const access = admission(request, context, request.categoryId !== 'sessionFolders' && request.categoryId !== 'trash');
         const result = await callStorageOwner(async () => {
@@ -222,7 +225,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         }, access.assertCurrent);
         return result;
     });
-    rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH, async (raw: unknown, context) => {
+    register(RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH, async (raw, context) => {
         const request = MachineStorageSizeRefreshInputV1Schema.parse(raw);
         const access = admission(request, context, true);
         const summary = await callStorageOwner(async () => {
@@ -277,7 +280,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         invoke: (service: StorageService, request: I, options: Readonly<{ actor: StorageOperationActor; signal?: AbortSignal }>) => Promise<O>,
         manageOnly = false, effect = false, removalActionId?: ActionId,
     ) {
-        rpc.registerHandler(method, async (raw: unknown, context) => {
+        register(method, async (raw, context) => {
             const request = requestSchema.parse(raw);
             const access = admission(request, context, manageOnly);
             const result = await callStorageOwner(async () => {
@@ -354,7 +357,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         (service, request, operation) => service.trashMove(request, operation), false, true, 'machines.storage.trash.move');
     registerOperation(RPC_METHODS.DAEMON_STORAGE_DELETE_NOW, MachineStorageDeleteNowInputV1Schema,
         (service, request, operation) => service.deleteNow(request, operation), false, true, 'machines.storage.deleteNow');
-    rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_DOCKER_PRUNE, async (raw: unknown, context) => {
+    register(RPC_METHODS.DAEMON_STORAGE_DOCKER_PRUNE, async (raw, context) => {
         const request = MachineStorageDockerPruneInputV1Schema.parse(raw);
         const access = admission(request, context, true);
         const result = await callStorageOwner(async () => {
