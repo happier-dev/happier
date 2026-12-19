@@ -5,6 +5,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/mini';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { CALLER_MACHINE_DRIVE_REACH_PATH_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
@@ -13,6 +16,7 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionE
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { projectUsageModelPriceDelivery, UsageModelPriceReadInputSchema } from '@happier-dev/protocol/usage/usageModelPriceDelivery';
+import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -32,9 +36,11 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { createCliActionInventoryDeps } from '@/session/actions/cliActionDeps/createCliActionInventoryDeps';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 import { createRoleSourceReader } from '@/session/roles/roleSources';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createHappierMcpServer } from './createHappierMcpServer';
 import { createSessionDaemonAuthorityFixture } from './runtime/sessionDaemonAuthority.testkit';
 import type { HappyMcpSessionClient } from './startHappyServer';
@@ -42,7 +48,7 @@ import type { HappyMcpSessionClient } from './startHappyServer';
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unavailable', 'guest_policy_unavailable', 'workflow_preflight', 'ordinary_run_authority',
-  'home_authority', 'review_inventory', 'usage_price_read'] as const)(
+  'home_authority', 'review_inventory', 'review_start_inventory', 'usage_price_read'] as const)(
   'dispatches through the production daemon/native composition for an authored Agent (%s)', async scenario => {
   let installed: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
   // The listener and Home HTTP are system boundaries; startup, request admission,
@@ -53,6 +59,10 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   });
   const realFetch = globalThis.fetch;
   const identity = { pluginId: 'acme.project-launch', localId: 'agent' };
+  const reviewScenario = scenario === 'review_inventory' || scenario === 'review_start_inventory';
+  const custodianCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null };
+  const reviewerIdentity = { pluginId: 'happier.review.deepsec', localId: 'deepsec' };
+  const reviewerKey = buildBackendTargetKeyV2({ kind: 'agent', identity: reviewerIdentity });
   const h = await createInstalledProjectAgentDaemonFixture(() => installed, undefined, true, {
     manifest: createPluginManifestV2Fixture({ id: identity.pluginId, contributes: { agents: [{ id: identity.localId,
       title: 'Run dispatch Agent', runtime: { kind: 'custom' }, primary: 'sessions', capabilities: { sessions: {
@@ -82,8 +92,16 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
           module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 } }); }`,
     },
   }, undefined, {
-    ...(scenario === 'review_inventory' ? { additionalPluginIds: ['happier.review.deepsec'] } : {}),
-    credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null },
+    ...(reviewScenario ? { additionalPluginIds: [reviewerIdentity.pluginId] } : {}),
+    credentials: custodianCredentials,
+    ...(scenario === 'review_start_inventory' ? {
+      readAdditionalHttpResponse: async (url, request) => {
+        if (new URL(url).pathname === '/v2/account/settings'
+          && request?.headers?.Authorization === `Bearer ${custodianCredentials.token}`) {
+          return { status: 200, data: { content: { t: 'plain', v: { backendEnabledByTargetKey: { [reviewerKey]: false } } }, version: 1 } };
+        }
+      },
+    } : {}),
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_run-home', machineId: 'machine' }),
   });
   if (!installed) throw new Error('Missing production daemon routes');
@@ -103,22 +121,34 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   const homeWrite = vi.mocked(axios.post).getMockImplementation()!;
   const daemonOutcomes: unknown[] = [];
   let authorizedMachineId = 'machine';
+  let refuseReviewInventory = false;
   const homeReadActionId = scenario === 'usage_price_read' ? USAGE_PRICE_ACTION_IDS.get
-    : scenario === 'review_inventory' ? 'review.engines.list' : 'agents.backends.list';
+    : reviewScenario ? REVIEW_ENGINES_LIST_ACTION_ID_V1 : 'agents.backends.list';
   const priceReads: z.infer<typeof UsageModelPriceReadInputSchema>[] = [];
   vi.mocked(axios.post).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
+    if (scenario === 'review_start_inventory' && path === '/v1/machines/read-batch') {
+      expect(args[2]?.headers?.Authorization).toBe(`Bearer ${h.f.bootstrap.credentials.token}`);
+      expect(MachineReadBatchRequestV1Schema.parse(args[1]).machineIds).toEqual(['machine']);
+      const machineUrl = new URL('/v1/machines/machine', String(args[0]));
+      const exact = await homeRead(machineUrl.href, args[2]);
+      const { machine } = z.object({ machine: z.record(z.string(), z.unknown()) }).parse(exact.data);
+      return { status: 200, data: MachineReadBatchResponseV1Schema.parse({ results: [{ machineId: 'machine', status: 'found',
+        machine: { ...machine, active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null },
+      }] }) };
+    }
     if (path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(homeReadActionId)) {
       return { status: h.f.isHomeCurrent() ? 200 : 403, data: h.f.isHomeCurrent() ? { ok: true } : { error: 'access_denied' } };
     }
     if (path === bindExternalActionExecutionAuthorizationHttpPathV1(homeReadActionId)) {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(args[1]);
       expect(request.sessionActionOrigin?.caller.sessionId).toBe(h.sessionId);
-      if (scenario === 'review_inventory') {
+      if (reviewScenario) {
         expect(args[2]?.headers?.Authorization).toBe(`Bearer ${h.f.bootstrap.credentials.token}`);
       }
       expect(request.sessionActionSource).toEqual({ machineId: 'machine', installationId: h.f.installation.installationId });
       expect(request.installationProof).toBeDefined();
+      if (refuseReviewInventory) return { status: 401, data: { error: 'invalid_token' } };
       return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-authorization', binding: {
         accountId: 'requester', authentication: { kind: readAuthTokenProvenance(
           decodeJwtPayload(String(args[2]?.headers?.Authorization).slice('Bearer '.length)), { allowLegacyHome: true })?.provenance.kind,
@@ -152,7 +182,12 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
   let profileReads = 0;
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
-    if (path === '/v2/account/settings' && accountPolicy) return { status: 200, data: {
+    if (scenario === 'review_start_inventory' && path === CALLER_MACHINE_DRIVE_REACH_PATH_V1) {
+      expect(args[1]?.headers?.Authorization).toBe(`Bearer ${custodianCredentials.token}`);
+      return { status: 200, data: { rule: { kind: 'own_machine' } } };
+    }
+    if (path === '/v2/account/settings' && accountPolicy && (scenario !== 'review_start_inventory'
+      || args[1]?.headers?.Authorization === `Bearer ${h.f.bootstrap.credentials.token}`)) return { status: 200, data: {
       content: { t: 'plain', v: accountPolicy }, version: policyVersion,
     } };
     if (path === PROFILE_ROWS_ROUTE_V1 && settingsChangeDuringProfileRead) {
@@ -171,6 +206,12 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     if (path === '/v1/artifacts') return { status: 200, data: [] };
     return await homeRead(...args);
   });
+  const setAccountPolicy = async (policy: Record<string, unknown>) => {
+    accountPolicy = policy;
+    policyVersion++;
+    expect(await h.requester.bootstrap.refreshAccountSettings(policyVersion)).toBe(true);
+    expect(h.requester.readAccountSettingsSnapshot().settings).toMatchObject(policy);
+  };
   let turnDepth = 0;
   let permission: 'yolo' | 'read-only' = 'yolo';
   const metadata = createTestMetadata({ machineId: 'machine', path: h.cwd });
@@ -290,6 +331,45 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
       expect(await readInventory()).toMatchObject({ ok: false, payload: { errorCode: 'target_unavailable' } });
       return;
     }
+    if (scenario === 'review_start_inventory') {
+      await setAccountPolicy({ backendEnabledByTargetKey: { [reviewerKey]: true } });
+      const { serverUrl } = host.getServerBinding();
+      await bootstrapAccountSettingsContext({ credentials: custodianCredentials, mode: 'blocking', refresh: 'force' });
+      const custodianInventory = createCliActionInventoryDeps({ credentials: custodianCredentials,
+        token: custodianCredentials.token, serverHttpBaseUrl: serverUrl, sessionId: h.sessionId, mode: 'plain', ctx: null });
+      const inventoryInput = { sessionId: h.sessionId, engineIds: [reviewerKey], scope: 'repository' as const,
+        includeDisabled: true, includeNarrationCapabilities: false };
+      const custodian = ReviewEngineInventorySchema.parse(await custodianInventory.reviewEnginesList(inventoryInput));
+      expect(custodian.items).toContainEqual(expect.objectContaining({ value: reviewerKey, enabled: false, unavailableCode: 'account_disabled' }));
+      const callReviewAction = async (actionId: typeof REVIEW_ENGINES_LIST_ACTION_ID_V1 | typeof REVIEW_START_ACTION_ID_V1,
+        input: Record<string, unknown>) => {
+        const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
+        const content = reply.content.find(row => row.type === 'text');
+        if (content?.type !== 'text') throw new Error('Missing Review Action response');
+        return { isError: reply.isError === true, payload: JSON.parse(content.text) as unknown };
+      };
+      const discovery = await callReviewAction(REVIEW_ENGINES_LIST_ACTION_ID_V1, inventoryInput);
+      expect(discovery.isError, JSON.stringify(discovery.payload)).toBe(false);
+      const requester = ReviewEngineInventorySchema.parse(discovery.payload);
+      expect(requester.items).toContainEqual(expect.objectContaining({ value: reviewerKey, enabled: true, costConsent: expect.any(Object) }));
+
+      const startInput = { sessionId: h.sessionId, cwd: h.cwd, scope: 'repository', instructions: 'Review the repository.',
+        reviewers: [{ kind: 'engine', engineId: reviewerKey, childSelection: 'agentDefault', options: { acceptCharge: true } }] };
+      // Only the requester's enabled paid reviewer requires approval in this Session.
+      const start = await callReviewAction(REVIEW_START_ACTION_ID_V1, startInput);
+      expect.soft(start, JSON.stringify(start)).toMatchObject({
+        isError: true, payload: { errorCode: 'approvals_not_supported' },
+      });
+
+      refuseReviewInventory = true;
+      expect.soft(await callReviewAction(REVIEW_START_ACTION_ID_V1, startInput)).toMatchObject({
+        isError: true, payload: { errorCode: 'invalid_token',
+          failureCause: { phase: 'session.authorization.mint', errorCode: 'invalid_token', httpStatus: 401 } },
+      });
+      expect.soft(daemonOutcomes.at(-1)).toMatchObject({ actionId: REVIEW_ENGINES_LIST_ACTION_ID_V1, ok: false, code: 'invalid_token' });
+      expect(manager?.listPublicForRequest({}, h.sessionId) ?? []).toEqual([]);
+      return;
+    }
     const request = { intent: 'task', backendTarget: { kind: 'agent', identity }, instructions: 'Reply only.', modelId: 'fixture-model',
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', waitForCompletion: true };
     const start = async (input: Record<string, unknown>) => {
@@ -302,12 +382,6 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
         : { ok: true, result: payload };
     };
     const workflowRequester = h.requester;
-    const setAccountPolicy = async (policy: Record<string, unknown>) => {
-      accountPolicy = policy;
-      policyVersion++;
-      expect(await workflowRequester.bootstrap.refreshAccountSettings(policyVersion)).toBe(true);
-      expect(workflowRequester.readAccountSettingsSnapshot().settings).toMatchObject(policy);
-    };
     await setAccountPolicy({});
     if (scenario === 'workflow_preflight') {
       settingsChangeDuringProfileRead = true;

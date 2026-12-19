@@ -1723,6 +1723,12 @@ owner. The host reuses its launch and purpose custody and materializes once per
 admitted runner. The adapters consume that result without acquiring an account.
 An unavailable selected account refuses the Run instead of borrowing another
 account or Machine login.
+
+A restricted native Session requests Review engine inventory through its
+admitted daemon capability. Review Start uses that inventory for its existing
+selection and cost checks before starting the Run through the bound Session.
+It asks for narration capabilities only when a walkthrough is requested.
+
 The runner's launch declaration also clears competing ambient authentication
 keys through the shared materializer. Claude supplies its selected subscription
 token as well as its native home; Codex clears ambient API keys when a connected

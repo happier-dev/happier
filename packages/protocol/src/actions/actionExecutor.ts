@@ -8340,6 +8340,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ...(args.scope ? { scope: args.scope } : {}),
             ...(args.profileSelections ? { profileSelections: args.profileSelections } : {}),
             ...(args.includeExecutionRunProfiles === true ? { includeExecutionRunProfiles: true } : {}),
+            ...(args.includeNarrationCapabilities === undefined ? {} : { includeNarrationCapabilities: args.includeNarrationCapabilities }),
             ...(args.requireNativeStartReadiness === false ? SAVED_REVIEW_DECODER_INVENTORY_OPTIONS : {}),
           }, ctx);
           return completeActionResult(res);

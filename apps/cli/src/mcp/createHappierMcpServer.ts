@@ -12,7 +12,8 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_GET_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { SessionImageMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
@@ -85,6 +86,7 @@ import {
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { isSessionBoundMemoryTarget } from '@/mcp/sessionBoundMemoryTarget';
+import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createSessionFollowActionDeps } from '@/api/sessionFollowActionDeps';
 import { createSessionFollowSourceKeyPreparationAfterSet } from '@/agent/runtime/session/follow/createSessionFollowSourceKeyPreparationAfterSet';
@@ -741,6 +743,23 @@ function createHappierMcpToolRuntime(
             if (!outcome.ok) throw Object.assign(new Error(outcome.errorCode), { code: outcome.errorCode });
             const { PUBLIC_ACTION_OUTPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/actionSpecs');
             return PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.backends.list'].parse(outcome.result);
+          },
+          reviewEnginesList: async (input, context) => {
+            // This bridge carries a Session witness, so it only serves that Session's inventory.
+            const target = context?.externalActionTarget;
+            if (input.sessionId !== sessionId || input.machineId !== undefined || context?.admittedMachineTarget
+              || (target && (target.kind !== 'session' || target.sessionId !== sessionId))) {
+              throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+            }
+            if (context?.serverId && context.serverId !== serverId && !await isServerProfileHomeIdentity(serverId, context.serverId)) {
+              throw createActionExecuteFailureError({ ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' });
+            }
+            const outcome = await accountExecutor.execute(REVIEW_ENGINES_LIST_ACTION_ID_V1, input, {
+              surface: toolSurface, signal: context?.signal,
+            });
+            if (!outcome.ok) throw createActionExecuteFailureError(outcome);
+            const { ReviewEngineInventorySchema } = await import('@happier-dev/protocol/reviews/reviewEngines');
+            return ReviewEngineInventorySchema.parse(outcome.result);
           },
           // Compatibility MCP clients without Account credentials can only reach
           // the daemon already bound to their session. Authenticated callers keep

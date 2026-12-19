@@ -430,6 +430,7 @@ export const ReviewEnginesListInputSchema = lazyZodSchema(() => z.looseObject({
   scope: z.optional(ReviewEngineScopeSchema),
   profileSelections: z.optional(z.array(ReviewEngineProfileSelectionSchema)),
   includeExecutionRunProfiles: z.optional(z.boolean()),
+  includeNarrationCapabilities: z.optional(z.boolean()),
   requireNativeStartReadiness: z.optional(z.boolean()),
 }));
 
