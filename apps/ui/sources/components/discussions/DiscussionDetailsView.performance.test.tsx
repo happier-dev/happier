@@ -157,14 +157,30 @@ afterEach(async () => {
 async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void, options?: Readonly<{
     losePost?: boolean;
     projectRows?: Parameters<typeof createPlainProjectAccountRowListFixture>[0];
+    e2ee?: Readonly<{ secret: Uint8Array }>;
 }>) {
     // Each fixture is a cold Home. Reusing an identity also reuses retained
     // Account projections, turning later cold-read cases into warm refreshes.
     const sequence = ++homeSequence;
     const serverUrl = `https://discussion-cost-${sequence}.test`;
     const serverIdentityId = `srv_discussion_cost_${sequence}`;
-    const localServerId = await homes.addHome({ name: 'Discussion costs', serverUrl, serverIdentityId, accountId: 'alice', currentAccount: true });
+    const e2ee = options?.e2ee;
+    const credentials = e2ee ? await (async () => {
+        const [{ createAccountTokenForTests }, { encodeBase64 }] = await Promise.all([
+            import('@/dev/testkit/harness/homeGovernanceHarness'),
+            import('@happier-dev/protocol/crypto/base64'),
+        ]);
+        return { token: createAccountTokenForTests('alice', { currentAccount: true }), secret: encodeBase64(e2ee.secret, 'base64url') };
+    })() : undefined;
+    const localServerId = await homes.addHome({ name: 'Discussion costs', serverUrl, serverIdentityId, accountId: 'alice', currentAccount: true,
+        ...(credentials ? { accountEncryptionMode: 'e2ee' as const, credentials } : {}) });
     const serverId = resolveServerProfileScopeIdForIdentifier(localServerId);
+    if (e2ee) {
+        const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret: e2ee.secret, homeId: serverIdentityId, accountId: 'alice',
+        }) });
+    }
     if (options?.projectRows) homes.answer(serverId, 'POST /v1/account/project-rows/list', {
         body: createPlainProjectAccountRowListFixture(options.projectRows),
     });
@@ -186,7 +202,8 @@ async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void,
     homes.answer(serverId, '/v2/session-organization', { body: SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
         schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
     } }) });
-    const fixture = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false, losePost: options?.losePost });
+    const fixture = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false, losePost: options?.losePost,
+        ...(e2ee ? { mode: 'e2ee' as const } : {}) });
     let roster = DiscussionParticipantsListResponseV1Schema.parse({
         discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', participants: [],
         grants: Array.from({ length: 4 }, (_, index) => ({ principal: { kind: 'account', accountId: `person-${index}` },
@@ -205,11 +222,11 @@ async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void,
             lastName: null, username: id, avatar: null, bio: null, status: 'none', publicKey: null } } });
     }
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: 'alice', configureSocket,
-        request: createSessionReadBatchFetchBoundary(homes.request) });
+        request: createSessionReadBatchFetchBoundary(homes.request), ...(credentials ? { credentials } : {}) });
     await prepareSessionDraftPersistenceStorage();
     const scope = { serverId, accountId: 'alice' };
     const client = createDiscussionClient({ scope, availability: 'available' });
-    return { serverId, serverUrl, serverIdentityId, scope, fixture, client, roster,
+    return { serverId, serverUrl, serverIdentityId, scope, fixture, client, roster, credentials,
         setRoster: (value: typeof roster) => { roster = value; } };
 }
 
@@ -1553,6 +1570,149 @@ it('posts a clicked inline pack sticker through Discussion and reopens its pinne
             });
         });
         expect(homes.requestsFor(revisionPath)).toHaveLength(retainedReadsBefore + 1);
+    } finally {
+        await consumerScreen?.unmount();
+        if (producerMounted) await producerScreen.unmount();
+    }
+});
+
+it('adopts a Store pack through the Account writer and posts its published sticker through the mounted Discussion picker', async () => {
+    const { serverId, scope, fixture, client, credentials } = await prepareDiscussionHome(undefined, {
+        e2ee: { secret: new Uint8Array(32).fill(25) },
+    });
+    if (!credentials) throw new Error('Expected E2EE credentials for the Store copy');
+    const requestsBeforeCreate = homes.requests.length;
+    const created = await client.create({ creationLocalId: 'store-thread', messageLocalId: 'store-root', title: 'Store discussion',
+        content: { v: 1, parts: [{ t: 'text', text: 'Store pack review' }] } });
+    if (created.kind !== 'succeeded') {
+        const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+        const routes = homes.requests.slice(requestsBeforeCreate).map(({ method, path }) => ({ method,
+            path: path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 ? ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 : path.split('?')[0],
+        }));
+        const refusal = 'errorCode' in created ? created.errorCode : created.kind;
+        expect(created.kind, `Discussion create settled ${refusal}; routes=${JSON.stringify(routes)}`).toBe('succeeded');
+    }
+    const binding = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
+    const accountLifetime = binding.getCurrent().get(serverId)!;
+    const repository = getDiscussionRepository({ scope, address: { serverId }, client, accountLifetime });
+    const source = { sourceId: 'test:row25-store-adoption', itemId: 'test-blue-dot-sticker-pack', version: '1.0.0' };
+    const catalogUrl = 'https://store-test.fixture.test/row25/adoption-catalog.json';
+    const originalImageBase64 = 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAH0lEQVR42mMQCbhDFcQwatCoQaMGjRo0atCoQQNvEACVGtAfTJq5MgAAAC50RVh0cQBxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcXFxcbcsVqkAAAAASUVORK5CYII=';
+    const pack = RegistryAssetPackPayloadV1Schema.parse({
+        kind: 'asset', version: source.version, itemType: 'sticker', items: [{
+            id: 'test-blue-dot', label: 'Test blue dot', mediaType: 'image/png', contentBase64: originalImageBase64,
+        }],
+    });
+    const { makeRegistryPublishedAssetPackIdV1, projectRegistryAssetPackListingV1 } = await import('@happier-dev/protocol/registries');
+    const publishedPackId = makeRegistryPublishedAssetPackIdV1(source);
+    const summary = { ...source, kind: 'asset' as const, title: 'Test blue dot sticker pack',
+        assetPackMetadata: projectRegistryAssetPackListingV1(pack) };
+    const configuredSource = { id: source.sourceId, title: 'Test Store catalog', format: 'happier-catalog' as const,
+        kinds: ['asset' as const], url: catalogUrl, enabled: true, addedAt: 1 };
+    const [{ PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema,
+        PromptLibraryRowsListResponseV1Schema, sealPromptLibraryContentV1 },
+        { resolveAccountScopedCryptoMaterialFromCredentials },
+        { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE }] = await Promise.all([
+        import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1'),
+        import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials'),
+        import('@/dev/testkit/fixtures/accountEncryptionCurrentness'),
+    ]);
+    const sealedRegistrySources = sealPromptLibraryContentV1({
+        writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee',
+        material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
+        record: { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [configuredSource] } },
+    });
+    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: PromptLibraryRowsListResponseV1Schema.parse({
+        status: 'listed', rows: [{ key: 'registry-sources', revision: 1, content: sealedRegistrySources }],
+    }) });
+    homes.answer(serverId, `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`, { body: PromptLibraryRowReadResponseV1Schema.parse({
+        status: 'present', revision: 1, content: sealedRegistrySources,
+    }) });
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    const catalogReads: string[] = [];
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.href === catalogUrl) {
+            expect(init?.credentials).toBe('omit');
+            catalogReads.push(url.href);
+            return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary, payload: pack }] });
+        }
+        return homes.request(input, init);
+    });
+    const { adoptStoreAssetPack } = await import('@/components/store/community/adoptStoreItem');
+    const beforeAdoption = homes.requests.length;
+    const artifactId = await adoptStoreAssetPack(source, accountLifetime).catch(async (error: unknown) => {
+        const { getPromptLibraryCatalogValue } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+        const row = getPromptLibraryCatalogValue(scope, 'registry-sources');
+        const routes = homes.requests.slice(beforeAdoption).filter(({ path }) => path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)
+            || path.startsWith('/v1/account/encryption') || path === '/v2/account/settings')
+            .map(({ method, path }) => ({ method, path: path.split('?')[0] }));
+        const stage = { status: row.status, revision: row.revision, reason: row.reason, stale: row.stale,
+            sourcePresent: row.value?.sources.some(item => item.id === source.sourceId) ?? false,
+            catalogReadCount: catalogReads.length, routes };
+        throw new Error(`Store adoption did not settle: ${JSON.stringify(stage)}`, { cause: error });
+    });
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui' as const, serverId };
+    const artifacts = homes.artifacts(serverId);
+    expect(artifacts.read(artifactId)).toMatchObject({ id: artifactId, ownerAccountId: 'alice', encryptionMode: 'e2ee',
+        headerVersion: 1, bodyVersion: 1 });
+    const copied = await executor.execute('artifact.get', { artifactId }, context);
+    if (!copied.ok) throw new Error(`Expected the Store Artifact copy: ${copied.errorCode}`);
+    expect(ArtifactActionOutputSchemasV1['artifact.get'].parse(copied.result)).toMatchObject({
+        artifact: { artifactId, body: JSON.stringify(pack), revision: { headerVersion: 1, bodyVersion: 1 } },
+    });
+    expect(catalogReads).toEqual([catalogUrl]);
+
+    const messagesBefore = fixture.messages.length;
+    const producerScreen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+    </AppPaneProvider>);
+    let producerMounted = true;
+    let consumerScreen: Awaited<ReturnType<typeof renderScreen>> | null = null;
+    try {
+        await waitForHomeGovernance(() => expect(producerScreen.root.findAllByType(DiscussionComposer)).toHaveLength(1));
+        await producerScreen.pressByTestIdAsync('agent-input-expression');
+        await producerScreen.pressByTestIdAsync('expression-picker-tab:stickers');
+        await waitForHomeGovernance(() => expect(producerScreen.findByTestId('expression-sticker-test-blue-dot')).not.toBeNull());
+        const discussionPostPath = '/v1/discussions/committed-thread/messages';
+        const postsBefore = homes.requestsFor(discussionPostPath).filter(request => request.method === 'POST').length;
+        await producerScreen.pressByTestIdAsync('expression-sticker-test-blue-dot');
+        await waitForHomeGovernance(() => expect(
+            homes.requestsFor(discussionPostPath).filter(request => request.method === 'POST'),
+        ).toHaveLength(postsBefore + 1));
+        expect(fixture.messages).toHaveLength(messagesBefore + 1);
+        const posted = fixture.messages.at(-1);
+        if (!posted) throw new Error('Expected the mounted Discussion composer to persist the sticker');
+        expect(posted.content).toMatchObject({ t: 'encrypted' });
+        expect(catalogReads).toEqual([catalogUrl]);
+
+        await producerScreen.unmount();
+        producerMounted = false;
+        const reopened = await repository.openMessage(createDiscussionMessageRefV1({ serverId, discussionId: 'committed-thread' }, posted));
+        if (!reopened) throw new Error('Expected the persisted Store sticker message to reopen');
+        expect(homes.requests.some(request => request.path === `/v1/discussions/committed-thread/messages?messageId=${encodeURIComponent(posted.id)}`)).toBe(true);
+        expect(reopened.content).toMatchObject({ v: 1, parts: [{ t: 'expression', attachment: { value: {
+            kind: 'pack_asset', packId: publishedPackId, assetId: pack.items[0]!.id,
+            version: source.version, label: pack.items[0]!.label,
+        } } }] });
+        expect(catalogReads).toEqual([catalogUrl]);
+        const { DiscussionMessageContent } = await import('./DiscussionMessageContent');
+        const { PostedExpressionList } = await import('@/components/expressions/PostedExpressionList');
+        const { MediaPicture } = await import('@/components/ui/media/MediaPicture');
+        const screen = consumerScreen = await renderScreen(<DiscussionMessageContent message={reopened} serverId={serverId}
+            accountLifetime={accountLifetime} profile="transcript" />);
+        await waitForHomeGovernance(() => {
+            expect(screen.root.findAllByType(PostedExpressionList)).toHaveLength(1);
+            const pictures = screen.root.findAllByType(MediaPicture);
+            expect(pictures).toHaveLength(1);
+            expect(pictures[0]!.props).toMatchObject({
+                uri: `data:image/png;base64,${originalImageBase64}`,
+                accessibilityLabel: 'Test blue dot',
+            });
+        });
+        expect(catalogReads).toEqual([catalogUrl, catalogUrl]);
     } finally {
         await consumerScreen?.unmount();
         if (producerMounted) await producerScreen.unmount();
