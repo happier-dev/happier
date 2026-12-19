@@ -325,12 +325,13 @@ describe('fitAgentExternalSessionsTranscriptPage equivalence & cost contracts', 
             const anchorEnd = direction === 'older' ? ITEM_COUNT : 1;
             let anchoredItemAtCalls = 0;
             let anchoredBuildCalls = 0;
+            const anchoredOverflowLimit = serializedEnvelopeBytes(buildRealistic200Page(anchorStart, anchorEnd)) - 1;
             const overflowMeasured = await measureStringifyWork(() =>
                 fitAgentExternalSessionsTranscriptPage({
                     start: 0,
                     end: ITEM_COUNT,
                     direction,
-                    maxSerializedBytes: serializedEnvelopeBytes(buildRealistic200Page(anchorStart, anchorEnd)) - 1,
+                    maxSerializedBytes: anchoredOverflowLimit,
                     sizeHint: {
                         emptyEnvelopeBytes: REALISTIC_200_EMPTY_ENVELOPE_BYTES,
                         itemAt: (index) => {
@@ -393,12 +394,13 @@ describe('fitAgentExternalSessionsTranscriptPage equivalence & cost contracts', 
             const anchorStart = direction === 'older' ? ITEM_COUNT - 1 : 0;
             const anchorEnd = direction === 'older' ? ITEM_COUNT : 1;
             let unsendableBuildCalls = 0;
+            const unsendableLimit = serializedEnvelopeBytes(buildRealistic200Page(anchorStart, anchorEnd)) - 1;
             const unsendableWork = await measureStringifyWork(() =>
                 fitAgentExternalSessionsTranscriptPage({
                     start: 0,
                     end: ITEM_COUNT,
                     direction,
-                    maxSerializedBytes: serializedEnvelopeBytes(buildRealistic200Page(anchorStart, anchorEnd)) - 1,
+                    maxSerializedBytes: unsendableLimit,
                     build: (start, end) => {
                         unsendableBuildCalls += 1;
                         return buildRealistic200Page(start, end);
