@@ -239,7 +239,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema,
     ProjectAccountRowListRequestV1Schema, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { ProjectSourcesCreateInputV1Schema, ProjectSourcesUpdateInputV1Schema, ProjectSourcePublicationPatchV1Schema,
     ProjectSourcesDeleteInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { PROJECT_DEFINITION_INSPECT_ACTION_ID } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { PROJECT_CHECKOUT_TEARDOWN_TRUST_READ_ROLE_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1,
     ProjectTrustMutationRequestV1Schema, ProjectTrustReadRequestV1Schema, ProjectTrustListRequestV1Schema,
@@ -2337,7 +2337,9 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         : await readDeploymentReviewedSetupHttpPurpose(db, binding, effectActionId, proof,
             actionId => isAccountActionHttpOperation(actionId, proof), () => readArtifactGetHttpPurpose(proof));
     const managedProvisionerCatalog = isManagedProvisionerCatalogHttpPurpose(binding.actionId, effectActionId, proof);
+    const sourceSetupRead = isSourceSetupRequirementsHttpPurpose(binding, effectActionId, proof);
     const sibling = {
+        sourceSetupRead,
         declaredEffect: findActionSpec(binding.actionId)?.executionChildEffects?.some(actionId => actionId === effectActionId) === true,
         docDecision: isDocDecisionPreparationEffect(binding.actionId, effectActionId),
         docDiscussion: isDocDiscussionEffect(binding.actionId, effectActionId),
@@ -2395,7 +2397,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         || setupPreparationRead || createPreparationEffect || movePreparationEffect || Boolean(targetRetentionPurpose)
         || reviewedMachineSetupChild || reviewedSessionAgentReadinessChild || reviewedSetupRead || reviewedDomainEffect
         || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose
-        || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.projectExecutionPoolRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
+        || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.projectExecutionPoolRead || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
     const effectFamilyAdmitted = (hasMatchingExecutionEffectFamily(binding.actionId, effectActionId) || crossesEffectFamily)
         && (binding.actionId === effectActionId || !binding.handoffContinuation && !binding.handoffPreflight
             && (isContributedActionRoot(binding.actionId)
@@ -2405,7 +2407,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.environmentInventory || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
         || sibling.publicProfile || prepareSession !== null || deploymentWorkspaceRead
-        || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
+        || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.projectPrepareReview || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || machineGrantSetRead;
     const analyticsWorkbenchRead = isAnalyticsWorkbenchHttpRead(binding, effectActionId, proof);
     const usesPublicRootCredential = sibling.teamUsage || sibling.docDiscussion || sibling.docRead || analyticsWorkbenchRead;
     return { managedProvisionerCatalog, effectFamilyAdmitted, usesRootCredential, usesPublicRootCredential, machineGrantSetRead, databaseReadAccessBindings, managedExecWake, analyticsWorkbenchRead,
@@ -3668,17 +3670,38 @@ function isMachineOutcomeSummaryHttpPurpose(proof: ExternalActionExecutionReques
     } catch { return false; }
 }
 
-function isSelectedProjectSourceReadHttpPurpose(homeId: string, proof: ExternalActionExecutionRequestProof): boolean {
+function isSelectedProjectSourceReadHttpPurpose(homeId: string, proof: ExternalActionExecutionRequestProof, expectedSourceId?: string): boolean {
     if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
     const url = new URL(proof.path, 'http://home.invalid');
     const match = /^\/v1\/projects\/sources\/([^/]+)$/u.exec(url.pathname);
     if (!match || url.hash !== '' || url.searchParams.size !== 1) return false;
     try {
         const sourceId = decodeURIComponent(match[1]);
-        return match[1] === encodeURIComponent(sourceId) && ProjectSourcesReadInputV1Schema.safeParse({
+        return (expectedSourceId === undefined || sourceId === expectedSourceId)
+            && match[1] === encodeURIComponent(sourceId) && ProjectSourcesReadInputV1Schema.safeParse({
             serverId: url.searchParams.get('serverId'), sourceId }).success
             && url.searchParams.get('serverId') === homeId;
     } catch { return false; }
+}
+
+/** One signed Setup root can read its selected Source and that Source's reviewed Setup. */
+function isSourceSetupRequirementsHttpPurpose(binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
+    proof: ExternalActionExecutionRequestProof): boolean {
+    const scope = binding.projectSourceSetupRead;
+    if (binding.actionId !== PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 || !scope) return false;
+    if (effectActionId === PROJECT_SOURCE_READ_ACTION_ID_V1) {
+        return isSelectedProjectSourceReadHttpPurpose(scope.serverId, proof, scope.sourceId);
+    }
+    if (effectActionId !== ARTIFACT_GET_ACTION_ID_V1) return false;
+    const child = proof.reviewedChild;
+    if (child?.actionId !== effectActionId || child.role !== PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1) return false;
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    const url = new URL(proof.path, 'http://home.invalid');
+    if (url.hash !== '' || url.searchParams.size !== 1 || url.searchParams.get('projectSourceId') !== scope.sourceId) return false;
+    const artifactId = readArtifactGetHttpPurpose({ ...proof, path: url.pathname, routeInput: undefined });
+    return artifactId !== null && (proof.routeInput === undefined
+        || sameManagedInput(proof.routeInput, { id: artifactId, projectSourceId: scope.sourceId }))
+        && child.inputDigest === computeActionInputApprovalDigestV1(effectActionId, { artifactId, projectSourceId: scope.sourceId });
 }
 
 /** Source publication reuses the Artifact codec's scoped reads and envelope writer, never grants. */
@@ -6527,6 +6550,8 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (verified.signedChildPurpose.sibling.projectExecutionPoolRead) {
         // The signed child purpose bound this read-only pool lookup to the finite Project root.
         // The Machine Pool route still enforces the original requester's own pool ACL.
+    } else if (verified.binding.actionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1) {
+        if (!verified.signedChildPurpose.sibling.sourceSetupRead) return refuse('verification_purpose');
     } else if (isProjectAccountMetadataHttpPurpose(verified, proof)) {
         // The installed signature spends the unchanged root as its original
         // requester, not the daemon's ambient bearer or a new Account grant.

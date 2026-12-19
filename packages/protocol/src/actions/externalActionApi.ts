@@ -56,14 +56,14 @@ import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '../dep
 import { DatabaseAgentLevelV1Schema } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { DatabaseAccessSummaryV1Schema } from '../databases/databaseAccessSummaryV1.js';
 import { DeploymentTargetMachinesV1Schema } from '../deployments/deploymentEnvironmentCreateV1.js';
-import { ProjectSourceOwnerV1Schema, ProjectSourcesCreateActionInputV1Schema } from '../projects/sources/projectSourceV1.js';
+import { ProjectSourceOwnerV1Schema, ProjectSourcesCreateActionInputV1Schema, ProjectSourcesReadInputV1Schema } from '../projects/sources/projectSourceV1.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
 import { SessionCreationTagV1Schema } from '../sessions/creation/sessionCreationIdentityV1.js';
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { readSessionPlacementProjectFilesV1, SessionInPlaceWorkspaceSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { GitHubAppCloneSelectionV1Schema, type GitHubAppCloneSelectionV1 } from '../identity/githubApps.js';
-import { PROJECT_SOURCE_CREATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
+import { PROJECT_SOURCE_CREATE_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { isProjectReadinessActionIdV1 } from './projectReadinessActionIdsV1.js';
 import { isMachineTerminalSessionReadActionIdV1 } from './specs/machineTerminalActionIdsV1.js';
 import { TerminalStreamReadRequestSchema } from '../terminal/stream.js';
@@ -1117,6 +1117,7 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
   projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
   projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
+  projectSourceSetupRead: z.optional(ProjectSourcesReadInputV1Schema),
   /** Opaque row selector for an encrypted PAT spawn. The Workspace address stays sealed. */
   inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
   gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
@@ -1412,6 +1413,23 @@ export function projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1(i
   return input.envelope.projectSessionDefaultsAdmission === undefined ? undefined
     : (input.actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 ? ProjectSessionDefaultsGetInputV1Schema
       : ProjectSessionDefaultsAdmissionV1Schema).parse(input.envelope.projectSessionDefaultsAdmission);
+}
+
+/** A signed Setup read carries only the selected Home and server-visible Source identity. */
+export function projectExternalActionProjectSourceSetupReadV1(actionId: string, input: unknown) {
+  return actionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1
+    ? ProjectSourcesReadInputV1Schema.parse(input) : undefined;
+}
+
+export function readExternalActionProjectSourceSetupEnvelopeV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>) {
+  if (input.envelope.v === 1) return projectExternalActionProjectSourceSetupReadV1(input.actionId, input.envelope.input);
+  const scope = input.envelope.projectSourceSetupRead;
+  if ((input.actionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1) !== (scope !== undefined)) {
+    throw new TypeError('Mismatched Project Source Setup read scope');
+  }
+  return scope;
 }
 
 /** The Home signs the checkout row id. The managed address stays inside the Action input. */
@@ -1895,6 +1913,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
     projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
     projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
+    projectSourceSetupRead: z.optional(ProjectSourcesReadInputV1Schema),
     inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
     gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
     /** Home admitted this foreign terminal session once; later pages re-present this root. */
@@ -1958,6 +1977,11 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || [projectDefaults.projectRef, projectDefaults.sourceRef].some(ref => ref && ref.serverId !== value.serverIdentityId)
     : value.actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['projectSessionDefaultsAdmission'], message: 'Project defaults bind their exact selected Home operands.' });
+  }
+  const setupRead = value.projectSourceSetupRead;
+  if (setupRead ? value.actionId !== PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1
+    || setupRead.serverId !== value.serverIdentityId : value.actionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1) {
+    context.addIssue({ code: 'custom', path: ['projectSourceSetupRead'], message: 'A Source Setup read binds its selected Source and Home.' });
   }
   if (value.projectSourceCheckoutId !== undefined && value.actionId !== PROJECT_SOURCE_CREATE_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['projectSourceCheckoutId'], message: 'Only Source creation can bind a checkout.' });

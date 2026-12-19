@@ -13,7 +13,7 @@ import {
 } from '../../projects/sources/projectSourceV1.js';
 import { ProjectDeploymentDefaultsReadActionInputV1Schema, ProjectDeploymentDefaultsSetInputV1Schema, ProjectDeploymentDefaultsOutputV1Schema } from '../../projects/projectDeploymentDefaultsV1.js';
 import { SourceSetupRequirementsV1Schema } from '../../projects/projectSetupChangeV1.js';
-import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from './projectSourcesActionIdsV1.js';
+import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from './projectSourcesActionIdsV1.js';
 
 const common = {
   executionPlacement: 'account', placements: [],
@@ -134,7 +134,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
   },
   {
     ...common, id: PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, approval: { result: 'required' },
-    hostReviewedChildren: (input: unknown) => [{ action: 'artifact.get', role: 'read_published_setup',
+    hostReviewedChildren: (input: unknown) => [{ action: 'artifact.get', role: PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1,
       scopeInput: { projectSourceId: ProjectSourcesReadInputV1Schema.parse(input).sourceId } }],
     title: 'Read Source setup requirements',
     description: 'Read the environment variable names declared by the Source’s published setup and their publication revision.',

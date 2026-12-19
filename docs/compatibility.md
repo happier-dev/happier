@@ -13106,6 +13106,13 @@ Database Console use the database root for that step. Omitting the field
 preserves single-location navigation. Matching App, Protocol, SDK and
 Workbench builds carry this field under the unpublished direct cut.
 
+In unreleased 0.3, the closed signed Source Setup requirements request binds
+the selected Source and Home. An encrypted request carries only those
+server-visible identifiers beside the sealed input. The reviewed Artifact
+read must match the Source selection and its published Setup revision.
+Matching Protocol, CLI and Home builds are required for this Action.
+Other Actions omit the operand and existing stored records keep their format.
+
 In unreleased 0.3, the closed `PluginUiContextEnrichmentV1` publication accepts an
 optional `agentEdit`: the words for the last edit an agent made through that
 mount, and the surface's own Action call that reverses it or puts it back. The

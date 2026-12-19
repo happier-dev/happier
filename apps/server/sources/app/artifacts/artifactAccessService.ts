@@ -568,14 +568,14 @@ async function readPinnedArtifactBodyInTx<Row extends Readonly<{
 }
 
 export function readArtifactForCallerInTx(tx: Tx, input: Readonly<{ actorAccountId: string; artifactId: string; projection?: never;
-    admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string;
+    admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string; requireProjectSourceReference?: boolean;
     pinnedContent?: DeploymentArtifactContentReferenceV1 }>):
     Promise<ArtifactFullReadResult>;
 export function readArtifactForCallerInTx(tx: Tx, input: Readonly<{ actorAccountId: string; artifactId: string; projection?: 'headers';
     admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string }>):
     Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure>;
 export async function readArtifactForCallerInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; artifactId: string; projection?: 'headers'; admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string;
+    actorAccountId: string; artifactId: string; projection?: 'headers'; admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string; requireProjectSourceReference?: boolean;
     pinnedContent?: DeploymentArtifactContentReferenceV1;
 }>): Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure> {
     if (input.admittedContent && !input.pinnedContent) {
@@ -607,6 +607,9 @@ export async function readArtifactForCallerInTx(tx: Tx, input: Readonly<{
     } });
     if (!row) return { ok: false, error: "artifact_not_found" };
     const admitted = (await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId, input.projectSourceId))[0]!;
+    if (input.requireProjectSourceReference && !admitted.projectSourceContentReference) {
+        return { ok: false, error: 'artifact_not_found' };
+    }
     return readArtifactAdmittedRowForCallerInTx(tx, input, admitted);
 }
 
@@ -705,7 +708,7 @@ export async function readArtifactContentAvailabilityForCallerInTx(tx: Tx, input
 }
 
 export async function readArtifactForCaller(input: Readonly<{ actorAccountId: string; artifactId: string;
-    admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string }>): Promise<ArtifactFullReadResult> {
+    admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string; requireProjectSourceReference?: boolean }>): Promise<ArtifactFullReadResult> {
     return await captureReadSnapshot<ArtifactFullReadResult>(
         tx => readArtifactForCallerInTx(tx, input), { transactionClass: "artifact-read" });
 }

@@ -1,3 +1,4 @@
+import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { createHash, type Hash } from 'node:crypto';
 import { ContentPublicKeyFingerprintSchema } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { applyHttpEntityTagPolicy, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
@@ -610,7 +611,8 @@ export function artifactsRoutes(app: Fastify) {
         const admission = request.externalActionDeploymentChildArtifactRead;
         const read = admission && 'artifact' in admission ? admission
             : await readArtifactForCaller({ actorAccountId: userId, artifactId: id,
-                projectSourceId: request.query.projectSourceId, admittedContent: admission });
+                projectSourceId: request.query.projectSourceId, admittedContent: admission,
+                requireProjectSourceReference: request.externalActionRootActionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 });
         if (!read.ok) {
             if (read.reason === 'plain_account') return reply.code(409).send({ error: 'recipient_key_unavailable', reason: read.reason });
             if (read.reason) return reply.code(409).send({ error: read.reason });
