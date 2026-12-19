@@ -3,7 +3,7 @@ import { admitCheckpointedPluginEventObservationV1 } from '@happier-dev/plugin-s
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/event';
+import { AutomationEventAdmitInputV1Schema, AutomationEventSourceStatusReportV1Schema, type AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/event';
 import { buildSep3415EventSourceInstanceIdV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1, SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -54,6 +54,7 @@ import {
   readAutomationEventPreviewEnrollmentForHost,
 } from './automationEventAdoptedDefinitionSetHost';
 import { createAutomationEventActionExecutor } from './automationEventActionExecutor';
+import { createPluginInvocationActionsService } from '../invocation/services/actions';
 import { readAdoptedHealthCheckBatch } from '@/deployments/healthChecks/readAdoptedHealthCheckBatch';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -318,7 +319,7 @@ describe('Automation Event adopted-definition host factory', () => {
     ]);
     const pollOwner = createOwner(createDefinition({ kind: 'checkpointedPull', watcherMaterializationRef: materialization }, 'poll'));
     const matchedEvent = { eventId: 'delivery-matched', name: sourceConfig.eventName,
-      timestamp: new Date(15).toISOString(), data: { team: privateValue } };
+      timestamp: new Date(15).toISOString(), data: { team: privateValue, priority: 1e308 } };
     const pollRequest = Promise.withResolvers<AutomationEventAdmitHttpRequestV1>();
     const pollObserver = createSep3415EventObserverManager({
       resolveTransport: () => ({
@@ -352,15 +353,25 @@ describe('Automation Event adopted-definition host factory', () => {
     try {
       const handle = kit.registration('actions', SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1);
       if (!handle) throw new Error('Expected the subscribed MCP handler');
-      const context = {
-        signal: new AbortController().signal, caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook' },
-        services: { actions: { execute: async (actionId: string, input: unknown) => {
+      const signal = new AbortController().signal;
+      const ingressCaller = { kind: 'host', domain: 'ingress', originSurface: 'webhook',
+        contribution: { id: SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1,
+          qualifiedId: `${pluginId}/${SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1}` } } as const;
+      const statuses: AutomationEventSourceStatusReportV1[] = [];
+      const actions = createPluginInvocationActionsService({
+        seed: { signal, caller: ingressCaller, surface: 'background', plugin: { id: pluginId, version: '1.0.0' },
+          contribution: { id: SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1,
+            qualifiedId: `${pluginId}/${SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1}` },
+          occurrenceId, sourceCustody, isOccurrenceCurrent: () => true,
+          resolveCurrentPluginMaterializationRef: () => materialization },
+        invokeContributedAction: async () => { throw new Error('Expected only host Actions'); },
+        actionExecutor: { execute: async (actionId, input) => {
           if (actionId === 'automation.event.sources.list') {
             const webhookInvocationReference = readCurrentPluginWebhookInvocationReferenceV1();
             if (!webhookInvocationReference) throw new Error('Expected the current delivery lease');
-            return owner.listPublicProjection({
+            return { ok: true, result: await owner.listPublicProjection({
               accountId: 'account-1', input: AutomationEventSourcesListInputV1Schema.parse(input), webhookInvocationReference,
-            });
+            }) };
           }
           if (actionId === 'automation.event.admit') {
             const requests = await collectPreparedAdmissionRequests(await owner.prepareAdmission({
@@ -368,32 +379,47 @@ describe('Automation Event adopted-definition host factory', () => {
               randomBytes: length => new Uint8Array(length).fill(5),
             }));
             sent.push(...requests);
-            return { results: requests.flatMap(request => request.hostEvidence.t === 'encrypted'
+            return { ok: true, result: { results: requests.flatMap(request => request.hostEvidence.t === 'encrypted'
               ? request.hostEvidence.definitions.map(({ outcome }) => outcome.kind === 'matched'
                 ? { kind: 'admitted', runId: 'run-1', checkpointSafe: true }
                 : { kind: 'skipped', reason: outcome.reason, checkpointSafe: true })
-              : []) };
+              : []) } };
           }
-          return {};
-        } } },
-      } as unknown as PluginInvocationContext;
+          if (actionId === 'automation.event.source.status.report') {
+            statuses.push(AutomationEventSourceStatusReportV1Schema.parse(input));
+            return { ok: true, result: {} };
+          }
+          throw new Error(`Unexpected host Action: ${actionId}`);
+        } },
+      });
+      // Only the unused SDK context fields are absent. Nested Actions use the actual daemon front door.
+      const context = { signal, caller: ingressCaller, surface: 'background', services: { actions } } as unknown as PluginInvocationContext;
+      const sendVerifiedDelivery = (deliveryId: string, rawBody: string) => {
+        const body = new TextEncoder().encode(rawBody);
+        const { lease, ...referenceWithoutLease } = reference;
+        return runWithPluginWebhookInvocationReferenceV1({
+          referenceWithoutLease: { ...referenceWithoutLease, deliveryId },
+          readLease: () => lease,
+          signal,
+        }, async () => handle({ v: 1, endpoint: { webhookEndpointId: endpoint.webhookEndpointId, sourceInstanceId,
+          webhookContribution: endpoint.webhookContribution },
+          delivery: { deliveryId, attempt: 1, replay: 0, receivedAtMs: 16, providerDeliveryId: deliveryId },
+          request: { contentType: 'application/json', headers: [], rawBodyBytes: body.byteLength, rawBodyBase64: encodeBase64(body, 'base64') },
+          verified: { verifier: 'standard_webhooks_v1' } }, context));
+      };
       for (const [deliveryId, event] of [
         ['delivery-rejected', { ...matchedEvent, eventId: 'event-rejected', data: { team: 'other' } }],
         ['delivery-matched', { ...matchedEvent, cursor: 'webhook-cursor' }],
         ['delivery-conflict', { ...matchedEvent, cursor: 'webhook-cursor', data: { team: privateValue, priority: 'urgent' } }],
       ] as const) {
-        const body = new TextEncoder().encode(JSON.stringify(event));
-        const { lease, ...referenceWithoutLease } = reference;
-        await expect(runWithPluginWebhookInvocationReferenceV1({
-          referenceWithoutLease: { ...referenceWithoutLease, deliveryId },
-          readLease: () => lease,
-          signal: context.signal,
-        }, () => handle({ v: 1, endpoint: { webhookEndpointId: endpoint.webhookEndpointId, sourceInstanceId,
-          webhookContribution: endpoint.webhookContribution },
-          delivery: { deliveryId, attempt: 1, replay: 0, receivedAtMs: 16, providerDeliveryId: deliveryId },
-          request: { contentType: 'application/json', headers: [], rawBodyBytes: body.byteLength, rawBodyBase64: encodeBase64(body, 'base64') },
-          verified: { verifier: 'standard_webhooks_v1' } }, context))).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
+        await expect(sendVerifiedDelivery(deliveryId, JSON.stringify(event))).resolves.toEqual({ kind: 'settled', disposition: 'accepted' });
       }
+      // Keep the overflow as a JSON number literal in the already-verified worker delivery.
+      const overflow = JSON.stringify({ ...matchedEvent, eventId: 'event-overflow' }).replace('"priority":1e+308', '"priority":1e309');
+      await expect(sendVerifiedDelivery('delivery-overflow', overflow))
+        .resolves.toEqual({ kind: 'retry', code: 'plugin_action_input_schema_invalid' });
+      expect(statuses.at(-1)).toMatchObject({ kind: 'source', ...selector, eventRef,
+        state: 'attention', code: 'plugin_action_input_schema_invalid', lastDispositionAt: null, admittedDelta: 0 });
       expect(sent.map(request => request.hostEvidence)).toMatchObject([
         { t: 'encrypted', webhookInvocationReference: { ...reference, deliveryId: 'delivery-rejected' },
           definitions: [{ outcome: { kind: 'skipped', reason: 'filtered' } }] },
@@ -406,6 +432,7 @@ describe('Automation Event adopted-definition host factory', () => {
         { ...endpoint, deliveryId: 'delivery-rejected' },
         { ...endpoint, deliveryId: 'delivery-matched' },
         { ...endpoint, deliveryId: 'delivery-conflict' },
+        { ...endpoint, deliveryId: 'delivery-overflow' },
       ]);
       await pollObserver.reconcileSubscriptions([{ ...sourceConfig, subscriptionId: triggerId, mode: 'poll' }]);
       const polled = await pollRequest.promise;

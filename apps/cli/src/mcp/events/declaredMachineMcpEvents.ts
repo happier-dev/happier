@@ -205,7 +205,7 @@ export function declareMachineMcpEvents(input: Readonly<{
                     }, context, webhookEndpointId);
                     return disposition.kind === 'checkpointSafe'
                         ? { kind: 'settled', disposition: 'accepted' }
-                        : { kind: 'retry', code: 'mcp_webhook_admission_unavailable' };
+                        : { kind: 'retry', code: disposition.failure?.code ?? 'mcp_webhook_admission_unavailable' };
                 },
             } } : {}),
         },
