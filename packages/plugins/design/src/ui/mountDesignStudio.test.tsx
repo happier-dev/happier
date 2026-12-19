@@ -13,7 +13,7 @@ import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_S
 import type { ActionExecutionOptions, ActionsService, ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
 import type { PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
@@ -258,6 +258,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           : { kind: scenario.fileViewer?.owner ?? 'app' },
         accountScope: { serverId: 'home', accountId: 'person' },
         colorScheme: 'light',
+        theme: SURFACE_CONTEXT_THEME_FIXTURE,
         ...(scenario.resolveExpression ? { postedGifRevision: 0 } : {}),
       },
       ...(scenario.subPath === undefined ? {} : { subPath: scenario.subPath }),
@@ -341,18 +342,30 @@ it('opens a saved System from Project Design directly to its actual component li
 });
 
 it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy with its pinned update in %s', async subPath => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const isSystem = subPath.startsWith('system');
   const kind = isSystem ? 'designSystem' : 'designTemplate';
   const version = '2';
-  const updated = isSystem ? { ...SYSTEM, designMarkdown: '# Updated Northstar' } : createPricingWork();
+  const savedWork = createPricingWork();
+  const frame = savedWork.frames['pricing-page']!;
+  const headline = frame.layerTree.nodes[layerIdByName(savedWork, frame.frameId, 'Headline')];
+  const headlineTextId = headline?.kind === 'element'
+    ? headline.children.find(id => frame.layerTree.nodes[id]?.kind === 'text') : undefined;
+  if (!headlineTextId) throw new Error('Pricing fixture has no headline text');
+  const workWithHeadline = (text: string) => editDesignWorkLayers(savedWork, frame.frameId,
+    [{ op: 'set_text', nodeId: headlineTextId, text }], frame.frameRevision + 1).work;
+  const previous = isSystem ? { ...SYSTEM, designMarkdown: '# Original Northstar' } : workWithHeadline('Original pricing headline');
+  const updated = isSystem ? { ...SYSTEM, designMarkdown: '# Updated Northstar' } : workWithHeadline('Updated pricing headline');
   const exactReads: unknown[] = [];
   const writes: unknown[] = [];
   const { root, executeAction } = await mountStudio({ subPath, storeCopy: true, workAction: async (id, input) => {
     if (id === 'registries.items.read') {
       exactReads.push(input);
-      return { item: { summary: { sourceId: 'community', itemId: 'northstar', kind, title: 'Updated Northstar', version },
-        payload: { kind, ...(isSystem ? { state: 'published' } : {}), version,
-          contentBase64: encodeBase64(new TextEncoder().encode(JSON.stringify(updated))) }, fetchedAt: 1 } };
+      const selectedVersion = (input as { version?: string }).version ?? version;
+      const selected = selectedVersion === '1' ? previous : updated;
+      return { item: { summary: { sourceId: 'community', itemId: 'northstar', kind, title: 'Updated Northstar', version: selectedVersion },
+        payload: { kind, ...(isSystem ? { state: 'published' } : {}), version: selectedVersion,
+          contentBase64: encodeBase64(new TextEncoder().encode(JSON.stringify(selected))) }, fetchedAt: 1 } };
     }
     if (id === DESIGN_ACTION_IDS.restore || id === DESIGN_ACTION_IDS.storeAdopt) {
       writes.push({ id, input });
@@ -365,18 +378,54 @@ it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy wit
     expect(button).toBeDefined();
     return button!;
   });
+  const editorBody = isSystem ? '.dss-pvb' : '.dce-main';
+  expect(root.querySelector(editorBody)).not.toBeNull();
   await act(async () => review.click());
   await vi.waitFor(() => {
     expect(root.textContent).toContain('Your saved copy');
     expect(root.textContent).toContain('Store version v2');
     expect(root.textContent).toContain('Replace my changes');
+    expect(root.textContent).toContain('What changed in v2');
+    expect(root.textContent).toContain('You edited this too');
     if (isSystem) expect(root.textContent).toContain('Updated Northstar');
+    else {
+      expect(root.textContent).toContain('Original pricing headline');
+      expect(root.textContent).toContain('Updated pricing headline');
+      expect(root.querySelector('section[aria-label="Store version v2"] [role="region"][aria-label="Design canvas"]')).not.toBeNull();
+    }
   });
-  expect(exactReads).toEqual([{ kind, sourceId: 'community', itemId: 'northstar' }, { kind, sourceId: 'community', itemId: 'northstar', version }]);
+  const pointer = { kind, sourceId: 'community', itemId: 'northstar' };
+  expect(exactReads).toHaveLength(3);
+  expect(exactReads[0]).toEqual(pointer);
+  expect(exactReads.slice(1)).toEqual(expect.arrayContaining([{ ...pointer, version: '1' }, { ...pointer, version }]));
   expect(writes).toEqual([]);
-  const choice = isSystem ? 'Keep mine as a separate copy' : 'Replace my changes';
-  const button = [...root.querySelectorAll('button')].find(item => item.textContent === choice)!;
-  await act(async () => button.click());
+  expect(root.querySelector(editorBody), 'the comparison replaces the editor body').toBeNull();
+  expect(root.querySelector(isSystem ? '.dss-pvbar' : '.dce-band')).not.toBeNull();
+  expect(review.isConnected).toBe(false);
+  const choice = (label: string) => {
+    const option = [...root.querySelectorAll<HTMLElement>('[role="radio"]')].find(item => item.getAttribute('aria-label') === label);
+    expect(option, label).toBeDefined();
+    return option!;
+  };
+  const keepCopy = () => choice('Keep mine as a separate copy');
+  const replace = () => choice('Replace my changes');
+  expect(keepCopy().getAttribute('aria-checked')).toBe('true');
+  expect(replace().getAttribute('aria-checked')).toBe('false');
+  expect(button(root, 'Apply v2 as a copy').disabled).toBe(false);
+  if (!isSystem) {
+    await act(async () => replace().click());
+    expect(replace().getAttribute('aria-checked')).toBe('true');
+    expect(writes).toEqual([]);
+    await act(async () => button(root, 'Cancel').click());
+    expect(root.querySelector(editorBody)).not.toBeNull();
+    expect(writes).toEqual([]);
+    await act(async () => button(root, 'Update available · v2').click());
+    expect(keepCopy().getAttribute('aria-checked')).toBe('true');
+    expect(exactReads.filter(read => !Object.hasOwn(read as object, 'version'))).toEqual([pointer]);
+    await act(async () => replace().click());
+    expect(writes).toEqual([]);
+  }
+  await act(async () => button(root, isSystem ? 'Apply v2 as a copy' : 'Replace with v2').click());
   const source = { sourceId: 'community', itemId: 'northstar', version };
   expect(writes).toEqual(isSystem ? [{ id: DESIGN_ACTION_IDS.storeAdopt, input: { kind, source } }] : [{
     id: DESIGN_ACTION_IDS.restore,

@@ -5,7 +5,7 @@
  * the page, which rows the Layers body draws, which colours and styles the selection carries), so the Studio, the
  * Details pane and the phone sheets read the same answers.
  */
-import type { DesignLayerV1 } from '../../artifacts/designMarkup.js';
+import type { DesignLayerTreeV1, DesignLayerV1 } from '../../artifacts/designMarkup.js';
 import { DEFAULT_DESIGN_BREAKPOINTS, type DesignBreakpointProjection } from '../../artifacts/designSystemV1.js';
 import {
   designLayerLocation,
@@ -236,6 +236,12 @@ function nameOfElement(layer: ElementLayer, text: string | null): string {
   if (named) return named;
   if (text) return text.length > 32 ? `${text.slice(0, 31)}…` : text;
   return TAG_NAMES[layer.tag] ?? layer.tag;
+}
+
+/** Name a changed layer independently of the text that changed. */
+export function designLayerRoleName(tree: DesignLayerTreeV1, layerId: string): string {
+  const layer = tree.nodes[layerId];
+  return layer?.kind === 'element' ? nameOfElement(layer, null) : 'Text';
 }
 
 /** A layer's name: its `data-name` (agents and imports set it), its label, its text, or its element's role. */

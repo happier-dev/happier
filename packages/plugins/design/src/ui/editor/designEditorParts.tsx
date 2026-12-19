@@ -306,6 +306,7 @@ export function DesignTouchTopBar(props: {
   center?: ReactNode;
   onBack?: () => void;
   onShare?: () => void;
+  onHistory?: () => void;
   onMore?: () => void;
 }) {
   return (
@@ -326,6 +327,7 @@ export function DesignTouchTopBar(props: {
           {props.subtitle ? <span>{props.subtitle}</span> : null}
         </div>
       )}
+      {props.onHistory ? <button type="button" className="dce-flt dce-btn ghost" onClick={props.onHistory}>History</button> : null}
       {props.onMore || props.onShare ? (
         <button type="button" className="dce-flt dce-tcirc" aria-label={props.onMore ? 'More' : 'Share'} onClick={props.onMore ?? props.onShare}>
           <DesignIcon name={props.onMore ? 'more' : 'share'} size={20} />

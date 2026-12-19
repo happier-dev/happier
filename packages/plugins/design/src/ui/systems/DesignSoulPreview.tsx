@@ -4,7 +4,7 @@
  * owner proposed after reading: one source per aspect, each a pill that swaps that aspect with one press
  * (`system/blend` with the new choice). A swap replaces; it never mixes. Undo restores the previous choice.
  */
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
@@ -28,6 +28,8 @@ export type DesignSoulPreviewProps = Readonly<{
     /** The host's current colour scheme: the preview opens in it and switches when the host does. */
     initialMode: 'light' | 'dark';
     initialTab?: 'tokens' | 'soul' | 'source' | 'components';
+    notice?: ReactNode;
+    mainPage?: ReactNode;
     renderComponents?(mode: 'light' | 'dark'): React.ReactNode;
     /** Opens a swap menu at rest (the specimen states only). */
     initialMenu?: DesignAspectV1;
@@ -222,16 +224,16 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
             <header className="dss-pvbar">
                 <button type="button" className="dce-ib" aria-label="Back" onClick={props.onBack}><DesignIcon name="back" /></button>
                 <h1 className="dss-wt">{props.title}</h1>
-                {phone ? null : badge}
-                {history.length && !phone ? <span className="dss-edits">{history.length} {history.length === 1 ? 'change' : 'changes'}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />Undo</button></span> : null}
+                {phone || props.mainPage ? null : badge}
+                {history.length && !phone && !props.mainPage ? <span className="dss-edits">{history.length} {history.length === 1 ? 'change' : 'changes'}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />Undo</button></span> : null}
                 <span className="sp" />
-                <div className="dce-seg" role="tablist" aria-label="Specimen mode">
+                {props.mainPage ? null : <div className="dce-seg" role="tablist" aria-label="Specimen mode">
                     {(['light', 'dark'] as const).map(value => (
                         <button key={value} type="button" role="tab" aria-selected={mode === value} className={mode === value ? 'on' : ''} onClick={() => setMode(value)}>
                             <DesignIcon name={value === 'light' ? 'sun' : 'moon'} />{value === 'light' ? 'Light' : 'Dark'}
                         </button>
                     ))}
-                </div>
+                </div>}
                 {props.onRefine && !phone ? <button type="button" className="dce-btn secondary" onClick={() => setTab('soul')}><DesignIcon name="sparkle" />Refine with agent</button> : null}
                 {props.onShare ? <button type="button" className="dce-btn secondary" onClick={() => {
                     void props.onShare?.().catch(error => setMessage(errorMessage(error, 'Sharing could not be opened.')));
@@ -244,6 +246,8 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                 }}><DesignIcon name="copy" />{phone ? 'Duplicate' : 'Duplicate to my Systems'}</button> : null}
                 {props.onSave ? <button type="button" className="dce-btn primary" disabled={busy} onClick={save}><DesignIcon name="check" />{phone ? 'Save' : props.saveLabel}</button> : null}
             </header>
+            {props.notice}
+            {props.mainPage ?? <>
             {phone ? <div className="dss-phhd">{badge}</div> : null}
             <div className="dss-pvb">
                 {!phone ? <div className="dss-cvs">
@@ -279,6 +283,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                     </div>
                 </aside>
             </div>
+            </>}
         </div>
     );
 }

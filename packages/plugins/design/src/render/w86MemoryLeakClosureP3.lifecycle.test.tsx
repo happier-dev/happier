@@ -4,12 +4,13 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ArtifactReviewPinV1 } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
 import type { DesignAppearanceSource } from '../ui/designAppearance.js';
 import { mountDesignStudioView } from '../ui/systems/mountDesignStudioViews.js';
 import designPreviewBrowser from './designPreviewBrowser.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 
-const DESKTOP_LIGHT_APPEARANCE = { phone: false, mode: 'light', sideChatDocked: false } as const;
+const DESKTOP_LIGHT_APPEARANCE = { phone: false, mode: 'light', sideChatDocked: false, theme: SURFACE_CONTEXT_THEME_FIXTURE } as const;
 const DESKTOP_LIGHT: DesignAppearanceSource = {
   current: () => DESKTOP_LIGHT_APPEARANCE,
   subscribe: () => () => {},

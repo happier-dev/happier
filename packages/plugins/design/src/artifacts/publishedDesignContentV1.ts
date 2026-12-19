@@ -33,6 +33,7 @@ function invalidSnapshot(): never {
 
 export function openPinnedStoreDesign(
     result: unknown, kind: 'designTemplate' | 'designSystem', source: z.infer<typeof RegistryItemPointerV1Schema>,
+    options: Readonly<{ includeAssets?: boolean }> = {},
 ) {
     const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_ITEMS_READ_ACTION_ID_V1].parse(result);
     const { payload } = item;
@@ -41,7 +42,7 @@ export function openPinnedStoreDesign(
         throw new PluginError({ code: 'design_content_unavailable', message: 'The pinned Store Design is unavailable.' });
     }
     const bytes = decodeBase64(payload.contentBase64);
-    return { ...openPublishedDesignContentV1(kind, bytes, true), bytes, title: item.summary.title };
+    return { ...openPublishedDesignContentV1(kind, bytes, options.includeAssets !== false), bytes, title: item.summary.title };
 }
 
 /** Admit selected Store bytes using the Design Artifact content owners. */

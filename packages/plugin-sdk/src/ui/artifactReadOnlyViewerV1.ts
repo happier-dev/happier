@@ -4,6 +4,8 @@ export type ArtifactReadOnlyViewerInputV1 = Readonly<{
     body: Readonly<{ kind: 'text'; text: string } | { kind: 'binary'; bytes: Uint8Array; mime: string }> | null;
     networkOff: boolean;
     signal: AbortSignal;
+    /** A read-only pane in a version comparison, where the surrounding surface owns the decision. */
+    mode?: 'compare';
     /** Present when the share admits review comments; a viewer without anchors may ignore it. */
     review?: ArtifactReviewLayerV1;
     /** Present on a page of its own; an embedded preview has no page around it. */

@@ -5,12 +5,14 @@
  */
 import { useSyncExternalStore } from 'react';
 
-import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import type { PluginUiThemeV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { DesignCommentExpressionHost } from './editor/designCollaboration.js';
 
 export type DesignAppearance = Readonly<{
   phone: boolean;
   mode: 'light' | 'dark';
+  theme: PluginUiThemeV1;
   sideChatDocked: boolean;
 }>;
 
@@ -38,18 +40,21 @@ export function watchDesignAppearance(
   let current: DesignAppearance = {
     phone: view.innerWidth < PHONE_WIDTH,
     mode: schemeOf(context.surface.colorScheme),
+    theme: context.surface.theme,
     sideChatDocked: context.surface.page?.sideChatDocked === true,
   };
   function update(next: Partial<DesignAppearance>) {
     const phone = next.phone ?? current.phone;
     const mode = next.mode ?? current.mode;
+    const theme = next.theme ?? current.theme;
     const sideChatDocked = next.sideChatDocked ?? current.sideChatDocked;
     if (
       signal.aborted
-      || (phone === current.phone && mode === current.mode && sideChatDocked === current.sideChatDocked)
+      || (phone === current.phone && mode === current.mode && sideChatDocked === current.sideChatDocked &&
+        (theme === current.theme || pluginJsonValuesEqual(theme, current.theme)))
     )
       return;
-    current = { phone, mode, sideChatDocked };
+    current = { phone, mode, theme, sideChatDocked };
     for (const listener of listeners) listener();
   }
   view.addEventListener(
@@ -68,6 +73,7 @@ export function watchDesignAppearance(
           }
           update({
             mode: schemeOf(surface.colorScheme),
+            theme: surface.theme,
             sideChatDocked: surface.page?.sideChatDocked === true,
           });
         },

@@ -3,6 +3,7 @@ import { act } from 'react';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { SURFACE_CONTEXT_THEME_FIXTURE } from '@happier-dev/plugin-sdk/testing';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 import type { RegistryListPageV1 } from '@happier-dev/plugin-sdk/resources';
@@ -14,7 +15,7 @@ import type { DesignAppearanceSource } from '../designAppearance.js';
 import type { DesignProjectSystemFlow } from '../designStudioRoutes.js';
 import { mountDesignStudioView } from './mountDesignStudioViews.js';
 
-const DESKTOP_LIGHT_APPEARANCE = { phone: false, mode: 'light' } as const;
+const DESKTOP_LIGHT_APPEARANCE = { phone: false, mode: 'light', sideChatDocked: false, theme: SURFACE_CONTEXT_THEME_FIXTURE } as const;
 const DESKTOP_LIGHT: DesignAppearanceSource = { current: () => DESKTOP_LIGHT_APPEARANCE, subscribe: () => () => {} };
 
 beforeAll(() => {

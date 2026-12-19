@@ -268,6 +268,8 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Repository Works use Git review and do not have a live Work room. */
   collaboration?: false;
   notice?: ReactNode;
+  /** A full-page review occupies the editor body beneath its top bar. */
+  mainPage?: ReactNode;
   /** One gesture's edits to one frame, as a single batch for `design.layers.edit`. */
   onEdit: (frameId: string, operations: DesignLayerEditV1[], options?: DesignEditOptions) => void;
   canUndo?: boolean;
@@ -1088,10 +1090,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     });
   };
 
+  const mainPageOpen = props.mainPage != null;
   const playingRef = useRef(playing);
   playingRef.current = playing;
   // ⌘. focus, ⌘+ / ⌘− / ⌘0 zoom, tool keys, Escape and space-to-pan.
   useEffect(() => {
+    if (mainPageOpen) return;
     let spaceTool: DesignCanvasTool | null = null;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isDesignEditableEvent(event)) return;
@@ -1206,7 +1210,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [store, setPrefs, tools]);
+  }, [mainPageOpen, store, setPrefs, tools]);
 
   const startPlay = () => {
     const first = commandFrame();
@@ -1575,7 +1579,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     : null;
   const libraryBehind = props.library?.behind.length ? props.library.behind : undefined;
 
-  if (chrome === 'touch' && filling) {
+  if (chrome === 'touch' && filling && !mainPageOpen) {
     return (
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS} />
@@ -1597,8 +1601,17 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       openThread(existing?.id ?? null, frameId, nodeId, { x: -1, y: -1 });
     }
     return (
-      <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance}>
+      <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance} data-main-page={mainPageOpen || undefined}>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
+        <DesignTouchTopBar title={props.title} onBack={props.onBack} onShare={shareNow && (() => shareNow())}
+          onMore={mainPageOpen || quickBar || sheet || threadOpen ? undefined : openMore}
+          onHistory={mainPageOpen && props.history ? () => setSheet('history') : undefined}
+          {...(!mainPageOpen && props.place ? { titleControl: <DesignWorkTitle title={props.title} place={props.place} /> } : {})}
+          {...(!mainPageOpen && surfaceSwitch ? { center: surfaceSwitch } : {})} />
+        {props.notice}
+        {props.mainPage}
+        {mainPageOpen && sheet === 'history' ? <div ref={setHistoryPreviewHost} /> : null}
+        {!mainPageOpen ? <>
         {figmaInput}
         <Canvas
           store={store}
@@ -1640,10 +1653,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {strokes.length && !sheet ? markupBar : null}
           {sheet === 'history' ? <div ref={setHistoryPreviewHost} /> : null}
         </Canvas>
-        <DesignTouchTopBar title={props.title} onBack={props.onBack} onShare={shareNow && (() => shareNow())} onMore={quickBar || sheet || threadOpen ? undefined : openMore}
-          {...(props.place ? { titleControl: <DesignWorkTitle title={props.title} place={props.place} /> } : {})}
-          {...(surfaceSwitch ? { center: surfaceSwitch } : {})} />
-        {props.notice}
         {quickBar ? (
           <DesignTouchQuickBar
             agentName={agent?.name ?? 'agent'}
@@ -1682,14 +1691,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             </button>
           ) : null}
         </DesignSheet> : null}
-        {sheet === 'share' && share ? <DesignSheet label="Share" detent="fit" onClose={() => setSheet(null)}>
-          <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
-        </DesignSheet> : null}
         {sheet === 'export' ? <DesignSheet label="Export" detent="large" onClose={() => setSheet(null)}>
           {exportBody()}
-        </DesignSheet> : null}
-        {sheet === 'history' && props.history ? <DesignSheet label="History" detent="fit" onClose={() => setSheet(null)}>
-          <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setSheet(null)} />
         </DesignSheet> : null}
         {threadOpen ? <DesignSheet label="Comment thread" detent="fit" onClose={() => setThread(null)}>{threadPopover}</DesignSheet> : null}
         {sheet === 'layers' ? <DesignSheet label="Layers" detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
@@ -1697,17 +1700,32 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {librarySave}
         {insertSurface}
         {assetImport}
+        </> : null}
+        {sheet === 'share' && share ? <DesignSheet label="Share" detent="fit" onClose={() => setSheet(null)}>
+          <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
+        </DesignSheet> : null}
+        {sheet === 'history' && props.history ? <DesignSheet label="History" detent="fit" onClose={() => setSheet(null)}>
+          <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setSheet(null)} />
+        </DesignSheet> : null}
       </div>
     );
   }
 
+  const historyPanel = historyOpen && props.history ? <>
+    <div ref={setHistoryPreviewHost} />
+    <div className="dce-flt dce-thread dce-history-popover" role="dialog" aria-label="History">
+      <button type="button" className="dce-ib" aria-label="Close History" onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
+      <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setHistoryOpen(false)} />
+    </div>
+  </> : null;
+
   return (
-    <div ref={editorScope} className={`dce dce-${chrome}`} data-focus={focus ? 'on' : undefined} data-appearance={props.appearance}>
+    <div ref={editorScope} className={`dce dce-${chrome}`} data-focus={focus && !mainPageOpen ? 'on' : undefined} data-appearance={props.appearance}>
       <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
-      {figmaInput}
-      {studio && !focus ? (
+      {mainPageOpen ? null : figmaInput}
+      {studio && (!focus || mainPageOpen) ? (
         <header className="dce-band">
-          <button
+          {mainPageOpen ? null : <button
             type="button"
             className="dce-ib on"
             aria-label="Hide panels  ⌘."
@@ -1715,9 +1733,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             onClick={() => setPrefs((current) => ({ ...current, focus: true }))}
           >
             <DesignIcon name="sidebar" />
-          </button>
-          <DesignWorkTitle title={props.title} {...(props.place ? { place: props.place } : {})} />
-          {editable && !filling && (props.onUndo || props.onRedo) ? (
+          </button>}
+          <DesignWorkTitle title={props.title} {...(!mainPageOpen && props.place ? { place: props.place } : {})} />
+          {!mainPageOpen && editable && !filling && (props.onUndo || props.onRedo) ? (
             <span className="dce-undo" role="group" aria-label="Undo and redo">
               <button type="button" className="dce-ib" aria-label="Undo" title="Undo  ⌘Z" aria-keyshortcuts="Meta+Z Control+Z"
                 disabled={!props.canUndo || !props.onUndo} onClick={() => void props.onUndo?.()}>
@@ -1729,8 +1747,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               </button>
             </span>
           ) : null}
-          {surfaceSwitch}
+          {mainPageOpen ? null : surfaceSwitch}
           <span className="sp" />
+          {!mainPageOpen ? <>
           {props.proposals?.length && !reviewing ? (
             <button type="button" className="dce-propchip" onClick={() => setReview({ proposalId: props.proposals![0]!.id, mode: 'side' })}>
               <i />{props.proposals[0]!.proposer} proposed a change · Review
@@ -1743,7 +1762,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           ) : null}
           {props.library ? <DesignLibraryUpdates library={props.library} work={work} /> : null}
           {editWithAgent ? <button type="button" className="dce-btn ghost" title="Edit with an agent" onClick={editWithAgent}><DesignIcon name="sparkle" />Edit with an agent</button> : null}
-          {props.history ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={() => setHistoryOpen(open => !open)}>History</button> : null}
+          </> : null}
+          {props.history ? <button type="button" className={`dce-btn ghost${mainPageOpen ? '' : ' dce-band-secondary'}`} onClick={() => setHistoryOpen(open => !open)}>History</button> : null}
           {share && share.length > 1 ? (
             <DesignMenu
               label="Share"
@@ -1760,6 +1780,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               Share
             </button>
           ) : null}
+          {!mainPageOpen ? <>
           {duplicateButton('dce-btn secondary')}
           {figmaInput ? <button type="button" className="dce-btn secondary dce-band-secondary"
             onClick={() => importInput.current?.click()}>Import Figma</button> : null}
@@ -1785,9 +1806,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               {exportBody}
             </DesignMenu>
           ) : null}
+          </> : null}
         </header>
       ) : null}
       {props.notice}
+      {mainPageOpen ? <>{props.mainPage}{historyPanel}</> : <>
       {studio && !focus && studioMenuAvailable ? (
         <div ref={studioMenu} id={studioMenuId} popover="auto" className="dce-flt dce-studio-more">
           {checkoutRefreshButton(() => studioMenu.current?.hidePopover())}
@@ -1954,11 +1977,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {markupLayer}
           {markupBar}
           {threadPopover}
-          {historyOpen ? <div ref={setHistoryPreviewHost} /> : null}
-          {historyOpen && props.history ? <div className="dce-flt dce-thread dce-history-popover" role="dialog" aria-label="History">
-            <button type="button" className="dce-ib" aria-label="Close History" onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
-            <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setHistoryOpen(false)} />
-          </div> : null}
+          {historyPanel}
           {focus ? (
             <button
               type="button"
@@ -2057,6 +2076,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       {chrome === 'details' ? detailsFoot : null}
       {librarySave}
       {assetImport}
+      </>}
     </div>
   );
 }

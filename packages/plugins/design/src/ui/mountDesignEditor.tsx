@@ -29,7 +29,7 @@ import { DESIGN_MIX_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
 import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } from './designArtifactReads.js';
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
-import { DesignStoreUpdate } from './DesignStoreUpdate.js';
+import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from './DesignStoreUpdate.js';
 import { readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
 import type { DesignLibraryDestination, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
 import {
@@ -2004,7 +2004,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         proposals: projection.flatMap(item => item.proposals),
       };
     }
-    const body = (
+    const appearance = input.appearanceSource?.current();
+    const editor = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
         <DesignMixDraftObserver.Provider value={input.onMixDraft ?? null}>
           <DesignCanvasEditor
@@ -2027,7 +2028,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ...(canWrite() && designThemeModesWithDark(work) ? { onAddDarkMode: addDarkMode } : {}),
               ...(input.sessionId ? { panel: { frames: designPanelFrames(work), listEngines: listPanelEngines, watchReconnect: watchPanelReconnect, start: startPanel } } : {}),
             } } : {})}
-            chrome={input.appearanceSource?.current().phone ? 'touch' : input.chrome}
+            chrome={appearance?.phone ? 'touch' : input.chrome}
             {...(input.hostApi && !input.frozenPreview ? {
               currentUiContext: { hostApi: input.hostApi, recordId, workRef, ...(projectKey ? { projectKey } : {}),
                 ...(actionResults && editable() && canWrite() ? { editBasis: mutationBasis(),
@@ -2078,14 +2079,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               pending={copyingToRepo === 'saving'}
               onCancel={() => { copyingToRepo = undefined; render(); }}
               onCopy={target => reportOperation(() => copyArtifactToRepo(target))()}
-            /> } : artifact && storeCopy && editable() && input.onStoreReplace ? { notice: <DesignStoreUpdate
-              kind="designTemplate" copy={storeCopy} readSaved={readStoreSaved} artifactId={artifact.ref.artifactId}
-              serverId={input.serverId} executeAction={input.executeAction} signal={input.signal}
-              onReplaced={input.onStoreReplace} onCopy={id => { void input.openWork?.(id); }}
-            /> } : {})}
+            /> } : storeUpdate)}
             canEdit={editable() && (Boolean(repo?.failure) || unconfirmedMarkup.every(item => item.frameId !== undefined))}
             readOnlyFrameIds={repo?.failure ? undefined : framesWithMarkup}
-            sideChatDocked={input.appearanceSource ? input.appearanceSource.current().sideChatDocked : Boolean(input.sideChatDocked)}
+            sideChatDocked={appearance?.sideChatDocked ?? Boolean(input.sideChatDocked)}
             {...((artifact || (repo && editable() && canWrite())) && !input.readOnly && !input.frozenPreview ? { fill: fillControls() } : {})}
             {...(artifact && editable() && canWrite() ? {
               library: {
@@ -2152,6 +2149,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         </DesignMixDraftObserver.Provider>
       </DesignDiscussionDemand.Provider>
     );
+    const body = !repo && !(input.copyToRepo && copyingToRepo) && artifact && storeCopy && editable() && input.onStoreReplace && appearance
+      ? <DesignStoreUpdate kind="designTemplate" copy={storeCopy} readSaved={readStoreSaved} artifactId={artifact.ref.artifactId}
+          serverId={input.serverId} executeAction={input.executeAction} signal={input.signal} theme={appearance.theme}
+          onReplaced={input.onStoreReplace} onCopy={id => { void input.openWork?.(id); }}>
+          {editor}
+        </DesignStoreUpdate>
+      : editor();
     root?.render(<DesignPresenceSource.Provider value={presence}>{body}</DesignPresenceSource.Provider>);
   }
 

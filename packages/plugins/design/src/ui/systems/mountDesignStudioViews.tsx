@@ -31,7 +31,7 @@ import {
   type DesignArtifactBinary,
 } from '../designArtifactReads.js';
 import { failureText, type PresentDesignFailure } from '../designMessages.js';
-import { DesignStoreUpdate } from '../DesignStoreUpdate.js';
+import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from '../DesignStoreUpdate.js';
 import type {
   DesignProjectSystemFlow,
   DesignStudioProject,
@@ -128,7 +128,7 @@ function SavedSystem({
     artifactId: string;
     systemTab?: 'components';
   }> & SavedSystemActions) {
-  const { phone, mode } = useDesignAppearance(appearance);
+  const { phone, mode, theme } = useDesignAppearance(appearance);
   const [opened, setOpened] = useState<{
     title: string;
     outcome: DesignBlendOutcome;
@@ -156,14 +156,9 @@ function SavedSystem({
         if (!signal.aborted) setError(text);
       });
   }, [artifactId, binary, executeAction, presentFailure, signal]);
-  return opened ? (
-    <Shell phone={phone}>
-      {!signedInLink && !opened.readOnly && opened.document.storeCopy ? <DesignStoreUpdate
-        kind="designSystem" copy={opened.document.storeCopy} artifactId={artifactId} serverId={serverId}
-        readSaved={() => ({ body: opened.document.system, copy: opened.document.storeCopy!, revision: opened.revision })}
-        executeAction={executeAction} signal={signal}
-        onReplaced={onStoreReplace} onCopy={onStoreCopy}
-      /> : null}
+  if (!opened) return <Waiting phone={phone} label="Loading design system…" onBack={onBack} {...(error ? { error } : {})} />;
+  const copy = opened.document.storeCopy;
+  const preview = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <DesignSoulPreview
         title={opened.title}
         outcome={opened.outcome}
@@ -176,17 +171,21 @@ function SavedSystem({
         renderComponents={appearanceMode => <DesignSystemLibrary document={opened.document} mode={appearanceMode} />}
         saveLabel="Save design system"
         onBack={onBack}
+        {...storeUpdate}
         {...(opened.owned && onShare ? { onShare } : {})}
         {...((signedInLink || opened.readOnly) && onDuplicate ? { onDuplicate: () => onDuplicate(opened, signal) } : {})}
       />
+  );
+  return (
+    <Shell phone={phone}>
+      {!signedInLink && !opened.readOnly && copy ? <DesignStoreUpdate
+        kind="designSystem" copy={copy} artifactId={artifactId} serverId={serverId}
+        readSaved={() => ({ body: opened.document.system, copy, revision: opened.revision })}
+        executeAction={executeAction} signal={signal} theme={theme}
+        onReplaced={onStoreReplace} onCopy={onStoreCopy}>
+        {preview}
+      </DesignStoreUpdate> : preview()}
     </Shell>
-  ) : (
-    <Waiting
-      phone={phone}
-      label="Loading design system…"
-      onBack={onBack}
-      {...(error ? { error } : {})}
-    />
   );
 }
 

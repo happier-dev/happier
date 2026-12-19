@@ -1,31 +1,62 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
-import { classifyStoreCopyReadFailureV1, DESIGN_WORK_ARTIFACT_KIND_V1, evaluateStoreCopyUpdateV1, type ArtifactRevisionV1,
+import { classifyStoreCopyReadFailureV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, evaluateStoreCopyUpdateV1, type ArtifactRevisionV1,
     type StoreCopyUpdateStatusV1 } from '@happier-dev/plugin-sdk/resources';
-import { HappierDraftComparison } from '@happier-dev/plugin-ui/components';
+import type { ArtifactReadOnlyViewerInputV1, PluginUiThemeV1 } from '@happier-dev/plugin-sdk/ui';
+import { HappierDraftComparison, HappierRadioChoiceList, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/components';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import type { DesignParameterMedia } from '../artifacts/designParameters.js';
 import type { DesignSystemV1 } from '../artifacts/designSystemV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import { compileDesignWorkPreviewHtmlV1, openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
+import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
+import designPreviewBrowser from '../render/designPreviewBrowser.js';
 import type { DesignArtifactExecute, DesignStoreCopy } from './designArtifactReads.js';
 import { errorMessage } from './designMessages.js';
+import { describeDesignUpdateChanges, type DesignUpdateChange } from './designUpdateChanges.js';
 
 type DesignBody = DesignWorkV1 | DesignSystemV1;
 type SavedDesign = Readonly<{ body: DesignBody; media?: DesignParameterMedia; copy: DesignStoreCopy; revision: ArtifactRevisionV1 }>;
+type PinnedDesign = ReturnType<typeof openPinnedStoreDesign>;
+type Comparison = Readonly<{ saved: SavedDesign; upstream: PinnedDesign; changes: readonly DesignUpdateChange[]; missingBase: boolean }>;
+type PreviewBody = NonNullable<ArtifactReadOnlyViewerInputV1['body']>;
+type UpdateChoice = 'copy' | 'replace';
+export type DesignStoreUpdatePresentation = Readonly<{ notice?: ReactNode; mainPage?: ReactNode }>;
 
-function comparedBody(title: string, value: DesignBody, media?: DesignParameterMedia) {
-    const preview = value.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? compileDesignWorkPreviewHtmlV1(value, media) : null;
-    return <section>
-        <h3>{title}</h3>
-        {preview ? <iframe title={title} srcDoc={preview} sandbox="" /> : null}
-        {value.kind !== DESIGN_WORK_ARTIFACT_KIND_V1 ? <pre>{value.designMarkdown}</pre> : null}
-        <details open={preview === null && value.kind === DESIGN_WORK_ARTIFACT_KIND_V1}>
-            <summary>Design source</summary>
-            <pre>{JSON.stringify(value, null, 2)}</pre>
-        </details>
+const pickerColors = {
+    track: 'var(--happier-plugin-color-control,var(--dce-canvas))', thumb: 'var(--dce-base)',
+    label: 'var(--dce-text2)', activeLabel: 'var(--dce-text)', focusRing: 'var(--happier-plugin-color-focus,var(--dce-sel))',
+};
+
+const changeLabels = { added: 'Added', removed: 'Removed', moved: 'Moved', changed: 'Changed' } as const;
+
+function comparedWorkBody(value: DesignWorkV1, media?: DesignParameterMedia, pinned?: PinnedDesign): PreviewBody {
+    const snapshot = pinned?.snapshot ?? JSON.stringify(value);
+    if (!media) return { kind: 'text', text: snapshot };
+    const bytes = pinned?.bytes ?? encodeDesignPackageV1({ snapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces });
+    return { kind: 'binary', bytes, mime: DESIGN_PACKAGE_MIME_V1 };
+}
+
+function ComparedDesign({ title, showHeading, value, media, pinned, signal }: Readonly<{
+    title: string; showHeading: boolean; value: DesignBody; media?: DesignParameterMedia; pinned?: PinnedDesign; signal: AbortSignal;
+}>) {
+    const root = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (!root.current || value.kind !== DESIGN_WORK_ARTIFACT_KIND_V1 || signal.aborted) return;
+        const lifetime = new AbortController();
+        const dispose = designPreviewBrowser.mount(root.current, {
+            mode: 'compare', title, networkOff: true, signal: AbortSignal.any([signal, lifetime.signal]),
+            header: { kind: pinned ? DESIGN_PREVIEW_ARTIFACT_KIND_V1 : DESIGN_WORK_ARTIFACT_KIND_V1 },
+            body: comparedWorkBody(value, media, pinned),
+        });
+        return () => { lifetime.abort(); dispose?.(); };
+    }, [media, pinned, signal, title, value]);
+    return <section className={`dce-store-compare-side${showHeading ? '' : ' single'}`} aria-label={title}>
+        {showHeading ? <h3>{title}</h3> : null}
+        {value.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? <div ref={root} className="dce-store-compare-canvas" />
+            : <pre className="dce-store-compare-guidelines">{value.designMarkdown}</pre>}
     </section>;
 }
 
@@ -38,12 +69,15 @@ export function DesignStoreUpdate(props: Readonly<{
     serverId: string;
     executeAction: DesignArtifactExecute;
     signal: AbortSignal;
+    theme: PluginUiThemeV1;
     onReplaced(): void;
     onCopy(artifactId: string): void;
+    children(presentation: DesignStoreUpdatePresentation): ReactNode;
 }>) {
     const { copy, kind, executeAction, signal } = props;
     const [status, setStatus] = useState<StoreCopyUpdateStatusV1>();
-    const [comparison, setComparison] = useState<Readonly<{ saved: SavedDesign; upstream: ReturnType<typeof openPinnedStoreDesign> }>>();
+    const [comparison, setComparison] = useState<Comparison>();
+    const [choice, setChoice] = useState<UpdateChoice>('copy');
     const [message, setMessage] = useState<string>();
     const [pending, setPending] = useState(false);
     const [life, setLife] = useState<AbortSignal>();
@@ -63,11 +97,11 @@ export function DesignStoreUpdate(props: Readonly<{
         return () => controller.abort();
     }, [copy, executeAction, kind, signal]);
 
-    if (!status || !life || status.state === 'up_to_date') return null;
+    if (!status || !life || status.state === 'up_to_date') return props.children({});
     if (status.state === 'restricted' || status.state === 'removed' || status.state === 'unreachable') {
         const notice = status.state === 'restricted' ? status.reason ?? 'This listing is restricted.'
             : status.state === 'removed' ? 'This Store listing is unavailable.' : 'Can’t check updates.';
-        return <div className="dce-repo-notice" role="status">{notice}</div>;
+        return props.children({ notice: <div className="dce-repo-notice" role="status">{notice}</div> });
     }
     const source = { ...copy.lineage.source, version: status.latestVersion };
     const options = { signal: life };
@@ -86,8 +120,13 @@ export function DesignStoreUpdate(props: Readonly<{
             upstream: { kind: 'available', latestVersion: source.version } });
         if (current.state === 'up_to_date') { setStatus(current); return; }
         if (current.state === 'update_available') return apply(saved.revision);
-        const upstream = openPinnedStoreDesign(await executeAction(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind, ...source }, options), kind, source);
-        if (!life?.aborted) setComparison({ saved, upstream });
+        const read = async (version: typeof source, includeAssets: boolean) =>
+            openPinnedStoreDesign(await executeAction(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind, ...version }, options), kind, version, { includeAssets });
+        const [upstream, base] = await Promise.all([
+            read(source, true), read(saved.copy.lineage.source, false).catch(() => null),
+        ]);
+        if (!life?.aborted) setComparison({ saved, upstream, missingBase: base === null,
+            changes: describeDesignUpdateChanges({ base: base?.content ?? null, saved: saved.body, upstream: upstream.content }) });
     }
     async function apply(revision?: ArtifactRevisionV1) {
         const receipt = revision
@@ -103,19 +142,58 @@ export function DesignStoreUpdate(props: Readonly<{
             props.onCopy(receipt.artifactId);
         }
     }
-    return <div className="dce-repo-notice">
-        <button type="button" className="dce-btn secondary" disabled={pending || Boolean(comparison)}
-            onClick={() => void run(review)}>
-            Update available · v{source.version}
-        </button>
-        {comparison ? <HappierDraftComparison sides={[
-            comparedBody('Your saved copy', comparison.saved.body, comparison.saved.media),
-            comparedBody(`Store version v${source.version}`, comparison.upstream.content, comparison.upstream.media),
-        ]} actions={<div className="dce-repo-notice-actions">
-            <button type="button" className="dce-btn primary" disabled={pending} onClick={() => void run(() => apply(comparison.saved.revision))}>Replace my changes</button>
-            <button type="button" className="dce-btn secondary" disabled={pending} onClick={() => void run(() => apply())}>Keep mine as a separate copy</button>
-            <button type="button" className="dce-btn ghost" disabled={pending} onClick={() => setComparison(undefined)}>Cancel</button>
-        </div>} /> : null}
+    const versionLabel = `v${source.version}`;
+    const heading = `Update available · ${versionLabel}`;
+    if (!comparison) return props.children({ notice: <div className="dce-repo-notice">
+        <button type="button" className="dce-btn secondary" disabled={pending} onClick={() => void run(review)}>{heading}</button>
         {message ? <p role="status">{message}</p> : null}
-    </div>;
+    </div> });
+
+    const upstreamTitle = `Store version ${versionLabel}`;
+    const choices: readonly HappierRadioChoiceOption<UpdateChoice>[] = [
+        { id: 'replace', title: 'Replace my changes', description: `Your edits are replaced by ${versionLabel}.` },
+        { id: 'copy', title: 'Keep mine as a separate copy', description: `${versionLabel} opens as a new copy beside your saved design.` },
+    ];
+    function cancel() {
+        setComparison(undefined);
+        setChoice('copy');
+        setMessage(undefined);
+    }
+    return props.children({ mainPage: <div className="dce-store-compare-page">
+        <div className="dce-store-compare">
+        <h2>{heading}</h2>
+        <HappierDraftComparison
+            sidePicker={{ label: 'Compare versions', sides: ['Your saved copy', upstreamTitle], colors: pickerColors }}
+            sides={[
+                showHeading => <ComparedDesign title="Your saved copy" showHeading={showHeading} value={comparison.saved.body} media={comparison.saved.media} signal={life} />,
+                showHeading => <ComparedDesign title={upstreamTitle} showHeading={showHeading} value={comparison.upstream.content} media={comparison.upstream.media} pinned={comparison.upstream} signal={life} />,
+            ]} actions={<div className="dce-store-compare-details">
+                <section aria-label={`What changed in ${versionLabel}`}>
+                    <h3>What changed in {versionLabel}</h3>
+                    {comparison.missingBase ? <p>The earlier Store version is unavailable. These differences are from your saved copy.</p> : null}
+                    {comparison.changes.length ? <ul>{comparison.changes.map(change => <li key={change.id}>
+                        <span className="dce-store-compare-kind">{changeLabels[change.kind]}</span> <strong>{change.title}</strong>
+                        {change.detail ? <p>{change.detail}</p> : null}
+                        {change.editedToo ? <p className="dce-store-compare-conflict">You edited this too</p> : null}
+                    </li>)}</ul> : <p>No changes to show.</p>}
+                </section>
+                <section className="dce-store-compare-apply" aria-label="Apply update">
+                    <h3>Apply {versionLabel}</h3>
+                    <HappierRadioChoiceList presentation="rows" options={choices} value={choice} onChange={setChoice}
+                        accessibilityLabel="Choose how to apply the update" theme={props.theme} disabled={pending} />
+                    <div className="dce-store-compare-footer">
+                        <p>Nothing changes until you press Apply.</p>
+                        <div className="dce-store-compare-footer-buttons">
+                            <button type="button" className="dce-btn ghost" disabled={pending} onClick={cancel}>Cancel</button>
+                            <button type="button" className="dce-btn primary" disabled={pending}
+                                onClick={() => void run(() => apply(choice === 'replace' ? comparison.saved.revision : undefined))}>
+                                {choice === 'replace' ? `Replace with ${versionLabel}` : `Apply ${versionLabel} as a copy`}
+                            </button>
+                        </div>
+                    </div>
+                    {message ? <p role="status">{message}</p> : null}
+                </section>
+            </div>} />
+        </div>
+    </div> });
 }
