@@ -3,8 +3,8 @@ import { Readable } from 'node:stream';
 import fastify from 'fastify';
 import { io } from 'socket.io-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { resolveUsagePageAggregation, UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { getUsageQueryKey, normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { resolveUsagePageAccountingReads, resolveUsagePageAggregation, UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -12,7 +12,7 @@ import type { SessionReadBatchResultV1 } from '@happier-dev/protocol/sessions/re
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCompactSessionListRowFixture, createSessionRecordFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
-import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionEvidenceResponseSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
@@ -24,6 +24,14 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationEr
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { executeUsageAction } from '@happier-dev/protocol/actions/executor/usageActions';
+import { USAGE_PRIVATE_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { projectUsageRecordedActivity } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
+import { composeUsageRecap } from '@happier-dev/protocol/usage/composeUsageRecap';
+import { UsageRecapPrivateComposeInputSchema, UsageRecapComposeResultSchema,
+    type UsageRecapPrivateComposeInput } from '@happier-dev/protocol/usage/usageRecap';
+import { createDeferred } from '@/testkit/async/deferred';
+import { readUsageAccountingSnapshots } from '@/api/usageAccountingReads';
 import { readCliUsageDetail } from './readCliUsageDetail';
 
 vi.mock('socket.io-client', async importOriginal => ({
@@ -817,6 +825,148 @@ describe('CLI Usage Session evidence demand', () => {
             { source: 'how_you_work:sessions', status: 'available' },
             { source: 'how_you_work:transcripts', status: 'not_loaded' },
         ]);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('preserves private Recap Night facts across cold and retained evidence reads (%s)', async mode => {
+        const secret = new Uint8Array(32).fill(17);
+        const metadata = { path: '/repo', agent: 'claude' };
+        const session = createSessionRecordFixture({
+            id: 'recap-night', encryptionMode: mode, share: null,
+            metadata: mode === 'plain' ? JSON.stringify(metadata) : encodeBase64(encrypt(secret, 'legacy', metadata)),
+        });
+        const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 }, session: session.id });
+        const nightHours = { startHour: 22, endHour: 6 };
+        const encryptedTranscript = encodeBase64(encrypt(secret, 'legacy', { role: 'agent', content: { type: 'output', data: {
+            type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'recap-transcript',
+                name: 'Read', input: { file_path: '/repo/file' } }] },
+        } } }));
+        type Replacement = { requested: ReturnType<typeof createDeferred<void>>; release: ReturnType<typeof createDeferred<void>> };
+        let replacement: Replacement | undefined;
+        let missingTranscript = false;
+        vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+            const currentReplacement = replacement;
+            currentReplacement?.requested.resolve();
+            await currentReplacement?.release.promise;
+            const wantsTranscript = UsageSessionEvidenceRequestSchema.parse(body).requests
+                .some(row => row.query.includeTranscriptEvidence);
+            const terminalAt = currentReplacement ? 160 : 180;
+            return batchResponse({ results: [{
+                sessionId: session.id,
+                detail: { status: 200, body: { session } },
+                turns: { status: 200, body: { v: 1, sessionId: session.id, updatedAt: terminalAt, turns: [{
+                    turnId: 'turn', agentId: 'claude', status: 'completed', startedAt: 120, terminalAt, updatedAt: terminalAt,
+                }] } },
+                ...(wantsTranscript ? missingTranscript
+                    ? { messages: { status: 409, body: { kind: 'update_required', operation: 'session.messages', component: 'client',
+                        reason: 'access_projection_version_unsupported' } } }
+                    : mode === 'e2ee' ? { messages: { status: 200, body: { hasMore: false, messages: [{
+                        id: 'sealed', seq: 1, createdAt: 140, content: { t: 'encrypted', c: encryptedTranscript },
+                    }] } } }
+                    : { messagesComplete: true, messageEvidence: { phaseEvents: [{ evidenceId: 'recap-transcript',
+                        sessionId: session.id, turnId: 'turn', observedAtMs: 140, kind: 'read', method: 'tool_classification' }] } } : {}),
+            }] }, 200, body);
+        });
+        async function compose(selectedFields: UsageRecapPrivateComposeInput['selectedFields'], options: {
+            fullCalendar?: boolean;
+            previous?: ReturnType<typeof resolveUsagePageAggregation>;
+        } = {}) {
+            const input = UsageRecapPrivateComposeInputSchema.parse({ query, selectedFields });
+            let frame: {
+                accountingActivity: ReturnType<typeof projectUsageRecordedActivity>;
+                detail: Awaited<ReturnType<typeof readCliUsageDetail>>;
+                batch: ReturnType<typeof resolveUsagePageAggregation>;
+                retained?: ReturnType<typeof composeUsageRecap>;
+            } | undefined;
+            const result = await executeUsageAction(USAGE_PRIVATE_RECAP_ACTION_IDS.compose, input, {
+                query: async ({ queries }) => {
+                    const demand = queries[0]!;
+                    const key = getUsageQueryKey(demand);
+                    const snapshots = await readUsageAccountingSnapshots({ reads: resolveUsagePageAccountingReads(queries, 200),
+                        nowMs: 200, readCompactSupport: async () => false,
+                        post: async (_path, body) => {
+                            const request = UsageAnalyticsQueryRequestSchema.parse(body);
+                            return { response: { status: 200, data: { ...twoSessionAccounting([session.id]),
+                                ...(request.includeActivity ? { activity: projectUsageRecordedActivity([{ observedAtMs: 120, eventCount: 2 }],
+                                    options.fullCalendar ? 'both' : request.activityResolution, request.timeZoneOffsetMinutes) } : {}),
+                            } } };
+                        },
+                    });
+                    const snapshot = snapshots[0];
+                    if (!snapshot || 'ok' in snapshot || snapshot.status !== 'available') throw new Error('Accounting failed');
+                    const accounting = [snapshot];
+                    const currentReplacement = options.previous ? { requested: createDeferred(), release: createDeferred() } : undefined;
+                    replacement = currentReplacement;
+                    let settled: Awaited<ReturnType<typeof readCliUsageDetail>> | undefined;
+                    const detailRead = readCliUsageDetail({ queries, accounting,
+                        credentials: { token: 'token', encryption: mode === 'plain' ? null : { type: 'legacy', secret } },
+                        serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test', accountEncryptionMode: mode,
+                        allowPrivateRead: true, nowMs: 200, resolveHeaders: () => ({ Authorization: 'Bearer token' }),
+                    }).then(detail => {
+                        settled = detail;
+                        return detail;
+                    });
+                    const aggregate = (detail = settled) => resolveUsagePageAggregation({
+                        queries, accounting, nightHours, nowMs: 200, previous: options.previous, ...detail,
+                        howYouWorkProgress: detail?.howYouWorkProgress ?? new Map([[key, { pending: settled === undefined }]]),
+                    }, bundledUsageModelPriceCatalog);
+                    let retained: ReturnType<typeof composeUsageRecap> | undefined;
+                    if (currentReplacement) {
+                        try {
+                            await Promise.race([currentReplacement.requested.promise, detailRead]);
+                            expect(settled).toBeUndefined();
+                            retained = composeUsageRecap({ input: { ...input, query: demand }, snapshot: aggregate().results[0]! });
+                        } finally {
+                            currentReplacement.release.resolve();
+                        }
+                    }
+                    const detail = await detailRead;
+                    replacement = undefined;
+                    const batch = aggregate(detail);
+                    frame = { accountingActivity: snapshot.value?.activity, batch, detail, retained };
+                    return batch;
+                },
+            }, {});
+            if (!result.ok) throw new Error(result.errorCode);
+            if (!frame) throw new Error('Private Recap did not read Accounting');
+            return { ...frame, result: UsageRecapComposeResultSchema.parse(result.result) };
+        }
+
+        const fields = ['parallel', 'night'] satisfies UsageRecapPrivateComposeInput['selectedFields'];
+        const weekday = await compose(fields);
+        const both = await compose(fields, { fullCalendar: true });
+        expect(weekday.result).toEqual(both.result);
+        const expected = { parallel: { sumAgentMs: 60, unionElapsedMs: 60, maximumConcurrency: 1 },
+            night: { observedBusyMs: 60, recordedActivityCount: 2 } };
+        expect(weekday.result).toMatchObject({ kind: 'composed', unavailableFields: [], facts: expected });
+
+        const retainedWeekday = await compose(fields, { previous: weekday.batch });
+        const retainedBoth = await compose(fields, { previous: both.batch, fullCalendar: true });
+        expect(retainedWeekday.retained).toEqual(retainedBoth.retained);
+        expect(retainedWeekday.retained).toMatchObject({ kind: 'composed', facts: expected, coverage: { pending: true } });
+        expect(retainedWeekday.detail.howYouWorkProgress.get(retainedWeekday.batch.results[0]!.key)).toMatchObject({ pending: false });
+        expect(retainedWeekday.result).toEqual(retainedBoth.result);
+        expect(retainedWeekday.result).toMatchObject({ kind: 'composed', coverage: { pending: false },
+            facts: { parallel: { sumAgentMs: 40, unionElapsedMs: 40 }, night: { observedBusyMs: 40, recordedActivityCount: 2 } } });
+
+        missingTranscript = true;
+        const missing = await compose(fields);
+        expect(missing.result).toEqual((await compose(fields, { fullCalendar: true })).result);
+        expect(missing.result).toMatchObject({ kind: 'composed', unavailableFields: ['parallel'],
+            facts: { night: { observedBusyMs: null, recordedActivityCount: 2 } } });
+        missingTranscript = false;
+
+        const mixed = await compose(['night', 'rhythm']);
+        expect(mixed.result).toMatchObject({ kind: 'composed', facts: { rhythm: {
+            calendarDays: [{ date: '1970-01-01', eventCount: 2 }],
+            weekdayHourBuckets: [{ weekday: 4, hour: 0, eventCount: 2 }],
+        } } });
+        const coach = await compose(['coach']);
+        expect(coach.detail.howYouWork[0]?.detail.phaseEvents).toContainEqual(
+            expect.objectContaining({ evidenceId: 'recap-transcript' }));
+        expect(coach.detail.howYouWork[0]?.query.includeCoach).not.toBe(false);
+
+        expect(weekday.accountingActivity?.weekdayHourBuckets).toEqual([{ weekday: 4, hour: 0, eventCount: 2 }]);
+        expect(weekday.accountingActivity?.calendarDays).toBeUndefined();
     });
 
     it.each([
