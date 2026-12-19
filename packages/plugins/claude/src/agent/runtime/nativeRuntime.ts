@@ -567,9 +567,14 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   const selectedKeyCatalogConfidence = request.connectedAccounts?.some(row => row.purpose === CLAUDE_KIMI_PURPOSE)
     ? 'account_unverified' as const : undefined;
   function readModels() {
-    const effort = observedEffort;
+    const binding = currentProviderBinding;
+    const effort = binding ? null : observedEffort;
+    const currentReasoningEffort = binding && (currentModelId === null || currentModelId === binding.model.id)
+      ? { modelId: binding.model.id, providerConnectionId: binding.connectionId,
+          value: observedEffort?.modelId === binding.model.id ? observedEffort.value : null }
+      : undefined;
     return {
-      // The active witness overlays admitted controls; it never becomes retained catalog truth.
+      // Unbound Sessions still take their active option values from the native catalog.
       models: effort ? models.map(model => (model.id === effort.modelId || model.extendedContextModelId === effort.modelId)
         && model.modelOptions
         ? { ...model, modelOptions: model.modelOptions.map(option => option.id === 'reasoning_effort'
@@ -577,6 +582,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         : model) : models,
       observedAt: 0,
       currentModelId,
+      ...(currentReasoningEffort ? { currentReasoningEffort } : {}),
       ...(currentModelId === null ? {} : { currentModelEvidence: 'provider_observed' as const }),
       ...(selectedKeyCatalogConfidence ? { catalogConfidence: selectedKeyCatalogConfidence } : {}),
     };

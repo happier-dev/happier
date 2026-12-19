@@ -500,6 +500,8 @@ export type AgentSessionModelsSnapshot = Readonly<{
   observedAt?: number;
   models: readonly AgentSessionModel[] | null;
   currentModelId?: string | null;
+  /** Applied effort from the running Agent. Null marks a bound model whose effort is still unknown. */
+  currentReasoningEffort?: Readonly<{ modelId: string; providerConnectionId: string; value: string | null }>;
   /** A committed native Session selection can supersede an earlier unbound local apply. */
   currentModelEvidence?: 'provider_observed' | 'request_ack' | 'provider_selection_committed';
 }>;

@@ -4,6 +4,7 @@ import type {
   AgentSessionModelsSource,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectSessionMetadataAgentVocabularyWriteCompatibilityV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol';
 import type { SessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { isProviderSourceModelCatalogConfidenceUsable } from '@/providers/modelManagement/sourceCatalog';
@@ -191,6 +192,33 @@ function mergeBaseState(
   return legacyAcp.updatedAt > canonical.updatedAt ? legacyAcp : canonical;
 }
 
+function applyRuntimeReasoningEffort(
+  state: SessionModelsState,
+  runtime: AgentSessionModelsSnapshot,
+  binding: Metadata['providerBindingV1'],
+): SessionModelsState {
+  const effort = runtime.currentReasoningEffort;
+  if (!effort || !binding || effort.providerConnectionId !== binding.connectionId
+    || effort.modelId !== binding.model.id || effort.modelId !== state.currentModelId
+    || runtime.currentModelEvidence === 'request_ack'
+    || (runtime.currentModelId !== effort.modelId && !(runtime.currentModelId === null && effort.value === null))) {
+    return state;
+  }
+  const modelIndex = state.availableModels.findIndex(model => model.id === effort.modelId);
+  const model = state.availableModels[modelIndex];
+  const options = model?.modelOptions;
+  const optionIndex = options?.findIndex(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID) ?? -1;
+  const option = options?.[optionIndex];
+  if (!model || !options || !option || option.currentValue === effort.value) return state;
+  return {
+    ...state,
+    availableModels: state.availableModels.with(modelIndex, {
+      ...model,
+      modelOptions: options.with(optionIndex, { ...option, currentValue: effort.value }),
+    }),
+  };
+}
+
 export function createSessionRuntimeModelsPublisher(params: Readonly<{
   agentId: string;
   agentTargetKey?: string;
@@ -330,7 +358,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
       });
       const desired = merged
         ? {
-            ...merged,
+            ...applyRuntimeReasoningEffort(merged, runtime, metadata?.providerBindingV1),
             activeSelectionV1: authoritativeSelection ?? undefined,
           }
         : null;

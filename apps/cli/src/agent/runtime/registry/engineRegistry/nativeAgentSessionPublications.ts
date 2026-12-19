@@ -131,6 +131,7 @@ export function createNativeAgentSessionPublications(params: Readonly<{
     ...(snapshot.observedAt === undefined ? {} : { observedAt: snapshot.observedAt }),
     ...(snapshot.currentModelId === undefined ? {} : { currentModelId: snapshot.currentModelId }),
     ...(snapshot.currentModelEvidence === undefined ? {} : { currentModelEvidence: snapshot.currentModelEvidence }),
+    ...(snapshot.currentReasoningEffort === undefined ? {} : { currentReasoningEffort: snapshot.currentReasoningEffort }),
   }));
   const modePublication = createCatalogPublication<AgentSessionModesSnapshot>(Object.freeze({ modes: null }), (snapshot) => Object.freeze({
     modes: snapshot.modes,
