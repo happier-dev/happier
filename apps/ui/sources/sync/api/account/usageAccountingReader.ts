@@ -1,5 +1,5 @@
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { createUsageAnalyticsBatchAdmission, type UsageAccountingBatchValue, type UsageContributionProjection } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { createUsageAnalyticsBatchAdmission, UsageAccountingBatchAdmissionError, type UsageAccountingBatchValue, type UsageContributionProjection } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerFetch } from '@/sync/http/client';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
@@ -75,6 +75,24 @@ export function createUsageAccountingReader(context: Readonly<{
                 const wantsCatalog = queries.some(query => query.includePriceCatalog);
                 const offeredCatalog = wantsCatalog ? knownCatalog ?? bundledUsageModelPriceCatalog : undefined;
                 let priceCatalog: UsageAnalyticsQueryResponse['priceCatalog'];
+                const publishChunk = (chunk: Map<string, UsageAccountingBatchValue>): Parameters<typeof admission.accept>[2] =>
+                    (id, value, phase) => {
+                        const selection = selected.get(id)!;
+                        for (const key of selection.keys) {
+                            const [, detail, sessions] = JSON.parse(key) as [string, boolean, boolean];
+                            if ((phase === 'summary' && detail) || (phase === 'detail' && !detail)) continue;
+                            let delivered = value;
+                            // Keep older rich answers intact until they carry
+                            // the compact producer's grouped facts.
+                            if (!detail && !(value instanceof UsageAccountingBatchAdmissionError) && !('error' in value) && value.summary) {
+                                const { contributions: _rows, ...summary } = value;
+                                if (sessions) delivered = summary;
+                                else { const { sessionIds: _members, sessionMembership: _turns, ...facts } = summary; delivered = facts; }
+                            }
+                            chunk.set(key, delivered instanceof UsageAccountingBatchAdmissionError || 'error' in delivered ? delivered
+                                : admitUsageAnalyticsServerPrices(delivered, selection.query));
+                        }
+                    };
                 await queryUsageAnalyticsBatch(context.credentials, { queries, includeContributions: false, contributionQueries, sessionQueries,
                     ...(contributionQueries.length && contributionProjection ? { contributionProjection } : {}) },
                     { readTransport: transport, signal: physicalSignal, onIssued: issued,
@@ -86,27 +104,11 @@ export function createUsageAccountingReader(context: Readonly<{
                             if (wantsCatalog) knownCatalog = retainUsageModelPriceCatalog(priceCatalog);
                         }
                         const chunk = new Map<string, UsageAccountingBatchValue>();
-                        admission.accept(batch, priceCatalog, (id, value, phase) => {
-                            const selection = selected.get(id)!;
-                            for (const key of selection.keys) {
-                                const [, detail, sessions] = JSON.parse(key) as [string, boolean, boolean];
-                                if ((phase === 'summary' && detail) || (phase === 'detail' && !detail)) continue;
-                                let delivered = value;
-                                // Keep older rich answers intact until they carry
-                                // the compact producer's grouped facts.
-                                if (!detail && !('error' in value) && value.summary) {
-                                    const { contributions: _rows, ...summary } = value;
-                                    if (sessions) delivered = summary;
-                                    else { const { sessionIds: _members, sessionMembership: _turns, ...facts } = summary; delivered = facts; }
-                                }
-                                chunk.set(key, 'error' in delivered ? delivered
-                                    : admitUsageAnalyticsServerPrices(delivered, selection.query));
-                            }
-                        });
+                        admission.accept(batch, priceCatalog, publishChunk(chunk));
                         for (const [id, value] of chunk) resolved.set(id, value);
                         if (chunk.size) publish(chunk);
                     } });
-                admission.finish();
+                admission.finish(publishChunk(resolved));
                 return resolved;
             };
             // Opaque invocation closures retain their exact proof/cancellation
@@ -115,6 +117,7 @@ export function createUsageAccountingReader(context: Readonly<{
                 scope: captured.transport.scope ?? captured.binding, signal: cancellation.signal, onIssued,
             }) : read([key], cancellation.signal, () => {}, () => onIssued?.())).finally(cancellation.dispose);
             const result = values.get(key)!;
+            if (result instanceof UsageAccountingBatchAdmissionError) throw result;
             if ('error' in result) {
                 if (result.error === 'not_found') throw new UsageAccountingSliceRefusal();
                 throw new HappyError('Usage slice unavailable', false, { code: 'usage_query_failed' });

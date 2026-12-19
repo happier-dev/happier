@@ -143,7 +143,8 @@ export function* projectUsageAnalyticsBatchContributionPages(results: UsageAnaly
 }
 
 export type UsageAccountingBatchValue = UsageAnalyticsQueryResponse
-  | Pick<Extract<UsageAnalyticsQueryBatchResponse['results'][number], { error: string }>, 'error'>;
+  | Pick<Extract<UsageAnalyticsQueryBatchResponse['results'][number], { error: string }>, 'error'>
+  | UsageAccountingBatchAdmissionError;
 
 export class UsageAccountingBatchAdmissionError extends Error {
   readonly code = 'usage_query_result_invalid';
@@ -155,6 +156,9 @@ export class UsageAccountingBatchAdmissionError extends Error {
   }
 }
 
+type PublishUsageAccountingBatchValue = (key: string, value: UsageAccountingBatchValue,
+  phase: 'summary' | 'detail' | 'complete') => void;
+
 /** Admit the response in delivery order so summary borrowers can settle before selected detail. */
 export function createUsageAnalyticsBatchAdmission(
   request: Pick<UsageAnalyticsQueryBatchRequest, 'queries' | 'contributionQueries'>,
@@ -165,7 +169,7 @@ export function createUsageAnalyticsBatchAdmission(
     rows: NonNullable<UsageAnalyticsQueryResponse['contributions']>; totalCount?: number }>();
   return {
     accept(batch: UsageAnalyticsQueryBatchResponse, priceCatalog: UsageAnalyticsQueryBatchResponse['priceCatalog'],
-      publish: (key: string, value: UsageAccountingBatchValue, phase: 'summary' | 'detail' | 'complete') => void): void {
+      publish: PublishUsageAccountingBatchValue): void {
       for (const row of batch.results) {
         const key = getUsageAnalyticsQueryRequestKey(row.query);
         if (!pending.has(key) || pages.has(key)) {
@@ -209,8 +213,14 @@ export function createUsageAnalyticsBatchAdmission(
         }
       }
     },
-    finish(): void {
-      if (pending.size) throw new UsageAccountingBatchAdmissionError('incomplete_batch', [pages.size ? 'contributionPages' : 'results']);
+    finish(publish: PublishUsageAccountingBatchValue): void {
+      for (const key of pending) {
+        const missingDetail = pages.has(key);
+        publish(key, new UsageAccountingBatchAdmissionError('incomplete_batch', [missingDetail ? 'contributionPages' : 'results']),
+          missingDetail ? 'detail' : 'complete');
+      }
+      pending.clear();
+      pages.clear();
     },
   };
 }

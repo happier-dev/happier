@@ -56,6 +56,16 @@ describe('CLI Accounting batch delivery', () => {
         }
     });
 
+    it.each([['compact JSON', collectUsageAnalyticsBatchDelivery], ['compact NDJSON', ndjson]] as const)(
+        'retains a completed summary when a sibling detail is incomplete over %s', async (_format, deliver) => {
+            const result = await read(chunks => deliver(chunks.slice(0, -1)));
+            expect(result).toHaveLength(2);
+            expect(result[0]).toMatchObject({ status: 'available', value: { totals: { tokens } } });
+            expect(result[1]).toMatchObject({ status: 'error', errorCode: 'usage_query_result_invalid',
+                details: { issues: [{ code: 'incomplete_batch', path: ['contributionPages'] }] } });
+        },
+    );
+
     it.each([
         ['detail before its header', 'detail_header_missing', (chunks) => [chunks.at(-1)!, ...chunks.slice(0, -1)]],
         ['unsolicited detail page', 'detail_header_missing', (chunks) => [...chunks, { v: 1, results: [], contributionPages: [{
@@ -64,7 +74,6 @@ describe('CLI Accounting batch delivery', () => {
         ['unsolicited result', 'result_membership', (chunks) => [...chunks, { v: 1, results: [{
             ...chunks[1]!.results[0]!, query: { ...chunks[1]!.results[0]!.query, dateRange: { startMs: 15, endMs: 25 } },
         }] }]],
-        ['missing detail page', 'incomplete_batch', (chunks) => chunks.slice(0, -1)],
     ] satisfies [string, string, (chunks: UsageAnalyticsQueryBatchResponse[]) => UsageAnalyticsQueryBatchResponse[]][])(
         'refuses a response with %s using the batch diagnostic', async (_case, code, corrupt) => {
             const result = await read(chunks => ndjson(corrupt(chunks)));

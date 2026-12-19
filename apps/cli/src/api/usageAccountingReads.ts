@@ -87,18 +87,21 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
       value: parsed.data, asOfMs: resolveUsageAccountingAsOfMs(parsed.data) }] : failed('usage_query_result_invalid');
   }
   const results = new Map<string, UsageAccountingBatchValue>();
+  const summaries = new Map<string, Exclude<UsageAccountingBatchValue, UsageAccountingBatchAdmissionError>>();
   try {
     const chunks = readAccountingChunks(data);
     if (compactRequest) {
       const admission = createUsageAnalyticsBatchAdmission(compactRequest);
       let priceCatalog: UsageAnalyticsQueryBatchResponse['priceCatalog'];
+      const publish: Parameters<typeof admission.accept>[2] = (key, value, phase) => {
+        if (phase === 'summary' && !(value instanceof UsageAccountingBatchAdmissionError)) summaries.set(key, value);
+        else results.set(key, value);
+      };
       for (const chunk of chunks) {
         priceCatalog ??= chunk.priceCatalog;
-        admission.accept(chunk, priceCatalog, (key, value, phase) => {
-          if (phase !== 'summary') results.set(key, value);
-        });
+        admission.accept(chunk, priceCatalog, publish);
       }
-      admission.finish();
+      admission.finish(publish);
     } else {
       const legacy = collectUsageAnalyticsBatchDelivery(chunks);
       for (const row of legacy.results) {
@@ -114,7 +117,13 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
     return failed('usage_query_result_invalid');
   }
   return reads.map(({ query, period, request }): UsageAccountingSourceSnapshot => {
-    let value = results.get(getUsageAnalyticsQueryRequestKey(request));
+    const key = getUsageAnalyticsQueryRequestKey(request);
+    let value = results.get(key);
+    if (value instanceof UsageAccountingBatchAdmissionError) {
+      const summary = !usageQueryNeedsContributionRows(query) ? summaries.get(key) : undefined;
+      if (!summary) return { query, period, status: 'error', errorCode: value.code, details: value.details };
+      value = summary;
+    }
     if (!value) return { query, period, status: 'error', errorCode: 'usage_query_result_invalid' };
     if ('error' in value) return { query, period, status: 'error', errorCode: compact && value.error !== 'not_found' ? value.error : 'denied' };
     if (compact && value.summary) {
