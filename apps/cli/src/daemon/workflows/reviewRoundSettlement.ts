@@ -16,6 +16,8 @@ function getPreparedRoundSchema() {
   return (cachedPreparedRoundSchema ??= createStoredReadSchema(ReviewPreparedRoundV1Schema));
 }
 
+export type WorkflowReviewSettlementFailure = Readonly<{ error: unknown }>;
+
 /** Close the admitted Review when execution ends before its authored settle Action. */
 export async function settleWorkflowReviewRound(input: Readonly<{
   runId: string;
@@ -25,7 +27,7 @@ export async function settleWorkflowReviewRound(input: Readonly<{
   resolveReviewServices?: (context?: ActionExecutorContext) => Promise<CliReviewServices>;
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   signal?: AbortSignal;
-}>): Promise<void> {
+}>): Promise<WorkflowReviewSettlementFailure | undefined> {
   const { accepted, runId } = input;
   const original = ReviewRoundBindingV1Schema.safeParse(accepted.inputs.reviewRound);
   if (!original.success && !accepted.materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1)) return;
@@ -46,8 +48,6 @@ export async function settleWorkflowReviewRound(input: Readonly<{
   if (!binding) return;
 
   const context = buildWorkflowActionContext({ ...accepted, runId, signal: input.signal }, input.requesterWorkAttributionV1);
-  const services = await input.resolveReviewServices?.(context);
-  if (!services?.records) throw Object.assign(new Error('review_record_unavailable'), { code: 'review_record_unavailable' });
   const runs: ReviewRunReferenceV1[] = [{ kind: 'workflow', runId }];
   const nativeRuns = new Set<string>();
   for (const invocation of invocations) {
@@ -62,8 +62,17 @@ export async function settleWorkflowReviewRound(input: Readonly<{
       runs.push({ kind: 'execution', runId: run.runId, machineId });
     }
   }
-  await services.records.settle({ ...binding, outcome: input.outcome, signal: input.signal,
-    reviewerOutcomes: collectWorkflowReviewRoundOutcomes(binding, invocations), finishedAt: Date.now(), runs });
+  const reviewerOutcomes = collectWorkflowReviewRoundOutcomes(binding, invocations);
+  try {
+    const services = await input.resolveReviewServices?.(context);
+    if (!services?.records) throw Object.assign(new Error('review_record_unavailable'), { code: 'review_record_unavailable' });
+    await services.records.settle({ ...binding, outcome: input.outcome, signal: input.signal,
+      reviewerOutcomes, finishedAt: Date.now(), runs });
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    return { error };
+  }
+  return undefined;
 }
 
 /** Recover the same round receipts the authored settle Action consumes, plus

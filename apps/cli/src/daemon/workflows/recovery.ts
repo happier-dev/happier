@@ -21,7 +21,7 @@ import { logger } from '@/ui/logger';
 import { decodeWorkflowStepResultObservation, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode } from './stepExecution';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowCoordinatorInvocation } from './coordinator';
 import type { ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions/actions';
@@ -32,7 +32,7 @@ import { hasRetainedWorkflowActionOperation, LOST_ACTION_OPERATION_CODE } from '
 import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import { WORKFLOW_RECOVERABLE_INVOCATION_LIFECYCLES_V1 as RECOVERABLE_INVOCATION_LIFECYCLES } from '@happier-dev/protocol/workflows';
 import { WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { settleWorkflowReviewRound } from './reviewRoundSettlement';
+import { settleWorkflowReviewRound, type WorkflowReviewSettlementFailure } from './reviewRoundSettlement';
 
 type WorkflowReviewSettlementContext = Pick<Parameters<typeof settleWorkflowReviewRound>[0],
   'resolveReviewServices' | 'requesterWorkAttributionV1'>;
@@ -637,7 +637,7 @@ async function recoverInvocationCustody(params: Readonly<{
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
   onCompletionPending?: (index: WorkflowRunInvocationIndexV1, wait: () => Promise<void>) => void;
-}> & WorkflowReviewSettlementContext): Promise<ReconciledInvocationCustody | null> {
+}> & WorkflowReviewSettlementContext): Promise<ReconciledInvocationCustody | WorkflowReviewSettlementFailure | null> {
   const reconciled: ReconciledInvocationTransition[] = [];
   let allResolved = true;
   let cancellationRequested = false;
@@ -838,7 +838,7 @@ async function recoverInvocationCustody(params: Readonly<{
   if (allResolved && !params.signal?.aborted && (cancellationRequested || params.run.state === 'cancelled')) {
     const accepted = await readAcceptedSnapshot();
     if (accepted) {
-      await settleWorkflowReviewRound({ runId: params.run.id, accepted, outcome: 'cancelled',
+      const reviewFailure = await settleWorkflowReviewRound({ runId: params.run.id, accepted, outcome: 'cancelled',
         resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
         signal: params.signal,
         readInvocations: async () => {
@@ -847,6 +847,7 @@ async function recoverInvocationCustody(params: Readonly<{
           return await loaded.store.listByLifecycle({ runId: params.run.id, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 });
         },
       });
+      if (reviewFailure) return reviewFailure;
     }
   }
   return allResolved && !params.signal?.aborted
@@ -954,7 +955,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
 }> & WorkflowReviewSettlementContext): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
-  let inFlight: Promise<void> | null = null;
+  let inFlight: Promise<ReadonlyMap<string, WorkflowReviewSettlementFailure>> | null = null;
   const requestedRecovery = new Map<string | undefined, Readonly<{ trigger: WorkflowRecoveryTrigger; signal?: AbortSignal }>>();
   const completionWaits = new Set<string>();
   const onReviewEntered = params.onReviewEntered ?? createWorkflowRunReviewEntryNotificationHandler();
@@ -963,7 +964,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
     trigger: WorkflowRecoveryTrigger,
     accountEncryption: AvailableAutomationAccountEncryptionV1,
     signal?: AbortSignal,
-  ): Promise<void> => {
+  ): Promise<WorkflowReviewSettlementFailure | undefined> => {
     const { run } = candidate;
     if (signal?.aborted) return;
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await params.storage.execute({
@@ -1020,6 +1021,12 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
         }).finally(() => { completionWaits.delete(key); });
       },
     });
+    if (reconciledCustody && 'error' in reconciledCustody) {
+      logger.warn('[workflowRecovery] Review settlement unavailable; Run custody remains pending', {
+        runId: run.id, errorCode: readActionErrorCodeV1(reconciledCustody.error) ?? 'action_failed',
+      });
+      return reconciledCustody;
+    }
     if (reconciledCustody
       && (isTerminalAutomationRunStateV3(run.state) || reconciledCustody.cancellationRequested || reconciledCustody.publicationFailed)) {
       await settleRecoveredRun({
@@ -1034,9 +1041,11 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
         ...(signal ? { signal } : {}),
       });
     }
+    return undefined;
   };
   const recoverIndexedCandidates = async (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => {
     const accountEncryption = await params.resolveAccountEncryption(signal);
+    let reviewFailure: WorkflowReviewSettlementFailure | undefined;
     let cursor: string | undefined;
     do {
       const page = parseRunPage(await params.storage.execute({
@@ -1049,8 +1058,8 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
       const outcomes = await Promise.all(page.candidates.map(async (candidate) => {
         if (signal?.aborted) return { ok: true as const };
         try {
-          await recoverCandidate(candidate, trigger, accountEncryption, signal);
-          return { ok: true as const };
+          const failure = await recoverCandidate(candidate, trigger, accountEncryption, signal);
+          return { ok: true as const, candidate, failure };
         } catch (error) {
           return { ok: false as const, candidate, error };
         }
@@ -1062,7 +1071,10 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
         return;
       }
       for (const outcome of outcomes) {
-        if (outcome.ok) continue;
+        if (outcome.ok) {
+          if (workflowRunId && outcome.candidate?.run.id === workflowRunId) reviewFailure = outcome.failure;
+          continue;
+        }
         if (!(outcome.error instanceof WorkflowDiscussionPublicationUnavailable)) throw outcome.error;
         if (outcome.error.pending) continue;
         logger.warn('[workflowRecovery] Discussion publication unavailable; Run custody remains pending', {
@@ -1071,26 +1083,32 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
       }
       cursor = page.nextCursor;
     } while (cursor && !signal?.aborted);
+    return reviewFailure;
+  };
+  const recoverRequested = async () => {
+    const failures = new Map<string, WorkflowReviewSettlementFailure>();
+    try {
+      // Keep distinct Run hints, including arrivals after a page was read.
+      // Broad lifecycle recovery has its own demand and never replaces them.
+      while (requestedRecovery.size) {
+        const [runId, request] = requestedRecovery.entries().next().value!;
+        requestedRecovery.delete(runId);
+        if (request.signal?.aborted) continue;
+        const failure = await recoverIndexedCandidates(request.trigger, request.signal, runId);
+        if (!runId) continue;
+        if (failure) failures.set(runId, failure);
+        else failures.delete(runId);
+      }
+      return failures;
+    } finally {
+      inFlight = null;
+    }
   };
   return async (trigger, signal, workflowRunId) => {
     if (signal?.aborted) return;
     requestedRecovery.set(workflowRunId, { trigger, ...(signal ? { signal } : {}) });
-    if (inFlight) return await inFlight;
-    const operation = (async () => {
-      try {
-        // Keep distinct Run hints, including arrivals after a page was read.
-        // Broad lifecycle recovery has its own demand and never replaces them.
-        while (requestedRecovery.size) {
-          const [runId, request] = requestedRecovery.entries().next().value!;
-          requestedRecovery.delete(runId);
-          if (request.signal?.aborted) continue;
-          await recoverIndexedCandidates(request.trigger, request.signal, runId);
-        }
-      } finally {
-        inFlight = null;
-      }
-    })();
-    inFlight = operation;
-    await operation;
+    const failures = await (inFlight ??= recoverRequested());
+    const failure = workflowRunId ? failures.get(workflowRunId) : undefined;
+    if (failure) throw failure.error;
   };
 }

@@ -51,6 +51,9 @@ import { SessionMessageReplyReadResultV1Schema } from '@happier-dev/protocol/ses
 import { createWorkflowDiscussionResultPublisher } from './workflowDiscussionPublication';
 import { logger } from '@/ui/logger';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createReviewRecordPortV1, type ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 
 const accountId = 'account-1';
 const machineId = 'machine-1';
@@ -589,10 +592,13 @@ function directAcceptedEnvelope(params: Readonly<{
   runId?: string;
   definition?: WorkflowDefinitionV1;
   materializedLeaves?: WorkflowMaterializedLeafV1[];
+  reviewRound?: ReviewRoundBindingV1;
   discussion?: import('@happier-dev/protocol/workflows/workflowDestinationsV1').WorkflowDiscussionOriginV1;
   sealMode?: { mode: 'plain' } | Pick<Extract<Parameters<typeof sealWorkflowAcceptedSnapshotStoredEnvelopeV1>[0], { mode: 'e2ee' }>, 'mode' | 'runDataKey' | 'randomBytes'>;
 }> = {}) {
-  const definition: WorkflowDefinitionV1 = params.definition ?? { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'agent.test', localId: 'test' } } }, blocks: [{
+  const definition: WorkflowDefinitionV1 = params.definition ?? { version: 1,
+    inputs: params.reviewRound ? [{ name: 'reviewRound', valueType: 'json', required: true }] : [],
+    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'agent.test', localId: 'test' } } }, blocks: [{
     kind: 'step', id: 'step', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' },
   }] };
   return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
@@ -602,7 +608,7 @@ function directAcceptedEnvelope(params: Readonly<{
       startedBy: 'user', definition, authoredDefinition: definition, workDepth: 0, metadata: null, frozenChildren: {},
       materializedLeaves: params.materializedLeaves ?? [{ sourceKey: '$root', blockId: 'step', kind: 'step',
         authoredWorkspace: { kind: 'inherit' }, selection: definition.defaults, executionTarget: { kind: 'session' } }],
-      source: { kind: 'inline' }, inputs: {}, machineId,
+      source: { kind: 'inline' }, inputs: params.reviewRound ? { reviewRound: params.reviewRound } : {}, machineId,
       executionTarget: { kind: 'session' },
       workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo', workspaceRefId: 'workspace-1' }, originalCommittedRevision: 'a'.repeat(40) },
       origin: { kind: 'direct', originSessionId: 'session-origin', ...(params.discussion ? { discussion: params.discussion } : {}) },
@@ -1471,6 +1477,68 @@ describe('workflow Run startup/reconnect recovery', () => {
     expect(first.run().workflowCustodyState).toBe('pending');
     expect(first.rowById(childId)?.index.lifecycle).toBe('completed');
     expect(second.run().workflowCustodyState).toBe('settled');
+  });
+
+  it('settles a later recovery page and queued Run when the first Review write fails', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const prepared = await records.start({ reviewId: 'stopped-review', title: 'Review', subjectKind: 'comparison',
+      sourceKind: 'workflow', reviewerIds: ['reviewer'], startedAt: 1 });
+    const rootId = 'cancelled-root';
+    const stoppedRun = async (id: string, reviewRound?: ReviewRoundBindingV1) => {
+      const kit = createWorkflowRunStorageTestkit({ accountId, runId: id, machineId, now, origin: { kind: 'direct' },
+        acceptedEnvelope: directAcceptedEnvelope({ runId: id, reviewRound }) });
+      await kit.execute({ operation: 'initialize', runId: id, expectedRevision: 0, checkpointEnvelope: checkpointEnvelope(rootId, id),
+        rootInvocation: { id: rootId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId: id, recordId: rootId,
+            sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+          progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root',
+            invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: rootId },
+        })) } });
+      kit.requestControl('cancelled');
+      return kit;
+    };
+    const blocked = await stoppedRun(runId, prepared.reviewRound);
+    const later = await stoppedRun('b053c588-e121-4265-bf9d-b815cae82381');
+    const hinted = await stoppedRun('028dbe2b-1599-4bf8-bb56-1c9a0d290fb7');
+    const kits = new Map([blocked, later, hinted].map(kit => [kit.run().id, kit]));
+    const candidate = (kit: typeof blocked) => ({ run: kit.run(), parentAttempt: 0 });
+    const writeStarted = createDeferred();
+    const finishWrite = createDeferred();
+    const unavailable = createReviewRecordPortV1({
+      read: async reviewId => reviewId === prepared.reviewRound.reviewId ? prepared.updateHandle : null,
+      create: async () => { throw new Error('Recovery cannot create a Review'); },
+      update: async () => {
+        writeStarted.resolve();
+        await finishWrite.promise;
+        return { ok: false, errorCode: 'version_mismatch' };
+      },
+    });
+    const recover = createWorkflowRunRecoveryReader({ accountId, machineId,
+      storage: { execute: async (operation, options) => {
+        if (operation.operation !== 'recovery.list') return await kits.get(operation.runId as string)!.execute(operation, options);
+        if (typeof operation.runId === 'string') return { candidates: [candidate(kits.get(operation.runId)!)] };
+        if (operation.cursor === 'next') return { candidates: [candidate(later)] };
+        return { candidates: [candidate(blocked)], nextCursor: 'next' };
+      } },
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      reconcileInvocation: async () => { throw new Error('Stop must not launch work'); },
+      resolveReviewServices: async () => ({ records: unavailable }),
+    });
+    const warning = vi.spyOn(logger, 'warn');
+    onTestFinished(() => warning.mockRestore());
+    const broad = recover('startup');
+    await Promise.race([writeStarted.promise, broad.then(() => { throw new Error('Review settlement was not attempted'); })]);
+    const outcomes = Promise.allSettled([broad, recover('control', undefined, runId), recover('control', undefined, hinted.run().id)]);
+    finishWrite.resolve();
+    const [broadOutcome, blockedOutcome, hintedOutcome] = await outcomes;
+    expect(later.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+    expect(hinted.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+    expect(broadOutcome.status).toBe('fulfilled');
+    expect(hintedOutcome.status).toBe('fulfilled');
+    expect(blockedOutcome).toMatchObject({ status: 'rejected', reason: { code: 'version_mismatch' } });
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('Review settlement'), { runId, errorCode: 'version_mismatch' });
+    expect(blocked.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'pending' });
+    expect((await records.read(prepared.reviewRound.reviewId))?.rounds[0]?.state).toBe('running');
   });
 
   it.each(['transient', 'approval'] as const)('keeps return hints exact while another non-Session publication is %s and retains concurrent Run demand', async hold => {

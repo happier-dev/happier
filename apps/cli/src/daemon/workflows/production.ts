@@ -3628,12 +3628,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (result.state === 'failed' || result.state === 'cancelled'
         || result.state === 'interrupted' || result.state === 'outcome_uncertain') {
         // A failed Review write leaves the Workflow's existing custody available for recovery.
-        await settleWorkflowReviewRound({ runId: claim.runId, accepted,
+        const reviewFailure = await settleWorkflowReviewRound({ runId: claim.runId, accepted,
           outcome: result.state === 'cancelled' ? 'cancelled' : 'failed',
           readInvocations: () => durableStore.listByLifecycle({ runId: claim.runId, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 }),
           resolveReviewServices: params.execution.detachedRun.actionExecutor.resolveReviewServices,
           requesterWorkAttributionV1: params.requesterWorkAttributionV1,
         });
+        if (reviewFailure) throw reviewFailure.error;
       }
       const transition = {
         operation: 'transition', runId: claim.runId, parentAttempt: claim.attempt,
