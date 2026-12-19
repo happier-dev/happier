@@ -49,6 +49,21 @@ async function writeSource(root, entries, picks = [], discovery) {
   await writeFile(join(root, 'marketplace', 'catalog.source.json'), JSON.stringify({ entries, picks, discovery }), 'utf8');
 }
 
+test('preserves a theme locator through catalog export', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-marketplace-theme-'));
+  const theme = { itemId: 'starlight', title: 'Starlight', version: '1',
+    listing: { includes: [{ key: 'night', label: 'Night', mode: 'dark' }] },
+    contentUrl: 'https://catalog.example.test/starlight.json' };
+  try {
+    const { writeFile, mkdir } = await import('node:fs/promises');
+    await mkdir(join(root, 'marketplace'), { recursive: true });
+    await writeFile(join(root, 'marketplace', 'catalog.source.json'), JSON.stringify({ entries: [], themes: [theme] }));
+    const output = await generateMarketplaceCatalog({ websiteRoot: root, publicDir: join(root, 'public') });
+    const snapshot = MarketplaceIndexSourceSnapshotV1Schema.parse(JSON.parse(await readFile(output, 'utf8')));
+    assert.deepEqual(snapshot.themes, [theme]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('projects admitted editorial references while retaining unresolved choices only in the source', async () => {
   const sourceDir = await mkdtemp(join(tmpdir(), 'happier-marketplace-discovery-'));
   const item = { id: 'browser', title: 'Browser tools', reference: {

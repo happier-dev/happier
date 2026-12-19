@@ -117,6 +117,7 @@ export async function generateMarketplaceCatalog({
     entries,
     picks: source.picks ?? [],
     ...(source.browserExtensions === undefined ? {} : { browserExtensions: source.browserExtensions }),
+    ...(source.themes === undefined ? {} : { themes: source.themes }),
     discovery: projectDiscovery(source.discovery),
     diagnostics: [],
   });
