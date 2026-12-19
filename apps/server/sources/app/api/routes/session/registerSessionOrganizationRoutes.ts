@@ -1,6 +1,6 @@
 import { AnyClientUpgradeRequiredV1Schema, CLIENT_UPGRADE_REQUIRED_ERROR_CODE, CLIENT_UPGRADE_REQUIRED_HTTP_STATUS } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { SESSION_ORGANIZATION_CURRENT_PROJECTION_VERSION, SESSION_ORGANIZATION_LEGACY_MAX_ATTENTION_STANDINGS } from '@happier-dev/protocol/sessions/organization/constants';
-import { CreateOrUpdateSessionOrganizationFolderRequestSchema, CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelRequestSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsRequestSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationRequestSchema, ReorderSessionOrganizationResponseSchema, UpsertSessionOrganizationLabelRequestSchema, UpsertSessionOrganizationLabelResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { SessionOrganizationFolderWriteRequestSchema, CreateOrUpdateSessionOrganizationFolderResponseSchema, CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, DeleteSessionOrganizationLabelRequestSchema, DeleteSessionOrganizationLabelResponseSchema, DeleteSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationTagRequestSchema, DeleteSessionOrganizationTagResponseSchema, ImportLegacySessionOrganizationRequestSchema, ImportLegacySessionOrganizationResponseSchema, MoveSessionFolderAssignmentsRequestSchema, MoveSessionFolderAssignmentsResponseSchema, ReorderSessionOrganizationRequestSchema, ReorderSessionOrganizationResponseSchema, UpsertSessionOrganizationLabelRequestSchema, UpsertSessionOrganizationLabelResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema, sessionOrganizationSnapshotRequestFromQueryV1 } from '@happier-dev/protocol/sessions/organization/snapshot';
 
@@ -259,7 +259,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
     folderRoutes.post("/v2/session-organization/folders", {
         preHandler: app.authenticate,
         schema: {
-            body: CreateOrUpdateSessionOrganizationFolderRequestSchema,
+            body: SessionOrganizationFolderWriteRequestSchema,
             response: {
                 200: CreateOrUpdateSessionOrganizationFolderResponseSchema,
                 400: z.object({ error: z.enum(["invalid-session-organization-folder", "invalid-parent-folder"]) }),
@@ -267,7 +267,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             },
         },
     }, async (request, reply) => {
-        const parsedBody = CreateOrUpdateSessionOrganizationFolderRequestSchema.safeParse(request.body);
+        const parsedBody = SessionOrganizationFolderWriteRequestSchema.safeParse(request.body);
         if (!parsedBody.success) {
             return reply.code(400).send({ error: "invalid-session-organization-folder" });
         }

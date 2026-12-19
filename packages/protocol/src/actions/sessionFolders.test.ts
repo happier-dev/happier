@@ -250,15 +250,20 @@ describe('Session section Actions', () => {
       return { ...row, displayState: openSessionOrganizationDisplayEnvelopeV1({ envelope: row.display }) };
     });
     const original = structuredClone(folders);
+    let writes = 0;
     const port: SessionSectionActionPortV1 = {
       assertCurrent: () => {}, allocateFolderId: () => 'unused',
       readSnapshot: async () => ({ folders, folderAssignments: [] }),
       // Genuine persistence boundary: run the real display/read/order owners above it.
       upsertFolder: async request => {
-        const index = folders.findIndex(folder => folder.folderId === request.folderId);
-        const row = folders[index]!;
-        folders[index] = { ...row, ...request, updatedAt: row.updatedAt + 1 };
-        return folders[index]!;
+        writes++;
+        const { sortKeyRepairs, ...moved } = request;
+        const repairs = new Map(sortKeyRepairs?.map(row => [row.folderId, row.sortKey]));
+        for (const [index, row] of folders.entries()) {
+          if (row.folderId === moved.folderId) folders[index] = { ...row, ...moved, updatedAt: row.updatedAt + 1 };
+          else if (repairs.has(row.folderId)) folders[index] = { ...row, sortKey: repairs.get(row.folderId)!, updatedAt: row.updatedAt + 1 };
+        }
+        return folders.find(row => row.folderId === moved.folderId)!;
       },
       deleteFolder: async () => { throw new Error('unexpected_delete'); },
       setAssignments: async () => { throw new Error('unexpected_assignment'); },
@@ -267,6 +272,7 @@ describe('Session section Actions', () => {
     expect(projectSessionSectionV1(folders[2]!).displayState).toEqual({ status: 'locked', reason: 'invalid_stored_display' });
     const result = await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'second', beforeFolderId: 'first' }, port);
     expect(result).toMatchObject({ folderId: 'second', sortKey: expect.any(String) });
+    expect.soft(writes, 'the first retained-key reorder uses one persistence operation').toBe(1);
     expect(folders.map(projectSessionSectionV1).sort(compareSessionSectionOrderV1).map(section => section.sectionId))
       .toEqual(['second', 'first', 'qa-live2-intake', 'qa-live2-questions', 'qa-live3b-intake', 'qa-live3b-questions']);
     expect(folders.map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...row }) => row))

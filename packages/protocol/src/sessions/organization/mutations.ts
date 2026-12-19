@@ -72,6 +72,21 @@ export const CreateOrUpdateSessionOrganizationFolderRequestSchema = lazyZodSchem
   }));
 export type CreateOrUpdateSessionOrganizationFolderRequest = z.infer<typeof CreateOrUpdateSessionOrganizationFolderRequestSchema>;
 
+// The Folder order owner supplies final keys only when it has to repair retained siblings.
+export const SessionOrganizationFolderWriteRequestSchema = lazyZodSchema(() => z.strictObject({
+    ...CreateOrUpdateSessionOrganizationFolderRequestSchema.shape,
+    sortKeyRepairs: z.optional(z.array(z.strictObject({
+        folderId: SessionOrganizationIdSchema,
+        sortKey: SessionOrganizationSortKeySchema,
+    })).check(z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_FOLDERS - 1))),
+}).check(z.refine(request => {
+    if (!request.sortKeyRepairs) return true;
+    const ids = new Set(request.sortKeyRepairs.map(row => row.folderId));
+    return request.folderId !== undefined && request.sortKey !== null
+        && ids.size === request.sortKeyRepairs.length && !ids.has(request.folderId);
+}, 'Folder order repair requires a moved Folder and distinct siblings')));
+export type SessionOrganizationFolderWriteRequest = z.infer<typeof SessionOrganizationFolderWriteRequestSchema>;
+
 export const CreateOrUpdateSessionOrganizationFolderResponseSchema = lazyZodSchema(() => z.strictObject({
     folder: SessionOrganizationFolderSchema,
   }));

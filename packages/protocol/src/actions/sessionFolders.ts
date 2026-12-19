@@ -8,7 +8,7 @@ import { collectSessionOrganizationFolderSubtreeIds, readSessionOrganizationFold
   type SessionFolderAssignment, type SessionOrganizationFolder, type SessionOrganizationOpenedDisplayStateV1 } from '../sessions/organization/folders.js';
 import { SessionFolderWorkspaceRefV1Schema } from '../sessions/folders/folderSettings.js';
 import { CreateOrUpdateSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderRequestSchema,
-  SetSessionFolderAssignmentResponseSchema, type CreateOrUpdateSessionOrganizationFolderRequest,
+  SessionOrganizationFolderWriteRequestSchema, SetSessionFolderAssignmentResponseSchema, type SessionOrganizationFolderWriteRequest,
   type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationFolderResponse } from '../sessions/organization/mutations.js';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchRequestV1Schema, SessionOrganizationBatchSessionIdsV1Schema,
   readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '../sessions/organization/batch.js';
@@ -99,7 +99,9 @@ export function readSessionSectionActionHttpPurposeV1(actionId: SessionSectionAc
   }
   if (method === 'POST' && request.path === '/v2/session-organization/folders'
     && ['session.folders.create', 'session.folders.update', 'session.folders.reorder'].includes(actionId)) {
-    const parsed = CreateOrUpdateSessionOrganizationFolderRequestSchema.safeParse(request.body);
+    const schema = actionId === 'session.folders.reorder' ? SessionOrganizationFolderWriteRequestSchema
+      : CreateOrUpdateSessionOrganizationFolderRequestSchema;
+    const parsed = schema.safeParse(request.body);
     return parsed.success && matchesRoute(request.body) && request.sessionRouteSessionId === undefined ? { sessionIds: [] } : null;
   }
   if (actionId === 'session.folders.delete' && method === 'DELETE') {
@@ -127,7 +129,7 @@ export type SessionSectionActionPortV1 = Readonly<{
   readSnapshot(request: Partial<SessionOrganizationSnapshotRequest>): Promise<Readonly<{
     folders: readonly SessionSectionFolderV1[]; folderAssignments: readonly SessionFolderAssignment[];
   }> | ActionExecuteFailure>;
-  upsertFolder(request: CreateOrUpdateSessionOrganizationFolderRequest): Promise<SessionSectionFolderV1 | ActionExecuteFailure>;
+  upsertFolder(request: SessionOrganizationFolderWriteRequest): Promise<SessionSectionFolderV1 | ActionExecuteFailure>;
   deleteFolder(request: DeleteSessionOrganizationFolderRequest): Promise<DeleteSessionOrganizationFolderResponse | ActionExecuteFailure>;
   readWorkspaceRefs?(): Promise<readonly WorkspaceRefV1[]>;
   workspaceRefResolutionContext?: WorkspaceRefResolutionContextV1;
@@ -147,7 +149,7 @@ const definitionsRequest = { includeFolders: true, includeTags: false, includeLa
 function compareFolders(a: SessionSectionFolderV1, b: SessionSectionFolderV1): number {
   return compareSessionSectionOrderV1({ sectionId: a.folderId, sortKey: a.sortKey }, { sectionId: b.folderId, sortKey: b.sortKey });
 }
-function folderRequest(folder: SessionSectionFolderV1, sortKey = folder.sortKey): CreateOrUpdateSessionOrganizationFolderRequest {
+function folderRequest(folder: SessionSectionFolderV1, sortKey = folder.sortKey): SessionOrganizationFolderWriteRequest {
   return { folderId: folder.folderId, folderKey: folder.folderKey, parentFolderId: folder.parentFolderId,
     parentFolderKey: folder.parentFolderKey, sortKey, display: folder.display };
 }
@@ -315,31 +317,6 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
     return 'ok' in result ? result : { folder: projectActionFolder({ ...projectSessionSectionV1(result), project: section.project }) };
   }
   // Retained null/padded/duplicate keys are repaired only on an explicit order mutation.
-  const ensureOrderKeys = async (siblings: SessionSectionFolderV1[]): Promise<ActionExecuteFailure | null> => {
-    try {
-      let previous: string | null = null;
-      for (const folder of siblings) {
-        if (folder.sortKey === null || previous === folder.sortKey) throw new Error('unarranged');
-        generateKeyBetween(folder.sortKey, null);
-        previous = folder.sortKey;
-      }
-      return null;
-    } catch {
-      // An opened legacy display may have no name (including display:null).
-      // Order writes preserve that envelope; only genuinely unreadable bytes
-      // must block repair, not the Section label projection's unavailable state.
-      const locked = siblings.find(folder => folder.displayState.status === 'locked');
-      if (locked?.displayState.status === 'locked') return fail(locked.displayState.reason);
-      const keys = generateNKeysBetween(null, null, siblings.length);
-      for (let index = 0; index < siblings.length; index++) {
-        const folder = siblings[index]!;
-        const result = await port.upsertFolder(folderRequest(folder, keys[index]!));
-        if ('ok' in result) return result;
-        siblings[index] = result;
-      }
-      return null;
-    }
-  };
   if (actionId === 'session.folders.create') {
     const request = SessionSectionsCreateInputV1Schema.parse(input);
     const existing = folders.find(folder => folder.folderId === createFolderId);
@@ -367,12 +344,32 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
   if (request.beforeFolderId !== null && !ordered.some(row => row.folderId === request.beforeFolderId)) return fail('folder_not_found');
   if (section.displayState.status === 'locked') return fail(section.displayState.reason);
   if (request.beforeFolderId === request.folderId) return { folderId: folder.folderId, sortKey: folder.sortKey };
-  const failure = await ensureOrderKeys(ordered);
-  if (failure) return failure;
   const siblings = ordered.filter(row => row.folderId !== request.folderId);
   const beforeIndex = request.beforeFolderId === null ? siblings.length : siblings.findIndex(row => row.folderId === request.beforeFolderId);
-  const sortKey = generateKeyBetween(siblings[beforeIndex - 1]?.sortKey ?? null, siblings[beforeIndex]?.sortKey ?? null);
+  let sortKey: string;
+  let sortKeyRepairs: SessionOrganizationFolderWriteRequest['sortKeyRepairs'];
+  try {
+    let previous: string | null = null;
+    for (const sibling of siblings) {
+      if (sibling.sortKey === null || previous === sibling.sortKey) throw new Error('unarranged');
+      generateKeyBetween(sibling.sortKey, null);
+      previous = sibling.sortKey;
+    }
+    sortKey = generateKeyBetween(siblings[beforeIndex - 1]?.sortKey ?? null, siblings[beforeIndex]?.sortKey ?? null);
+  } catch {
+    const locked = siblings.find(sibling => sibling.displayState.status === 'locked');
+    if (locked?.displayState.status === 'locked') return fail(locked.displayState.reason);
+    siblings.splice(beforeIndex, 0, folder);
+    const keys = generateNKeysBetween(null, null, siblings.length);
+    sortKey = keys[beforeIndex]!;
+    sortKeyRepairs = siblings.flatMap(({ folderId, sortKey: currentKey }, index) =>
+      folderId === folder.folderId || currentKey === keys[index] ? [] : [{ folderId, sortKey: keys[index]! }],
+    );
+  }
   await port.assertCurrent();
-  const result = await port.upsertFolder(folderRequest(ordered.find(row => row.folderId === request.folderId)!, sortKey));
+  const result = await port.upsertFolder({
+    ...folderRequest(folder, sortKey),
+    ...(sortKeyRepairs?.length ? { sortKeyRepairs } : {}),
+  });
   return 'ok' in result ? result : { folderId: result.folderId, sortKey: result.sortKey };
 }

@@ -9665,6 +9665,17 @@ that released reader is explicitly retired. The inspected released server query
 whitelist ignores the new query parameter; this does not expand the supported
 old-Home directions of the one-way 0.3 transition.
 
+### Retained Session Folder order (0.3 development)
+
+The legacy organization import preserves relative Folder order while converting
+0.2 padded keys to fractional keys. Folders already stored with padded keys
+receive their final keys in the transaction that commits the first reorder.
+
+The existing Folder write accepts optional `sortKeyRepairs` for that transaction.
+Use matching 0.3 Home, daemon and App versions for the first reorder of retained
+keys. Older strict 0.3 Homes reject the extended request before writing.
+Ordinary Folder writes keep their existing request shape.
+
 ### Browser request headers and CORS
 
 The development change-feed cursor header is selected only when the requested

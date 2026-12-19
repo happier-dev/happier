@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CreateOrUpdateSessionOrganizationFolderRequestSchema, CreateOrUpdateSessionOrganizationTagRequestSchema,
+import { CreateOrUpdateSessionOrganizationTagRequestSchema, SessionOrganizationFolderWriteRequestSchema,
     ReorderSessionOrganizationRequestSchema, SetSessionFolderAssignmentRequestSchema, MutateSessionTagAssignmentsRequestSchema} from '@happier-dev/protocol/sessions/organization/mutations';
 import {
     type SessionOrganizationFolder} from '@happier-dev/protocol/sessions/organization/folders';
@@ -198,6 +198,7 @@ describe('Session organization Action scope', () => {
         const accountId = 'account-sections';
         const serverId = await home.addHome({ name: 'Sections Home', serverUrl: 'https://sections.example', accountId });
         let folders: SessionOrganizationFolder[] = [];
+        const folderWrites: string[] = [];
         const assignments = new Map<string, string>();
         home.answer(serverId, 'GET /v2/session-organization', { select: (_input, request) => {
             const query = new URL(request.url).searchParams;
@@ -212,15 +213,21 @@ describe('Session organization Action scope', () => {
             } } };
         } });
         home.answer(serverId, 'POST /v2/session-organization/folders', { select: input => {
-            const request = CreateOrUpdateSessionOrganizationFolderRequestSchema.parse(input);
+            const { sortKeyRepairs, ...request } = SessionOrganizationFolderWriteRequestSchema.parse(input);
             if (!request.folderId) throw new Error('Section owner must allocate its identity before dispatch');
+            folderWrites.push(request.folderId);
             const folder: SessionOrganizationFolder = {
                 ...request, folderId: request.folderId, folderKey: request.folderKey ?? request.folderId,
                 parentFolderId: request.parentFolderId ?? null, parentFolderKey: request.parentFolderKey ?? null,
                 sortKey: request.sortKey ?? null, display: request.display ?? null,
                 archivedAt: null, createdAt: 1, updatedAt: 2,
             };
-            folders = [...folders.filter(current => current.folderId !== folder.folderId), folder];
+            const repairs = new Map(sortKeyRepairs?.map(repair => [repair.folderId, repair.sortKey] as const));
+            const siblings = folders.filter(current => current.folderId !== folder.folderId).map(current => {
+                const sortKey = repairs.get(current.folderId);
+                return sortKey ? { ...current, sortKey, updatedAt: folder.updatedAt } : current;
+            });
+            folders = [...siblings, folder];
             return { body: { folder } };
         } });
         home.answer(serverId, BATCH_ROUTE, batchAnswer({ folder: (sessionId, input) => {
@@ -250,8 +257,10 @@ describe('Session organization Action scope', () => {
             folders: expect.arrayContaining(retained.map(folder => expect.objectContaining({ folderId: folder.folderId,
                 displayState: { status: 'locked', reason: 'invalid_stored_display' } }))),
         } });
+        const writeCountBeforeReorder = folderWrites.length;
         expect(await execute('session.folders.reorder', { folderId, beforeFolderId: null }, context))
             .toMatchObject({ ok: true, result: { folderId } });
+        expect(folderWrites.slice(writeCountBeforeReorder)).toEqual([folderId]);
         expect(folders.filter(folder => retained.some(row => row.folderId === folder.folderId))
             .map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...folder }) => folder))
             .toEqual(retained.map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...folder }) => folder));

@@ -9,6 +9,7 @@ import { expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ExternalActionDaemonDispatchRequestSchema, openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { prepareSessionOrganizationDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/organization/content';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
@@ -122,6 +123,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     const folderWrites: Array<{ hasBearer: boolean; hasExecutionProof: boolean }> = [];
     const modeReads: typeof folderWrites = [];
     const folderActionId = 'session.folders.create';
+    const reorderActionId = 'session.folders.reorder';
     const artifactRequests: Array<{ path: string; hasBearer: boolean; hasInstalledBearer: boolean; hasExecutionProof: boolean }> = [];
     // Observe after the real HTTP frame decoder restores the signed headers.
     app.addHook('preValidation', async request => {
@@ -207,7 +209,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       dispatchCount += 1;
       const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
       // The daemon can still open the outer request, but its Action executor has no installed content keys.
-      const signedFolderWriter = request.actionId === folderActionId && request.envelope.v === 2;
+      const signedFolderWriter = (request.actionId === folderActionId || request.actionId === reorderActionId) && request.envelope.v === 2;
       const selectedExecutor = signedFolderWriter ? keylessPatExecutor : patExecutor;
       const result = await runWithServerHttpBaseUrl(address, () => executeExternalAction({
         ...request, currentMachineId: machineId, currentAccountId: accountId, currentInstallationId: installationId,
@@ -226,7 +228,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
         resolveTarget: async () => ({ kind: 'machine', machineId }),
         executor: selectedExecutor, resolvePatExecutor: () => selectedExecutor,
       }));
-      if (signedFolderWriter && request.executionAuthorization) {
+      if (request.actionId === folderActionId && signedFolderWriter && request.executionAuthorization) {
         const authorization = request.executionAuthorization;
         const path = ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1;
         const forbidden = await app.inject({ method: 'GET', url: path,
@@ -345,6 +347,38 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       expect(modeReads).toContainEqual({ hasBearer: false, hasExecutionProof: true });
       expect(modeReads.some(read => read.hasBearer)).toBe(false);
       expect(sealReadStatus).toBe(401);
+
+      const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 });
+      const parentFolderId = created.value.folder.folderId;
+      const retained = ['retained-first', 'retained-second'] as const;
+      for (const [index, folderId] of retained.entries()) {
+        const display = prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({
+          envelope: { t: 'plain', v: { name: folderId } }, accountMode: mode, material, writePolicy, randomBytes,
+        });
+        const seeded = await app.inject({ method: 'POST', url: '/v2/session-organization/folders',
+          headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}` },
+          payload: { folderId, folderKey: folderId, parentFolderId, parentFolderKey: parentFolderId,
+            sortKey: String(index + 1).padStart(8, '0'), display },
+        });
+        expect(seeded.statusCode, seeded.body).toBe(200);
+      }
+      const beforeReorder = folderWrites.length;
+      const reorderBinding = { ...binding, actionId: reorderActionId, requestId: randomUUID() };
+      const reorderRequest = sealExternalActionRequestV2({ binding: reorderBinding,
+        input: { folderId: retained[1], beforeFolderId: retained[0] }, material, randomBytes, writePolicy,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        apiTokenContentAccess: { contentPublicKey, wrappingSecret: wrappingSecret.toString('base64url') },
+      });
+      const reorder = await app.inject({ method: 'POST', url: `/v1/actions/${reorderActionId}`,
+        headers: { authorization: `Bearer ${pat.token}` }, payload: reorderRequest });
+      expect(reorder.statusCode, reorder.body).toBe(200);
+      expect(openExternalActionResponseV2({ envelope: reorder.json(), binding: reorderBinding, material, request: reorderRequest }))
+        .toMatchObject({ ok: true, result: { folderId: retained[1] } });
+      expect(folderWrites.slice(beforeReorder)).toEqual([{ hasBearer: false, hasExecutionProof: true }]);
+      const reordered = await db.sessionOrganizationFolder.findMany({
+        where: { accountId, id: { in: [...retained] } }, orderBy: { sortKey: 'asc' }, select: { id: true },
+      });
+      expect(reordered.map(row => row.id)).toEqual([retained[1], retained[0]]);
     }
     const call = async (accessToken: string, id = artifactId, metadataOnly = false) => {
       openedArtifact = undefined;

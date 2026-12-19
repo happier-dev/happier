@@ -4,14 +4,14 @@ import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organi
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { sessionOrganizationStoreFor } from './sessionOrganizationAccountStore';
 import type { UiSessionOrganizationFolder } from '@/sync/domains/session/organization';
-import type { CreateOrUpdateSessionOrganizationFolderRequest } from '@happier-dev/protocol/sessions/organization/mutations';
+import type { SessionOrganizationFolderWriteRequest } from '@happier-dev/protocol/sessions/organization/mutations';
 import { createSessionOrganizationOpaqueId } from './sessionOrganizationIdAllocation';
 import {
     openSessionOrganizationFolderDisplay,
     prepareSessionOrganizationDisplayEnvelopeForWrite,
 } from './sessionOrganizationDisplayEnvelope';
 
-type ConcreteSessionOrganizationFolderRequest = CreateOrUpdateSessionOrganizationFolderRequest & {
+type ConcreteSessionOrganizationFolderRequest = SessionOrganizationFolderWriteRequest & {
     folderId: string;
 };
 
@@ -34,7 +34,7 @@ export async function upsertSessionFolder(params: Readonly<{
     serverUrl?: string;
     requestAtEndpoint?: (path: string, init?: RequestInit) => Promise<Response>;
     assertCurrent?: () => void;
-    request: CreateOrUpdateSessionOrganizationFolderRequest;
+    request: SessionOrganizationFolderWriteRequest;
 }>): Promise<UiSessionOrganizationFolder> {
     params.assertCurrent?.();
     const request: ConcreteSessionOrganizationFolderRequest = {
@@ -63,7 +63,12 @@ export async function upsertSessionFolder(params: Readonly<{
         folder: response.folder,
     });
     params.assertCurrent?.();
-    const recordId = sessionOrganizationStoreFor(params).upsertSessionOrganizationFolderOptimistic(params.serverId, folder);
-    sessionOrganizationStoreFor(params).commitSessionOrganizationOptimistic(recordId);
+    // The existing Folder change publishes the repaired group together. Applying only
+    // the moved row here would briefly sort it against the siblings' old keys.
+    if (!request.sortKeyRepairs) {
+        const store = sessionOrganizationStoreFor(params);
+        const recordId = store.upsertSessionOrganizationFolderOptimistic(params.serverId, folder);
+        store.commitSessionOrganizationOptimistic(recordId);
+    }
     return folder;
 }

@@ -11,6 +11,10 @@ import {
     SessionOrganizationBatchResponseV1Schema,
 } from '@happier-dev/protocol/sessions/organization/batch';
 
+import { executeSessionSectionActionV1 } from '@happier-dev/protocol/actions/sessionFolders';
+import { compareSessionSectionOrderV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import { openSessionOrganizationDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/organization/content';
+
 import { registerSessionOrganizationRoutes } from '@/app/api/routes/session/registerSessionOrganizationRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
@@ -93,6 +97,104 @@ describe('Folders through the SQLite organization route', () => {
                 sessionIds.map(sessionId => ({ sessionId, folderId: subfolder.folderId })),
             ));
             expect(await reload()).toEqual(filed);
+        });
+    });
+
+    it('imports predecessor padded keys as fractional keys while preserving Folder order', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const headers = { 'x-test-user-id': account.id };
+        // Captured from buildLegacySessionOrganizationImportPlan with predecessor settings.
+        const legacyFolders = [
+            {
+                folderId: 'import-last', folderKey: 'import-last', sortKey: '00000003',
+                parentFolderId: null, parentFolderKey: null,
+                display: { t: 'plain', v: {
+                    name: 'import-last',
+                    workspace: {t: 'workspaceScope', serverId: 'fixture-home', machineId: 'fixture-machine', rootPath: '/repo'},
+                } },
+            },
+            {
+                folderId: 'import-first', folderKey: 'import-first', sortKey: '00000001',
+                parentFolderId: null, parentFolderKey: null,
+                display: { t: 'plain', v: {
+                    name: 'import-first',
+                    workspace: {t: 'workspaceScope', serverId: 'fixture-home', machineId: 'fixture-machine', rootPath: '/repo'},
+                } },
+            },
+            {
+                folderId: 'import-middle', folderKey: 'import-middle', sortKey: '00000002',
+                parentFolderId: null, parentFolderKey: null,
+                display: { t: 'plain', v: {
+                    name: 'import-middle',
+                    workspace: {t: 'workspaceScope', serverId: 'fixture-home', machineId: 'fixture-machine', rootPath: '/repo'},
+                } },
+            },
+        ];
+        await withAuthenticatedTestApp(registerSessionOrganizationRoutes, async app => {
+            const imported = await app.inject({ method: 'POST', url: '/v2/session-organization/import', headers,
+                payload: { folders: legacyFolders } });
+            expect(imported.statusCode, imported.body).toBe(200);
+            const stored = await app.inject({ method: 'GET', url: '/v2/session-organization', headers });
+            const { snapshot } = SessionOrganizationSnapshotResponseSchema.parse(stored.json());
+            const sorted = snapshot.folders.map(row => ({ sectionId: row.folderId, sortKey: row.sortKey }))
+                .sort((left, right) => compareSessionSectionOrderV1(left, right));
+            expect(sorted.map(row => row.sectionId)).toEqual(['import-first', 'import-middle', 'import-last']);
+            expect(snapshot.folders.map(row => row.display)).toEqual(expect.arrayContaining(legacyFolders.map(row => row.display)));
+            expect(sorted.map(row => row.sortKey)).toEqual(['a0', 'a1', 'a2']);
+        });
+    });
+
+    it('reorders retained padded keys in one transaction and leaves no partial repair on refusal', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const headers = { 'x-test-user-id': account.id };
+        const folderPath = '/v2/session-organization/folders';
+        await withAuthenticatedTestApp(registerSessionOrganizationRoutes, async app => {
+            const ids = ['first', 'second', 'third'] as const;
+            for (const [index, id] of ids.entries()) {
+                const created = await app.inject({ method: 'POST', url: folderPath, headers, payload: {
+                    folderId: id, folderKey: id, sortKey: String(index + 1).padStart(8, '0'),
+                    parentFolderId: null, parentFolderKey: null, display: { t: 'plain', v: { name: id } },
+                } });
+                expect(created.statusCode, created.body).toBe(200);
+            }
+            const readFolders = async () => {
+                const response = await app.inject({ method: 'GET', url: '/v2/session-organization', headers });
+                return SessionOrganizationSnapshotResponseSchema.parse(response.json()).snapshot.folders;
+            };
+            const original = await readFolders();
+            const run = (withRefusal: boolean) => executeSessionSectionActionV1('session.folders.reorder', {
+                folderId: 'third', beforeFolderId: 'first',
+            }, {
+                assertCurrent() {}, allocateFolderId() { throw new Error('unexpected allocation'); },
+                readSnapshot: async () => ({ folders: (await readFolders()).map(folder => ({
+                    ...folder, displayState: openSessionOrganizationDisplayEnvelopeV1({ envelope: folder.display }),
+                })), folderAssignments: [] }),
+                upsertFolder: async request => {
+                    // Simulate a known invalid primary operand at the real Home boundary.
+                    const payload = withRefusal && request.folderId === 'third'
+                        ? { ...request, parentFolderId: 'missing', parentFolderKey: 'missing' } : request;
+                    const response = await app.inject({ method: 'POST', url: folderPath, headers, payload });
+                    if (response.statusCode === 400) {
+                        return { ok: false, errorCode: 'invalid-parent-folder', error: 'invalid-parent-folder' };
+                    }
+                    expect(response.statusCode, response.body).toBe(200);
+                    const { folder } = CreateOrUpdateSessionOrganizationFolderResponseSchema.parse(response.json());
+                    return { ...folder, displayState: openSessionOrganizationDisplayEnvelopeV1({ envelope: folder.display }) };
+                },
+                deleteFolder() { throw new Error('unexpected delete'); },
+                setAssignments() { throw new Error('unexpected assignment'); },
+            });
+            expect(await run(true)).toMatchObject({ ok: false, errorCode: 'invalid-parent-folder' });
+            expect.soft(await readFolders(), 'no repair survives the refused last write').toEqual(original);
+            const { result, writeTransactions } = await captureSqliteTransactionModes('SessionOrganizationFolder', () => run(false));
+            expect(result).toMatchObject({ folderId: 'third', sortKey: expect.any(String) });
+            expect(writeTransactions).toBe(1);
+            const reordered = await readFolders();
+            expect(reordered.map(row => ({ sectionId: row.folderId, sortKey: row.sortKey }))
+                .sort((left, right) => compareSessionSectionOrderV1(left, right)).map(row => row.sectionId))
+                .toEqual(['third', 'first', 'second']);
+            expect(reordered.map(row => [row.folderId, row.display]).sort())
+                .toEqual(original.map(row => [row.folderId, row.display]).sort());
         });
     });
 

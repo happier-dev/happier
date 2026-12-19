@@ -3,7 +3,8 @@ import type { ResourceSpaceMembershipMutationV1 } from '@happier-dev/protocol/co
 import { resolveArtifactAccessBatchInTx, resolveArtifactAccessInTx } from '@/app/artifacts/artifactAccessService';
 import { getArtifactTeamResourceStoredKindsV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_ORGANIZATION_MAX_FOLDERS, SESSION_ORGANIZATION_MAX_LABELS, SESSION_ORGANIZATION_MAX_TAGS } from '@happier-dev/protocol/sessions/organization/constants';
-import { type CreateOrUpdateSessionOrganizationFolderRequest, type CreateOrUpdateSessionOrganizationTagRequest, type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationLabelRequest, type DeleteSessionOrganizationTagRequest, type ImportLegacySessionOrganizationRequest, type ImportLegacySessionOrganizationResponse, type MoveSessionFolderAssignmentsResponse, type ReorderSessionOrganizationRequest, type SetSessionPinRequest, type MutateSessionTagAssignmentsRequest, type UpsertSessionOrganizationLabelRequest } from '@happier-dev/protocol/sessions/organization/mutations';
+import { type SessionOrganizationFolderWriteRequest, type CreateOrUpdateSessionOrganizationTagRequest, type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationLabelRequest, type DeleteSessionOrganizationTagRequest, type ImportLegacySessionOrganizationRequest, type ImportLegacySessionOrganizationResponse, type MoveSessionFolderAssignmentsResponse, type ReorderSessionOrganizationRequest, type SetSessionPinRequest, type MutateSessionTagAssignmentsRequest, type UpsertSessionOrganizationLabelRequest } from '@happier-dev/protocol/sessions/organization/mutations';
+import { normalizeLegacySessionFolderSortKeysV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { SESSION_ATTENTION_CHANGED, type SetSessionAttentionStandingRequest } from '@happier-dev/protocol/sessions/organization/standings';
 import { SESSION_ORGANIZATION_MAX_SESSION_APPEARANCES } from '@happier-dev/protocol/sessions/organization/constants';
 import type { SetSessionAppearanceRequest, SetSessionAppearanceResponse } from '@happier-dev/protocol/sessions/organization/appearances';
@@ -50,6 +51,7 @@ import { validateSessionOrganizationSessionOrderItems } from "./organizationOrde
 import { createVisibleUnarchivedOrganizationSessionWhere } from "./sessionVisibility";
 import type { SessionOrganizationPinRecord, SessionOrganizationTx } from "./types";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 
 type ImportLegacySessionOrganizationErrorCode =
@@ -215,7 +217,7 @@ export async function importLegacySessionOrganization(params: Readonly<{
             }
 
             let importedFolders = 0;
-            for (const folder of params.request.folders) {
+            for (const folder of normalizeLegacySessionFolderSortKeysV1(params.request.folders)) {
                 const result = await upsertSessionOrganizationFolderInTx(tx, {
                     accountId: params.accountId,
                     request: folder,
@@ -804,10 +806,35 @@ export async function setSessionAppearance(params: Readonly<{
     return await inTx(tx => setSessionAppearanceInTx(tx, params), { isolationLevel: "ReadCommitted" });
 }
 
+// Account organization admission keeps the verified Folder set stable through these writes.
+async function updateSessionOrganizationFolderSortKeysInTx(
+    tx: SessionOrganizationTx,
+    accountId: string,
+    repairs: NonNullable<SessionOrganizationFolderWriteRequest["sortKeyRepairs"]>,
+    updatedAt: Date,
+): Promise<void> {
+    const { sql, identifier } = storageSql();
+    const idCol = identifier("id");
+    const sortKeyCol = identifier("sortKey");
+    for (const chunk of portableQueryChunks({ values: repairs, bindingsPerValue: 3, fixedBindings: 2 })) {
+        const cases = sql.join(chunk.map(({ folderId, sortKey }) => sql.sql`WHEN ${folderId} THEN ${sortKey}`), " ");
+        const ids = sql.join(chunk.map(({ folderId }) => sql.sql`${folderId}`));
+        await tx.$executeRaw(sql.sql`
+            UPDATE ${identifier("SessionOrganizationFolder")}
+            SET ${sortKeyCol} = CASE ${idCol} ${cases} ELSE ${sortKeyCol} END,
+                ${identifier("updatedAt")} = ${updatedAt}
+            WHERE ${identifier("accountId")} = ${accountId} AND ${idCol} IN (${ids})
+        `);
+    }
+}
+
+type UpsertSessionOrganizationFolderResult = Readonly<{ folder: ReturnType<typeof mapSessionOrganizationFolder> }>
+    | { error: "invalid-parent-folder" | "invalid-display-envelope" | "invalid-session-organization-folder" | "session-organization-folder-limit-exceeded" };
+
 export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizationTx, params: Readonly<{
     accountId: string;
-    request: CreateOrUpdateSessionOrganizationFolderRequest;
-}>): Promise<Readonly<{ folder: ReturnType<typeof mapSessionOrganizationFolder> }> | { error: "invalid-parent-folder" | "invalid-display-envelope" | "session-organization-folder-limit-exceeded" }> {
+    request: SessionOrganizationFolderWriteRequest;
+}>): Promise<UpsertSessionOrganizationFolderResult> {
     await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId);
     if (!await isSessionOrganizationDisplayEnvelopeAllowedForAccount({
         tx,
@@ -848,6 +875,18 @@ export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizatio
     });
     if (!validParentChange) {
         return { error: "invalid-parent-folder" };
+    }
+
+    const repairs = params.request.sortKeyRepairs;
+    const repairedFolderIds = repairs?.map(repair => repair.folderId) ?? [];
+    if (repairs) {
+        const siblings = await findActiveSessionOrganizationFoldersById({ tx, accountId: params.accountId, folderIds: repairedFolderIds });
+        if (!existingFolder || existingFolder.id !== params.request.folderId
+            || existingFolder.parentKey !== params.request.parentFolderKey
+            || siblings.length !== repairedFolderIds.length
+            || siblings.some(sibling => sibling.parentKey !== existingFolder.parentKey)) {
+            return { error: "invalid-session-organization-folder" };
+        }
     }
 
     const parentHash = params.request.parentFolderKey
@@ -896,10 +935,11 @@ export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizatio
         },
     });
 
+    if (repairs) await updateSessionOrganizationFolderSortKeysInTx(tx, params.accountId, repairs, folder.updatedAt);
     await markSessionOrganizationChanged(tx, {
         accountId: params.accountId,
         scope: "folders",
-        folderIds: [folder.id],
+        folderIds: [folder.id, ...repairedFolderIds],
     });
 
     return { folder: mapSessionOrganizationFolder(folder, parent?.id ?? null) };
@@ -907,8 +947,8 @@ export async function upsertSessionOrganizationFolderInTx(tx: SessionOrganizatio
 
 export async function upsertSessionOrganizationFolder(params: Readonly<{
     accountId: string;
-    request: CreateOrUpdateSessionOrganizationFolderRequest;
-}>): Promise<Readonly<{ folder: ReturnType<typeof mapSessionOrganizationFolder> }> | { error: "invalid-parent-folder" | "invalid-display-envelope" | "session-organization-folder-limit-exceeded" }> {
+    request: SessionOrganizationFolderWriteRequest;
+}>): Promise<UpsertSessionOrganizationFolderResult> {
     return await inTx(async (tx) => await upsertSessionOrganizationFolderInTx(tx, params), { isolationLevel: "ReadCommitted" });
 }
 
