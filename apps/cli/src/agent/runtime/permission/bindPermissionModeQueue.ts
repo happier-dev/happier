@@ -5,6 +5,10 @@ import { resolveAppendSystemPromptModeOverride } from '@/agent/runtime/permissio
 import { resolveProviderPromptForDispatch } from '@/agent/runtime/prompt/resolveProviderPromptForDispatch';
 import type { StructuredInputCatalogReaders } from '@/agent/runtime/prompt/resolveStructuredInputProviderContext';
 import { createProviderPromptAcceptanceSettlement } from '@/agent/runtime/prompt/createProviderPromptAcceptanceSettlement';
+import {
+  ProviderPromptSubmissionRejectedBeforeEffectError,
+  ProviderPromptSubmissionUnconfirmedError,
+} from '@/agent/runtime/providerPromptSubmission';
 import { isNonSteerablePromptPayload } from '@/cli/parsers/specialCommands';
 
 import { resolvePermissionModeUpdatedAtFromMessage } from './permissionModeCanonical';
@@ -51,7 +55,26 @@ export type InFlightSteerController = StructuredInputCatalogReaders & Readonly<{
    * Whether the runtime/backend combination supports steering input into an active turn.
    */
   supportsInFlightSteer: () => boolean;
+  /**
+   * Optional: whether steering into the active turn is safe right now (e.g. false before the
+   * initial prompt is dispatched or while waiting on a permission/question prompt).
+   */
+  canSteerPrompt?: (() => boolean) | undefined;
+  /**
+   * Optional: opaque identity token of the currently steerable turn instance.
+   */
+  getActiveTurnToken?: (() => unknown) | undefined;
+  /**
+   * Optional: opaque identity token of the turn on whose behalf an active-turn drain claimed input.
+   */
+  getClaimedSteerTurnToken?: (() => unknown) | undefined;
   isProviderNativeCommand?: (text: string) => boolean | Promise<boolean>;
+  /**
+   * Optional: whether provider-native slash commands may be steered in-flight (defaults to true).
+   * Backends whose native command endpoint cannot safely correlate or settle mid-turn (e.g.
+   * OpenCode V2 `/command`) return false so commands wait for the turn boundary without bouncing.
+   */
+  supportsNativeCommandInFlightSteer?: (() => boolean) | undefined;
   /** Text the prompt loop answers itself (e.g. the agent's own sign-in commands); it is never steered. */
   isLocallyAnsweredCommand?: (text: string) => boolean;
   /**
@@ -65,7 +88,7 @@ export type InFlightSteerController = StructuredInputCatalogReaders & Readonly<{
     callbacks?: Readonly<{ onProviderPromptAccepted?: () => void }>,
   ) => Promise<void>;
   /** Cancel the active provider turn before executing an `interrupt_and_send` Pending action. */
-  cancelActiveTurn?: (() => Promise<void>) | undefined;
+  cancelActiveTurn?: ((opts?: Readonly<{ expectedTurnToken?: unknown }>) => Promise<void>) | undefined;
   /**
    * OPTIONAL capability (lane Q): apply a config delta to the RUNNING turn so a config-carrying
    * message can still steer. Backends that cannot own mid-turn config changes (e.g. Codex —
@@ -83,6 +106,8 @@ export type InFlightSteerDeliveryIdentity = Readonly<{
 
 export type InFlightSteerPromptOptions = InFlightSteerDeliveryIdentity & Readonly<{
   metadata?: unknown;
+  expectedTurnToken?: unknown;
+  allowNativeCommandSteer?: boolean;
 }>;
 
 export function registerPermissionModeMessageQueueBinding(opts: {
@@ -186,13 +211,32 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     }
 
     if (claimedProviderAction === 'interrupt_and_send') {
+      const claimedInterruptTurnToken = steer?.getClaimedSteerTurnToken?.();
       steerSequence = steerSequence.then(async () => {
         if (!isCurrentBinding(session, messageBindingGeneration)) return;
         try {
+          if (claimedInterruptTurnToken !== undefined && steer?.getActiveTurnToken) {
+            const activeTurnToken = steer.getActiveTurnToken();
+            if (activeTurnToken === null) {
+              // The targeted turn already ended and no successor turn is active; enqueue directly
+              // without issuing a spurious cancel.
+              pushToQueueBestEffort('send');
+              return;
+            }
+            if (claimedInterruptTurnToken === null || activeTurnToken !== claimedInterruptTurnToken) {
+              // A different successor turn is now active; settle pre-effect without cancelling it.
+              await blockPendingDelivery('provider_rejected_before_acceptance');
+              return;
+            }
+          }
           if (!steer?.cancelActiveTurn) {
             throw new Error('active-turn cancellation is unavailable');
           }
-          await steer.cancelActiveTurn();
+          if (claimedInterruptTurnToken !== undefined) {
+            await steer.cancelActiveTurn({ expectedTurnToken: claimedInterruptTurnToken });
+          } else {
+            await steer.cancelActiveTurn();
+          }
           if (!isCurrentBinding(session, messageBindingGeneration)) return;
           pushToQueueBestEffort('send');
         } catch {
@@ -204,6 +248,12 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     }
 
     const isClaimedSteer = claimedProviderAction === 'steer';
+    const claimedSteerTurnToken = isClaimedSteer ? steer?.getClaimedSteerTurnToken?.() : undefined;
+    const turnTokenMatchesActive = () => {
+      if (claimedSteerTurnToken === undefined || !steer?.getActiveTurnToken) return true;
+      const activeTurnToken = steer.getActiveTurnToken();
+      return claimedSteerTurnToken !== null && activeTurnToken !== null && activeTurnToken === claimedSteerTurnToken;
+    };
     const queueUnavailableSteer = async () => {
       if (isConditionalPendingSteerClaim({
         requestedAction: deliveryInfo?.pendingRequestedAction,
@@ -216,8 +266,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     };
     const canSteerNow = () => Boolean(
       steer
-      && steer.supportsInFlightSteer()
-      && steer.isTurnInFlight()
+      && (steer.canSteerPrompt ? steer.canSteerPrompt() : (steer.supportsInFlightSteer() && steer.isTurnInFlight()))
+      && turnTokenMatchesActive()
       && !isNonSteerablePromptPayload(text)
       && steer.isLocallyAnsweredCommand?.(text) !== true
       && (!didChangePermissionMode || typeof steer.applyConfigDeltaInFlight === 'function'),
@@ -233,9 +283,33 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       const applyConfigDelta = didChangePermissionMode ? steer.applyConfigDeltaInFlight : undefined;
       steerSequence = steerSequence.then(async () => {
         if (!isCurrentBinding(session, messageBindingGeneration)) return;
+        let dispatchTurnToken: unknown = claimedSteerTurnToken !== undefined
+          ? claimedSteerTurnToken
+          : steer.getActiveTurnToken?.();
         if (!canSteerNow()) {
           await queueUnavailableSteer();
           return;
+        }
+        let cachedProviderNativeCommand: boolean | undefined;
+        if (steer.supportsNativeCommandInFlightSteer?.() === false && typeof steer.isProviderNativeCommand === 'function') {
+          try {
+            cachedProviderNativeCommand = await steer.isProviderNativeCommand(text) === true;
+          } catch {
+            // Could not verify native command classification before any provider effect; defer to turn boundary
+            // without falsely marking the session steer window as unsafe.
+            if (!isCurrentBinding(session, messageBindingGeneration)) return;
+            await queueUnavailableSteer();
+            return;
+          }
+          if (!isCurrentBinding(session, messageBindingGeneration)) return;
+          if (cachedProviderNativeCommand) {
+            await queueUnavailableSteer();
+            return;
+          }
+          if (!canSteerNow()) {
+            await queueUnavailableSteer();
+            return;
+          }
         }
         if (applyConfigDelta) {
           let configOutcome: InFlightConfigApplyOutcome;
@@ -254,6 +328,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             return;
           }
         }
+        let didInvokeSteerText = false;
         try {
           if (!isCurrentBinding(session, messageBindingGeneration)) return;
           await steerReplaySeedRetirement.drain();
@@ -263,7 +338,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           let settleReplaySeedOnProviderAcceptance: (() => Promise<unknown>) | null = null;
           if (typeof session.getMetadataSnapshot === 'function') {
             if (!isCurrentBinding(session, messageBindingGeneration)) return;
-            const providerNativeCommand = await steer.isProviderNativeCommand?.(text) === true;
+            const providerNativeCommand = cachedProviderNativeCommand !== undefined
+              ? cachedProviderNativeCommand
+              : await steer.isProviderNativeCommand?.(text) === true;
             if (!isCurrentBinding(session, messageBindingGeneration)) return;
             // Send and steer share finalization and live catalog resolution. Provider
             // adapters project the resolved metadata according to their native contract.
@@ -320,10 +397,21 @@ export function registerPermissionModeMessageQueueBinding(opts: {
                   settleReplaySeedOnProviderAcceptance,
                 )
             : null;
-          const steerOptions = providerMetadata && typeof providerMetadata === 'object'
-            && Object.keys(providerMetadata).length > 0
-            ? { ...deliveryIdentity.steerOptions, metadata: providerMetadata }
-            : deliveryIdentity.steerOptions;
+          const baseSteerOptions = {
+            ...(deliveryIdentity.steerOptions ?? {}),
+            ...(providerMetadata && typeof providerMetadata === 'object' && Object.keys(providerMetadata).length > 0
+              ? { metadata: providerMetadata }
+              : {}),
+            ...(claimedSteerTurnToken !== undefined ? { expectedTurnToken: claimedSteerTurnToken } : {}),
+            ...(steer.supportsNativeCommandInFlightSteer?.() === false ? { allowNativeCommandSteer: false } : {}),
+          };
+          const steerOptions = Object.keys(baseSteerOptions).length > 0 ? baseSteerOptions : undefined;
+          if (claimedSteerTurnToken === undefined) {
+            // Refresh to the turn that `steerText` actually targets if an unclaimed steer crossed
+            // a turn boundary during preparation, while keeping the pre-prep token for prep errors.
+            dispatchTurnToken = steer.getActiveTurnToken?.();
+          }
+          didInvokeSteerText = true;
           if (steerOptions === undefined) {
             if (onProviderPromptAccepted) {
               await steer.steerText(providerText, undefined, { onProviderPromptAccepted });
@@ -350,19 +438,35 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           return;
         } catch (error) {
           if (!isCurrentBinding(session, messageBindingGeneration)) return;
+          if (error instanceof ProviderPromptSubmissionUnconfirmedError) {
+            logger.infoFile('[permissionMode] In-flight provider input delivery outcome is uncertain', { error, localId: deliveryIdentity.localId });
+            if (isClaimedSteer && !error.reportedToOutcomeObserver) {
+              await blockPendingDelivery('delivery_outcome_uncertain');
+            }
+            return;
+          }
+          const isPreEffectRejection = !didInvokeSteerText || error instanceof ProviderPromptSubmissionRejectedBeforeEffectError;
+          const bounceTurnTokenMatchesActive = () => {
+            if (dispatchTurnToken === undefined || !steer.getActiveTurnToken) return true;
+            const activeTurnToken = steer.getActiveTurnToken();
+            return dispatchTurnToken !== null && activeTurnToken !== null && activeTurnToken === dispatchTurnToken;
+          };
+          const canPublishBounceForThisTurn = () => (
+            isCurrentBinding(session, messageBindingGeneration) && bounceTurnTokenMatchesActive()
+          );
           if (isClaimedSteer) {
             logger.infoFile('[permissionMode] In-flight provider input was rejected', { error, localId: deliveryIdentity.localId });
-            await blockPendingDelivery('steering_unavailable');
-            if (!isCurrentBinding(session, messageBindingGeneration)) return;
-            publishSteerBounceUnavailable(session);
+            await blockPendingDelivery('steering_unavailable', isPreEffectRejection ? 'none' : undefined);
+            if (!canPublishBounceForThisTurn()) return;
+            publishSteerBounceUnavailable(session, canPublishBounceForThisTurn);
             return;
           }
           logger.infoFile('[permissionMode] In-flight provider input returned to the queue', { error, localId: deliveryIdentity.localId });
           pushToQueueBestEffort();
-          if (!isCurrentBinding(session, messageBindingGeneration)) return;
+          if (!canPublishBounceForThisTurn()) return;
           // Lane P (O-design Seam A corrective): a steer the runner accepted just BOUNCED to the
           // queue — tell the UI the window is unsafe so the demotion is not silent.
-          publishSteerBounceUnavailable(session);
+          publishSteerBounceUnavailable(session, canPublishBounceForThisTurn);
         }
       });
       return steerSequence;
@@ -383,20 +487,28 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   return { bindSession };
 }
 
-function publishSteerBounceUnavailable(session: PermissionModeQueueSessionBinding): void {
+function publishSteerBounceUnavailable(
+  session: PermissionModeQueueSessionBinding,
+  shouldPublish?: () => boolean,
+): void {
   const updateAgentState = session.updateAgentState;
   if (typeof updateAgentState !== 'function') return;
   updateAgentStateBestEffort(
     { updateAgentState: updateAgentState.bind(session) },
-    (current) => ({
-      ...current,
-      capabilities: {
-        ...(current.capabilities && typeof current.capabilities === 'object' ? current.capabilities : {}),
-        inFlightSteerAvailable: false,
-        inFlightSteerUnavailableReason: 'unsafe_window',
-        inFlightSteerStateAt: Date.now(),
-      },
-    }),
+    (current) => {
+      if (shouldPublish && !shouldPublish()) {
+        return current;
+      }
+      return {
+        ...current,
+        capabilities: {
+          ...(current.capabilities && typeof current.capabilities === 'object' ? current.capabilities : {}),
+          inFlightSteerAvailable: false,
+          inFlightSteerUnavailableReason: 'unsafe_window',
+          inFlightSteerStateAt: Date.now(),
+        },
+      };
+    },
     '[permissionMode]',
     'in_flight_steer_bounce',
   );

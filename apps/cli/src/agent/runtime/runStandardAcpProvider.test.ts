@@ -880,6 +880,36 @@ describe('runStandardAcpProvider', () => {
     await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
   });
 
+  it('prefers runtime.canSteerPrompt over supportsInFlightSteer when evaluating active-turn steerability', async () => {
+    const harness = createHarness();
+    let canSteer = false;
+    const runtime = {
+      ...harness.runtime,
+      isTurnInFlight: vi.fn(() => true),
+      supportsInFlightSteer: vi.fn(() => true),
+      canSteerPrompt: vi.fn(() => canSteer),
+      steerPrompt: vi.fn(async () => undefined),
+    };
+    harness.config.createRuntime = () => runtime as any;
+
+    let consumerOptions: any = null;
+    harness.deps.createSessionProviderInputConsumerFn = (options: any) => {
+      consumerOptions = options;
+      return {
+        drainPending: vi.fn(async () => ({ type: 'empty' })),
+        closeProviderInputAdmissionAndWaitForDispatches: vi.fn(async () => undefined),
+      };
+    };
+    harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
+      expect(consumerOptions.resolveActiveTurnSteerability()).toBe('unsteerable');
+      canSteer = true;
+      expect(consumerOptions.resolveActiveTurnSteerability()).toBe('steerable');
+      params.sendReady();
+    };
+
+    await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+  });
+
   it('in-flight steer controller forwards delivery identity to runtime steerPrompt', async () => {
     const harness = createHarness();
 
@@ -943,6 +973,89 @@ describe('runStandardAcpProvider', () => {
       localId: 'local-1',
       reason: 'steering_unavailable',
     });
+  });
+
+  it('reports effect_may_have_occurred when steerPrompt throws ProviderPromptSubmissionUnconfirmedError', async () => {
+    const harness = createHarness();
+    const { ProviderPromptSubmissionUnconfirmedError } = await import('@/agent/runtime/providerPromptSubmission');
+    const runtime = {
+      ...harness.runtime,
+      steerPrompt: vi.fn(async () => {
+        throw new ProviderPromptSubmissionUnconfirmedError(new Error('network timeout'));
+      }),
+    };
+    harness.config.createRuntime = () => runtime as any;
+
+    let inFlightSteer: any = null;
+    harness.deps.createPermissionModeQueueStateFn = (params: any) => {
+      inFlightSteer = params.inFlightSteer;
+      return {
+        messageQueue: { reset: () => undefined, size: () => 0 },
+        getCurrentPermissionMode: () => 'default',
+        setCurrentPermissionMode: () => undefined,
+        getCurrentPermissionModeUpdatedAt: () => 0,
+        setCurrentPermissionModeUpdatedAt: () => undefined,
+      };
+    };
+
+    let caughtError: unknown = null;
+    harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
+      try {
+        await inFlightSteer.steerText('hello', { localId: 'local-uncertain-1', localIds: ['local-uncertain-1'] });
+      } catch (err) {
+        caughtError = err;
+      }
+      params.sendReady();
+    };
+
+    await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+
+    expect(caughtError).toBeInstanceOf(ProviderPromptSubmissionUnconfirmedError);
+    const observeOutcome = harness.session.bindProviderInputOutcomeProducer.mock.results[0]?.value;
+    expect(observeOutcome).toHaveBeenCalledWith({
+      kind: 'effect_may_have_occurred',
+      localId: 'local-uncertain-1',
+    });
+  });
+
+  it('reads getClaimedSteerTurnToken safely before providerInputConsumer is created and forwards supportsNativeCommandInFlightSteer', async () => {
+    const harness = createHarness();
+    const runtime = {
+      ...harness.runtime,
+      supportsNativeCommandInFlightSteer: vi.fn(() => false),
+    };
+    harness.config.createRuntime = () => runtime as any;
+
+    let earlyTokenReadError: unknown = null;
+    let inFlightSteer: any = null;
+    harness.deps.createPermissionModeQueueStateFn = (params: any) => {
+      inFlightSteer = params.inFlightSteer;
+      try {
+        // Invoked before createSessionProviderInputConsumerFn runs (e.g. buffered onUserMessage delivery).
+        params.inFlightSteer.getClaimedSteerTurnToken?.();
+      } catch (error) {
+        earlyTokenReadError = error;
+      }
+      return {
+        messageQueue: { reset: () => undefined, size: () => 0 },
+        getCurrentPermissionMode: () => 'default',
+        setCurrentPermissionMode: () => undefined,
+        getCurrentPermissionModeUpdatedAt: () => 0,
+        setCurrentPermissionModeUpdatedAt: () => undefined,
+      };
+    };
+
+    let supportsNativeCommandSteer: boolean | undefined;
+    harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
+      supportsNativeCommandSteer = inFlightSteer.supportsNativeCommandInFlightSteer?.();
+      params.sendReady();
+    };
+
+    await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+
+    expect(earlyTokenReadError).toBeNull();
+    expect(supportsNativeCommandSteer).toBe(false);
+    expect(runtime.supportsNativeCommandInFlightSteer).toHaveBeenCalledTimes(1);
   });
 
   it('uses custom ready sender when provided', async () => {
@@ -1204,6 +1317,99 @@ describe('runStandardAcpProvider', () => {
     await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
 
     expect(onDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('delivers pending input through the real input consumer after session swap', async () => {
+    const harness = createHarness();
+    // Use real permission-mode queue state and real SessionProviderInputConsumer (no internal mocks).
+    delete harness.deps.createPermissionModeQueueStateFn;
+    delete harness.deps.createSessionProviderInputConsumerFn;
+
+    let swappedUserMessageHandler: ((message: any, info?: any) => void | Promise<void>) | null = null;
+    let offlineMaterializeCalls = 0;
+    let swappedMaterialized = false;
+    const offlineInitialSession = {
+      ...harness.session,
+      sessionId: 'offline-stub-session',
+      onUserMessage: () => undefined,
+      materializeNextPendingMessageSafely: async () => {
+        offlineMaterializeCalls += 1;
+        return { type: 'deferred' as const, reason: 'supervisor_offline' as const };
+      },
+      waitForPendingEligibilityUpdate: (signal?: AbortSignal) => new Promise<boolean>((resolve) => {
+        if (signal?.aborted) {
+          resolve(false);
+          return;
+        }
+        signal?.addEventListener('abort', () => resolve(false), { once: true });
+      }),
+    };
+    const swappedSession = {
+      ...harness.session,
+      sessionId: 'swapped-real-session',
+      onUserMessage: (handler: (message: any, info?: any) => void | Promise<void>) => {
+        swappedUserMessageHandler = handler;
+      },
+      materializeNextPendingMessageSafely: async () => {
+        if (swappedMaterialized) return { type: 'no_pending' as const };
+        swappedMaterialized = true;
+        await swappedUserMessageHandler?.(
+          {
+            role: 'user',
+            content: { type: 'text', text: 'delivered after session swap' },
+            localId: 'local-swapped-pending-1',
+            meta: {},
+          },
+          { pendingProviderAction: 'send', providerAcceptancePending: true },
+        );
+        return {
+          type: 'materialized' as const,
+          localId: 'local-swapped-pending-1',
+          seq: 1,
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'delivered after session swap' } } },
+        };
+      },
+      waitForPendingEligibilityUpdate: async () => false,
+    };
+
+    let triggerSessionSwap: ((next: any) => Promise<void>) | null = null;
+    harness.deps.initializeBackendRunSessionFn = async ({ onSessionSwap }: any) => {
+      triggerSessionSwap = onSessionSwap;
+      return {
+        session: offlineInitialSession,
+        reconnectionHandle: null,
+        reportedSessionId: 'session-1',
+        attachedToExistingSession: false,
+      };
+    };
+
+    let deliveredBatch: { message: { text: string; localId?: string }; userMessageLocalIds?: readonly string[] } | null = null;
+    harness.deps.runPermissionModePromptLoopFn = async (params: any) => {
+      const controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort('session-swap-delivery-timeout'), 5_000);
+      deadline.unref?.();
+      try {
+        const nextInputPromise = params.inputConsumer.waitForNextInput({
+          abortSignal: controller.signal,
+        });
+        await vi.waitFor(() => expect(offlineMaterializeCalls).toBeGreaterThanOrEqual(1));
+        await triggerSessionSwap?.(swappedSession);
+        deliveredBatch = await nextInputPromise;
+      } finally {
+        clearTimeout(deadline);
+        controller.abort('test-cleanup');
+      }
+    };
+
+    await runStandardAcpProvider(harness.opts, harness.config, harness.deps);
+
+    expect(deliveredBatch).toMatchObject({
+      message: {
+        text: 'delivered after session swap',
+        localId: 'local-swapped-pending-1',
+      },
+      userMessageLocalIds: ['local-swapped-pending-1'],
+    });
   });
 
   it('cancels pending permissions before backend resource cleanup on natural completion', async () => {

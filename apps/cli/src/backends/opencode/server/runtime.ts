@@ -25,13 +25,16 @@ import {
   type ProviderPromptWithMeta,
 } from '@/agent/runtime/providerPromptSubmission';
 import { createEventShapeLoggerForLog } from '@/diagnostics/eventShapeForLog';
-import type { DrainPendingOptions, DrainPendingResult } from '@/agent/runtime/sessionInput/types';
+import type { ActiveTurnPendingPumpOptions, DrainPendingOptions, DrainPendingResult } from '@/agent/runtime/sessionInput/types';
 import type { InFlightSteerPromptOptions } from '@/agent/runtime/permission/bindPermissionModeQueue';
 
 import type { OpenCodeGlobalEvent, OpenCodeModelRef, OpenCodePermissionRequest, OpenCodeQuestionRequest, OpenCodeSession } from './types';
 import {
   createOpenCodeServerRuntimeClient,
+  isOpenCodeRejectedBeforePostError,
   OpenCodeServerCommandUnsupportedError,
+  OpenCodeSkillIdentityError,
+  resolveOpenCodeServerHttpTimeoutMs,
   type OpenCodeGlobalEventDelivery,
   type OpenCodeServerRuntimeClient,
 } from './client';
@@ -214,6 +217,53 @@ function openCodeErrorLooksLikeContextOverflow(error: unknown): boolean {
   );
 }
 
+function isOpenCodePreAcceptanceSteerRejection(error: unknown): boolean {
+  if (
+    error instanceof ProviderPromptSubmissionRejectedBeforeEffectError
+    || isOpenCodeRejectedBeforePostError(error)
+    || error instanceof OpenCodeServerCommandUnsupportedError
+    || error instanceof OpenCodeSkillIdentityError
+  ) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  const statusMatch = /^OpenCode HTTP (?:POST|PUT|PATCH|GET|DELETE) .+ failed: (4\d\d)\b/u.exec(message.trim());
+  if (!statusMatch) return false;
+  // 408 Request Timeout and 499 Client Closed Request are ambiguous transport outcomes where the
+  // provider may already have accepted the prompt; never replay them as pre-acceptance rejections.
+  return statusMatch[1] !== '408' && statusMatch[1] !== '499';
+}
+
+async function raceWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<Readonly<{ aborted: true } | { aborted: false; value: T }>> {
+  if (!signal) {
+    return { aborted: false, value: await promise };
+  }
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return { aborted: true };
+  }
+  let onAbort: (() => void) | null = null;
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ aborted: false as const, value })),
+      new Promise<{ aborted: true }>((resolve) => {
+        onAbort = () => {
+          void promise.catch(() => undefined);
+          resolve({ aborted: true });
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
 function buildOpenCodePromptOptionPayload(configOverrides: Readonly<Record<string, unknown>>): Readonly<{
   variant?: string;
   config?: Record<string, unknown>;
@@ -251,9 +301,11 @@ export function createOpenCodeServerRuntime(params: {
   getPermissionMode?: () => PermissionMode | null | undefined;
   pendingQueue?: Readonly<{
     drainPending: (opts?: DrainPendingOptions) => Promise<DrainPendingResult>;
+    pumpPendingWhileActive?: (opts: ActiveTurnPendingPumpOptions) => Promise<void>;
     shouldDrainPendingMessages?: () => boolean;
     drainAfterStartOrLoad?: boolean;
   }>;
+  onInFlightSteerAvailabilityChange?: (available: boolean) => void;
 }, deps: OpenCodeServerRuntimeDeps = {}) {
   const provider: ACPProvider = 'opencode';
   const mcpProjection = projectOpenCodeSessionMcpServers(params.session.sessionId, params.mcpServers);
@@ -394,6 +446,7 @@ export function createOpenCodeServerRuntime(params: {
   let turnDeferred: Deferred<void> | null = null;
   let turnInFlight = false;
   let turnPromptActive = false;
+  let promptDispatchedForActiveTurn = false;
   let turnActivitySeen = false;
   let turnLastActivityAtMs = 0;
   let watchdogFired = false;
@@ -404,6 +457,41 @@ export function createOpenCodeServerRuntime(params: {
   let turnPrePromptMessageIdsAll: ReadonlySet<string> | null = null;
   let turnPreexistingMessageIds: ReadonlySet<string> | null = null;
   const turnUserMessageIds = new Set<string>();
+  const turnSteeredUserMessageIds = new Set<string>();
+  const turnCompletedAssistantParentIds = new Set<string>();
+  type PendingSteeredPromptTextEntry = {
+    text: string;
+    state: 'in_flight' | 'confirmed' | 'uncertain';
+    preSteerUserMessageIds: ReadonlySet<string>;
+    matchedUserMessageId: string | null;
+  };
+  type ConfirmedSteerFloor = {
+    armedEpoch: number;
+    userMessageId: string | null;
+    pendingTextEntry: PendingSteeredPromptTextEntry | null;
+    preSteerUserMessageIds: Set<string>;
+    terminalAssistantIdsBeforeSteer: Set<string>;
+  };
+  let turnPendingSteeredPromptTexts: PendingSteeredPromptTextEntry[] = [];
+  const liveConfirmedUserTextByMessageId = new Map<string, string>();
+  const pendingUnconfirmedLivePartTextByMessageId = new Map<string, string>();
+  let confirmedSteerFloor: ConfirmedSteerFloor | null = null;
+  let latestSteerPendingTextEntry: PendingSteeredPromptTextEntry | null = null;
+  let steerPromptSubmissionChain: Promise<void> = Promise.resolve();
+  let latestArmedSteerEpoch = 0;
+  let turnTerminalAssistantIdsBeforeLatestSteer = new Set<string>();
+  let turnPreSteerUserMessageIds = new Set<string>();
+  const deferredPreSteerTerminalAssistantInfos = new Map<string, Record<string, unknown>>();
+  let turnSteerAwaitingResponse = false;
+  let turnSteerOutcomeUncertain = false;
+  let latestSteerHadCallerMessageId = false;
+  let steerSubmissionInFlightCount = 0;
+  let steerSubmissionPendingSinceMs: number | null = null;
+  let steerSubmissionIdlePauseTimer: ReturnType<typeof setTimeout> | null = null;
+  let turnControlPlanePollEpoch = 0;
+  let turnCancelInFlightCount = 0;
+  let currentTurnInstanceToken: object | null = null;
+  let latestSteeredUserMessageId: string | null = null;
   const turnAssistantMessageIds = new Set<string>();
   const turnStreamedAssistantMessageIds = new Set<string>();
   const turnLiveKnownAssistantMessageIds = new Set<string>();
@@ -414,9 +502,19 @@ export function createOpenCodeServerRuntime(params: {
   let idleWithoutTerminalAssistantTimer: ReturnType<typeof setTimeout> | null = null;
   let idleSignalSeen = false;
   let idleSignalSeenViaControlPlane = false;
+  let turnInterruptedByProviderOutcome = false;
+  const clearIdleSignalState = (): void => {
+    idleSignalSeen = false;
+    idleSignalSeenViaControlPlane = false;
+    turnInterruptedByProviderOutcome = false;
+  };
   let statusPollBusySeen = false;
   let resolveOnIdleInFlight = false;
+  let resolveOnIdleEpoch = 0;
+  let rerunMaybeResolveOnIdleAfterCurrent = false;
   let turnControlAbort: AbortController | null = null;
+  let activeTurnPendingPumpController: AbortController | null = null;
+  let lastPublishedInFlightSteerState: Readonly<{ supported: boolean; available: boolean }> | null = null;
   const foregroundToolTracker = createOpenCodeForegroundToolTracker();
   // Generation-aware crash recovery (Lane E). Assigned after its dependency helpers are defined; all
   // references are null-safe so the synchronous module body can wire it before any method runs.
@@ -449,12 +547,83 @@ export function createOpenCodeServerRuntime(params: {
   let handledQuestionIds: Set<string> | null = null;
   let inFlightPermissionIds: Set<string> | null = null;
   let inFlightQuestionIds: Set<string> | null = null;
-  let pendingFailClosedQuestionRejectionKeys: Set<string> | null = null;
+  let unconfirmedPermissionBlockerIds: Set<string> | null = null;
+  let unconfirmedQuestionBlockerIds: Set<string> | null = null;
+  let authoritativeRequestInventoryRefreshInFlight: Promise<void> | null = null;
+  let authoritativeRequestInventoryRefreshRerunRequested = false;
+  let parentRequestEpoch = 0;
+  type PendingQuestionReply =
+    | Readonly<{ kind: 'reject' }>
+    | Readonly<{
+        kind: 'reply';
+        answers: Record<string, unknown>;
+        answerArray: string[][];
+        emitToolResult: boolean;
+      }>;
+  const retainActiveNativeChildEntries = <Value>(
+    entries: Map<string, Value> | null,
+  ): Map<string, Value> | null => {
+    if (!entries || sidechainIdByRemoteSessionId.size === 0) return null;
+    const retained = new Map<string, Value>();
+    for (const [key, value] of entries) {
+      if ([...sidechainIdByRemoteSessionId.keys()].some((id) => key.startsWith(`${id}\u0000`))) {
+        retained.set(key, value);
+      }
+    }
+    return retained.size > 0 ? retained : null;
+  };
+
+  const inFlightChildPermissionReplyKeys = new Map<string, object>();
+  const inFlightChildQuestionReplyKeys = new Map<string, object>();
+  const unconfirmedChildPermissionReplyKeys = new Set<string>();
+  const unconfirmedChildQuestionReplyKeys = new Set<string>();
+  const handledChildPermissionReplyKeys = new Set<string>();
+  const handledChildQuestionReplyKeys = new Set<string>();
+  let childReplyRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  let childReplyRecoveryAttempt = 0;
+
+  const clearChildReplyRecoveryTimer = (): void => {
+    if (childReplyRecoveryTimer) {
+      clearTimeout(childReplyRecoveryTimer);
+      childReplyRecoveryTimer = null;
+    }
+    childReplyRecoveryAttempt = 0;
+  };
+
+  const hasPendingChildReplyRecovery = (): boolean => (
+    (unconfirmedChildPermissionReplyKeys.size > 0 || unconfirmedChildQuestionReplyKeys.size > 0)
+    && sidechainIdByRemoteSessionId.size > 0
+    && sessionId !== null
+  );
+
+  const scheduleChildReplyRecoveryBackoff = (): void => {
+    if (!hasPendingChildReplyRecovery()) {
+      clearChildReplyRecoveryTimer();
+      return;
+    }
+    if (childReplyRecoveryTimer) return;
+    const delayMs = Math.min(10_000, 250 * (2 ** Math.min(childReplyRecoveryAttempt, 6)));
+    childReplyRecoveryAttempt += 1;
+    childReplyRecoveryTimer = setTimeout(() => {
+      childReplyRecoveryTimer = null;
+      if (!hasPendingChildReplyRecovery()) {
+        childReplyRecoveryAttempt = 0;
+        return;
+      }
+      scheduleAuthoritativeRequestInventoryRefresh?.();
+    }, delayMs);
+    childReplyRecoveryTimer.unref?.();
+  };
+
+  let pendingQuestionRepliesByKey: Map<string, PendingQuestionReply> | null = null;
+  let pendingPermissionRepliesByKey: Map<string, 'once' | 'reject'> | null = null;
   let userMessageIdLastTimestampMs = 0;
   let userMessageIdCounter = 0;
   const observedRemoteTextMessageIds = new Set<string>();
   let suppressSessionErrorAbortNotificationForSessionId: string | null = null;
   let abortSuppressionGeneration = 0;
+  let confirmedInterruptInFlightForSessionId: string | null = null;
+  let confirmedInterruptSuppressionGeneration = 0;
   const turnChangeCollector = new TurnChangeSetCollector({
     provider,
     snapshotUnifiedDiff: true,
@@ -586,6 +755,36 @@ export function createOpenCodeServerRuntime(params: {
     turnAssistantTranscriptActivitySeen = true;
     markTurnActivity();
 
+    const parentId = readNonBlankOpaqueIdentifier(info.parentID);
+    const hasUnattributedUnidentifiedSteer = (
+      latestSteeredUserMessageId === null
+      && (
+        !turnUserMessageId
+        || latestSteerPendingTextEntry !== null
+        || turnPendingSteeredPromptTexts.some((entry) => entry.state !== 'uncertain')
+      )
+    );
+    const isStalePreSteerAssistant = turnSteerAwaitingResponse && (
+      turnTerminalAssistantIdsBeforeLatestSteer.has(messageID)
+      || hasUnattributedUnidentifiedSteer
+      || (
+        parentId !== null
+        && parentId !== latestSteeredUserMessageId
+        && (
+          turnPreSteerUserMessageIds.has(parentId)
+          || parentId === turnUserMessageId
+          || latestSteeredUserMessageId !== null
+        )
+      )
+      || (parentId === null && latestSteeredUserMessageId !== null)
+    );
+    if (isStalePreSteerAssistant) {
+      if (completion.kind === 'terminal_success') {
+        deferredPreSteerTerminalAssistantInfos.set(messageID, info);
+      }
+      return false;
+    }
+
     if (completion.kind === 'continuation') {
       turnRequiresPostToolAssistantCompletion = true;
       turnTerminalAssistantEvidenceSeen = false;
@@ -593,9 +792,25 @@ export function createOpenCodeServerRuntime(params: {
     }
 
     if (completion.kind === 'terminal_success') {
+      if (parentId && !isPrePromptMessageId(parentId)) {
+        turnCompletedAssistantParentIds.add(parentId);
+        noteUserMessageIdForActiveTurn(parentId);
+      }
       compactionInProgress = false;
       turnTerminalAssistantEvidenceSeen = true;
       turnRequiresPostToolAssistantCompletion = false;
+      turnSteerAwaitingResponse = false;
+      turnSteerOutcomeUncertain = false;
+      latestSteerHadCallerMessageId = false;
+      latestSteeredUserMessageId = null;
+      latestSteerPendingTextEntry = null;
+      turnPendingSteeredPromptTexts = [];
+      liveConfirmedUserTextByMessageId.clear();
+      pendingUnconfirmedLivePartTextByMessageId.clear();
+      confirmedSteerFloor = null;
+      deferredPreSteerTerminalAssistantInfos.clear();
+      turnTerminalAssistantIdsBeforeLatestSteer.clear();
+      turnPreSteerUserMessageIds.clear();
       clearIdleWithoutTerminalAssistantTimer();
       return true;
     }
@@ -1166,12 +1381,14 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   const isExactCurrentTurnAssistantObservation = (info: Record<string, unknown>): boolean => {
-    if (!turnPromptActive || !sessionId || !turnUserMessageId) return false;
+    if (!turnPromptActive || !sessionId || (!turnUserMessageId && turnUserMessageIds.size === 0)) return false;
     if (normalizeString(info.sessionID) !== sessionId) return false;
     const projection = classifyOpenCodeMessageForProjection(info);
     const messageId = projection.messageId || normalizeString(info.id);
     if (projection.kind !== 'assistant_transcript' || !messageId || isPrePromptMessageId(messageId)) return false;
-    return readNonBlankOpaqueIdentifier(info.parentID) === turnUserMessageId;
+    const parentId = readNonBlankOpaqueIdentifier(info.parentID);
+    if (!parentId) return false;
+    return parentId === turnUserMessageId || turnUserMessageIds.has(parentId);
   };
 
   let scheduleAuthoritativeRequestInventoryRefresh: () => void = () => {};
@@ -1258,6 +1475,93 @@ export function createOpenCodeServerRuntime(params: {
   let currentThinking = false;
   let providerObservedBusy = false;
   let pendingEventWork: Promise<void> | null = null;
+
+  const supportsInFlightSteer = (): boolean => client?.supportsInFlightSteer() === true;
+
+  const canSteerPrompt = (): boolean => Boolean(
+    !resetInFlight
+    && turnCancelInFlightCount === 0
+    && sessionId
+    && supportsInFlightSteer()
+    && (turnInFlight ? (turnPromptActive && promptDispatchedForActiveTurn) : providerObservedBusy)
+    && currentTurnInstanceToken !== null
+    && !watchdogFired
+    && !resolveOnIdleInFlight
+    && !(
+      idleSignalSeen
+      && !foregroundToolTracker.hasActiveProviderWork()
+      && (
+        !idleSignalSeenViaControlPlane
+        || statusPollBusySeen
+        || turnActivitySeen
+        || (turnTerminalAssistantEvidenceSeen && !turnRequiresPostToolAssistantCompletion)
+      )
+    )
+    && !compactionInProgress
+    && !activeManualCompaction
+    && !turnPendingSteeredPromptTexts.some((entry) => entry.state === 'uncertain')
+    && turnAwaitingUserResponseCount === 0
+    && (inFlightPermissionIds?.size ?? 0) === 0
+    && (inFlightQuestionIds?.size ?? 0) === 0
+    && (unconfirmedPermissionBlockerIds?.size ?? 0) === 0
+    && (unconfirmedQuestionBlockerIds?.size ?? 0) === 0,
+  );
+
+  const stopActiveTurnPendingPump = (): void => {
+    const controller = activeTurnPendingPumpController;
+    if (!controller) return;
+    activeTurnPendingPumpController = null;
+    try {
+      controller.abort('opencode-server:active-turn-no-longer-steerable');
+    } catch {
+      // ignore
+    }
+  };
+
+  const startActiveTurnPendingPump = (): void => {
+    if (!canSteerPrompt() || !params.pendingQueue?.pumpPendingWhileActive) return;
+    if (activeTurnPendingPumpController) return;
+    const pumpTurnToken = currentTurnInstanceToken;
+    if (!pumpTurnToken) return;
+    const controller = new AbortController();
+    activeTurnPendingPumpController = controller;
+    void params.pendingQueue.pumpPendingWhileActive({
+      abortSignal: controller.signal,
+      claimTurnToken: pumpTurnToken,
+      shouldContinue: () => (
+        canSteerPrompt()
+        && currentTurnInstanceToken === pumpTurnToken
+        && activeTurnPendingPumpController === controller
+      ),
+      logPrefix: '[OpenCodeServer]',
+      reason: 'active-turn',
+    }).catch((error) => {
+      logger.warnFile('[OpenCodeServer] Active-turn pending pump stopped after non-fatal error', error);
+    }).finally(() => {
+      if (activeTurnPendingPumpController === controller) {
+        activeTurnPendingPumpController = null;
+      }
+    });
+  };
+
+  const syncInFlightSteerState = (): void => {
+    const supported = supportsInFlightSteer();
+    const available = supported && canSteerPrompt();
+    if (available) {
+      startActiveTurnPendingPump();
+    } else {
+      stopActiveTurnPendingPump();
+    }
+    if (
+      lastPublishedInFlightSteerState !== null
+      && lastPublishedInFlightSteerState.supported === supported
+      && lastPublishedInFlightSteerState.available === available
+    ) {
+      return;
+    }
+    lastPublishedInFlightSteerState = { supported, available };
+    params.onInFlightSteerAvailabilityChange?.(available);
+  };
   let nextProviderEventSequence = 0;
   let completedProviderEventSequence = 0;
   let pendingTurnToolForwardingWork = new Set<Promise<void>>();
@@ -1338,18 +1642,27 @@ export function createOpenCodeServerRuntime(params: {
     setThinking(false);
   };
 
+  const clearSteerSubmissionIdlePauseTimer = (): void => {
+    if (!steerSubmissionIdlePauseTimer) return;
+    clearTimeout(steerSubmissionIdlePauseTimer);
+    steerSubmissionIdlePauseTimer = null;
+  };
+
   const clearIdleWithoutTerminalAssistantTimer = (): void => {
+    clearSteerSubmissionIdlePauseTimer();
     if (!idleWithoutTerminalAssistantTimer) return;
     clearTimeout(idleWithoutTerminalAssistantTimer);
     idleWithoutTerminalAssistantTimer = null;
   };
 
   const resetTurnEventState = () => {
+    stopActiveTurnPendingPump();
     clearIdleWithoutTerminalAssistantTimer();
     pendingTurnToolForwardingWork = new Set<Promise<void>>();
     clearStreamWriters();
     turnStreamKey = null;
     turnPromptActive = false;
+    promptDispatchedForActiveTurn = false;
     turnActivitySeen = false;
     turnLastActivityAtMs = 0;
     watchdogFired = false;
@@ -1360,6 +1673,28 @@ export function createOpenCodeServerRuntime(params: {
     turnPrePromptMessageIdsAll = null;
     turnPreexistingMessageIds = null;
     turnUserMessageIds.clear();
+    turnSteeredUserMessageIds.clear();
+    turnCompletedAssistantParentIds.clear();
+    turnPendingSteeredPromptTexts = [];
+    liveConfirmedUserTextByMessageId.clear();
+    pendingUnconfirmedLivePartTextByMessageId.clear();
+    confirmedSteerFloor = null;
+    latestSteerPendingTextEntry = null;
+    turnTerminalAssistantIdsBeforeLatestSteer.clear();
+    turnPreSteerUserMessageIds.clear();
+    deferredPreSteerTerminalAssistantInfos.clear();
+    turnSteerAwaitingResponse = false;
+    turnSteerOutcomeUncertain = false;
+    latestSteerHadCallerMessageId = false;
+    steerSubmissionInFlightCount = 0;
+    steerSubmissionPendingSinceMs = null;
+    clearSteerSubmissionIdlePauseTimer();
+    steerPromptSubmissionChain = Promise.resolve();
+    turnControlPlanePollEpoch += 1;
+    if (!providerObservedBusy) {
+      currentTurnInstanceToken = null;
+    }
+    latestSteeredUserMessageId = null;
     turnAssistantMessageIds.clear();
     turnStreamedAssistantMessageIds.clear();
     turnLiveKnownAssistantMessageIds.clear();
@@ -1369,8 +1704,11 @@ export function createOpenCodeServerRuntime(params: {
     turnRequiresPostToolAssistantCompletion = false;
     idleSignalSeen = false;
     idleSignalSeenViaControlPlane = false;
+    turnInterruptedByProviderOutcome = false;
     statusPollBusySeen = false;
     resolveOnIdleInFlight = false;
+    resolveOnIdleEpoch += 1;
+    rerunMaybeResolveOnIdleAfterCurrent = false;
     turnAwaitingUserResponseCount = 0;
     compactionInProgress = false;
     retryBackoffUntilMs = null;
@@ -1403,7 +1741,18 @@ export function createOpenCodeServerRuntime(params: {
     handledQuestionIds = null;
     inFlightPermissionIds = null;
     inFlightQuestionIds = null;
-    pendingFailClosedQuestionRejectionKeys = null;
+    unconfirmedPermissionBlockerIds = null;
+    unconfirmedQuestionBlockerIds = null;
+    parentRequestEpoch += 1;
+    if (
+      unconfirmedChildPermissionReplyKeys.size === 0
+      && unconfirmedChildQuestionReplyKeys.size === 0
+    ) {
+      authoritativeRequestInventoryRefreshInFlight = null;
+      authoritativeRequestInventoryRefreshRerunRequested = false;
+    }
+    pendingQuestionRepliesByKey = retainActiveNativeChildEntries(pendingQuestionRepliesByKey);
+    pendingPermissionRepliesByKey = retainActiveNativeChildEntries(pendingPermissionRepliesByKey);
     activeLifecycleMarkerId = null;
   };
 
@@ -1419,6 +1768,21 @@ export function createOpenCodeServerRuntime(params: {
       && suppressSessionErrorAbortNotificationForSessionId === targetSessionId
     ) {
       suppressSessionErrorAbortNotificationForSessionId = null;
+    }
+  };
+
+  const armConfirmedInterruptErrorSuppression = (targetSessionId: string): number => {
+    confirmedInterruptSuppressionGeneration += 1;
+    confirmedInterruptInFlightForSessionId = targetSessionId;
+    return confirmedInterruptSuppressionGeneration;
+  };
+
+  const clearConfirmedInterruptErrorSuppression = (targetSessionId: string, generation: number): void => {
+    if (
+      confirmedInterruptSuppressionGeneration === generation
+      && confirmedInterruptInFlightForSessionId === targetSessionId
+    ) {
+      confirmedInterruptInFlightForSessionId = null;
     }
   };
 
@@ -1453,6 +1817,7 @@ export function createOpenCodeServerRuntime(params: {
   const markTurnActivity = (): void => {
     clearIdleWithoutTerminalAssistantTimer();
     turnActivitySeen = true;
+    turnControlPlanePollEpoch += 1;
     turnLastActivityAtMs = Date.now();
     retryBackoffUntilMs = null;
     firstGenericRetryAtMs = null;
@@ -1536,7 +1901,9 @@ export function createOpenCodeServerRuntime(params: {
     return parts.join(', ');
   };
 
-  const probeFinalTurnLivenessBeforeDeadlockAbort = async (): Promise<FinalTurnLivenessProbeResult> => {
+  const probeFinalTurnLivenessBeforeDeadlockAbort = async (
+    signal?: AbortSignal,
+  ): Promise<FinalTurnLivenessProbeResult> => {
     // Generation-aware: orphaned work from a replaced managed server must not early-exit the probe.
     const providerWork = hasLiveProviderWorkForCurrentGeneration();
     const userWaits = turnAwaitingUserResponseCount;
@@ -1564,20 +1931,91 @@ export function createOpenCodeServerRuntime(params: {
     let status = 'not_checked';
     let statusError: string | undefined;
     if (sessionId) {
+      const expectedSessionId = sessionId;
+      const expectedTurnDeferred = turnDeferred;
+      const expectedTurnToken = currentTurnInstanceToken;
+      const hadIdleBeforeProbe = idleSignalSeen;
+      const pollEpochBeforeProbe = turnControlPlanePollEpoch;
+      const isProbeStillCurrent = (): boolean => Boolean(
+        !signal?.aborted
+        && turnCancelInFlightCount === 0
+        && sessionId === expectedSessionId
+        && turnDeferred === expectedTurnDeferred
+        && currentTurnInstanceToken === expectedTurnToken,
+      );
       try {
-        const c = await ensureClient();
-        const statuses = await c.sessionStatusList();
+        const clientOutcome = await raceWithAbortSignal(ensureClient(), signal);
+        if (clientOutcome.aborted || !isProbeStillCurrent()) {
+          return {
+            active: false,
+            diagnostics: buildFinalTurnLivenessProbeDiagnostics({
+              status: 'stale_turn',
+              providerWork,
+              userWaits,
+              toolForwarding,
+              taskDiscovery,
+              taskImports,
+              compaction,
+            }),
+          };
+        }
+        const c = clientOutcome.value;
+        const statusesOutcome = await raceWithAbortSignal(c.sessionStatusList(), signal);
+        if (statusesOutcome.aborted || !isProbeStillCurrent()) {
+          return {
+            active: false,
+            diagnostics: buildFinalTurnLivenessProbeDiagnostics({
+              status: 'stale_turn',
+              providerWork,
+              userWaits,
+              toolForwarding,
+              taskDiscovery,
+              taskImports,
+              compaction,
+            }),
+          };
+        }
+        const statuses = statusesOutcome.value;
+        const probeSupersededByProgress = (
+          turnControlPlanePollEpoch !== pollEpochBeforeProbe
+          || (idleSignalSeen && !hadIdleBeforeProbe)
+          || resolveOnIdleInFlight
+        );
+        if (probeSupersededByProgress) {
+          return {
+            active: true,
+            diagnostics: buildFinalTurnLivenessProbeDiagnostics({
+              status: 'superseded_by_progress',
+              providerWork,
+              userWaits,
+              toolForwarding,
+              taskDiscovery,
+              taskImports,
+              compaction,
+            }),
+          };
+        }
         const map = statuses && typeof statuses === 'object' && !Array.isArray(statuses)
           ? (statuses as Record<string, unknown>)
           : null;
-        const rec = map ? map[sessionId] : null;
+        const rec = map ? map[expectedSessionId] : null;
         const statusType = normalizeString(asRecord(rec)?.type);
         status = statusType || (rec == null ? 'missing' : 'unknown');
-        if (statusType === 'idle' || (map && rec == null)) providerObservedBusy = false;
+        if (statusType === 'idle' || (map && rec == null)) {
+          providerObservedBusy = false;
+          if (!turnInFlight) {
+            currentTurnInstanceToken = null;
+          }
+          syncInFlightSteerState();
+        }
         if (statusType === 'busy') {
           providerObservedBusy = true;
+          currentTurnInstanceToken ??= {};
           statusPollBusySeen = true;
+          clearIdleSignalState();
+          clearIdleWithoutTerminalAssistantTimer();
           refreshActivityFromFinalTurnLivenessProbe();
+          syncInFlightSteerState();
           return {
             active: true,
             diagnostics: buildFinalTurnLivenessProbeDiagnostics({
@@ -1632,12 +2070,17 @@ export function createOpenCodeServerRuntime(params: {
     while (!signal.aborted) {
       await sleepUntilAbort(signal, checkEveryMs);
       if (signal.aborted) return;
-      if (!turnDeferred || !turnPromptActive || watchdogFired) continue;
+      if (!turnDeferred || !turnPromptActive || watchdogFired || turnCancelInFlightCount > 0) continue;
 
       const nowMs = Date.now();
       // Generation-aware: only work backed by the current managed-server generation keeps the turn
       // alive. Orphaned work from a replaced server must not refresh the clock forever (F4 wedge).
-      if (hasLiveProviderWorkForCurrentGeneration() || turnAwaitingUserResponseCount > 0 || compactionInProgress || activeManualCompaction) {
+      if (
+        hasLiveProviderWorkForCurrentGeneration()
+        || turnAwaitingUserResponseCount > 0
+        || compactionInProgress
+        || activeManualCompaction
+      ) {
         turnLastActivityAtMs = nowMs;
         continue;
       }
@@ -1662,7 +2105,8 @@ export function createOpenCodeServerRuntime(params: {
       }
 
       if (nowMs - turnLastActivityAtMs >= turnInactivityTimeoutMs) {
-        const finalLiveness = await probeFinalTurnLivenessBeforeDeadlockAbort();
+        const finalLiveness = await probeFinalTurnLivenessBeforeDeadlockAbort(signal);
+        if (signal.aborted || !turnDeferred || !turnPromptActive || watchdogFired || turnCancelInFlightCount > 0) continue;
         if (finalLiveness.active) continue;
         fireTurnDeadlockGuard({ diagnostics: finalLiveness.diagnostics });
       }
@@ -1680,10 +2124,14 @@ export function createOpenCodeServerRuntime(params: {
     const d = turnDeferred;
     turnDeferred = null;
     turnInFlight = false;
+    promptDispatchedForActiveTurn = false;
     if (!options?.preserveProviderWork) {
+      providerObservedBusy = false;
+      currentTurnInstanceToken = null;
       resetTurnEventState();
       beginFreshTurnChangeCollection();
     }
+    syncInFlightSteerState();
     d.resolve();
   };
 
@@ -1692,10 +2140,14 @@ export function createOpenCodeServerRuntime(params: {
     const d = turnDeferred;
     turnDeferred = null;
     turnInFlight = false;
+    promptDispatchedForActiveTurn = false;
+    providerObservedBusy = false;
+    currentTurnInstanceToken = null;
     // Turns can be rejected from background callbacks; attach a handler to avoid unhandledRejection warnings.
     void d.promise.catch(() => undefined);
     resetTurnEventState();
     beginFreshTurnChangeCollection();
+    syncInFlightSteerState();
     d.reject(error);
   };
 
@@ -1722,15 +2174,33 @@ export function createOpenCodeServerRuntime(params: {
     rejectTurn(error);
   };
 
-  const collectNativeTurnDiffBestEffort = async (): Promise<void> => {
+  const collectNativeTurnDiffBestEffort = async (expectedOwnership?: Readonly<{
+    sessionId: string | null;
+    turnDeferred: Deferred<void> | null;
+    turnToken: object | null;
+    collectorEpoch: number;
+  }>): Promise<void> => {
     if (!sessionId) return;
     if (!turnUserMessageId) return;
+    const expectedSessionId = expectedOwnership ? expectedOwnership.sessionId : sessionId;
+    const expectedTurnDeferred = expectedOwnership ? expectedOwnership.turnDeferred : turnDeferred;
+    const expectedTurnToken = expectedOwnership ? expectedOwnership.turnToken : currentTurnInstanceToken;
+    const expectedCollectorEpoch = expectedOwnership ? expectedOwnership.collectorEpoch : turnChangeCollectorEpoch;
+    const isDiffOwnershipStillValid = (): boolean => Boolean(
+      turnCancelInFlightCount === 0
+      && sessionId === expectedSessionId
+      && turnChangeCollectorEpoch === expectedCollectorEpoch
+      && turnDeferred === expectedTurnDeferred
+      && currentTurnInstanceToken === expectedTurnToken,
+    );
     const messageId = turnUserMessageId;
     const c = await ensureClient();
-    const diffOutcome = await raceWithTimeout(c.sessionDiff({ sessionId, messageId }), nativeSessionDiffTimeoutMs);
+    if (!isDiffOwnershipStillValid()) return;
+    const diffOutcome = await raceWithTimeout(c.sessionDiff({ sessionId: expectedSessionId!, messageId }), nativeSessionDiffTimeoutMs);
+    if (!isDiffOwnershipStillValid()) return;
     if (diffOutcome.type === 'timeout') {
       logger.debug('[OpenCodeServer] Native session diff timed out (non-fatal)', {
-        sessionId,
+        sessionId: expectedSessionId,
         messageId,
         timeoutMs: nativeSessionDiffTimeoutMs,
       });
@@ -1738,7 +2208,7 @@ export function createOpenCodeServerRuntime(params: {
     }
     if (diffOutcome.type === 'rejected') {
       logger.debug('[OpenCodeServer] Native session diff failed (non-fatal)', {
-        sessionId,
+        sessionId: expectedSessionId,
         messageId,
         error: diffOutcome.error,
       });
@@ -1746,6 +2216,7 @@ export function createOpenCodeServerRuntime(params: {
     }
     const raw = diffOutcome.value;
     const payload = extractOpenCodeSessionDiffPayload(raw);
+    if (!isDiffOwnershipStillValid()) return;
     if (payload.unifiedDiffs.length > 0) {
       turnChangeCollector.observeUnifiedDiffSnapshot({
         unifiedDiff: payload.unifiedDiffs.join('\n'),
@@ -1856,6 +2327,11 @@ export function createOpenCodeServerRuntime(params: {
     return Math.max(25, Math.min(300_000, configured));
   })();
 
+  const steerSubmissionIdlePauseBudgetMs = Math.min(
+    resolveOpenCodeServerHttpTimeoutMs(env),
+    turnInactivityTimeoutMs,
+  );
+
   const shouldTreatMessageIdAsTurnActivity = (messageID: string): boolean => {
     if (!turnPromptActive) return false;
     if (!messageID) return false;
@@ -1873,18 +2349,117 @@ export function createOpenCodeServerRuntime(params: {
   const noteUserMessageIdForActiveTurn = (messageID: string): void => {
     if (!turnPromptActive) return;
     if (!messageID) return;
+    if (isPrePromptMessageId(messageID) && messageID !== turnUserMessageId) return;
     turnUserMessageIds.add(messageID);
     observedRemoteTextMessageIds.add(messageID);
+    if (latestSteeredUserMessageId && messageID === latestSteeredUserMessageId) {
+      turnSteerOutcomeUncertain = false;
+    }
+  };
+
+  const matchesInitialPromptTextForActiveTurn = (normalizedText: string): boolean => {
+    if (!normalizedText) return false;
+    const rawPrompt = turnPromptTextForBackfill.trim();
+    const effectivePrompt = turnPromptEffectiveTextForBackfill.trim();
+    return normalizedText === rawPrompt || (effectivePrompt.length > 0 && normalizedText === effectivePrompt);
   };
 
   const inlineTextMatchesCurrentPromptForActiveTurn = (text: string): boolean => {
     if (!turnPromptActive) return false;
-    if (turnUserMessageId) return false;
     const normalized = text.trim();
     if (!normalized) return false;
-    const rawPrompt = turnPromptTextForBackfill.trim();
-    const effectivePrompt = turnPromptEffectiveTextForBackfill.trim();
-    return normalized === rawPrompt || (effectivePrompt.length > 0 && normalized === effectivePrompt);
+    if (turnPendingSteeredPromptTexts.some((entry) => entry.text === normalized)) {
+      return true;
+    }
+    if (turnUserMessageId) return false;
+    return matchesInitialPromptTextForActiveTurn(normalized);
+  };
+
+  const matchPendingSteeredPromptTextEntry = (
+    messageId: string,
+    rawText: string,
+    currentUserMessageId: string | null,
+    allowedParentUserIds?: Set<string>,
+  ): boolean => {
+    if (
+      !messageId
+      || turnPendingSteeredPromptTexts.length === 0
+      || isPrePromptMessageId(messageId)
+      || messageId === currentUserMessageId
+      || turnSteeredUserMessageIds.has(messageId)
+    ) {
+      return false;
+    }
+    const normalizedText = rawText.trim();
+    if (!normalizedText) return false;
+    const isPreSteerUser = turnPreSteerUserMessageIds.has(messageId);
+    const canMatchEntry = (entry: PendingSteeredPromptTextEntry): boolean => (
+      entry.text === normalizedText
+      && !entry.preSteerUserMessageIds.has(messageId)
+      && !(entry === latestSteerPendingTextEntry && isPreSteerUser)
+      && !(entry === confirmedSteerFloor?.pendingTextEntry && confirmedSteerFloor.preSteerUserMessageIds.has(messageId))
+    );
+    if (turnPendingSteeredPromptTexts.some((entry) => entry.state === 'in_flight' && canMatchEntry(entry))) {
+      // Defer matching while an in-flight steer could still own this user message; wait until
+      // the in-flight submission settles into confirmed, uncertain, or 4xx rollback.
+      return false;
+    }
+    // Strict FIFO matching: because `canSteerPrompt()` closes further steers whenever an
+    // unidentified steer becomes uncertain, an uncertain entry can never precede a newer
+    // confirmed entry with identical text.
+    const matchIdx = turnPendingSteeredPromptTexts.findIndex((entry) => canMatchEntry(entry));
+    if (matchIdx < 0) return false;
+    const [matchedEntry] = turnPendingSteeredPromptTexts.splice(matchIdx, 1);
+    if (matchedEntry) {
+      matchedEntry.matchedUserMessageId = messageId;
+    }
+    allowedParentUserIds?.add(messageId);
+    turnUserMessageIds.add(messageId);
+    turnSteeredUserMessageIds.add(messageId);
+    observedRemoteTextMessageIds.add(messageId);
+    if (
+      matchedEntry
+      && confirmedSteerFloor
+      && confirmedSteerFloor.userMessageId === null
+      && confirmedSteerFloor.pendingTextEntry === matchedEntry
+    ) {
+      confirmedSteerFloor.userMessageId = messageId;
+      confirmedSteerFloor.pendingTextEntry = null;
+    }
+    if (
+      matchedEntry
+      && !latestSteerHadCallerMessageId
+      && latestSteerPendingTextEntry === matchedEntry
+    ) {
+      latestSteeredUserMessageId = messageId;
+      latestSteerPendingTextEntry = null;
+      turnSteerOutcomeUncertain = false;
+    }
+    if (matchedEntry?.state === 'uncertain') {
+      syncInFlightSteerState();
+    }
+    return true;
+  };
+
+  const reconcileLiveObservedUserMessagesAgainstPendingSteers = (): void => {
+    if (!turnPromptActive || turnPendingSteeredPromptTexts.length === 0 || liveConfirmedUserTextByMessageId.size === 0) {
+      return;
+    }
+    const currentUserMessageId = readNonBlankOpaqueIdentifier(turnUserMessageId);
+    for (const [messageId, text] of [...liveConfirmedUserTextByMessageId.entries()]) {
+      if (turnSteeredUserMessageIds.has(messageId) || isPrePromptMessageId(messageId) || messageId === currentUserMessageId) {
+        liveConfirmedUserTextByMessageId.delete(messageId);
+        continue;
+      }
+      const normalized = text.trim();
+      if (!currentUserMessageId && matchesInitialPromptTextForActiveTurn(normalized)) {
+        // Leave identical-text initial-prompt vs steer ordering to authoritative history reconciliation.
+        continue;
+      }
+      if (matchPendingSteeredPromptTextEntry(messageId, text, currentUserMessageId)) {
+        liveConfirmedUserTextByMessageId.delete(messageId);
+      }
+    }
   };
 
   const noteAssistantMessageIdForActiveTurn = (messageID: string): void => {
@@ -1907,70 +2482,155 @@ export function createOpenCodeServerRuntime(params: {
     rejectTurn(error ?? new Error('OpenCode permission request could not be validated'));
   };
 
-  const pollIdleStatusFromControlPlaneBestEffort = async (): Promise<void> => {
+  const pollIdleStatusFromControlPlaneBestEffort = async (signal?: AbortSignal): Promise<void> => {
     if (!statusPollEnabled) return;
+    if (signal?.aborted || turnCancelInFlightCount > 0) return;
     if (!sessionId) return;
     if (!turnPromptActive) return;
     if (idleSignalSeen) return;
-    const c = await ensureClient();
+    const expectedSessionId = sessionId;
+    const expectedTurnDeferred = turnDeferred;
+    const expectedTurnToken = currentTurnInstanceToken;
+    const pollEpochBeforeRequest = turnControlPlanePollEpoch;
+    const hadBusyOrActivityBeforePoll = statusPollBusySeen || turnActivitySeen;
+    const isPollStillCurrent = (): boolean => Boolean(
+      !signal?.aborted
+      && turnCancelInFlightCount === 0
+      && turnAwaitingUserResponseCount === 0
+      && (inFlightPermissionIds?.size ?? 0) === 0
+      && (inFlightQuestionIds?.size ?? 0) === 0
+      && sessionId === expectedSessionId
+      && turnDeferred === expectedTurnDeferred
+      && currentTurnInstanceToken === expectedTurnToken
+      && turnPromptActive,
+    );
+    if (!isPollStillCurrent()) return;
+    const clientOutcome = await raceWithAbortSignal(ensureClient(), signal);
+    if (clientOutcome.aborted || !isPollStillCurrent()) return;
+    const c = clientOutcome.value;
     let statuses: unknown;
     try {
-      statuses = await c.sessionStatusList();
+      const statusesOutcome = await raceWithAbortSignal(c.sessionStatusList(), signal);
+      if (statusesOutcome.aborted || !isPollStillCurrent()) return;
+      statuses = statusesOutcome.value;
     } catch (error) {
       logger.debug('[OpenCodeServer] best-effort status fallback failed; waiting for SSE or the inactivity guard', {
-        sessionId,
+        sessionId: expectedSessionId,
         error,
       });
       return;
     }
+    if (!isPollStillCurrent()) return;
     const map = statuses && typeof statuses === 'object' && !Array.isArray(statuses) ? (statuses as any as Record<string, unknown>) : null;
-    const rec = map ? map[sessionId] : null;
+    const rec = map ? map[expectedSessionId] : null;
     const statusType = normalizeString(asRecord(rec)?.type);
 
     // OpenCode (>= 1.2.17) only returns *busy* sessions from /session/status. When the session becomes idle
     // it is omitted from the response map, so interpret "missing entry" as idle once we have evidence
-    // that the turn had activity (or we observed it as busy at least once).
-    const missingImpliesIdle = rec == null && (statusPollBusySeen || turnActivitySeen);
+    // that the turn had activity (or we observed it as busy at least once) before this poll started.
+    const missingImpliesIdle = rec == null && hadBusyOrActivityBeforePoll;
     if (statusType === 'busy') {
+      if (idleSignalSeen) return;
       providerObservedBusy = true;
+      currentTurnInstanceToken ??= {};
       statusPollBusySeen = true;
+      turnControlPlanePollEpoch += 1;
+      idleSignalSeen = false;
+      idleSignalSeenViaControlPlane = false;
+      turnInterruptedByProviderOutcome = false;
       clearIdleWithoutTerminalAssistantTimer();
       markOpenCodeSessionActive();
+      syncInFlightSteerState();
       return;
     }
     if (statusType === 'retry' && rec && typeof rec === 'object' && !Array.isArray(rec)) {
+      if (idleSignalSeen || turnControlPlanePollEpoch !== pollEpochBeforeRequest) return;
       failActiveTurnOnRetryStatus(rec as Record<string, unknown>);
       return;
     }
     if (statusType !== 'idle' && !missingImpliesIdle) return;
+    // Discard stale pre-activity/pre-steer idle polls if newer turn activity, busy, steer, or an
+    // authoritative SSE idle arrived while `sessionStatusList()` was in flight.
+    if (idleSignalSeen || turnControlPlanePollEpoch !== pollEpochBeforeRequest) return;
     providerObservedBusy = false;
+    if (!turnInFlight) {
+      currentTurnInstanceToken = null;
+    }
     idleSignalSeen = true;
     idleSignalSeenViaControlPlane = true;
     settleThinkingOnOpenCodeIdleSignal();
+    syncInFlightSteerState();
   };
 
   const maybeResolveTurnOnIdleSignal = async () => {
+    if (turnCancelInFlightCount > 0) return;
     if (!turnDeferred) return;
     if (!turnPromptActive) return;
     if (!idleSignalSeen) return;
     if (completedProviderEventSequence < nextProviderEventSequence) return;
-    if (resolveOnIdleInFlight) return;
+    if (resolveOnIdleInFlight) {
+      rerunMaybeResolveOnIdleAfterCurrent = true;
+      return;
+    }
+    const expectedSessionId = sessionId;
+    const expectedTurnDeferred = turnDeferred;
+    const expectedTurnToken = currentTurnInstanceToken;
+    const expectedCollectorEpoch = turnChangeCollectorEpoch;
+    const isSameTurn = (): boolean => Boolean(
+      turnCancelInFlightCount === 0
+      && sessionId === expectedSessionId
+      && turnDeferred
+      && turnDeferred === expectedTurnDeferred
+      && currentTurnInstanceToken === expectedTurnToken
+      && turnPromptActive,
+    );
+    const canSettleCurrentTurnAsIdle = (): boolean => Boolean(
+      isSameTurn()
+      && idleSignalSeen
+      && !compactionInProgress
+      && !activeManualCompaction
+      && !foregroundToolTracker.hasActiveProviderWork()
+      && turnAwaitingUserResponseCount === 0
+      && (inFlightPermissionIds?.size ?? 0) === 0
+      && (inFlightQuestionIds?.size ?? 0) === 0
+      && turnTerminalAssistantEvidenceSeen
+      && !turnRequiresPostToolAssistantCompletion
+      && !turnSteerAwaitingResponse
+      && completedProviderEventSequence >= nextProviderEventSequence,
+    );
+    const canSettleCurrentTurnAsInterrupted = (): boolean => Boolean(
+      isSameTurn()
+      && idleSignalSeen
+      && turnInterruptedByProviderOutcome
+      && steerSubmissionInFlightCount === 0
+      && !compactionInProgress
+      && !activeManualCompaction
+      && !foregroundToolTracker.hasActiveProviderWork()
+      && turnAwaitingUserResponseCount === 0
+      && (inFlightPermissionIds?.size ?? 0) === 0
+      && (inFlightQuestionIds?.size ?? 0) === 0
+      && pendingTaskChildSessionDiscoveryCallKeys.size === 0
+      && completedProviderEventSequence >= nextProviderEventSequence,
+    );
+    const myResolveEpoch = ++resolveOnIdleEpoch;
     resolveOnIdleInFlight = true;
+    syncInFlightSteerState();
     try {
       await refreshCurrentTurnForegroundToolStateFromHistoryBestEffort();
+      if (!isSameTurn()) return;
       if (foregroundToolTracker.hasActiveProviderWork()) {
         clearIdleWithoutTerminalAssistantTimer();
         return;
       }
       if (turnAwaitingUserResponseCount > 0) return;
       if ((inFlightPermissionIds?.size ?? 0) > 0 || (inFlightQuestionIds?.size ?? 0) > 0) return;
-      if (!turnDeferred) return;
 
       if (pendingTurnToolForwardingWork.size > 0) {
         const forwardingOutcome = await raceWithTimeout(
           Promise.allSettled(Array.from(pendingTurnToolForwardingWork)).then(() => undefined),
           idlePendingToolForwardingTimeoutMs,
         );
+        if (!isSameTurn()) return;
         if (forwardingOutcome.type === 'timeout') {
           logger.debug('[OpenCodeServer] Pending tool forwarding timed out before idle turn completion (non-fatal)', {
             timeoutMs: idlePendingToolForwardingTimeoutMs,
@@ -1981,18 +2641,24 @@ export function createOpenCodeServerRuntime(params: {
         }
       }
 
-      if (!turnDeferred) return;
+      if (!isSameTurn()) return;
       await refreshCurrentTurnForegroundToolStateFromHistoryBestEffort();
+      if (!isSameTurn()) return;
       if (foregroundToolTracker.hasActiveProviderWork()) return;
       if (completedProviderEventSequence < nextProviderEventSequence) return;
       if (pendingTaskChildSessionDiscoveryCallKeys.size > 0) return;
 
       if (
-        !turnTerminalAssistantEvidenceSeen
-        || turnRequiresPostToolAssistantCompletion
-        || turnStreamedAssistantMessageIds.size === 0
+        !turnInterruptedByProviderOutcome
+        && (
+          !turnTerminalAssistantEvidenceSeen
+          || turnRequiresPostToolAssistantCompletion
+          || turnSteerAwaitingResponse
+          || turnStreamedAssistantMessageIds.size === 0
+        )
       ) {
         await reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort();
+        if (!isSameTurn()) return;
       }
 
       // Ensure Task sidechain imports are committed before the turn completes, otherwise
@@ -2004,6 +2670,7 @@ export function createOpenCodeServerRuntime(params: {
           Promise.allSettled(pendingSidechainImports).then(() => undefined),
           idlePendingToolForwardingTimeoutMs,
         );
+        if (!isSameTurn()) return;
         if (sidechainOutcome.type === 'timeout') {
           logger.debug('[OpenCodeServer] Pending Task sidechain imports timed out before idle turn completion (non-fatal)', {
             timeoutMs: idlePendingToolForwardingTimeoutMs,
@@ -2020,15 +2687,82 @@ export function createOpenCodeServerRuntime(params: {
         }
       }
 
-      if (!turnTerminalAssistantEvidenceSeen || turnRequiresPostToolAssistantCompletion) {
+      if (
+        !idleSignalSeen
+        || compactionInProgress
+        || activeManualCompaction
+        || foregroundToolTracker.hasActiveProviderWork()
+        || completedProviderEventSequence < nextProviderEventSequence
+        || pendingTaskChildSessionDiscoveryCallKeys.size > 0
+        || turnAwaitingUserResponseCount > 0
+        || (inFlightPermissionIds?.size ?? 0) > 0
+        || (inFlightQuestionIds?.size ?? 0) > 0
+      ) {
+        return;
+      }
+
+      if (turnInterruptedByProviderOutcome) {
+        if (steerSubmissionInFlightCount > 0 && steerSubmissionPendingSinceMs !== null) {
+          const remainingPauseMs = steerSubmissionIdlePauseBudgetMs - (Date.now() - steerSubmissionPendingSinceMs);
+          if (remainingPauseMs > 0) {
+            if (!steerSubmissionIdlePauseTimer) {
+              steerSubmissionIdlePauseTimer = setTimeout(() => {
+                steerSubmissionIdlePauseTimer = null;
+                void maybeResolveTurnOnIdleSignal();
+              }, remainingPauseMs);
+              steerSubmissionIdlePauseTimer.unref?.();
+            }
+            return;
+          }
+        }
+        if (!canSettleCurrentTurnAsInterrupted()) return;
+        const interruptedTurnId = ensureActiveLifecycleMarkerId();
+        setThinking(false);
+        await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'cancelled' });
+        if (!canSettleCurrentTurnAsInterrupted()) return;
+        await surfacePrimarySessionRuntimeIssue({
+          cause: 'cancelled',
+          provider,
+          providerTurnId: interruptedTurnId,
+          session: params.session,
+        }).catch((error) => {
+          logger.warnFile('[opencode] Failed to persist provider-interrupted turn cancellation (non-fatal)', error);
+        });
+        if (!canSettleCurrentTurnAsInterrupted()) return;
+        const interruptedError = new Error('OpenCode execution interrupted');
+        interruptedError.name = 'AbortError';
+        rejectTurn(interruptedError);
+        resetRuntimeState();
+        if (expectedSessionId) {
+          foregroundToolTracker.resetForProviderSession(expectedSessionId);
+        }
+        return;
+      }
+
+      if (!turnTerminalAssistantEvidenceSeen || turnRequiresPostToolAssistantCompletion || turnSteerAwaitingResponse) {
+        if (steerSubmissionInFlightCount > 0 && steerSubmissionPendingSinceMs !== null) {
+          const remainingPauseMs = steerSubmissionIdlePauseBudgetMs - (Date.now() - steerSubmissionPendingSinceMs);
+          if (remainingPauseMs > 0) {
+            if (!steerSubmissionIdlePauseTimer) {
+              steerSubmissionIdlePauseTimer = setTimeout(() => {
+                steerSubmissionIdlePauseTimer = null;
+                void maybeResolveTurnOnIdleSignal();
+              }, remainingPauseMs);
+              steerSubmissionIdlePauseTimer.unref?.();
+            }
+            return;
+          }
+        }
         scheduleIdleWithoutTerminalAssistantFallback();
         return;
       }
 
+      if (!canSettleCurrentTurnAsIdle()) return;
       const flushOutcome = await raceWithTimeout(
         flushStreamWritersForSidechainBoundary(null),
         idlePendingToolForwardingTimeoutMs,
       );
+      if (!canSettleCurrentTurnAsIdle()) return;
       if (flushOutcome.type === 'timeout') {
         logger.debug('[OpenCodeServer] Stream flush timed out before idle turn completion (non-fatal)', {
           timeoutMs: idlePendingToolForwardingTimeoutMs,
@@ -2043,20 +2777,37 @@ export function createOpenCodeServerRuntime(params: {
         });
       }
       if (!turnUserMessageId && turnPromptLocalId) {
-        turnUserMessageId = await backfillVendorAssignedUserMessageIdBestEffort({
+        const backfilledId = await backfillVendorAssignedUserMessageIdBestEffort({
           localIdRaw: turnPromptLocalId,
           promptText: turnPromptTextForBackfill,
           promptTextAlternates: [turnPromptEffectiveTextForBackfill],
           prePromptMessageIds: turnPrePromptMessageIdsAll,
         });
+        if (!canSettleCurrentTurnAsIdle()) return;
+        turnUserMessageId = backfilledId;
       }
-      await collectNativeTurnDiffBestEffort();
+      await collectNativeTurnDiffBestEffort({
+        sessionId: expectedSessionId,
+        turnDeferred: expectedTurnDeferred,
+        turnToken: expectedTurnToken,
+        collectorEpoch: expectedCollectorEpoch,
+      });
+      if (!canSettleCurrentTurnAsIdle()) return;
       await emitTurnDiffToolIfPresent();
+      if (!canSettleCurrentTurnAsIdle()) return;
       setThinking(false);
       params.session.sendAgentMessage(provider, { type: 'task_complete', id: ensureActiveLifecycleMarkerId() });
       resolveTurn();
     } finally {
-      resolveOnIdleInFlight = false;
+      if (resolveOnIdleEpoch === myResolveEpoch) {
+        resolveOnIdleInFlight = false;
+        const shouldRerun = rerunMaybeResolveOnIdleAfterCurrent;
+        rerunMaybeResolveOnIdleAfterCurrent = false;
+        syncInFlightSteerState();
+        if (shouldRerun && isSameTurn() && idleSignalSeen) {
+          void maybeResolveTurnOnIdleSignal();
+        }
+      }
     }
   };
 
@@ -2072,6 +2823,24 @@ export function createOpenCodeServerRuntime(params: {
   const backgroundTaskByRemoteSessionId = new Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>();
 
   const retireNativeChildAttention = (remoteSessionId: string): void => {
+    const childPrefix = `${remoteSessionId}\u0000`;
+    const pruneChildPrefix = (collection: Map<string, unknown> | Set<string> | null): void => {
+      if (!collection) return;
+      for (const key of [...collection.keys()]) {
+        if (key.startsWith(childPrefix)) collection.delete(key);
+      }
+    };
+    pruneChildPrefix(pendingPermissionRepliesByKey);
+    pruneChildPrefix(pendingQuestionRepliesByKey);
+    pruneChildPrefix(inFlightChildPermissionReplyKeys);
+    pruneChildPrefix(inFlightChildQuestionReplyKeys);
+    pruneChildPrefix(unconfirmedChildPermissionReplyKeys);
+    pruneChildPrefix(unconfirmedChildQuestionReplyKeys);
+    pruneChildPrefix(handledChildPermissionReplyKeys);
+    pruneChildPrefix(handledChildQuestionReplyKeys);
+    if (!hasPendingChildReplyRecovery()) {
+      clearChildReplyRecoveryTimer();
+    }
     // The permission owner already persists the exact native session linkage in request input.
     const requests = params.session.getAgentStateSnapshot?.()?.requests ?? {};
     for (const [requestId, request] of Object.entries(requests)) {
@@ -2328,6 +3097,7 @@ export function createOpenCodeServerRuntime(params: {
 
     const unseenUserItems = items.filter((item) => {
       if (item.role !== 'user') return false;
+      if (turnSteeredUserMessageIds.has(item.messageId)) return false;
       return !paramsForBackfill.prePromptMessageIds || !paramsForBackfill.prePromptMessageIds.has(item.messageId);
     });
     if (unseenUserItems.length === 0) return null;
@@ -2338,7 +3108,7 @@ export function createOpenCodeServerRuntime(params: {
         .filter((text) => text.length > 0),
     );
     let candidateMessageId: string | null = null;
-    for (let index = unseenUserItems.length - 1; index >= 0; index -= 1) {
+    for (let index = 0; index < unseenUserItems.length; index += 1) {
       const item = unseenUserItems[index]!;
       if (normalizedPromptTexts.has(item.text.trim())) {
         candidateMessageId = item.messageId;
@@ -2346,7 +3116,7 @@ export function createOpenCodeServerRuntime(params: {
       }
     }
     if (!candidateMessageId) {
-      candidateMessageId = unseenUserItems[unseenUserItems.length - 1]!.messageId;
+      candidateMessageId = unseenUserItems[0]!.messageId;
     }
     if (!candidateMessageId) return null;
 
@@ -2447,25 +3217,49 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   const reconcileCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort = async (): Promise<boolean> => {
-    if (!turnDeferred || !turnPromptActive || !sessionId) return false;
+    if (turnCancelInFlightCount > 0 || !turnDeferred || !turnPromptActive || !sessionId) return false;
+    const expectedSessionId = sessionId;
+    const expectedTurnDeferred = turnDeferred;
+    const expectedTurnToken = currentTurnInstanceToken;
+    const isSameTurn = (): boolean => Boolean(
+      turnCancelInFlightCount === 0
+      && sessionId === expectedSessionId
+      && turnDeferred
+      && turnDeferred === expectedTurnDeferred
+      && currentTurnInstanceToken === expectedTurnToken
+      && turnPromptActive,
+    );
     const prePromptMessageIds = turnPrePromptMessageIdsAll;
     if (!prePromptMessageIds) return false;
+    const hadSteerSubmissionInFlightBeforeRead = steerSubmissionInFlightCount > 0;
+    const hadUncertainSteerBeforeRead = turnSteerOutcomeUncertain;
+    const hadSteerAwaitingBeforeRead = turnSteerAwaitingResponse;
 
     let rawMessages: unknown;
     try {
       const c = await ensureClient();
       rawMessages = c.sessionMessagesListRaw
-        ? await c.sessionMessagesListRaw({ sessionId })
-        : await c.sessionMessagesList({ sessionId });
+        ? await c.sessionMessagesListRaw({ sessionId: expectedSessionId })
+        : await c.sessionMessagesList({ sessionId: expectedSessionId });
     } catch (error) {
       logger.debug('[OpenCodeServer] failed to reconcile current-turn terminal assistant from authoritative inventory (non-fatal)', {
-        sessionId,
+        sessionId: expectedSessionId,
         error,
       });
       return false;
     }
+    if (!isSameTurn()) return false;
+    if (
+      hadSteerAwaitingBeforeRead
+      && !turnSteerAwaitingResponse
+      && turnTerminalAssistantEvidenceSeen
+      && !turnRequiresPostToolAssistantCompletion
+    ) {
+      return false;
+    }
     if (!Array.isArray(rawMessages)) return false;
 
+    const textHistoryItems = extractOpenCodeTextHistoryItems(rawMessages);
     let currentUserMessageId = readNonBlankOpaqueIdentifier(turnUserMessageId);
     if (!currentUserMessageId) {
       const promptTexts = new Set(
@@ -2473,54 +3267,101 @@ export function createOpenCodeServerRuntime(params: {
           .map((text) => text.trim())
           .filter((text) => text.length > 0),
       );
-      const matchingUserIds = new Set(
-        extractOpenCodeTextHistoryItems(rawMessages)
-          .filter((item) => (
-            item.role === 'user'
-            && !prePromptMessageIds.has(item.messageId)
-            && promptTexts.has(item.text.trim())
-          ))
-          .map((item) => item.messageId),
-      );
-      if (matchingUserIds.size !== 1) return false;
-      currentUserMessageId = matchingUserIds.values().next().value ?? null;
+      const matchingUserItems = textHistoryItems.filter((item) => (
+        item.role === 'user'
+        && !prePromptMessageIds.has(item.messageId)
+        && !turnSteeredUserMessageIds.has(item.messageId)
+        && promptTexts.has(item.text.trim())
+      ));
+      const matchingUserIds = new Set(matchingUserItems.map((item) => item.messageId));
+      const hasSameTextPendingSteer = matchingUserItems.some((item) => {
+        const normalized = item.text.trim();
+        return turnPendingSteeredPromptTexts.some((entry) => entry.text === normalized);
+      });
+      if (matchingUserIds.size === 1) {
+        currentUserMessageId = matchingUserIds.values().next().value ?? null;
+      } else if (matchingUserIds.size > 1 && hasSameTextPendingSteer) {
+        // Initial prompt and a resumed/unidentified steered prompt share identical text; the earliest
+        // unseen user entry belongs to the initial prompt and subsequent matches belong to the steer.
+        currentUserMessageId = matchingUserItems[0]?.messageId ?? null;
+      } else {
+        return false;
+      }
       if (!currentUserMessageId) return false;
       turnUserMessageId = currentUserMessageId;
       turnUserMessageIds.add(currentUserMessageId);
+      if (turnSteerAwaitingResponse && currentUserMessageId !== latestSteeredUserMessageId) {
+        turnPreSteerUserMessageIds.add(currentUserMessageId);
+      }
+      if (confirmedSteerFloor && currentUserMessageId !== confirmedSteerFloor.userMessageId) {
+        confirmedSteerFloor.preSteerUserMessageIds.add(currentUserMessageId);
+      }
       observedRemoteTextMessageIds.add(currentUserMessageId);
       const localId = readNonBlankOpaqueIdentifier(turnPromptLocalId);
       if (localId) {
         await rememberVendorAssignedUserMessageIdBestEffort(localId, currentUserMessageId);
+        if (!isSameTurn()) return false;
+      }
+    }
+
+    const allowedParentUserIds = new Set<string>([
+      currentUserMessageId,
+      ...[...turnUserMessageIds, ...turnCompletedAssistantParentIds].filter((id) => !prePromptMessageIds.has(id)),
+    ]);
+    if (turnPendingSteeredPromptTexts.length > 0) {
+      for (const item of textHistoryItems) {
+        if (item.role !== 'user' || prePromptMessageIds.has(item.messageId)) {
+          continue;
+        }
+        matchPendingSteeredPromptTextEntry(item.messageId, item.text, currentUserMessageId, allowedParentUserIds);
       }
     }
 
     const candidatesByMessageId = new Map<string, Readonly<{
+      parentId: string;
+      inventoryIndex: number;
       info: Record<string, unknown>;
       providerError: unknown | null;
       providerErrorFingerprint: string | null;
       text: string;
       createdAtMs: number;
+      completedAtMs: number | null;
     }>>();
-    for (const rawMessage of rawMessages) {
+    const userIndexByMessageId = new Map<string, number>();
+    let latestSteeredUserIndex = -1;
+    let confirmedSteerFloorUserIndex = -1;
+    for (let rawIndex = 0; rawIndex < rawMessages.length; rawIndex += 1) {
+      const rawMessage = rawMessages[rawIndex];
       const message = asRecord(rawMessage);
       if (!message) continue;
       const info = asRecord(message.info);
       if (!info) continue;
-      if (normalizeString(info.sessionID) !== sessionId) continue;
+      if (normalizeString(info.sessionID) !== expectedSessionId) continue;
       const projection = classifyOpenCodeMessageForProjection(info);
       const messageId = readNonBlankOpaqueIdentifier(projection.messageId);
+      if (projection.kind === 'user_transcript' && messageId) {
+        if (!userIndexByMessageId.has(messageId)) {
+          userIndexByMessageId.set(messageId, rawIndex);
+        }
+        if (messageId === latestSteeredUserMessageId) {
+          latestSteeredUserIndex = rawIndex;
+        }
+        if (confirmedSteerFloor?.userMessageId && messageId === confirmedSteerFloor.userMessageId) {
+          confirmedSteerFloorUserIndex = rawIndex;
+        }
+        continue;
+      }
       if (projection.kind !== 'assistant_transcript' || !messageId) continue;
       if (prePromptMessageIds.has(messageId)) continue;
-      if (readNonBlankOpaqueIdentifier(info.parentID) !== currentUserMessageId) continue;
+      const parentId = readNonBlankOpaqueIdentifier(info.parentID);
+      if (!parentId || !allowedParentUserIds.has(parentId)) continue;
       const providerError = info.error ?? null;
-      const providerErrorCompletedAtMs = providerError === null
-        ? null
-        : readOpenCodeTimestampMs(
-          readOpenCodeNestedRecord(info, 'time')?.completed,
-          { allowSecondsNumber: false },
-        );
+      const completedAtMs = readOpenCodeTimestampMs(
+        readOpenCodeNestedRecord(info, 'time')?.completed,
+        { allowSecondsNumber: false },
+      );
       if (
-        providerErrorCompletedAtMs === null
+        (providerError === null || completedAtMs === null)
         && classifyOpenCodeAssistantCompletion(info).kind !== 'terminal_success'
       ) {
         continue;
@@ -2547,34 +3388,155 @@ export function createOpenCodeServerRuntime(params: {
         return false;
       }
       candidatesByMessageId.set(messageId, {
+        parentId,
+        inventoryIndex: rawIndex,
         info,
         providerError,
         providerErrorFingerprint,
         text,
         createdAtMs: projection.createdAtMs,
+        completedAtMs,
       });
     }
     if (candidatesByMessageId.size === 0) return false;
 
     // A recovered provider attempt records a completed assistant message carrying `error` before the
     // retry produces the terminal completion. Order the candidates by provider creation time (the sort
-    // is stable, so equal timestamps keep authoritative inventory order) and decide from the last
-    // completed attempt: a terminal completion after recovered errors is a success, while an error
-    // after the only terminal completion means the turn did not actually finish.
+    // is stable, so equal timestamps keep authoritative inventory order) and check per-parent
+    // ambiguity: each parent user message may have at most one non-error terminal completion, while
+    // steered turns may have one terminal completion per steered user prompt.
     const orderedCandidates = [...candidatesByMessageId.entries()]
       .sort((left, right) => left[1].createdAtMs - right[1].createdAtMs);
-    const terminalCandidates = orderedCandidates.filter(([, candidate]) => candidate.providerError === null);
-    if (terminalCandidates.length > 1) return false;
+    const candidatesByParentId = new Map<string, typeof orderedCandidates>();
+    for (const entry of orderedCandidates) {
+      const group = candidatesByParentId.get(entry[1].parentId) ?? [];
+      group.push(entry);
+      candidatesByParentId.set(entry[1].parentId, group);
+    }
+    for (const parentCandidates of candidatesByParentId.values()) {
+      const parentTerminalCandidates = parentCandidates.filter(([, candidate]) => candidate.providerError === null);
+      if (parentTerminalCandidates.length > 1) return false;
+    }
+    const hasConfirmedUnmaterializedSteer = (
+      turnPendingSteeredPromptTexts.some((entry) => entry.state !== 'uncertain')
+      || (!turnSteerOutcomeUncertain && latestSteeredUserMessageId !== null && latestSteeredUserIndex < 0)
+      || (confirmedSteerFloor?.userMessageId != null && confirmedSteerFloorUserIndex < 0)
+    );
+    const hasUncertainUnmaterializedLatestSteer = (
+      turnSteerOutcomeUncertain
+      && latestSteeredUserIndex < 0
+    );
+    if (!hasConfirmedUnmaterializedSteer && latestSteeredUserIndex >= 0) {
+      turnSteerOutcomeUncertain = false;
+    }
+    if (
+      turnSteerAwaitingResponse
+      && hasUncertainUnmaterializedLatestSteer
+      && (hadSteerSubmissionInFlightBeforeRead || !hadUncertainSteerBeforeRead)
+    ) {
+      // This inventory snapshot was fetched while a steer submission was still in flight (before it
+      // settled as uncertain); force a fresh post-settlement inventory read instead of concluding
+      // from stale history that the steer never materialized. When another submission is still in
+      // flight, its `finally` will re-trigger idle resolution once it settles (avoiding a spin loop).
+      if (steerSubmissionInFlightCount === 0) {
+        rerunMaybeResolveOnIdleAfterCurrent = true;
+      }
+      return false;
+    }
+    let latestMaterializedSteerUserMessageId: string | null = null;
+    let latestMaterializedSteerUserIndex = -1;
+    for (const steeredId of turnSteeredUserMessageIds) {
+      if (prePromptMessageIds.has(steeredId)) continue;
+      const idx = userIndexByMessageId.get(steeredId);
+      if (idx !== undefined && idx > latestMaterializedSteerUserIndex) {
+        latestMaterializedSteerUserIndex = idx;
+        latestMaterializedSteerUserMessageId = steeredId;
+      }
+    }
+    const usePreSteerFallbackForUncertainSteer = (
+      turnSteerAwaitingResponse
+      && !hasConfirmedUnmaterializedSteer
+      && hasUncertainUnmaterializedLatestSteer
+    );
+    if (
+      turnSteerAwaitingResponse
+      && hasConfirmedUnmaterializedSteer
+      && !usePreSteerFallbackForUncertainSteer
+    ) {
+      return false;
+    }
+    const filterCandidatesForFloor = (floor: Readonly<{
+      userMessageId: string | null;
+      userIndex: number;
+      preSteerUserMessageIds: ReadonlySet<string>;
+      terminalAssistantIdsBeforeSteer: ReadonlySet<string>;
+    }>, sourceCandidates: typeof orderedCandidates = orderedCandidates) => sourceCandidates.filter(([candidateMessageId, candidate]) => {
+      if (floor.terminalAssistantIdsBeforeSteer.has(candidateMessageId)) return false;
+      if (
+        candidate.parentId !== floor.userMessageId
+        && (
+          floor.preSteerUserMessageIds.has(candidate.parentId)
+          || candidate.parentId === currentUserMessageId
+        )
+      ) {
+        return false;
+      }
+      if (
+        floor.userIndex >= 0
+        && floor.userMessageId
+        && candidate.parentId !== floor.userMessageId
+      ) {
+        const parentUserIndex = userIndexByMessageId.get(candidate.parentId);
+        if (
+          candidate.inventoryIndex < floor.userIndex
+          || (parentUserIndex !== undefined && parentUserIndex < floor.userIndex)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+    const baseRelevantCandidates = turnSteerAwaitingResponse
+      ? (usePreSteerFallbackForUncertainSteer
+          ? (confirmedSteerFloor
+              ? filterCandidatesForFloor({
+                  userMessageId: confirmedSteerFloor.userMessageId,
+                  userIndex: confirmedSteerFloorUserIndex,
+                  preSteerUserMessageIds: confirmedSteerFloor.preSteerUserMessageIds,
+                  terminalAssistantIdsBeforeSteer: confirmedSteerFloor.terminalAssistantIdsBeforeSteer,
+                })
+              : orderedCandidates)
+          : filterCandidatesForFloor({
+              userMessageId: latestSteeredUserMessageId,
+              userIndex: latestSteeredUserIndex,
+              preSteerUserMessageIds: turnPreSteerUserMessageIds,
+              terminalAssistantIdsBeforeSteer: turnTerminalAssistantIdsBeforeLatestSteer,
+            }))
+      : orderedCandidates;
+    const relevantCandidates = (
+      turnSteerAwaitingResponse
+      && latestMaterializedSteerUserIndex >= 0
+      && latestMaterializedSteerUserMessageId !== null
+    )
+      ? filterCandidatesForFloor({
+          userMessageId: latestMaterializedSteerUserMessageId,
+          userIndex: latestMaterializedSteerUserIndex,
+          preSteerUserMessageIds: new Set<string>(),
+          terminalAssistantIdsBeforeSteer: new Set<string>(),
+        }, baseRelevantCandidates)
+      : baseRelevantCandidates;
+    if (relevantCandidates.length === 0) return false;
+    const terminalCandidates = relevantCandidates.filter(([, candidate]) => candidate.providerError === null);
     let chosenCandidate: (typeof orderedCandidates)[number] | null = null;
     if (terminalCandidates.length === 0) {
       // Ambiguous provider-error history is not a completion; keep failing closed through the
       // stuck-idle fallback instead of picking one error.
-      const onlyCandidate = orderedCandidates.length === 1 ? orderedCandidates[0] : undefined;
+      const onlyCandidate = relevantCandidates.length === 1 ? relevantCandidates[0] : undefined;
       if (onlyCandidate) chosenCandidate = onlyCandidate;
     } else {
-      // The last qualifying attempt decides between success and fail-closed: with exactly one
-      // terminal completion, a newer provider error means the turn did not actually finish.
-      const latest = orderedCandidates[orderedCandidates.length - 1];
+      // The last qualifying attempt decides between success and fail-closed: with at most one
+      // terminal completion per user prompt, a newer provider error means the turn did not actually finish.
+      const latest = relevantCandidates[relevantCandidates.length - 1];
       if (latest) chosenCandidate = latest;
     }
     if (!chosenCandidate) return false;
@@ -2582,6 +3544,21 @@ export function createOpenCodeServerRuntime(params: {
     const [messageId, candidate] = chosenCandidate;
     if (!messageId || !candidate) return false;
     if (candidate.providerError !== null) {
+      if (
+        usePreSteerFallbackForUncertainSteer
+        && candidate.parentId !== latestSteeredUserMessageId
+      ) {
+        // Keep an earlier prompt's error scoped to its own prompt while an uncertain steer has
+        // not yet materialized; do not tear down local turn tracking prematurely.
+        return false;
+      }
+      if (
+        turnTerminalAssistantEvidenceSeen
+        && !turnRequiresPostToolAssistantCompletion
+        && !turnSteerAwaitingResponse
+      ) {
+        return false;
+      }
       const failureText = extractOpenCodeErrorText(candidate.providerError);
       const failureError = failureText
         ? new Error(failureText)
@@ -2594,6 +3571,7 @@ export function createOpenCodeServerRuntime(params: {
         reason: 'abort',
         interruptedReason: 'provider_session_error',
       });
+      if (!isSameTurn()) return false;
       if (isAbortLikeError(failureError)) {
         params.session.sendAgentMessage(provider, { type: 'turn_aborted', id: terminalMarkerId });
       } else {
@@ -2601,6 +3579,22 @@ export function createOpenCodeServerRuntime(params: {
       }
       rejectTurn(failureError);
       return false;
+    }
+    for (const [earlierMessageId, earlierCandidate] of orderedCandidates) {
+      if (earlierMessageId === messageId) continue;
+      if (earlierCandidate.providerError !== null) continue;
+      if (earlierCandidate.text) {
+        enableDurableCommitsForLiveMessageProjection(expectedSessionId, earlierMessageId);
+        applyInlinePartTextSnapshot({
+          text: earlierCandidate.text,
+          partType: 'text',
+          remoteSessionId: expectedSessionId,
+          messageID: earlierMessageId,
+          sidechainId: null,
+        });
+      }
+      observedRemoteTextMessageIds.add(earlierMessageId);
+      noteAssistantMessageIdForActiveTurn(earlierMessageId);
     }
     if (candidate.text) {
       enableDurableCommitsForLiveMessageProjection(sessionId, messageId);
@@ -2613,6 +3607,21 @@ export function createOpenCodeServerRuntime(params: {
       });
     }
     observedRemoteTextMessageIds.add(messageId);
+    if (turnSteerAwaitingResponse) {
+      // `chosenCandidate` has already passed authoritative floor/stale filtering above.
+      // Clear steer waiting guards before handing it to `observeAssistantCompletionInfoForActiveTurn`
+      // so a post-floor reply (e.g. a delayed uncertain steer or follow-up user turn) is not rejected.
+      turnSteerAwaitingResponse = false;
+      turnSteerOutcomeUncertain = false;
+      latestSteerHadCallerMessageId = false;
+      latestSteeredUserMessageId = null;
+      latestSteerPendingTextEntry = null;
+      turnPendingSteeredPromptTexts = [];
+      confirmedSteerFloor = null;
+      deferredPreSteerTerminalAssistantInfos.clear();
+      turnTerminalAssistantIdsBeforeLatestSteer.clear();
+      turnPreSteerUserMessageIds.clear();
+    }
     return observeAssistantCompletionInfoForActiveTurn(candidate.info);
   };
 
@@ -2695,8 +3704,23 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   const failTurnAfterIdleWithoutTerminalAssistant = (): void => {
-    if (!turnDeferred || !turnPromptActive) return;
     idleWithoutTerminalAssistantTimer = null;
+    if (
+      !turnDeferred
+      || !turnPromptActive
+      || !idleSignalSeen
+      || turnInterruptedByProviderOutcome
+      || compactionInProgress
+      || activeManualCompaction
+      || turnCancelInFlightCount > 0
+      || foregroundToolTracker.hasActiveProviderWork()
+      || turnAwaitingUserResponseCount > 0
+      || (inFlightPermissionIds?.size ?? 0) > 0
+      || (inFlightQuestionIds?.size ?? 0) > 0
+      || (turnTerminalAssistantEvidenceSeen && !turnRequiresPostToolAssistantCompletion && !turnSteerAwaitingResponse)
+    ) {
+      return;
+    }
     const providerTurnId = ensureActiveLifecycleMarkerId();
     emitOpenCodeTurnFailure({ issue: buildIdleWithoutTerminalAssistantIssue(providerTurnId) });
   };
@@ -2925,6 +3949,10 @@ export function createOpenCodeServerRuntime(params: {
 
     const normalizedPartType = partType === 'reasoning' ? 'reasoning' : 'text';
     const accumulationKey = `${remoteSessionId}:${messageID}:${normalizedPartType}`;
+    pendingInlinePartSnapshotsByMessagePartKey.delete(accumulationKey);
+    if (normalizedPartType === 'text' && remoteSessionId === sessionId) {
+      pendingUnconfirmedLivePartTextByMessageId.delete(messageID);
+    }
     const accumulated = accumulatedTextByPartKey.get(accumulationKey) ?? '';
     if (accumulated === text) return;
     accumulatedTextByPartKey.set(accumulationKey, text);
@@ -3227,26 +4255,71 @@ export function createOpenCodeServerRuntime(params: {
     return work;
   };
 
+  const assertProviderRequestReplyAcknowledged = (
+    acknowledged: boolean,
+    kind: 'permissionReply' | 'questionReply' | 'questionReject',
+    requestId: string,
+  ): void => {
+    if (acknowledged !== true) {
+      throw new Error(`OpenCode ${kind} was not acknowledged for request ${requestId}`);
+    }
+  };
+
   const handleQuestionAsked = async (req: OpenCodeQuestionRequest) => {
     if (req.sessionID !== sessionId && !sidechainIdByRemoteSessionId.has(req.sessionID)) return;
     const child = sidechainIdByRemoteSessionId.get(req.sessionID);
     const questionIsStillCurrent = () => !child || sidechainIdByRemoteSessionId.get(req.sessionID) === child;
 
-    const rejectionKey = `${req.sessionID}\u0000${req.id}`;
-    const rejectionKeysForOwningTurn = pendingFailClosedQuestionRejectionKeys ?? new Set<string>();
-    pendingFailClosedQuestionRejectionKeys = rejectionKeysForOwningTurn;
-    if (rejectionKeysForOwningTurn.has(rejectionKey)) {
+    const replyKey = `${req.sessionID}\u0000${req.id}`;
+    const pendingRepliesForOwningTurn = pendingQuestionRepliesByKey ?? new Map<string, PendingQuestionReply>();
+    pendingQuestionRepliesByKey = pendingRepliesForOwningTurn;
+    const setPendingQuestionReply = (reply: PendingQuestionReply): void => {
+      pendingRepliesForOwningTurn.set(replyKey, reply);
+      if (child && questionIsStillCurrent()) {
+        pendingQuestionRepliesByKey ??= new Map<string, PendingQuestionReply>();
+        pendingQuestionRepliesByKey.set(replyKey, reply);
+      }
+    };
+    const clearPendingQuestionReply = (): void => {
+      pendingRepliesForOwningTurn.delete(replyKey);
+      if (child) {
+        pendingQuestionRepliesByKey?.delete(replyKey);
+      }
+    };
+    const existingReply = pendingRepliesForOwningTurn.get(replyKey);
+    if (existingReply) {
       const c = await ensureClient();
-      await c.questionReject({ requestId: req.id });
-      rejectionKeysForOwningTurn.delete(rejectionKey);
+      if (!questionIsStillCurrent()) return;
+      if (existingReply.kind === 'reject') {
+        assertProviderRequestReplyAcknowledged(
+          await c.questionReject({ requestId: req.id }),
+          'questionReject',
+          req.id,
+        );
+        clearPendingQuestionReply();
+        return;
+      }
+      assertProviderRequestReplyAcknowledged(
+        await c.questionReply({ requestId: req.id, answers: existingReply.answerArray }),
+        'questionReply',
+        req.id,
+      );
+      clearPendingQuestionReply();
+      if (existingReply.emitToolResult) {
+        params.session.sendAgentMessage(provider, {
+          type: 'tool-result',
+          callId: req.id,
+          output: { answers: existingReply.answers },
+          id: randomUUID(),
+        });
+      }
       return;
     }
 
     const isParentRequest = req.sessionID === sessionId;
     if (isParentRequest) {
       setThinking(false);
-      idleSignalSeen = false;
-      idleSignalSeenViaControlPlane = false;
+      clearIdleSignalState();
       if (turnPromptActive) markTurnActivity();
     }
 
@@ -3255,8 +4328,21 @@ export function createOpenCodeServerRuntime(params: {
       .filter(Boolean) as Array<Record<string, unknown>>;
 
     if (questions.length > 0 && questions.every(openCodeQuestionRecordLooksLikeInternalTitleUpdate)) {
+      const answerArray = questions.map(() => ['OK']);
       const c = await ensureClient();
-      await c.questionReply({ requestId: req.id, answers: questions.map(() => ['OK']) });
+      if (!questionIsStillCurrent()) return;
+      setPendingQuestionReply({
+        kind: 'reply',
+        answers: {},
+        answerArray,
+        emitToolResult: false,
+      });
+      assertProviderRequestReplyAcknowledged(
+        await c.questionReply({ requestId: req.id, answers: answerArray }),
+        'questionReply',
+        req.id,
+      );
+      clearPendingQuestionReply();
       return;
     }
 
@@ -3337,7 +4423,10 @@ export function createOpenCodeServerRuntime(params: {
       })),
     };
 
-    if (isParentRequest) turnAwaitingUserResponseCount += 1;
+    if (isParentRequest) {
+      turnAwaitingUserResponseCount += 1;
+      syncInFlightSteerState();
+    }
     let decision: Awaited<ReturnType<typeof params.permissionHandler.handleToolCall>>;
     try {
       decision = await params.permissionHandler.handleToolCall(req.id, 'AskUserQuestion', askUserQuestionInput);
@@ -3351,11 +4440,16 @@ export function createOpenCodeServerRuntime(params: {
         type: 'message',
         message: 'Question request handling failed. For safety, the request was rejected.',
       });
-      rejectionKeysForOwningTurn.add(rejectionKey);
+      setPendingQuestionReply({ kind: 'reject' });
       try {
         const c = await ensureClient();
-        await c.questionReject({ requestId: req.id });
-        rejectionKeysForOwningTurn.delete(rejectionKey);
+        if (!questionIsStillCurrent()) return;
+        assertProviderRequestReplyAcknowledged(
+          await c.questionReject({ requestId: req.id }),
+          'questionReject',
+          req.id,
+        );
+        clearPendingQuestionReply();
       } catch (replyError) {
         logger.debug('[OpenCodeServer] failed to reject question request after handler error', {
           requestId: req.id,
@@ -3365,15 +4459,30 @@ export function createOpenCodeServerRuntime(params: {
       }
       return;
     } finally {
-      if (isParentRequest) turnAwaitingUserResponseCount = Math.max(0, turnAwaitingUserResponseCount - 1);
+      if (isParentRequest) {
+        turnAwaitingUserResponseCount = Math.max(0, turnAwaitingUserResponseCount - 1);
+        syncInFlightSteerState();
+      }
     }
     if (!questionIsStillCurrent()) return;
     if (decision.decision === 'approved' || decision.decision === 'approved_for_session' || decision.decision === 'approved_execpolicy_amendment') {
       const answersByKey = decision.answers;
       const answers = answersByKey && typeof answersByKey === 'object' && !Array.isArray(answersByKey) ? answersByKey : {};
       const answerArray = buildQuestionAnswersArray({ questions, answersByQuestionKey: answers });
+      setPendingQuestionReply({
+        kind: 'reply',
+        answers,
+        answerArray,
+        emitToolResult: true,
+      });
       const c = await ensureClient();
-      await c.questionReply({ requestId: req.id, answers: answerArray });
+      if (!questionIsStillCurrent()) return;
+      assertProviderRequestReplyAcknowledged(
+        await c.questionReply({ requestId: req.id, answers: answerArray }),
+        'questionReply',
+        req.id,
+      );
+      clearPendingQuestionReply();
       params.session.sendAgentMessage(provider, {
         type: 'tool-result',
         callId: req.id,
@@ -3383,31 +4492,85 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
 
+    setPendingQuestionReply({ kind: 'reject' });
     const c = await ensureClient();
-    await c.questionReject({ requestId: req.id });
+    if (!questionIsStillCurrent()) return;
+    assertProviderRequestReplyAcknowledged(
+      await c.questionReject({ requestId: req.id }),
+      'questionReject',
+      req.id,
+    );
+    clearPendingQuestionReply();
   };
 
   const handlePermissionAsked = async (req: OpenCodePermissionRequest) => {
     if (req.sessionID !== sessionId && !sidechainIdByRemoteSessionId.has(req.sessionID)) return;
     const child = sidechainIdByRemoteSessionId.get(req.sessionID);
     const permissionIsStillCurrent = () => !child || sidechainIdByRemoteSessionId.get(req.sessionID) === child;
+    const replyKey = `${req.sessionID}\u0000${req.id}`;
+    const pendingRepliesForOwningTurn = pendingPermissionRepliesByKey ?? new Map<string, 'once' | 'reject'>();
+    pendingPermissionRepliesByKey = pendingRepliesForOwningTurn;
+    const setPendingPermissionReply = (reply: 'once' | 'reject'): void => {
+      pendingRepliesForOwningTurn.set(replyKey, reply);
+      if (child && permissionIsStillCurrent()) {
+        pendingPermissionRepliesByKey ??= new Map<string, 'once' | 'reject'>();
+        pendingPermissionRepliesByKey.set(replyKey, reply);
+      }
+    };
+    const clearPendingPermissionReply = (): void => {
+      pendingRepliesForOwningTurn.delete(replyKey);
+      if (child) {
+        pendingPermissionRepliesByKey?.delete(replyKey);
+      }
+    };
+    const existingReply = pendingRepliesForOwningTurn.get(replyKey);
+    if (existingReply) {
+      const c = await ensureClient();
+      if (!permissionIsStillCurrent()) return;
+      assertProviderRequestReplyAcknowledged(
+        await c.permissionReply({ requestId: req.id, reply: existingReply }),
+        'permissionReply',
+        req.id,
+      );
+      clearPendingPermissionReply();
+      return;
+    }
+    const sendRecordedPermissionReply = async (
+      clientToUse: OpenCodeServerRuntimeClient,
+      reply: 'once' | 'reject',
+    ): Promise<void> => {
+      setPendingPermissionReply(reply);
+      assertProviderRequestReplyAcknowledged(
+        await clientToUse.permissionReply({ requestId: req.id, reply }),
+        'permissionReply',
+        req.id,
+      );
+      clearPendingPermissionReply();
+    };
     const isParentRequest = req.sessionID === sessionId;
     if (isParentRequest) {
       setThinking(false);
-      idleSignalSeen = false;
-      idleSignalSeenViaControlPlane = false;
+      clearIdleSignalState();
       if (turnPromptActive) markTurnActivity();
     }
 
     const mode = params.getPermissionMode?.() ?? 'default';
     const c = await ensureClient();
+    if (!permissionIsStillCurrent()) return;
     // Mirror Happier permission mode semantics for provider-native permission prompts.
     if (mode === 'read-only' || mode === 'plan') {
-      await c.permissionReply({ requestId: req.id, reply: 'reject' });
+      await sendRecordedPermissionReply(c, 'reject');
       return;
     }
     if (mode === 'yolo' || mode === 'acceptEdits' || mode === 'bypassPermissions') {
-      await c.permissionReply({ requestId: req.id, reply: 'once' });
+      // Do not cache mode-derived automatic approvals: if delivery fails and the session switches
+      // to a stricter mode (`read-only`, `plan`, or `default`) before retry, revalidate the mode
+      // rather than replaying a stale permissive-mode approval.
+      assertProviderRequestReplyAcknowledged(
+        await c.permissionReply({ requestId: req.id, reply: 'once' }),
+        'permissionReply',
+        req.id,
+      );
       return;
     }
 
@@ -3415,7 +4578,10 @@ export function createOpenCodeServerRuntime(params: {
     try {
       const resolved = await resolvePermissionAskedToolBridge(req);
       if (!permissionIsStillCurrent()) return;
-      if (isParentRequest) turnAwaitingUserResponseCount += 1;
+      if (isParentRequest) {
+        turnAwaitingUserResponseCount += 1;
+        syncInFlightSteerState();
+      }
       try {
         decision = await params.permissionHandler.handleToolCall(
           resolved.localRequestId,
@@ -3423,10 +4589,14 @@ export function createOpenCodeServerRuntime(params: {
           resolved.toolInput,
         );
       } finally {
-        if (isParentRequest) turnAwaitingUserResponseCount = Math.max(0, turnAwaitingUserResponseCount - 1);
+        if (isParentRequest) {
+          turnAwaitingUserResponseCount = Math.max(0, turnAwaitingUserResponseCount - 1);
+          syncInFlightSteerState();
+        }
       }
     } catch (error) {
       if (!permissionIsStillCurrent()) return;
+      setPendingPermissionReply('reject');
       logger.debug('[OpenCodeServer] permission handler threw; rejecting permission request (fail-closed)', {
         requestId: req.id,
         permission: req.permission,
@@ -3437,12 +4607,18 @@ export function createOpenCodeServerRuntime(params: {
         message: 'Permission request handling failed. For safety, the request was rejected.',
       });
       try {
-        await c.permissionReply({ requestId: req.id, reply: 'reject' });
+        assertProviderRequestReplyAcknowledged(
+          await c.permissionReply({ requestId: req.id, reply: 'reject' }),
+          'permissionReply',
+          req.id,
+        );
+        clearPendingPermissionReply();
       } catch (replyError) {
         logger.debug('[OpenCodeServer] failed to reject permission request after handler error (non-fatal)', {
           requestId: req.id,
           sessionId: req.sessionID,
         }, replyError);
+        throw replyError;
       }
       return;
     }
@@ -3452,14 +4628,14 @@ export function createOpenCodeServerRuntime(params: {
     if (decision.decision === 'approved_for_session') {
       // Happier owns "always allow" persistence and scope. Always reply "once" to OpenCode so
       // vendor-side approvals never leak across sessions via a shared server process.
-      await c.permissionReply({ requestId: req.id, reply: 'once' });
+      await sendRecordedPermissionReply(c, 'once');
       return;
     }
     if (decision.decision === 'approved' || decision.decision === 'approved_execpolicy_amendment') {
-      await c.permissionReply({ requestId: req.id, reply: 'once' });
+      await sendRecordedPermissionReply(c, 'once');
       return;
     }
-    await c.permissionReply({ requestId: req.id, reply: 'reject' });
+    await sendRecordedPermissionReply(c, 'reject');
   };
 
   const ensureHandledPermissionIds = (): Set<string> => {
@@ -3482,58 +4658,256 @@ export function createOpenCodeServerRuntime(params: {
     return inFlightQuestionIds;
   };
 
-  const handleQuestionAskedBestEffort = (req: OpenCodeQuestionRequest) => {
-    if (req.sessionID !== sessionId && !sidechainIdByRemoteSessionId.has(req.sessionID)) return;
-    const handled = ensureHandledQuestionIds();
-    const inFlight = ensureInFlightQuestionIds();
-    if (handled.has(req.id) || inFlight.has(req.id)) return;
-    inFlight.add(req.id);
+  const ensureUnconfirmedPermissionBlockerIds = (): Set<string> => {
+    if (!unconfirmedPermissionBlockerIds) unconfirmedPermissionBlockerIds = new Set<string>();
+    return unconfirmedPermissionBlockerIds;
+  };
+
+  const ensureUnconfirmedQuestionBlockerIds = (): Set<string> => {
+    if (!unconfirmedQuestionBlockerIds) unconfirmedQuestionBlockerIds = new Set<string>();
+    return unconfirmedQuestionBlockerIds;
+  };
+
+  const handleQuestionAskedBestEffort = (
+    req: OpenCodeQuestionRequest,
+    opts?: Readonly<{ fromInventoryRefresh?: boolean }>,
+  ) => {
+    const isParentRequest = req.sessionID === sessionId;
+    const owningChild = !isParentRequest ? sidechainIdByRemoteSessionId.get(req.sessionID) : undefined;
+    if (!isParentRequest && !owningChild) return;
+    const requestKey = `${req.sessionID}\u0000${req.id}`;
+    if (isParentRequest) {
+      const handled = ensureHandledQuestionIds();
+      const inFlight = ensureInFlightQuestionIds();
+      const unconfirmed = ensureUnconfirmedQuestionBlockerIds();
+      if (handled.has(req.id) || inFlight.has(req.id)) return;
+      const wasAlreadyUnconfirmed = unconfirmed.has(req.id);
+      if (turnPromptActive && idleSignalSeen) {
+        clearIdleSignalState();
+        clearIdleWithoutTerminalAssistantTimer();
+      }
+      inFlight.add(req.id);
+      syncInFlightSteerState();
+      let replyAcknowledged = false;
+      void handleQuestionAsked(req)
+        .then(() => {
+          handled.add(req.id);
+          unconfirmed.delete(req.id);
+          replyAcknowledged = true;
+        })
+        .catch((error) => {
+          logger.debug('[OpenCodeServer] question handler failed (non-fatal)', error);
+        })
+        .finally(() => {
+          inFlight.delete(req.id);
+          if (!replyAcknowledged && !handled.has(req.id) && req.sessionID === sessionId) {
+            unconfirmed.add(req.id);
+            if (unconfirmed === unconfirmedQuestionBlockerIds && (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed)) {
+              scheduleAuthoritativeRequestInventoryRefresh?.();
+            }
+          }
+          syncInFlightSteerState();
+        });
+      return;
+    }
+
+    if (handledChildQuestionReplyKeys.has(requestKey) || inFlightChildQuestionReplyKeys.has(requestKey)) return;
+    const wasAlreadyUnconfirmed = unconfirmedChildQuestionReplyKeys.has(requestKey);
+    const attemptToken = {};
+    inFlightChildQuestionReplyKeys.set(requestKey, attemptToken);
+    let replyAcknowledged = false;
     void handleQuestionAsked(req)
       .then(() => {
-        handled.add(req.id);
+        if (sidechainIdByRemoteSessionId.get(req.sessionID) === owningChild) {
+          handledChildQuestionReplyKeys.add(requestKey);
+          unconfirmedChildQuestionReplyKeys.delete(requestKey);
+          if (!hasPendingChildReplyRecovery()) {
+            clearChildReplyRecoveryTimer();
+          }
+        }
+        replyAcknowledged = true;
       })
       .catch((error) => {
         logger.debug('[OpenCodeServer] question handler failed (non-fatal)', error);
       })
       .finally(() => {
-        inFlight.delete(req.id);
+        if (inFlightChildQuestionReplyKeys.get(requestKey) === attemptToken) {
+          inFlightChildQuestionReplyKeys.delete(requestKey);
+        }
+        if (
+          !replyAcknowledged
+          && !handledChildQuestionReplyKeys.has(requestKey)
+          && sidechainIdByRemoteSessionId.get(req.sessionID) === owningChild
+        ) {
+          if (!wasAlreadyUnconfirmed) {
+            logger.warnFile('[OpenCodeServer] Child question reply failed; scheduling recovery retry', {
+              sessionId: req.sessionID,
+              requestId: req.id,
+            });
+          }
+          unconfirmedChildQuestionReplyKeys.add(requestKey);
+          if (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed) {
+            scheduleAuthoritativeRequestInventoryRefresh?.();
+          } else {
+            scheduleChildReplyRecoveryBackoff();
+          }
+        }
       });
   };
 
-  const handlePermissionAskedBestEffort = (req: OpenCodePermissionRequest) => {
-    if (req.sessionID !== sessionId && !sidechainIdByRemoteSessionId.has(req.sessionID)) return;
-    const handled = ensureHandledPermissionIds();
-    const inFlight = ensureInFlightPermissionIds();
-    if (handled.has(req.id) || inFlight.has(req.id)) return;
-    inFlight.add(req.id);
+  const handlePermissionAskedBestEffort = (
+    req: OpenCodePermissionRequest,
+    opts?: Readonly<{ fromInventoryRefresh?: boolean }>,
+  ) => {
+    const isParentRequest = req.sessionID === sessionId;
+    const owningChild = !isParentRequest ? sidechainIdByRemoteSessionId.get(req.sessionID) : undefined;
+    if (!isParentRequest && !owningChild) return;
+    const requestKey = `${req.sessionID}\u0000${req.id}`;
+    if (isParentRequest) {
+      const handled = ensureHandledPermissionIds();
+      const inFlight = ensureInFlightPermissionIds();
+      const unconfirmed = ensureUnconfirmedPermissionBlockerIds();
+      if (handled.has(req.id) || inFlight.has(req.id)) return;
+      const wasAlreadyUnconfirmed = unconfirmed.has(req.id);
+      if (turnPromptActive && idleSignalSeen) {
+        clearIdleSignalState();
+        clearIdleWithoutTerminalAssistantTimer();
+      }
+      inFlight.add(req.id);
+      syncInFlightSteerState();
+      let replyAcknowledged = false;
+      void handlePermissionAsked(req)
+        .then(() => {
+          handled.add(req.id);
+          unconfirmed.delete(req.id);
+          replyAcknowledged = true;
+        })
+        .catch((error) => {
+          logger.debug('[OpenCodeServer] permission handler failed (non-fatal)', error);
+        })
+        .finally(() => {
+          inFlight.delete(req.id);
+          if (!replyAcknowledged && !handled.has(req.id) && req.sessionID === sessionId) {
+            unconfirmed.add(req.id);
+            if (unconfirmed === unconfirmedPermissionBlockerIds && (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed)) {
+              scheduleAuthoritativeRequestInventoryRefresh?.();
+            }
+          }
+          syncInFlightSteerState();
+        });
+      return;
+    }
+
+    if (handledChildPermissionReplyKeys.has(requestKey) || inFlightChildPermissionReplyKeys.has(requestKey)) return;
+    const wasAlreadyUnconfirmed = unconfirmedChildPermissionReplyKeys.has(requestKey);
+    const attemptToken = {};
+    inFlightChildPermissionReplyKeys.set(requestKey, attemptToken);
+    let replyAcknowledged = false;
     void handlePermissionAsked(req)
       .then(() => {
-        handled.add(req.id);
+        if (sidechainIdByRemoteSessionId.get(req.sessionID) === owningChild) {
+          handledChildPermissionReplyKeys.add(requestKey);
+          unconfirmedChildPermissionReplyKeys.delete(requestKey);
+          if (!hasPendingChildReplyRecovery()) {
+            clearChildReplyRecoveryTimer();
+          }
+        }
+        replyAcknowledged = true;
       })
       .catch((error) => {
         logger.debug('[OpenCodeServer] permission handler failed (non-fatal)', error);
       })
       .finally(() => {
-        inFlight.delete(req.id);
+        if (inFlightChildPermissionReplyKeys.get(requestKey) === attemptToken) {
+          inFlightChildPermissionReplyKeys.delete(requestKey);
+        }
+        if (
+          !replyAcknowledged
+          && !handledChildPermissionReplyKeys.has(requestKey)
+          && sidechainIdByRemoteSessionId.get(req.sessionID) === owningChild
+        ) {
+          if (!wasAlreadyUnconfirmed) {
+            logger.warnFile('[OpenCodeServer] Child permission reply failed; scheduling recovery retry', {
+              sessionId: req.sessionID,
+              requestId: req.id,
+            });
+          }
+          unconfirmedChildPermissionReplyKeys.add(requestKey);
+          if (!opts?.fromInventoryRefresh || !wasAlreadyUnconfirmed) {
+            scheduleAuthoritativeRequestInventoryRefresh?.();
+          } else {
+            scheduleChildReplyRecoveryBackoff();
+          }
+        }
       });
   };
 
-  let authoritativeRequestInventoryRefreshInFlight: Promise<void> | null = null;
   scheduleAuthoritativeRequestInventoryRefresh = () => {
-    if (authoritativeRequestInventoryRefreshInFlight) return;
-    const work = (async () => {
+    if (authoritativeRequestInventoryRefreshInFlight) {
+      authoritativeRequestInventoryRefreshRerunRequested = true;
+      return;
+    }
+    const refreshSessionId = sessionId;
+    const refreshTurnToken = currentTurnInstanceToken;
+    const refreshParentRequestEpoch = parentRequestEpoch;
+    const unconfirmedPermIdsBeforeRead = new Set(unconfirmedPermissionBlockerIds ?? []);
+    const unconfirmedQuestionIdsBeforeRead = new Set(unconfirmedQuestionBlockerIds ?? []);
+    const unconfirmedChildPermKeysBeforeRead = new Set(unconfirmedChildPermissionReplyKeys);
+    const unconfirmedChildQuestionKeysBeforeRead = new Set(unconfirmedChildQuestionReplyKeys);
+    authoritativeRequestInventoryRefreshRerunRequested = false;
+    let needsChildRecoveryBackoff = false;
+    let work: Promise<void> | null = null;
+    work = (async () => {
       const c = await ensureClient();
       const [permissionsResult, questionsResult] = await Promise.allSettled([
         c.permissionList(),
         c.questionList(),
       ]);
+      if (
+        authoritativeRequestInventoryRefreshInFlight !== work
+        || c !== client
+        || sessionId !== refreshSessionId
+      ) {
+        return;
+      }
+      const isSameParentTurn = (
+        parentRequestEpoch === refreshParentRequestEpoch
+        && currentTurnInstanceToken === refreshTurnToken
+      );
 
       if (permissionsResult.status === 'fulfilled') {
+        const activeParentPermissionIds = new Set<string>();
+        const activeChildPermissionKeys = new Set<string>();
         for (const raw of permissionsResult.value) {
           const request = parsePermissionRequest(raw);
-          if (request) handlePermissionAskedBestEffort(request);
+          if (!request) continue;
+          if (request.sessionID === sessionId) {
+            activeParentPermissionIds.add(request.id);
+            if (isSameParentTurn) {
+              handlePermissionAskedBestEffort(request, { fromInventoryRefresh: true });
+            }
+          } else if (sidechainIdByRemoteSessionId.has(request.sessionID)) {
+            activeChildPermissionKeys.add(`${request.sessionID}\u0000${request.id}`);
+            handlePermissionAskedBestEffort(request, { fromInventoryRefresh: true });
+          }
+        }
+        if (isSameParentTurn && unconfirmedPermissionBlockerIds && unconfirmedPermIdsBeforeRead.size > 0) {
+          for (const id of unconfirmedPermIdsBeforeRead) {
+            if (!activeParentPermissionIds.has(id)) {
+              unconfirmedPermissionBlockerIds.delete(id);
+            }
+          }
+          syncInFlightSteerState();
+        }
+        for (const key of unconfirmedChildPermKeysBeforeRead) {
+          if (!activeChildPermissionKeys.has(key)) {
+            unconfirmedChildPermissionReplyKeys.delete(key);
+          }
         }
       } else {
+        if (unconfirmedChildPermissionReplyKeys.size > 0) {
+          needsChildRecoveryBackoff = true;
+        }
         logger.debug('[OpenCodeServer] failed to refresh active permission requests (non-fatal)', {
           sessionId,
           error: permissionsResult.reason,
@@ -3541,20 +4915,53 @@ export function createOpenCodeServerRuntime(params: {
       }
 
       if (questionsResult.status === 'fulfilled') {
+        const activeParentQuestionIds = new Set<string>();
+        const activeChildQuestionKeys = new Set<string>();
         for (const raw of questionsResult.value) {
           const request = parseQuestionRequest(raw);
-          if (request) handleQuestionAskedBestEffort(request);
+          if (!request) continue;
+          if (request.sessionID === sessionId) {
+            activeParentQuestionIds.add(request.id);
+            if (isSameParentTurn) {
+              handleQuestionAskedBestEffort(request, { fromInventoryRefresh: true });
+            }
+          } else if (sidechainIdByRemoteSessionId.has(request.sessionID)) {
+            activeChildQuestionKeys.add(`${request.sessionID}\u0000${request.id}`);
+            handleQuestionAskedBestEffort(request, { fromInventoryRefresh: true });
+          }
+        }
+        if (isSameParentTurn && unconfirmedQuestionBlockerIds && unconfirmedQuestionIdsBeforeRead.size > 0) {
+          for (const id of unconfirmedQuestionIdsBeforeRead) {
+            if (!activeParentQuestionIds.has(id)) {
+              unconfirmedQuestionBlockerIds.delete(id);
+            }
+          }
+          syncInFlightSteerState();
+        }
+        for (const key of unconfirmedChildQuestionKeysBeforeRead) {
+          if (!activeChildQuestionKeys.has(key)) {
+            unconfirmedChildQuestionReplyKeys.delete(key);
+          }
         }
       } else {
+        if (unconfirmedChildQuestionReplyKeys.size > 0) {
+          needsChildRecoveryBackoff = true;
+        }
         logger.debug('[OpenCodeServer] failed to refresh active question requests (non-fatal)', {
           sessionId,
           error: questionsResult.reason,
         });
       }
+      if (!hasPendingChildReplyRecovery()) {
+        clearChildReplyRecoveryTimer();
+      }
     })();
     authoritativeRequestInventoryRefreshInFlight = work;
     void work
       .catch((error) => {
+        if (hasPendingChildReplyRecovery()) {
+          needsChildRecoveryBackoff = true;
+        }
         logger.debug('[OpenCodeServer] active request inventory refresh failed (non-fatal)', {
           sessionId,
           error,
@@ -3563,6 +4970,14 @@ export function createOpenCodeServerRuntime(params: {
       .finally(() => {
         if (authoritativeRequestInventoryRefreshInFlight === work) {
           authoritativeRequestInventoryRefreshInFlight = null;
+          if (authoritativeRequestInventoryRefreshRerunRequested && sessionId) {
+            authoritativeRequestInventoryRefreshRerunRequested = false;
+            scheduleAuthoritativeRequestInventoryRefresh?.();
+          } else if (needsChildRecoveryBackoff && hasPendingChildReplyRecovery()) {
+            scheduleChildReplyRecoveryBackoff();
+          } else if (!hasPendingChildReplyRecovery()) {
+            clearChildReplyRecoveryTimer();
+          }
         }
       });
   };
@@ -3750,6 +5165,16 @@ export function createOpenCodeServerRuntime(params: {
 
     if (type === 'server.connected') {
       markServerConnected();
+      if (
+        (unconfirmedPermissionBlockerIds?.size ?? 0) > 0
+        || (unconfirmedQuestionBlockerIds?.size ?? 0) > 0
+        || unconfirmedChildPermissionReplyKeys.size > 0
+        || unconfirmedChildQuestionReplyKeys.size > 0
+      ) {
+        clearChildReplyRecoveryTimer();
+        scheduleAuthoritativeRequestInventoryRefresh?.();
+      }
+      syncInFlightSteerState();
       if (options.reconcileTranscriptOnConnect !== false) {
         // Origin-agnostic catch-up after reconnect: mirror external (e.g. TUI-authored) turns that
         // landed while disconnected. The initial owned-session attach is already anchored at the
@@ -3787,9 +5212,11 @@ export function createOpenCodeServerRuntime(params: {
             activeManualCompaction = null;
           }
         }
+        syncInFlightSteerState();
         return;
       }
       sendContextCompactionEvent(compactionEvent);
+      syncInFlightSteerState();
       return;
     }
 
@@ -3853,17 +5280,40 @@ export function createOpenCodeServerRuntime(params: {
         pendingInlinePartSnapshotsByMessagePartKey.delete(`${infoSessionId}:${infoMessageId}:text`);
         pendingInlinePartSnapshotsByMessagePartKey.delete(`${infoSessionId}:${infoMessageId}:reasoning`);
         noteUserMessageIdForActiveTurn(infoMessageId);
+        const pendingLiveUserText = pendingUnconfirmedLivePartTextByMessageId.get(infoMessageId);
+        if (pendingLiveUserText !== undefined) {
+          pendingUnconfirmedLivePartTextByMessageId.delete(infoMessageId);
+          liveConfirmedUserTextByMessageId.set(infoMessageId, pendingLiveUserText);
+          reconcileLiveObservedUserMessagesAgainstPendingSteers();
+        }
+      } else if (infoMessageId) {
+        pendingUnconfirmedLivePartTextByMessageId.delete(infoMessageId);
       }
+      let admittedLiveAssistant = false;
       if (infoMessageId && (projection.kind === 'compaction_internal' || projection.kind === 'ignored_internal')) {
         suppressLiveMessageProjection(infoSessionId, infoMessageId);
       } else if (infoMessageId && projection.kind === 'assistant_transcript') {
         const knownLiveAssistant = liveMessageProjectionByKey.get(buildLiveMessageKey(infoSessionId, infoMessageId)) === 'assistant';
-        if (!isPrePromptMessageId(infoMessageId) || knownLiveAssistant || classifyOpenCodeAssistantCompletion(info).kind !== 'terminal_success') {
+        const infoParentId = readNonBlankOpaqueIdentifier(info.parentID);
+        const parentedToCurrentTurnUser = Boolean(
+          infoParentId
+          && (infoParentId === turnUserMessageId || (!isPrePromptMessageId(infoParentId) && turnUserMessageIds.has(infoParentId)))
+        );
+        if (
+          !isPrePromptMessageId(infoMessageId)
+          || knownLiveAssistant
+          || parentedToCurrentTurnUser
+          || classifyOpenCodeAssistantCompletion(info).kind !== 'terminal_success'
+        ) {
           enableDurableCommitsForLiveMessageProjection(infoSessionId, infoMessageId);
+          admittedLiveAssistant = true;
+        } else {
+          pendingInlinePartSnapshotsByMessagePartKey.delete(`${infoSessionId}:${infoMessageId}:text`);
+          pendingInlinePartSnapshotsByMessagePartKey.delete(`${infoSessionId}:${infoMessageId}:reasoning`);
         }
       }
       if (infoMessageId && (
-        projection.kind === 'assistant_transcript'
+        (projection.kind === 'assistant_transcript' && admittedLiveAssistant)
         || projection.kind === 'compaction_internal'
         || projection.kind === 'ignored_internal'
       )) {
@@ -3896,9 +5346,10 @@ export function createOpenCodeServerRuntime(params: {
       if (partID && partType) partTypeByPartKey.set(`${sessionID}:${partID}`, partType);
       const maybeTool = parseOpenCodeToolPart(part);
       if (maybeTool) {
-        if (!sidechainId && turnPromptActive) {
-          idleSignalSeen = false;
-          idleSignalSeenViaControlPlane = false;
+        if (!sidechainId && turnPromptActive && idleSignalSeen) {
+          clearIdleSignalState();
+          clearIdleWithoutTerminalAssistantTimer();
+          syncInFlightSteerState();
         }
         return forwardLiveToolPart(maybeTool, sidechainId);
       }
@@ -3912,17 +5363,47 @@ export function createOpenCodeServerRuntime(params: {
           ? projection.text
           : ''
       );
+      const liveMessageProjection = liveMessageProjectionByKey.get(buildLiveMessageKey(sessionID, messageID));
+      const providerAssistant = liveMessageProjection === 'assistant';
+      const providerUser = liveMessageProjection === 'user';
       if (
-        turnPromptActive
+        !providerAssistant
+        && turnPromptActive
         && inlineText
         && messageID
         && sessionID === sessionId
-        && (turnUserMessageIds.has(messageID) || inlineTextMatchesCurrentPromptForActiveTurn(inlineText))
+        && (providerUser || turnUserMessageIds.has(messageID) || inlineTextMatchesCurrentPromptForActiveTurn(inlineText))
       ) {
-        noteUserMessageIdForActiveTurn(messageID);
+        if (providerUser || turnUserMessageIds.has(messageID)) {
+          noteUserMessageIdForActiveTurn(messageID);
+          if (providerUser && projection.kind === 'transcript_text') {
+            liveConfirmedUserTextByMessageId.set(messageID, inlineText);
+            reconcileLiveObservedUserMessagesAgainstPendingSteers();
+          }
+          return;
+        }
+        if (
+          !liveMessageProjection
+          && !isPrePromptMessageId(messageID)
+          && inlineTextMatchesCurrentPromptForActiveTurn(inlineText)
+        ) {
+          // Retain speculative prompt-matching text as a pending snapshot until the provider
+          // confirms the message role: `user_transcript` discards it and reconciles steers, while
+          // `assistant_transcript` flushes it into the transcript before task_complete.
+          queuePendingInlinePartSnapshot({
+            text: inlineText,
+            partType,
+            remoteSessionId: sessionID,
+            messageID,
+            sidechainId,
+          });
+          if (projection.kind === 'transcript_text') {
+            pendingUnconfirmedLivePartTextByMessageId.set(messageID, inlineText);
+          }
+          return;
+        }
         return;
       }
-      const providerAssistant = liveMessageProjectionByKey.get(buildLiveMessageKey(sessionID, messageID)) === 'assistant';
       if (!turnPromptActive && inlineText && messageID && !providerAssistant) {
         if (!liveMessageProjectionByKey.has(buildLiveMessageKey(sessionID, messageID))) {
           queuePendingInlinePartSnapshot({ text: inlineText, partType, remoteSessionId: sessionID, messageID, sidechainId });
@@ -3946,9 +5427,10 @@ export function createOpenCodeServerRuntime(params: {
         } else if (!sidechainId) {
           return;
         }
-        if (!sidechainId) {
-          idleSignalSeen = false;
-          idleSignalSeenViaControlPlane = false;
+        if (!sidechainId && idleSignalSeen) {
+          clearIdleSignalState();
+          clearIdleWithoutTerminalAssistantTimer();
+          syncInFlightSteerState();
         }
         applyInlinePartTextSnapshot({
           text: inlineText,
@@ -3986,9 +5468,6 @@ export function createOpenCodeServerRuntime(params: {
         return;
       }
       const accumulationKey = `${sessionID}:${messageID}:${partType === 'reasoning' ? 'reasoning' : 'text'}`;
-      const accumulated = accumulatedTextByPartKey.get(accumulationKey) ?? '';
-      const nextAccumulated = delta.startsWith(accumulated) ? delta : accumulated + delta;
-      accumulatedTextByPartKey.set(accumulationKey, nextAccumulated);
       if (
         suppressedLivePartKeys.has(buildLivePartKey(sessionID, partID))
         || liveMessageProjectionByKey.get(buildLiveMessageKey(sessionID, messageID)) === 'suppressed'
@@ -4000,9 +5479,21 @@ export function createOpenCodeServerRuntime(params: {
       if (sessionID === sessionId) {
         if (!providerAssistant && !shouldTreatMessageIdAsTurnActivity(messageID)) return;
       }
-      if (!sidechainId && turnPromptActive) {
-        idleSignalSeen = false;
-        idleSignalSeenViaControlPlane = false;
+      const pendingSnapshot = pendingInlinePartSnapshotsByMessagePartKey.get(accumulationKey);
+      if (pendingSnapshot) {
+        pendingInlinePartSnapshotsByMessagePartKey.delete(accumulationKey);
+        if (partType !== 'reasoning' && sessionID === sessionId) {
+          pendingUnconfirmedLivePartTextByMessageId.delete(messageID);
+        }
+        applyInlinePartTextSnapshot(pendingSnapshot);
+      }
+      const accumulated = accumulatedTextByPartKey.get(accumulationKey) ?? '';
+      const nextAccumulated = delta.startsWith(accumulated) ? delta : accumulated + delta;
+      accumulatedTextByPartKey.set(accumulationKey, nextAccumulated);
+      if (!sidechainId && turnPromptActive && idleSignalSeen) {
+        clearIdleSignalState();
+        clearIdleWithoutTerminalAssistantTimer();
+        syncInFlightSteerState();
       }
       const deltaOut = delta.startsWith(accumulated) ? delta.slice(accumulated.length) : delta;
       if (!deltaOut) return;
@@ -4066,9 +5557,18 @@ export function createOpenCodeServerRuntime(params: {
       const statusType = normalizeString(statusRec?.type);
       if (statusType === 'busy') {
         providerObservedBusy = true;
+        if (turnPromptActive) {
+          statusPollBusySeen = true;
+          turnControlPlanePollEpoch += 1;
+        }
+        currentTurnInstanceToken ??= {};
+        idleSignalSeen = false;
+        idleSignalSeenViaControlPlane = false;
+        turnInterruptedByProviderOutcome = false;
         clearIdleWithoutTerminalAssistantTimer();
         setThinking(true);
         markOpenCodeSessionActive();
+        syncInFlightSteerState();
       }
       if (statusType === 'retry' && statusRec) {
         failActiveTurnOnRetryStatus(statusRec);
@@ -4076,11 +5576,16 @@ export function createOpenCodeServerRuntime(params: {
       }
       if (statusType === 'idle') {
         providerObservedBusy = false;
+        if (!turnInFlight) {
+          currentTurnInstanceToken = null;
+        }
         if (turnPromptActive) {
           idleSignalSeen = true;
           idleSignalSeenViaControlPlane = false;
+          syncInFlightSteerState();
           void maybeResolveTurnOnIdleSignal();
         } else {
+          syncInFlightSteerState();
           settleThinkingOnOpenCodeIdleSignal();
           return flushAndClearStreamWriters({ reason: 'turn-end' }).then(() => scheduleExternalSessionTranscriptProjection());
         }
@@ -4095,11 +5600,23 @@ export function createOpenCodeServerRuntime(params: {
       const sessionID = identity?.sessionId ?? '';
       if (!sessionID || sessionID !== sessionId) return;
       providerObservedBusy = false;
+      if (!turnInFlight) {
+        currentTurnInstanceToken = null;
+      }
       if (turnPromptActive) {
         idleSignalSeen = true;
         idleSignalSeenViaControlPlane = false;
+        const isInterruptedOutcome = normalizeString(rec.executionOutcome) === 'interrupted';
+        if (isInterruptedOutcome && (promptDispatchedForActiveTurn || statusPollBusySeen || turnActivitySeen)) {
+          turnInterruptedByProviderOutcome = true;
+          clearIdleWithoutTerminalAssistantTimer();
+        } else if (!isInterruptedOutcome) {
+          turnInterruptedByProviderOutcome = false;
+        }
+        syncInFlightSteerState();
         void maybeResolveTurnOnIdleSignal();
       } else {
+        syncInFlightSteerState();
         settleThinkingOnOpenCodeIdleSignal();
         return flushAndClearStreamWriters({ reason: 'turn-end' }).then(() => scheduleExternalSessionTranscriptProjection());
       }
@@ -4116,6 +5633,7 @@ export function createOpenCodeServerRuntime(params: {
       const detail = extractOpenCodeErrorText(rec.error);
       if (!isExpectedExplicitCancelError && openCodeErrorLooksLikeContextOverflow(rec.error ?? rec)) {
         compactionInProgress = true;
+        syncInFlightSteerState();
         setThinking(false);
         void flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'context_overflow_compaction' }).catch(() => {});
         const sanitizedErrorPreview = formatErrorForUi(rec.error ?? rec, { maxChars: 1_000 }).trim();
@@ -4129,6 +5647,12 @@ export function createOpenCodeServerRuntime(params: {
           providerSessionId: sessionID,
           ...(sanitizedErrorPreview ? { sanitizedErrorPreview } : {}),
         });
+        return;
+      }
+      if (confirmedInterruptInFlightForSessionId === sessionID) {
+        // An active Pending `interrupt_and_send` is awaiting provider abort confirmation:
+        // do not eagerly reject the local turn or emit duplicate abort markers until
+        // `cancelActiveTurnForInterrupt` confirms the abort and owns teardown.
         return;
       }
       if (turnPromptActive && !isExpectedExplicitCancelError) {
@@ -4167,9 +5691,11 @@ export function createOpenCodeServerRuntime(params: {
 
   const resetRuntimeState = () => {
     providerObservedBusy = false;
+    activeManualCompaction = null;
     turnDeferred = null;
     turnInFlight = false;
     resetTurnEventState();
+    syncInFlightSteerState();
   };
 
   const invalidateMcpServersForCurrentDirectory = (): void => {
@@ -4344,24 +5870,37 @@ export function createOpenCodeServerRuntime(params: {
     getSessionId: () => sessionId,
     getManagedServerIdentity: () => client?.getManagedServerIdentity() ?? null,
     shouldResumeAfterPermissionModeChange: () => true,
-    supportsInFlightSteer: () => client?.supportsInFlightSteer() === true,
+    supportsInFlightSteer,
+    canSteerPrompt,
+    getActiveTurnToken: () => currentTurnInstanceToken,
+    invalidatePublishedInFlightSteerState: () => {
+      lastPublishedInFlightSteerState = null;
+    },
     isProviderNativeCommand: async (prompt: string) => (await resolveNativeCommand(prompt)) !== null,
+    supportsNativeCommandInFlightSteer: () => false,
     isTurnInFlight: () => turnInFlight || providerObservedBusy,
     probeTurnLiveness: probeFinalTurnLivenessBeforeDeadlockAbort,
 
     beginTurn(): void {
       abortSuppressionGeneration += 1;
       suppressSessionErrorAbortNotificationForSessionId = null;
+      confirmedInterruptSuppressionGeneration += 1;
+      confirmedInterruptInFlightForSessionId = null;
       turnInFlight = true;
+      currentTurnInstanceToken = {};
+      promptDispatchedForActiveTurn = false;
       pendingTurnToolForwardingWork = new Set<Promise<void>>();
       turnPromptActive = false;
       turnActivitySeen = false;
       idleSignalSeen = false;
       idleSignalSeenViaControlPlane = false;
+      turnInterruptedByProviderOutcome = false;
+      statusPollBusySeen = false;
       beginFreshTurnChangeCollection();
       activeLifecycleMarkerId = randomUUID();
       params.session.sendAgentMessage(provider, { type: 'task_started', id: activeLifecycleMarkerId });
       setThinking(true);
+      syncInFlightSteerState();
     },
 
     async listSkills(): Promise<unknown> {
@@ -4408,6 +5947,7 @@ export function createOpenCodeServerRuntime(params: {
         attachSubscriptionIfNeeded(c);
         publishDynamicSessionOptionsBestEffort();
         publishNativeTodosWorkStateBestEffort();
+        syncInFlightSteerState();
         const snapshot = params.session.getMetadataSnapshot();
         const existingVendorSessionId = readOpenCodeSessionRuntimeHandleFromMetadata(snapshot).vendorSessionId ?? '';
         const marker = snapshot && typeof snapshot === 'object' ? (snapshot as any).opencodeResumeHistoryImportV1 : null;
@@ -4477,6 +6017,7 @@ export function createOpenCodeServerRuntime(params: {
       attachSubscriptionIfNeeded(c);
       publishDynamicSessionOptionsBestEffort();
       publishNativeTodosWorkStateBestEffort();
+      syncInFlightSteerState();
       await drainPendingAfterStartOrLoad();
       return sessionId!;
     },
@@ -4490,47 +6031,433 @@ export function createOpenCodeServerRuntime(params: {
 
     async steerPrompt(
       prompt: string,
-      identity?: InFlightSteerPromptOptions & Readonly<{ onProviderPromptAccepted?: () => void }>,
+      identity?: InFlightSteerPromptOptions & Readonly<{
+        onProviderPromptAccepted?: () => void;
+        onProviderPromptRejected?: () => void;
+      }>,
     ): Promise<void> {
       const promptSessionId = sessionId;
       const activeTurn = turnDeferred;
+      const expectedTurnToken = identity?.expectedTurnToken;
+      const isExpectedTurnTokenMatchingCurrent = (): boolean => (
+        expectedTurnToken === undefined
+        || (
+          expectedTurnToken !== null
+          && currentTurnInstanceToken !== null
+          && expectedTurnToken === currentTurnInstanceToken
+        )
+      );
+      const invalidatePublishedStateIfCurrentTurn = (): void => {
+        if (isExpectedTurnTokenMatchingCurrent() && lastPublishedInFlightSteerState?.available !== false) {
+          lastPublishedInFlightSteerState = null;
+        }
+      };
+      const rejectBeforeEffect = (message: string, cause?: unknown): never => {
+        invalidatePublishedStateIfCurrentTurn();
+        identity?.onProviderPromptRejected?.();
+        throw new ProviderPromptSubmissionRejectedBeforeEffectError(
+          'provider_unavailable_before_acceptance',
+          cause ?? new Error(message),
+        );
+      };
       if (!promptSessionId || (!turnInFlight && !providerObservedBusy)) {
-        throw new Error('OpenCode in-flight steer requires an active turn');
+        return rejectBeforeEffect('OpenCode in-flight steer requires an active turn');
       }
-      const c = await ensureClient();
-      if (!c.supportsInFlightSteer()) {
-        throw new Error('OpenCode server dialect does not support in-flight steer');
+      if (!isExpectedTurnTokenMatchingCurrent()) {
+        return rejectBeforeEffect('OpenCode target turn ended before in-flight steer delivery');
       }
-
-      const nativeCommand = await resolveNativeCommand(prompt);
-      const localIds = [...new Set([
-        ...(identity?.localId === undefined ? [] : [identity.localId]),
-        ...(identity?.localIds ?? []),
-      ].map(readNonBlankOpaqueIdentifier).filter((value): value is string => value !== null))];
-      const messageId = !nativeCommand && localIds.length === 1
-        ? (await resolveOrCreateUserMessageId(localIds[0] ?? null)) ?? undefined
-        : undefined;
-      const parts = await buildOpenCodePromptParts({
-        cwd: params.directory,
-        text: nativeCommand ? '' : (typeof prompt === 'string' ? prompt : ''),
-        metadata: identity?.metadata,
+      const previousSteerSubmission = steerPromptSubmissionChain;
+      let releaseSteerSubmission!: () => void;
+      const currentSteerSubmission = new Promise<void>((resolve) => {
+        releaseSteerSubmission = resolve;
       });
-
-      if (turnDeferred !== activeTurn || sessionId !== promptSessionId || (!turnInFlight && !providerObservedBusy)) {
-        throw new Error('OpenCode active turn ended before in-flight steer delivery');
+      steerPromptSubmissionChain = previousSteerSubmission.then(() => currentSteerSubmission);
+      try {
+      await previousSteerSubmission;
+      if (
+        turnDeferred !== activeTurn
+        || sessionId !== promptSessionId
+        || !isExpectedTurnTokenMatchingCurrent()
+        || (!turnInFlight && !providerObservedBusy)
+      ) {
+        return rejectBeforeEffect('OpenCode active turn ended before in-flight steer delivery');
       }
-      if (messageId) observedRemoteTextMessageIds.add(messageId);
+      let c: OpenCodeServerRuntimeClient;
+      let nativeCommand: Awaited<ReturnType<typeof resolveNativeCommand>> = null;
+      let messageId: string | undefined;
+      let parts: Awaited<ReturnType<typeof buildOpenCodePromptParts>>;
+      try {
+        c = await ensureClient();
+        if (!c.supportsInFlightSteer()) {
+          return rejectBeforeEffect('OpenCode server dialect does not support in-flight steer');
+        }
+        if (!canSteerPrompt() || !isExpectedTurnTokenMatchingCurrent()) {
+          return rejectBeforeEffect('OpenCode active turn is not currently steerable');
+        }
+        nativeCommand = await resolveNativeCommand(prompt);
+        const localIds = [...new Set([
+          ...(identity?.localId === undefined ? [] : [identity.localId]),
+          ...(identity?.localIds ?? []),
+        ].map(readNonBlankOpaqueIdentifier).filter((value): value is string => value !== null))];
+        messageId = !nativeCommand && !omitCustomMessageIdForResumedSession && localIds.length === 1
+          ? (await resolveOrCreateUserMessageId(localIds[0] ?? null)) ?? undefined
+          : undefined;
+        parts = await buildOpenCodePromptParts({
+          cwd: params.directory,
+          text: nativeCommand ? '' : (typeof prompt === 'string' ? prompt : ''),
+          metadata: identity?.metadata,
+        });
+      } catch (error) {
+        if (error instanceof ProviderPromptSubmissionRejectedBeforeEffectError) {
+          throw error;
+        }
+        return rejectBeforeEffect('OpenCode in-flight steer preparation failed before POST dispatch', error);
+      }
+
+      const assertStillSteerableBeforePost = (): void => {
+        if (
+          turnDeferred !== activeTurn
+          || sessionId !== promptSessionId
+          || !isExpectedTurnTokenMatchingCurrent()
+          || !canSteerPrompt()
+        ) {
+          throw new ProviderPromptSubmissionRejectedBeforeEffectError(
+            'provider_unavailable_before_acceptance',
+            new Error('OpenCode active turn is no longer steerable before POST dispatch'),
+          );
+        }
+      };
+      try {
+        assertStillSteerableBeforePost();
+      } catch (error) {
+        return rejectBeforeEffect('OpenCode active turn ended before in-flight steer delivery', error);
+      }
+
       if (nativeCommand) {
-        await c.sessionCommand({ sessionId: promptSessionId, ...nativeCommand, parts: [...parts], delivery: 'steer' });
-      } else {
+        if (identity?.allowNativeCommandSteer === false) {
+          return rejectBeforeEffect('OpenCode native commands must wait for a turn boundary rather than steering in-flight');
+        }
+        // Managed Pending/queue delivery routes OpenCode native commands to turn boundaries via
+        // `supportsNativeCommandInFlightSteer() === false`. Keep direct `steerPrompt('/cmd')`
+        // forwarding without altering the parent turn's completion guards because V2 `/command`
+        // callbacks carry no caller-minted messageId and may spawn child sessions or no inference.
+        try {
+          await c.sessionCommand({
+            sessionId: promptSessionId,
+            ...nativeCommand,
+            parts: [...parts],
+            delivery: 'steer',
+            beforePostCheck: assertStillSteerableBeforePost,
+          });
+        } catch (error) {
+          if (isOpenCodePreAcceptanceSteerRejection(error)) {
+            invalidatePublishedStateIfCurrentTurn();
+            identity?.onProviderPromptRejected?.();
+            throw new ProviderPromptSubmissionRejectedBeforeEffectError('provider_rejected_before_acceptance', error);
+          }
+          invalidatePublishedStateIfCurrentTurn();
+          throw new ProviderPromptSubmissionUnconfirmedError(error);
+        }
+        identity?.onProviderPromptAccepted?.();
+        return;
+      }
+
+      const normalizedSteerText = typeof prompt === 'string' ? prompt.trim() : '';
+      const cloneConfirmedSteerFloor = (floor: ConfirmedSteerFloor | null): ConfirmedSteerFloor | null => (
+        floor
+          ? {
+              armedEpoch: floor.armedEpoch,
+              userMessageId: floor.userMessageId,
+              pendingTextEntry: floor.pendingTextEntry,
+              preSteerUserMessageIds: new Set(floor.preSteerUserMessageIds),
+              terminalAssistantIdsBeforeSteer: new Set(floor.terminalAssistantIdsBeforeSteer),
+            }
+          : null
+      );
+      type SteerSnapshot = Readonly<{
+        latestSteeredUserMessageId: string | null;
+        latestSteerPendingTextEntry: PendingSteeredPromptTextEntry | null;
+        latestSteerHadCallerMessageId: boolean;
+        turnTerminalAssistantIdsBeforeLatestSteer: Set<string>;
+        turnPreSteerUserMessageIds: Set<string>;
+        turnSteerAwaitingResponse: boolean;
+        turnSteerOutcomeUncertain: boolean;
+        idleSignalSeen: boolean;
+        idleSignalSeenViaControlPlane: boolean;
+        turnInterruptedByProviderOutcome: boolean;
+        turnTerminalAssistantEvidenceSeen: boolean;
+        turnRequiresPostToolAssistantCompletion: boolean;
+      }>;
+      const steerPostState: {
+        hadObservedMessageId: boolean;
+        hadTurnUserMessageId: boolean;
+        hadTurnSteeredUserMessageId: boolean;
+        armedForPost: boolean;
+        armedEpoch: number;
+        countedSubmissionInFlight: boolean;
+        steerTurnToken: object | null;
+        armedFloor: ConfirmedSteerFloor | null;
+        pushedPendingTextEntry: PendingSteeredPromptTextEntry | null;
+        previousSteerSnapshot: SteerSnapshot | null;
+      } = {
+        hadObservedMessageId: false,
+        hadTurnUserMessageId: false,
+        hadTurnSteeredUserMessageId: false,
+        armedForPost: false,
+        armedEpoch: 0,
+        countedSubmissionInFlight: false,
+        steerTurnToken: null,
+        armedFloor: null,
+        pushedPendingTextEntry: null,
+        previousSteerSnapshot: null,
+      };
+
+      const armSteerForPost = (countSubmissionInFlight: boolean): void => {
+        if (steerPostState.armedForPost) return;
+        steerPostState.armedForPost = true;
+        steerPostState.steerTurnToken = currentTurnInstanceToken;
+        steerPostState.hadObservedMessageId = messageId ? observedRemoteTextMessageIds.has(messageId) : false;
+        steerPostState.hadTurnUserMessageId = messageId ? turnUserMessageIds.has(messageId) : false;
+        steerPostState.hadTurnSteeredUserMessageId = messageId ? turnSteeredUserMessageIds.has(messageId) : false;
+        if (turnDeferred === activeTurn && turnPromptActive) {
+          steerPostState.armedEpoch = ++latestArmedSteerEpoch;
+          const snapshot: SteerSnapshot = {
+            latestSteeredUserMessageId,
+            latestSteerPendingTextEntry,
+            latestSteerHadCallerMessageId,
+            turnTerminalAssistantIdsBeforeLatestSteer: new Set(turnTerminalAssistantIdsBeforeLatestSteer),
+            turnPreSteerUserMessageIds: new Set(turnPreSteerUserMessageIds),
+            turnSteerAwaitingResponse,
+            turnSteerOutcomeUncertain,
+            idleSignalSeen,
+            idleSignalSeenViaControlPlane,
+            turnInterruptedByProviderOutcome,
+            turnTerminalAssistantEvidenceSeen,
+            turnRequiresPostToolAssistantCompletion,
+          };
+          steerPostState.previousSteerSnapshot = snapshot;
+          const preSteerUsers = new Set<string>(turnUserMessageIds);
+          if (turnUserMessageId) preSteerUsers.add(turnUserMessageId);
+          if (messageId) preSteerUsers.delete(messageId);
+          const preSteerAssistants = new Set(turnAssistantMessageIds);
+          let pushedEntry: PendingSteeredPromptTextEntry | null = null;
+          if (!messageId && normalizedSteerText) {
+            pushedEntry = {
+              text: normalizedSteerText,
+              state: 'in_flight',
+              preSteerUserMessageIds: new Set(preSteerUsers),
+              matchedUserMessageId: null,
+            };
+            turnPendingSteeredPromptTexts.push(pushedEntry);
+            steerPostState.pushedPendingTextEntry = pushedEntry;
+          }
+          steerPostState.armedFloor = {
+            armedEpoch: steerPostState.armedEpoch,
+            userMessageId: messageId ?? null,
+            pendingTextEntry: pushedEntry,
+            preSteerUserMessageIds: new Set(preSteerUsers),
+            terminalAssistantIdsBeforeSteer: new Set(preSteerAssistants),
+          };
+          latestSteeredUserMessageId = messageId ?? null;
+          latestSteerPendingTextEntry = pushedEntry;
+          latestSteerHadCallerMessageId = Boolean(messageId);
+          turnTerminalAssistantIdsBeforeLatestSteer = preSteerAssistants;
+          turnPreSteerUserMessageIds = preSteerUsers;
+          deferredPreSteerTerminalAssistantInfos.clear();
+          turnSteerAwaitingResponse = true;
+          turnSteerOutcomeUncertain = false;
+          idleSignalSeen = false;
+          idleSignalSeenViaControlPlane = false;
+          turnInterruptedByProviderOutcome = false;
+          clearIdleWithoutTerminalAssistantTimer();
+          turnTerminalAssistantEvidenceSeen = false;
+          turnRequiresPostToolAssistantCompletion = false;
+          markTurnActivity();
+          if (countSubmissionInFlight) {
+            if (steerSubmissionInFlightCount === 0) {
+              steerSubmissionPendingSinceMs = Date.now();
+            }
+            steerSubmissionInFlightCount += 1;
+            steerPostState.countedSubmissionInFlight = true;
+          }
+          syncInFlightSteerState();
+        }
+        if (messageId) {
+          observedRemoteTextMessageIds.add(messageId);
+          if (turnDeferred === activeTurn && turnPromptActive) {
+            turnUserMessageIds.add(messageId);
+            turnSteeredUserMessageIds.add(messageId);
+          }
+        }
+      };
+
+      try {
         await c.sessionPromptAsync({
           sessionId: promptSessionId,
           ...(messageId ? { messageId } : {}),
           parts: [...parts],
           delivery: 'steer',
+          beforePostCheck: assertStillSteerableBeforePost,
+          onBeforePost: () => armSteerForPost(true),
         });
+      } catch (error) {
+        if (isOpenCodePreAcceptanceSteerRejection(error)) {
+          if (steerPostState.armedForPost) {
+            if (messageId) {
+              if (!steerPostState.hadObservedMessageId) observedRemoteTextMessageIds.delete(messageId);
+              if (turnDeferred === activeTurn && turnPromptActive) {
+                if (!steerPostState.hadTurnUserMessageId) turnUserMessageIds.delete(messageId);
+                if (!steerPostState.hadTurnSteeredUserMessageId) turnSteeredUserMessageIds.delete(messageId);
+              }
+            }
+            const snapshot = steerPostState.previousSteerSnapshot;
+            if (
+              snapshot
+              && turnDeferred === activeTurn
+              && turnPromptActive
+              && steerPostState.armedEpoch === latestArmedSteerEpoch
+            ) {
+              if (steerPostState.pushedPendingTextEntry) {
+                const pushedIdx = turnPendingSteeredPromptTexts.indexOf(steerPostState.pushedPendingTextEntry);
+                if (pushedIdx >= 0) {
+                  turnPendingSteeredPromptTexts.splice(pushedIdx, 1);
+                }
+                if (steerPostState.pushedPendingTextEntry.matchedUserMessageId) {
+                  turnSteeredUserMessageIds.delete(steerPostState.pushedPendingTextEntry.matchedUserMessageId);
+                }
+              }
+              const hadNewIdleDuringPost = idleSignalSeen;
+              const completedDuringPost = turnTerminalAssistantEvidenceSeen && !turnRequiresPostToolAssistantCompletion;
+              if (!completedDuringPost) {
+                const previousEntry = snapshot.latestSteerPendingTextEntry;
+                const previousEntryStillPending = (
+                  previousEntry !== null
+                  && turnPendingSteeredPromptTexts.includes(previousEntry)
+                );
+                const previousEntryMatchedId = previousEntry?.matchedUserMessageId ?? null;
+                latestSteerPendingTextEntry = previousEntryStillPending ? previousEntry : null;
+                latestSteeredUserMessageId = (
+                  previousEntry !== null && !previousEntryStillPending
+                    ? (previousEntryMatchedId ?? confirmedSteerFloor?.userMessageId ?? snapshot.latestSteeredUserMessageId)
+                    : snapshot.latestSteeredUserMessageId
+                );
+                latestSteerHadCallerMessageId = snapshot.latestSteerHadCallerMessageId;
+                turnTerminalAssistantIdsBeforeLatestSteer = snapshot.turnTerminalAssistantIdsBeforeLatestSteer;
+                turnPreSteerUserMessageIds = snapshot.turnPreSteerUserMessageIds;
+                turnSteerAwaitingResponse = snapshot.turnSteerAwaitingResponse;
+                turnSteerOutcomeUncertain = (
+                  previousEntry !== null && previousEntryMatchedId !== null
+                    ? false
+                    : snapshot.turnSteerOutcomeUncertain
+                );
+                turnRequiresPostToolAssistantCompletion = (
+                  turnRequiresPostToolAssistantCompletion || snapshot.turnRequiresPostToolAssistantCompletion
+                );
+              }
+              idleSignalSeen = hadNewIdleDuringPost || snapshot.idleSignalSeen;
+              idleSignalSeenViaControlPlane = hadNewIdleDuringPost
+                ? idleSignalSeenViaControlPlane
+                : snapshot.idleSignalSeenViaControlPlane;
+              turnInterruptedByProviderOutcome = hadNewIdleDuringPost
+                ? turnInterruptedByProviderOutcome
+                : snapshot.turnInterruptedByProviderOutcome;
+              turnTerminalAssistantEvidenceSeen = (
+                turnTerminalAssistantEvidenceSeen || snapshot.turnTerminalAssistantEvidenceSeen
+              );
+              reconcileLiveObservedUserMessagesAgainstPendingSteers();
+              const deferredPreSteerEntries = [...deferredPreSteerTerminalAssistantInfos.values()];
+              deferredPreSteerTerminalAssistantInfos.clear();
+              for (const deferredInfo of deferredPreSteerEntries) {
+                observeAssistantCompletionInfoForActiveTurn(deferredInfo);
+              }
+              syncInFlightSteerState();
+            }
+          }
+          invalidatePublishedStateIfCurrentTurn();
+          identity?.onProviderPromptRejected?.();
+          throw new ProviderPromptSubmissionRejectedBeforeEffectError('provider_rejected_before_acceptance', error);
+        }
+        if (!steerPostState.armedForPost) {
+          armSteerForPost(false);
+        }
+        if (steerPostState.pushedPendingTextEntry) {
+          steerPostState.pushedPendingTextEntry.state = 'uncertain';
+        }
+        if (
+          turnDeferred === activeTurn
+          && turnPromptActive
+          && steerPostState.armedEpoch === latestArmedSteerEpoch
+        ) {
+          turnSteerOutcomeUncertain = true;
+        }
+        if (turnDeferred === activeTurn && turnPromptActive) {
+          reconcileLiveObservedUserMessagesAgainstPendingSteers();
+          syncInFlightSteerState();
+        }
+        invalidatePublishedStateIfCurrentTurn();
+        throw new ProviderPromptSubmissionUnconfirmedError(error);
+      } finally {
+        const isSameTurnForSubmissionCount = Boolean(
+          turnDeferred === activeTurn
+          && sessionId === promptSessionId
+          && steerPostState.steerTurnToken !== null
+          && currentTurnInstanceToken === steerPostState.steerTurnToken,
+        );
+        if (steerPostState.countedSubmissionInFlight && isSameTurnForSubmissionCount) {
+          steerSubmissionInFlightCount = Math.max(0, steerSubmissionInFlightCount - 1);
+          if (steerSubmissionInFlightCount === 0) {
+            steerSubmissionPendingSinceMs = null;
+            clearSteerSubmissionIdlePauseTimer();
+          }
+        }
+        if (idleSignalSeen && turnPromptActive && turnDeferred === activeTurn && turnCancelInFlightCount === 0) {
+          void maybeResolveTurnOnIdleSignal();
+        }
+      }
+      if (!steerPostState.armedForPost) {
+        if (messageId && turnDeferred === activeTurn && turnPromptActive && turnCompletedAssistantParentIds.has(messageId)) {
+          observedRemoteTextMessageIds.add(messageId);
+          turnUserMessageIds.add(messageId);
+          turnSteeredUserMessageIds.add(messageId);
+        } else {
+          armSteerForPost(false);
+        }
+      }
+      if (steerPostState.pushedPendingTextEntry) {
+        steerPostState.pushedPendingTextEntry.state = 'confirmed';
+      }
+      if (turnDeferred === activeTurn && turnPromptActive) {
+        reconcileLiveObservedUserMessagesAgainstPendingSteers();
+      }
+      if (
+        turnDeferred === activeTurn
+        && turnPromptActive
+        && turnSteerAwaitingResponse
+        && steerPostState.armedFloor
+        && steerPostState.armedFloor.armedEpoch >= (confirmedSteerFloor?.armedEpoch ?? 0)
+      ) {
+        const nextFloor = cloneConfirmedSteerFloor(steerPostState.armedFloor);
+        if (nextFloor) {
+          if (turnUserMessageId && turnUserMessageId !== nextFloor.userMessageId) {
+            nextFloor.preSteerUserMessageIds.add(turnUserMessageId);
+          }
+          if (nextFloor.userMessageId === null && nextFloor.pendingTextEntry !== null) {
+            const matchedId = nextFloor.pendingTextEntry.matchedUserMessageId;
+            if (matchedId !== null) {
+              nextFloor.userMessageId = matchedId;
+              nextFloor.pendingTextEntry = null;
+            } else if (!turnPendingSteeredPromptTexts.includes(nextFloor.pendingTextEntry)) {
+              nextFloor.userMessageId = latestSteeredUserMessageId;
+              nextFloor.pendingTextEntry = null;
+            }
+          }
+          confirmedSteerFloor = nextFloor;
+        }
       }
       identity?.onProviderPromptAccepted?.();
+      } finally {
+        releaseSteerSubmission();
+      }
     },
 
     async sendPromptWithMeta(paramsWithMeta: ProviderPromptWithMeta): Promise<void> {
@@ -4552,14 +6479,38 @@ export function createOpenCodeServerRuntime(params: {
       // Attach a handler immediately so Node does not treat the rejection as unhandled.
       void turnDeferred.promise.catch(() => undefined);
       const thisTurnDeferred = turnDeferred;
+      currentTurnInstanceToken ??= {};
       turnPromptActive = nativeCommand === null;
+      promptDispatchedForActiveTurn = false;
       turnActivitySeen = false;
       turnLastActivityAtMs = Date.now();
       managedServerTurnSupervisor?.captureTurnStartGeneration();
       watchdogFired = false;
       idleSignalSeen = false;
       idleSignalSeenViaControlPlane = false;
+      turnInterruptedByProviderOutcome = false;
+      statusPollBusySeen = false;
       turnUserMessageId = messageID ?? null;
+      turnUserMessageIds.clear();
+      turnSteeredUserMessageIds.clear();
+      turnCompletedAssistantParentIds.clear();
+      turnPendingSteeredPromptTexts = [];
+      liveConfirmedUserTextByMessageId.clear();
+      pendingUnconfirmedLivePartTextByMessageId.clear();
+      confirmedSteerFloor = null;
+      latestSteerPendingTextEntry = null;
+      turnTerminalAssistantIdsBeforeLatestSteer.clear();
+      turnPreSteerUserMessageIds.clear();
+      deferredPreSteerTerminalAssistantInfos.clear();
+      turnSteerAwaitingResponse = false;
+      turnSteerOutcomeUncertain = false;
+      latestSteerHadCallerMessageId = false;
+      latestSteeredUserMessageId = null;
+      steerSubmissionInFlightCount = 0;
+      steerSubmissionPendingSinceMs = null;
+      clearSteerSubmissionIdlePauseTimer();
+      steerPromptSubmissionChain = Promise.resolve();
+      turnControlPlanePollEpoch += 1;
       turnPromptLocalId = readNonBlankOpaqueIdentifier(paramsWithMeta.localId);
       turnPromptTextForBackfill = paramsWithMeta.text;
       turnPromptEffectiveTextForBackfill = effectiveText;
@@ -4569,6 +6520,12 @@ export function createOpenCodeServerRuntime(params: {
       handledQuestionIds = new Set<string>();
       inFlightPermissionIds = new Set<string>();
       inFlightQuestionIds = new Set<string>();
+      unconfirmedPermissionBlockerIds = new Set<string>();
+      unconfirmedQuestionBlockerIds = new Set<string>();
+      parentRequestEpoch += 1;
+      pendingPermissionRepliesByKey = retainActiveNativeChildEntries(pendingPermissionRepliesByKey) ?? new Map<string, 'once' | 'reject'>();
+      pendingQuestionRepliesByKey = retainActiveNativeChildEntries(pendingQuestionRepliesByKey) ?? new Map<string, PendingQuestionReply>();
+      syncInFlightSteerState();
 
       const serverReadyForPrompt = await waitForServerConnectedBeforePrompt(thisTurnDeferred, promptSessionId);
       if (!serverReadyForPrompt) {
@@ -4749,6 +6706,10 @@ export function createOpenCodeServerRuntime(params: {
       void publishDynamicSessionOptionsBestEffort();
       await paramsWithMeta.onProviderPromptSubmitted?.();
       paramsWithMeta.onProviderPromptAccepted?.();
+      if (isActiveSubmission(thisTurnDeferred, promptSessionId)) {
+        promptDispatchedForActiveTurn = true;
+        syncInFlightSteerState();
+      }
       if (shouldOmitCustomMessageId && !turnUserMessageId) {
         const vendorAssignedUserMessageId = await backfillVendorAssignedUserMessageIdBestEffort({
           localIdRaw: paramsWithMeta.localId ?? null,
@@ -4762,13 +6723,20 @@ export function createOpenCodeServerRuntime(params: {
         ) {
           turnUserMessageId = vendorAssignedUserMessageId;
           noteUserMessageIdForActiveTurn(vendorAssignedUserMessageId);
+          if (turnSteerAwaitingResponse && vendorAssignedUserMessageId !== latestSteeredUserMessageId) {
+            turnPreSteerUserMessageIds.add(vendorAssignedUserMessageId);
+          }
+          const activeConfirmedFloor = confirmedSteerFloor as ConfirmedSteerFloor | null;
+          if (activeConfirmedFloor && vendorAssignedUserMessageId !== activeConfirmedFloor.userMessageId) {
+            activeConfirmedFloor.preSteerUserMessageIds.add(vendorAssignedUserMessageId);
+          }
         }
       }
 
       const pollControlPlaneOnce = async () => {
         if (controlAbort.signal.aborted) return;
         try {
-          await pollIdleStatusFromControlPlaneBestEffort();
+          await pollIdleStatusFromControlPlaneBestEffort(controlAbort.signal);
         } catch (error) {
           logger.debug('[OpenCodeServer] status polling step failed (non-fatal)', {
             sessionId,
@@ -4842,11 +6810,12 @@ export function createOpenCodeServerRuntime(params: {
       };
       activeManualCompaction = manualCompaction;
       compactionInProgress = true;
+      syncInFlightSteerState();
       turnPromptActive = true;
       turnActivitySeen = false;
       managedServerTurnSupervisor?.captureTurnStartGeneration();
-      idleSignalSeen = false;
-      idleSignalSeenViaControlPlane = false;
+      clearIdleSignalState();
+      statusPollBusySeen = false;
       turnUserMessageId = null;
       turnPromptLocalId = null;
       turnPromptTextForBackfill = command;
@@ -4921,11 +6890,17 @@ export function createOpenCodeServerRuntime(params: {
           }
           compactionInProgress = false;
         }
+        syncInFlightSteerState();
       }
     },
 
     flushTurn(): void {
       turnInFlight = false;
+      promptDispatchedForActiveTurn = false;
+      if (!providerObservedBusy) {
+        currentTurnInstanceToken = null;
+      }
+      syncInFlightSteerState();
       if (!providerObservedBusy) setThinking(false);
     },
 
@@ -4936,41 +6911,171 @@ export function createOpenCodeServerRuntime(params: {
         turnInFlight || turnDeferred || turnPromptActive || activeLifecycleMarkerId
           ? ensureActiveLifecycleMarkerId()
           : null;
-      const c = await ensureClient();
-      const suppressionGeneration = armSessionAbortErrorSuppression(cancelledSessionId);
-      const abortPromise = c.sessionAbort({ sessionId: cancelledSessionId });
-
+      turnCancelInFlightCount += 1;
+      syncInFlightSteerState();
       try {
-        const outcome = await Promise.race([
-          abortPromise.then(() => 'done' as const),
-          new Promise<'timeout'>((resolve) => {
-            const timer = setTimeout(() => resolve('timeout'), abortTimeoutMs);
-            timer.unref?.();
-          }),
-        ]).catch(() => 'done' as const);
+        const c = await ensureClient();
+        const suppressionGeneration = armSessionAbortErrorSuppression(cancelledSessionId);
+        const abortPromise = c.sessionAbort({ sessionId: cancelledSessionId });
 
-        if (outcome === 'timeout') {
-          void abortPromise.catch(() => {});
+        try {
+          const outcome = await Promise.race([
+            abortPromise.then(() => 'done' as const),
+            new Promise<'timeout'>((resolve) => {
+              const timer = setTimeout(() => resolve('timeout'), abortTimeoutMs);
+              timer.unref?.();
+            }),
+          ]).catch(() => 'done' as const);
+
+          if (outcome === 'timeout') {
+            void abortPromise.catch(() => {});
+          }
+        } finally {
+          clearSessionAbortErrorSuppression(cancelledSessionId, suppressionGeneration);
+        }
+
+        if (sessionId === cancelledSessionId) {
+          setThinking(false);
+          await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'cancelled' });
+        }
+        if (cancelledProviderTurnId) {
+          await surfacePrimarySessionRuntimeIssue({
+            cause: 'cancelled',
+            provider,
+            providerTurnId: cancelledProviderTurnId,
+            session: params.session,
+          }).catch((error) => {
+            logger.debug('[opencode] Failed to persist explicit turn cancellation (non-fatal)', error);
+          });
+        }
+        if (sessionId === cancelledSessionId) {
+          rejectTurn(new Error('OpenCode session aborted'));
+          resetRuntimeState();
+          foregroundToolTracker.resetForProviderSession(cancelledSessionId);
         }
       } finally {
-        clearSessionAbortErrorSuppression(cancelledSessionId, suppressionGeneration);
+        turnCancelInFlightCount = Math.max(0, turnCancelInFlightCount - 1);
+        syncInFlightSteerState();
       }
+    },
 
-      setThinking(false);
-      await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'cancelled' });
-      if (cancelledProviderTurnId) {
-        await surfacePrimarySessionRuntimeIssue({
-          cause: 'cancelled',
-          provider,
-          providerTurnId: cancelledProviderTurnId,
-          session: params.session,
-        }).catch((error) => {
-          logger.debug('[opencode] Failed to persist explicit turn cancellation (non-fatal)', error);
-        });
+    async cancelActiveTurnForInterrupt(opts?: Readonly<{ expectedTurnToken?: unknown }>): Promise<void> {
+      if (!sessionId) {
+        throw new Error('OpenCode session is not active');
       }
-      rejectTurn(new Error('OpenCode session aborted'));
-      resetRuntimeState();
-      foregroundToolTracker.resetForProviderSession(cancelledSessionId);
+      const expectedTurnToken = opts?.expectedTurnToken;
+      const checkTurnTokenStillTarget = (): 'proceed' | 'already_idle' => {
+        if (expectedTurnToken === undefined) return 'proceed';
+        if (currentTurnInstanceToken === null) return 'already_idle';
+        if (expectedTurnToken === null || currentTurnInstanceToken !== expectedTurnToken) {
+          throw new Error('OpenCode active turn changed before interrupt');
+        }
+        return 'proceed';
+      };
+      if (checkTurnTokenStillTarget() === 'already_idle') return;
+      const cancelledSessionId = sessionId;
+      const targetTurnToken = currentTurnInstanceToken;
+      const targetTurnDeferred = turnDeferred;
+      const isStillTargetTurn = (): boolean => (
+        sessionId === cancelledSessionId
+        && turnDeferred === targetTurnDeferred
+        && currentTurnInstanceToken === targetTurnToken
+      );
+      const cancelledProviderTurnId =
+        turnInFlight || turnDeferred || turnPromptActive || activeLifecycleMarkerId
+          ? ensureActiveLifecycleMarkerId()
+          : null;
+      const checkStillTargetAfterAbort = (): 'proceed' | 'already_idle' => {
+        if (sessionId !== cancelledSessionId) {
+          throw new Error('OpenCode session changed during interrupt');
+        }
+        if (isStillTargetTurn()) return 'proceed';
+        if (currentTurnInstanceToken === null && turnDeferred === null) return 'already_idle';
+        throw new Error('OpenCode active turn changed during interrupt');
+      };
+      let interruptSuppressionGeneration: number | null = null;
+      turnCancelInFlightCount += 1;
+      syncInFlightSteerState();
+      try {
+        const c = await ensureClient();
+        if (sessionId !== cancelledSessionId) {
+          throw new Error('OpenCode session changed before interrupt');
+        }
+        if (checkTurnTokenStillTarget() === 'already_idle') return;
+        if (!isStillTargetTurn()) {
+          throw new Error('OpenCode active turn changed before interrupt');
+        }
+
+        interruptSuppressionGeneration = armConfirmedInterruptErrorSuppression(cancelledSessionId);
+        const abortController = new AbortController();
+        let abortTimer: ReturnType<typeof setTimeout> | null = null;
+        let abortError: unknown = null;
+        let abortTimedOut = false;
+        try {
+          abortTimer = setTimeout(() => {
+            abortController.abort(new Error(`OpenCode interrupt timed out after ${abortTimeoutMs}ms`));
+          }, abortTimeoutMs);
+          abortTimer.unref?.();
+          // OpenCode's V2 `/api/session/:id/interrupt` endpoint is session-scoped (no execution ID
+          // in the wire contract): local `expectedTurnToken` guards prevent Happier-initiated turn
+          // rollovers from being aborted, while an external same-session prompt race during the HTTP
+          // round trip remains an inherent provider contract limit.
+          const abortPromise = c.sessionAbort({ sessionId: cancelledSessionId, signal: abortController.signal });
+          // Prevent late rejection from becoming an unhandledRejection if the local timeout race wins.
+          void abortPromise.catch(() => {});
+          await Promise.race([
+            abortPromise,
+            new Promise<never>((_resolve, reject) => {
+              abortController.signal.addEventListener('abort', () => {
+                abortTimedOut = true;
+                reject(new Error(`OpenCode interrupt did not confirm within ${abortTimeoutMs}ms`));
+              }, { once: true });
+            }),
+          ]);
+        } catch (error) {
+          abortError = error;
+        } finally {
+          if (abortTimer) clearTimeout(abortTimer);
+        }
+
+        if (abortError !== null) {
+          logger.warnFile('[OpenCodeServer] Pending interrupt_and_send abort did not confirm; refusing to release replacement send', {
+            sessionId: cancelledSessionId,
+            timedOut: abortTimedOut,
+            error: abortError instanceof Error ? abortError.message : String(abortError),
+          });
+          throw abortError;
+        }
+
+        if (checkStillTargetAfterAbort() === 'already_idle') return;
+
+        setThinking(false);
+        await flushAndClearStreamWriters({ reason: 'abort', interruptedReason: 'cancelled' });
+        if (checkStillTargetAfterAbort() === 'already_idle') return;
+        if (cancelledProviderTurnId) {
+          await surfacePrimarySessionRuntimeIssue({
+            cause: 'cancelled',
+            provider,
+            providerTurnId: cancelledProviderTurnId,
+            session: params.session,
+          }).catch((error) => {
+            logger.warnFile('[opencode] Failed to persist explicit turn cancellation (non-fatal)', error);
+          });
+        }
+        if (checkStillTargetAfterAbort() === 'already_idle') return;
+        rejectTurn(new Error('OpenCode session aborted'));
+        resetRuntimeState();
+        foregroundToolTracker.resetForProviderSession(cancelledSessionId);
+      } finally {
+        if (interruptSuppressionGeneration !== null) {
+          clearConfirmedInterruptErrorSuppression(cancelledSessionId, interruptSuppressionGeneration);
+        }
+        turnCancelInFlightCount = Math.max(0, turnCancelInFlightCount - 1);
+        syncInFlightSteerState();
+        if (turnCancelInFlightCount === 0 && idleSignalSeen && turnPromptActive && turnDeferred) {
+          void maybeResolveTurnOnIdleSignal();
+        }
+      }
     },
 
     async reset(): Promise<void> {
@@ -4987,11 +7092,23 @@ export function createOpenCodeServerRuntime(params: {
         const childSessionIds = Array.from(sidechainIdByRemoteSessionId.keys());
         sidechainIdByRemoteSessionId.clear();
         for (const childSessionId of childSessionIds) retireNativeChildAttention(childSessionId);
+        inFlightChildPermissionReplyKeys.clear();
+        inFlightChildQuestionReplyKeys.clear();
+        unconfirmedChildPermissionReplyKeys.clear();
+        unconfirmedChildQuestionReplyKeys.clear();
+        handledChildPermissionReplyKeys.clear();
+        handledChildQuestionReplyKeys.clear();
+        clearChildReplyRecoveryTimer();
+        pendingPermissionRepliesByKey = null;
+        pendingQuestionRepliesByKey = null;
         backgroundTaskByRemoteSessionId.clear();
         completedBackgroundTaskCallKeys.clear();
         sidechainStreamSeenBySidechainId.clear();
         pendingTaskSidechainImportsBySidechainId.clear();
         externalHistoryReconciliationPending = false;
+        parentRequestEpoch += 1;
+        authoritativeRequestInventoryRefreshInFlight = null;
+        authoritativeRequestInventoryRefreshRerunRequested = false;
         foregroundToolTracker.resetForProviderSession(null);
         selectedAgent = null;
         selectedModel = null;
@@ -5003,6 +7120,8 @@ export function createOpenCodeServerRuntime(params: {
         pendingStepUsageRecovery = null;
         omitCustomMessageIdForResumedSession = false;
         suppressSessionErrorAbortNotificationForSessionId = null;
+        confirmedInterruptSuppressionGeneration += 1;
+        confirmedInterruptInFlightForSessionId = null;
         for (const key of Object.keys(configOverrides)) delete configOverrides[key];
         // Acquisition owns disposal when reset overtakes it, before any caller can use its client.
         await acquisition?.promise.catch(() => {});
@@ -5041,6 +7160,7 @@ export function createOpenCodeServerRuntime(params: {
           }
           client = null;
         }
+        lastPublishedInFlightSteerState = null;
       });
       resetInFlight = operation;
       try {

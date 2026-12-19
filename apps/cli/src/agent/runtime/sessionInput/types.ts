@@ -1,6 +1,7 @@
-import type { MaterializeNextPendingResult } from '@/api/session/sessionClientPort';
+import type { MaterializeNextPendingOptions, MaterializeNextPendingResult } from '@/api/session/sessionClientPort';
 import type { PendingForegroundSteerability } from '@/api/session/pendingForegroundSteerability';
 import type { PendingQueueReconcileWhenEmpty } from '@/api/session/pendingQueueReadPolicy';
+import type { RuntimeActivitySnapshotTail } from '@/api/session/mutations/createSessionMutationOutbox';
 import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol';
 
 export type MessageBatch<Mode, Message> = {
@@ -39,6 +40,7 @@ export type DrainPendingOptions = {
   reason?: string | undefined;
   abortSignal?: AbortSignal | undefined;
   shouldContinue?: (() => boolean) | undefined;
+  claimTurnToken?: unknown;
   logPrefix?: string | undefined;
   activeTurnSteerability?: PendingForegroundSteerability | undefined;
   resolveActiveTurnSteerability?: (() => PendingForegroundSteerability) | undefined;
@@ -61,6 +63,23 @@ export type PendingInputSelection = Readonly<{
   accepts: (action: import('@/agent/runtime/modeMessageQueue').PendingProviderAction | undefined) => boolean;
 }>;
 
+export interface SessionProviderInputConsumerSession {
+  materializeNextPendingMessageSafely: (opts?: MaterializeNextPendingOptions) => Promise<PendingMaterializationResult>;
+  shouldAttemptPendingMaterialization?: ((opts?: {
+    activeTurnSteerability?: PendingForegroundSteerability;
+    pendingQueueDeliveryTiming?: PendingQueueDeliveryTiming;
+  }) => boolean) | undefined;
+  reconcilePendingQueueState?: ((opts: { force: boolean }) => unknown | Promise<unknown>) | undefined;
+  blockPendingMessageDelivery?: ((params: Readonly<{
+    localIds: readonly string[];
+    reason: 'unknown';
+  }>) => Promise<boolean>) | undefined;
+  waitForPendingEligibilityUpdate: (abortSignal?: AbortSignal) => Promise<boolean>;
+  waitForMetadataUpdate?: ((abortSignal?: AbortSignal) => Promise<boolean>) | undefined;
+  readRuntimeActivitySnapshotTail?: (() => RuntimeActivitySnapshotTail | undefined) | undefined;
+  waitForRuntimeActivitySnapshotTailChange?: ((sequence: number, signal?: AbortSignal) => Promise<boolean>) | undefined;
+}
+
 export interface SessionProviderInputConsumer<Mode, Message> {
   waitForNextInput(opts: {
     abortSignal: AbortSignal;
@@ -75,4 +94,6 @@ export interface SessionProviderInputConsumer<Mode, Message> {
   closeProviderInputAdmissionAndWaitForDispatches(): Promise<void>;
   drainPending(opts?: DrainPendingOptions): Promise<DrainPendingResult>;
   pumpPendingWhileActive(opts: ActiveTurnPendingPumpOptions): Promise<void>;
+  getActiveDrainClaimTurnToken?: () => unknown;
+  rebindSession?(nextSession: SessionProviderInputConsumerSession): void;
 }

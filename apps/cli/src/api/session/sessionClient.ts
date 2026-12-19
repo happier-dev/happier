@@ -906,6 +906,10 @@ export class ApiSessionClient extends EventEmitter {
         return () => { this.transcriptReplayReadyListeners.delete(listener); };
     }
 
+    isSessionSocketOnline(): boolean {
+        return this.isSessionSocketOnlineForAckWrite();
+    }
+
     private isSessionSocketOnlineForAckWrite(): boolean {
         return (this.socket as Socket<ServerToClientEvents, ClientToServerEvents> | undefined)?.connected === true
             || this.currentConnectionState.phase === 'online';

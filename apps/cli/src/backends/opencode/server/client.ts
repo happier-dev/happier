@@ -92,7 +92,7 @@ function redactOpenCodeUrlForError(rawUrl: string): string {
   }
 }
 
-function resolveOpenCodeServerHttpTimeoutMs(env: NodeJS.ProcessEnv): number {
+export function resolveOpenCodeServerHttpTimeoutMs(env: NodeJS.ProcessEnv): number {
   const raw = env.HAPPIER_OPENCODE_SERVER_HTTP_TIMEOUT_MS;
   const defaultTimeoutMs = 60_000;
   if (typeof raw !== 'string') return defaultTimeoutMs;
@@ -333,6 +333,8 @@ export type OpenCodeServerRuntimeClient = Readonly<{
     variant?: string;
     config?: Record<string, unknown>;
     delivery?: 'steer' | 'queue';
+    beforePostCheck?: () => void;
+    onBeforePost?: () => void;
   }) => Promise<void>;
   sessionCommand: (opts: {
     sessionId: string;
@@ -344,13 +346,14 @@ export type OpenCodeServerRuntimeClient = Readonly<{
     model?: OpenCodeModelRef;
     variant?: string;
     delivery?: 'steer' | 'queue';
+    beforePostCheck?: () => void;
   }) => Promise<void>;
   sessionSummarize: (opts: {
     sessionId: string;
     model: OpenCodeModelRef;
     auto?: boolean;
   }) => Promise<void>;
-  sessionAbort: (opts: { sessionId: string }) => Promise<void>;
+  sessionAbort: (opts: { sessionId: string; signal?: AbortSignal }) => Promise<void>;
   sessionFork: (opts: { sessionId: string; messageId?: string }) => Promise<OpenCodeSession>;
   permissionList: () => Promise<unknown[]>;
   questionList: () => Promise<unknown[]>;
@@ -499,6 +502,19 @@ export class OpenCodeSkillIdentityError extends Error {
     super('OpenCode skill selection has no unique native identity');
     this.name = 'OpenCodeSkillIdentityError';
   }
+}
+
+const OPENCODE_REJECTED_BEFORE_POST_ERRORS = new WeakSet<object>();
+
+export function isOpenCodeRejectedBeforePostError(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && OPENCODE_REJECTED_BEFORE_POST_ERRORS.has(error));
+}
+
+function markRejectedBeforePost(error: unknown): unknown {
+  if (error && typeof error === 'object') {
+    OPENCODE_REJECTED_BEFORE_POST_ERRORS.add(error);
+  }
+  return error;
 }
 
 function projectOpenCodeV1PromptParts(parts: unknown[]): unknown[] {
@@ -1034,7 +1050,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
 
   const client: OpenCodeServerRuntimeClient = {
     getApiGeneration: async () => (await ensureApiGeneration()).kind,
-    supportsInFlightSteer: () => apiGeneration?.kind === 'v2',
+    supportsInFlightSteer: () => (apiGeneration?.kind ?? lastObservedExternalApiGeneration) === 'v2',
     setDirectoryOverride: (directory) => {
       const previousDirectory = resolveDirectory();
       directoryOverride = typeof directory === 'string' ? directory : '';
@@ -1419,25 +1435,43 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         }, timeoutMs: httpTimeoutMs,
       });
     },
-    sessionPromptAsync: async ({ sessionId, messageId, parts, agent, model, variant, config, delivery }) => {
-      const api = await ensureApiGeneration();
-      const normalizedVariant = typeof variant === 'string' ? variant.trim() : '';
-      const prompt = api.kind === 'v2' ? buildOpenCodeV2Prompt(await resolveOpenCodeV2SkillParts(parts)) : null;
-      if (api.kind === 'v2') {
-        if (config) {
-          throw new Error('OpenCode V2 prompt does not support legacy config fields');
+    sessionPromptAsync: async ({ sessionId, messageId, parts, agent, model, variant, config, delivery, beforePostCheck, onBeforePost }) => {
+      let api: OpenCodeApiGeneration;
+      let normalizedVariant = '';
+      let prompt: Record<string, unknown> | null = null;
+      try {
+        if (disposed) {
+          throw new Error('OpenCode client disposed');
         }
-        if (normalizedVariant && !model) {
-          throw new Error('OpenCode V2 prompt variant requires an explicit model');
+        api = await ensureApiGeneration();
+        normalizedVariant = typeof variant === 'string' ? variant.trim() : '';
+        prompt = api.kind === 'v2' ? buildOpenCodeV2Prompt(await resolveOpenCodeV2SkillParts(parts)) : null;
+        if (api.kind === 'v2') {
+          if (config) {
+            throw new Error('OpenCode V2 prompt does not support legacy config fields');
+          }
+          if (normalizedVariant && !model) {
+            throw new Error('OpenCode V2 prompt variant requires an explicit model');
+          }
+          if (agent || model) {
+            beforePostCheck?.();
+          }
+          if (agent) {
+            await client.sessionSetAgent({ sessionId, agent });
+          }
+          if (model) {
+            await client.sessionSetModel({ sessionId, model, variant: normalizedVariant });
+          }
+        } else if (delivery) {
+          throw new Error('OpenCode V1 prompt delivery does not support steer or queue modes');
         }
-        if (agent) {
-          await client.sessionSetAgent({ sessionId, agent });
+        if (disposed) {
+          throw new Error('OpenCode client disposed');
         }
-        if (model) {
-          await client.sessionSetModel({ sessionId, model, variant: normalizedVariant });
-        }
-      } else if (delivery) {
-        throw new Error('OpenCode V1 prompt delivery does not support steer or queue modes');
+        beforePostCheck?.();
+        onBeforePost?.();
+      } catch (error) {
+        throw markRejectedBeforePost(error);
       }
       // prompt_async is effectful. Once its POST is attempted, transport loss is ambiguous and
       // must surface to the canonical Pending owner; replaying it can duplicate provider work.
@@ -1460,38 +1494,51 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         timeoutMs: httpTimeoutMs,
       });
     },
-    sessionCommand: async ({ sessionId, command, arguments: commandArguments, messageId, parts, agent, model, variant, delivery }) => {
-      const api = await ensureApiGeneration();
-      const normalizedVariant = typeof variant === 'string' ? variant.trim() : '';
+    sessionCommand: async ({ sessionId, command, arguments: commandArguments, messageId, parts, agent, model, variant, delivery, beforePostCheck }) => {
+      let api: OpenCodeApiGeneration;
       let body: Record<string, unknown>;
-      if (api.kind === 'v2') {
-        // Validate the attachments before changing native selections. Unlike session.prompt,
-        // session.command has no caller-minted message id or resume field.
-        body = {
-          name: command,
-          ...buildOpenCodeV2Prompt(await resolveOpenCodeV2SkillParts([{ type: 'text', text: commandArguments }, ...(parts ?? [])])),
-          ...(delivery ? { delivery } : {}),
-        };
-        if (normalizedVariant && !model) {
-          throw new Error('OpenCode V2 command variant requires an explicit model');
+      try {
+        if (disposed) {
+          throw new Error('OpenCode client disposed');
         }
-        if (agent) await client.sessionSetAgent({ sessionId, agent });
-        if (model) await client.sessionSetModel({ sessionId, model, variant: normalizedVariant });
-      } else {
-        if (delivery) throw new OpenCodeServerCommandUnsupportedError('delivery');
-        if (parts?.some((part) => !part || typeof part !== 'object' || Array.isArray(part)
-          || (part as Record<string, unknown>).type !== 'file')) {
-          throw new OpenCodeServerCommandUnsupportedError('attachments');
+        api = await ensureApiGeneration();
+        const normalizedVariant = typeof variant === 'string' ? variant.trim() : '';
+        if (api.kind === 'v2') {
+          // Validate the attachments before changing native selections. Unlike session.prompt,
+          // session.command has no caller-minted message id or resume field.
+          body = {
+            name: command,
+            ...buildOpenCodeV2Prompt(await resolveOpenCodeV2SkillParts([{ type: 'text', text: commandArguments }, ...(parts ?? [])])),
+            ...(delivery ? { delivery } : {}),
+          };
+          if (normalizedVariant && !model) {
+            throw new Error('OpenCode V2 command variant requires an explicit model');
+          }
+          if (agent || model) beforePostCheck?.();
+          if (agent) await client.sessionSetAgent({ sessionId, agent });
+          if (model) await client.sessionSetModel({ sessionId, model, variant: normalizedVariant });
+        } else {
+          if (delivery) throw new OpenCodeServerCommandUnsupportedError('delivery');
+          if (parts?.some((part) => !part || typeof part !== 'object' || Array.isArray(part)
+            || (part as Record<string, unknown>).type !== 'file')) {
+            throw new OpenCodeServerCommandUnsupportedError('attachments');
+          }
+          body = {
+            command,
+            arguments: commandArguments,
+            ...(messageId ? { messageID: messageId } : {}),
+            ...(agent ? { agent } : {}),
+            ...(model ? { model: `${model.providerID}/${model.modelID}` } : {}),
+            ...(normalizedVariant ? { variant: normalizedVariant } : {}),
+            ...(parts && parts.length > 0 ? { parts } : {}),
+          };
         }
-        body = {
-          command,
-          arguments: commandArguments,
-          ...(messageId ? { messageID: messageId } : {}),
-          ...(agent ? { agent } : {}),
-          ...(model ? { model: `${model.providerID}/${model.modelID}` } : {}),
-          ...(normalizedVariant ? { variant: normalizedVariant } : {}),
-          ...(parts && parts.length > 0 ? { parts } : {}),
-        };
+        if (disposed) {
+          throw new Error('OpenCode client disposed');
+        }
+        beforePostCheck?.();
+      } catch (error) {
+        throw markRejectedBeforePost(error);
       }
       // A callback can already have run when transport fails. Surface that ambiguity without
       // replaying the command; the runtime owns completion and native message correlation.
@@ -1530,7 +1577,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         timeoutMs: httpTimeoutMs,
       });
     },
-    sessionAbort: async ({ sessionId }) => {
+    sessionAbort: async ({ sessionId, signal }) => {
       const api = await ensureApiGeneration();
       await fetchJson<void>({
         url: buildUrl(baseUrl, `${api.kind === 'v2' ? '/api' : ''}/session/${encodeURIComponent(sessionId)}/${api.kind === 'v2' ? 'interrupt' : 'abort'}`, api.kind === 'v2' ? undefined : { directory: resolveDirectory() }),
@@ -1539,6 +1586,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         // V2 `session.interrupt` declares no payload and parses strictly; V1 `abort` expects one.
         ...(api.kind === 'v2' ? {} : { body: {} }),
         timeoutMs: httpTimeoutMs,
+        ...(signal ? { signal } : {}),
       });
     },
     sessionFork: async ({ sessionId, messageId }) => {

@@ -1,41 +1,16 @@
-import type { AgentState, InFlightSteerUnavailableReason } from '@/api/types';
-import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
+import type { AgentState } from '@/api/types';
+import {
+  publishInFlightSteerCapability as publishSharedInFlightSteerCapability,
+  type InFlightSteerCapabilityRuntime,
+} from '@/agent/runtime/publishInFlightSteerCapability';
 
 export function publishInFlightSteerCapability(opts: {
   session: { updateAgentState: (updater: (current: AgentState) => AgentState) => Promise<void> | void };
-  runtime: {
-    supportsInFlightSteer: () => boolean;
-    supportsInFlightConfigApply?: () => boolean;
-    canSteerPrompt?: () => boolean;
-  };
+  runtime: InFlightSteerCapabilityRuntime;
   nowMs?: () => number;
 }): void {
-  const supported = opts.runtime.supportsInFlightSteer() === true;
-  const available = supported && (opts.runtime.canSteerPrompt?.() ?? supported) === true;
-  const configApplySupported = supported && opts.runtime.supportsInFlightConfigApply?.() === true;
-  // Lane P (O-design Seam A): publish WHY steering is unavailable so the UI can stop pretending a
-  // non-steerable send was delivered. Reason is null when available (back-compat by optionality).
-  const unavailableReason: InFlightSteerUnavailableReason | null = !supported
-    ? 'backend_unsupported'
-    : !available
-      ? 'unsafe_window'
-      : null;
-  const stateAt = (opts.nowMs ?? Date.now)();
-  updateAgentStateBestEffort(
-    opts.session,
-    (currentState) => ({
-      ...currentState,
-      capabilities: {
-        ...(currentState.capabilities && typeof currentState.capabilities === 'object' ? currentState.capabilities : {}),
-        inFlightSteer: supported,
-        inFlightSteerSupported: supported,
-        inFlightSteerAvailable: available,
-        inFlightSteerUnavailableReason: unavailableReason,
-        inFlightSteerStateAt: stateAt,
-        inFlightConfigApplySupported: configApplySupported,
-      },
-    }),
-    '[codex]',
-    'publish_in_flight_steer_capability',
-  );
+  publishSharedInFlightSteerCapability({
+    ...opts,
+    logPrefix: '[codex]',
+  });
 }
