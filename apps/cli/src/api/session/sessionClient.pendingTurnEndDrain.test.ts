@@ -4896,6 +4896,264 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect(materializeNextMock).toHaveBeenCalledTimes(2);
   });
 
+  it('schedules a bounded backoff retry that wakes eligibility waits after repeated interrupt-rejection block failures, and retires parked retries if server status is already queued', async () => {
+    const deliveryState = { mode: 'provider' as const, unresolved: true };
+    const client = await createClient({
+      latestTurnStatus: 'completed',
+      pendingCount: 2,
+      pendingVersion: 1,
+      metadata: { deliveredUserMessageSeqV1: 0 },
+    });
+    blockPendingDeliveryMock
+      .mockRejectedValueOnce(new Error('first block failure'))
+      .mockRejectedValueOnce(new Error('drain retry still failing'))
+      .mockResolvedValueOnce({
+        pendingQueueState: { known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 3 },
+      });
+    listDeliveryStatusesMock.mockResolvedValue([
+      { localId: 'backoff-interrupt-m1', status: 'delivering' },
+    ]);
+    materializeNextMock
+      .mockResolvedValueOnce({
+        didMaterialize: true,
+        localId: 'backoff-interrupt-m1',
+        didWrite: true,
+        pendingQueueState: { known: true, pendingCount: 2, pendingVersion: 2 },
+        message: {
+          id: 'm-backoff-interrupt-1',
+          seq: 95,
+          localId: 'backoff-interrupt-m1',
+          messageRole: 'user',
+          providerAction: 'interrupt_and_send',
+          deliveryState,
+          content: {
+            t: 'plain',
+            v: {
+              role: 'user',
+              content: { type: 'text', text: 'interrupt replacement' },
+              localId: 'backoff-interrupt-m1',
+              meta: { source: 'ui', sentFrom: 'web' },
+            },
+          },
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      })
+      .mockResolvedValueOnce({
+        didMaterialize: true,
+        localId: 'backoff-interrupt-m2',
+        didWrite: true,
+        pendingQueueState: { known: true, pendingCount: 0, pendingVersion: 4 },
+        message: {
+          id: 'm-backoff-interrupt-2',
+          seq: 96,
+          localId: 'backoff-interrupt-m2',
+          messageRole: 'user',
+          deliveryState,
+          content: {
+            t: 'plain',
+            v: {
+              role: 'user',
+              content: { type: 'text', text: 'later pending row' },
+              localId: 'backoff-interrupt-m2',
+              meta: { source: 'ui', sentFrom: 'web' },
+            },
+          },
+          createdAt: 1001,
+          updatedAt: 1001,
+        },
+      });
+
+    await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({
+      type: 'materialized',
+      localId: 'backoff-interrupt-m1',
+    });
+    await expect(client.blockPendingMessageDelivery({
+      localIds: ['backoff-interrupt-m1'],
+      reason: 'provider_rejected_before_acceptance',
+    })).resolves.toBe(true);
+    // Drain retry also fails transiently -> returns no_pending while bounded timer remains armed.
+    await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toEqual({
+      type: 'no_pending',
+    });
+    expect(blockPendingDeliveryMock).toHaveBeenCalledTimes(2);
+
+    // Waiting consumer is woken automatically when the bounded backoff timer succeeds!
+    const wakeAbort = new AbortController();
+    const wakeTimeout = setTimeout(() => wakeAbort.abort(), 3_000);
+    wakeTimeout.unref?.();
+    try {
+      await expect(client.waitForPendingEligibilityUpdate(wakeAbort.signal)).resolves.toBe(true);
+    } finally {
+      clearTimeout(wakeTimeout);
+    }
+    expect(blockPendingDeliveryMock).toHaveBeenCalledTimes(3);
+    await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({
+      type: 'materialized',
+      localId: 'backoff-interrupt-m2',
+    });
+    await client.close();
+  });
+
+  it('retires a parked interrupt-rejection block retry without replay when server status already reports queued', async () => {
+    const deliveryState = { mode: 'provider' as const, unresolved: true };
+    const client = await createClient({
+      latestTurnStatus: 'completed',
+      pendingCount: 1,
+      pendingVersion: 1,
+      metadata: { deliveredUserMessageSeqV1: 0 },
+    });
+    blockPendingDeliveryMock.mockRejectedValueOnce(new Error('lost response after commit'));
+    materializeNextMock.mockResolvedValueOnce({
+      didMaterialize: true,
+      localId: 'requeued-interrupt-m1',
+      didWrite: true,
+      pendingQueueState: { known: true, pendingCount: 1, pendingVersion: 2 },
+      message: {
+        id: 'm-requeued-interrupt-1',
+        seq: 97,
+        localId: 'requeued-interrupt-m1',
+        messageRole: 'user',
+        providerAction: 'interrupt_and_send',
+        deliveryState,
+        content: {
+          t: 'plain',
+          v: {
+            role: 'user',
+            content: { type: 'text', text: 'interrupt then requeued' },
+            localId: 'requeued-interrupt-m1',
+            meta: { source: 'ui', sentFrom: 'web' },
+          },
+        },
+        createdAt: 1002,
+        updatedAt: 1002,
+      },
+    }).mockResolvedValueOnce({
+      didMaterialize: true,
+      localId: 'requeued-interrupt-m1',
+      didWrite: true,
+      pendingQueueState: { known: true, pendingCount: 0, pendingVersion: 4 },
+      message: {
+        id: 'm-requeued-interrupt-1b',
+        seq: 98,
+        localId: 'requeued-interrupt-m1',
+        messageRole: 'user',
+        providerAction: 'send',
+        deliveryState,
+        content: {
+          t: 'plain',
+          v: {
+            role: 'user',
+            content: { type: 'text', text: 'interrupt then requeued' },
+            localId: 'requeued-interrupt-m1',
+            meta: { source: 'ui', sentFrom: 'web' },
+          },
+        },
+        createdAt: 1003,
+        updatedAt: 1003,
+      },
+    });
+    await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({
+      type: 'materialized',
+      localId: 'requeued-interrupt-m1',
+    });
+    await expect(client.blockPendingMessageDelivery({
+      localIds: ['requeued-interrupt-m1'],
+      reason: 'provider_rejected_before_acceptance',
+    })).resolves.toBe(true);
+    expect(blockPendingDeliveryMock).toHaveBeenCalledTimes(1);
+    listDeliveryStatusesMock.mockResolvedValueOnce([
+      { localId: 'requeued-interrupt-m1', status: 'queued' },
+    ]);
+    await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({
+      type: 'materialized',
+      localId: 'requeued-interrupt-m1',
+    });
+    // Must NOT have replayed blockPendingQueueV2Delivery over the already-requeued row!
+    expect(blockPendingDeliveryMock).toHaveBeenCalledTimes(1);
+    await client.close();
+  });
+
+  it('keeps materialization blocked for parked upgrade retries on server-blocked claims and never replays a retry parked during an earlier status read', async () => {
+    const deliveryState = { mode: 'provider' as const, unresolved: true };
+    const client = await createClient({
+      latestTurnStatus: 'completed',
+      pendingCount: 2,
+      pendingVersion: 1,
+      metadata: { deliveredUserMessageSeqV1: 0 },
+    });
+    let rejectUpgradeBlock!: (error: Error) => void;
+    let resolveStaleList!: (rows: Array<{ localId: string; status: string }>) => void;
+    blockPendingDeliveryMock
+      .mockResolvedValueOnce({
+        pendingQueueState: { known: true, pendingCount: 2, pendingBlockedCount: 1, pendingVersion: 3 },
+      })
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        rejectUpgradeBlock = reject;
+      }));
+    listDeliveryStatusesMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveStaleList = resolve;
+    }));
+    materializeNextMock.mockResolvedValueOnce({
+      didMaterialize: true,
+      localId: 'upgrade-interrupt-m1',
+      didWrite: true,
+      pendingQueueState: { known: true, pendingCount: 2, pendingVersion: 2 },
+      message: {
+        id: 'm-upgrade-interrupt-1',
+        seq: 99,
+        localId: 'upgrade-interrupt-m1',
+        messageRole: 'user',
+        providerAction: 'interrupt_and_send',
+        deliveryState,
+        content: {
+          t: 'plain',
+          v: {
+            role: 'user',
+            content: { type: 'text', text: 'upgrade interrupt' },
+            localId: 'upgrade-interrupt-m1',
+            meta: { source: 'ui', sentFrom: 'web' },
+          },
+        },
+        createdAt: 1004,
+        updatedAt: 1004,
+      },
+    });
+
+    await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({
+      type: 'materialized',
+      localId: 'upgrade-interrupt-m1',
+    });
+    // First a weaker delivery_outcome_uncertain block succeeds (sets serverBlockedCanonicalPendingDeliveryLocalIds);
+    // with a second unblocked row remaining (pendingCount: 2, pendingBlockedCount: 1), materialization is still eligible.
+    await expect(client.blockPendingMessageDelivery({
+      localIds: ['upgrade-interrupt-m1'],
+      reason: 'delivery_outcome_uncertain',
+    })).resolves.toBe(true);
+    expect(client.shouldAttemptPendingMaterialization()).toBe(true);
+
+    // Start the precise provider_rejected_before_acceptance upgrade block AND concurrently start a status read.
+    const upgradePromise = client.blockPendingMessageDelivery({
+      localIds: ['upgrade-interrupt-m1'],
+      reason: 'provider_rejected_before_acceptance',
+      providerEffect: 'none',
+    });
+    const staleReconcilePromise = client.reconcilePendingQueueState({ force: true });
+    await waitUntil(() => Boolean(rejectUpgradeBlock) && Boolean(resolveStaleList));
+
+    // Upgrade block fails while stale list is still in flight -> parked in pendingCanonicalDeliveryBlockRetriesByLocalId.
+    rejectUpgradeBlock(new Error('transient upgrade failure'));
+    await expect(upgradePromise).resolves.toBe(true);
+    expect(client.shouldAttemptPendingMaterialization()).toBe(false);
+
+    // Stale list resolves with pre-failure 'delivering': MUST NOT replay the newly parked retry against stale truth.
+    resolveStaleList([{ localId: 'upgrade-interrupt-m1', status: 'delivering' }]);
+    await staleReconcilePromise;
+    expect(blockPendingDeliveryMock).toHaveBeenCalledTimes(2);
+    expect(client.shouldAttemptPendingMaterialization()).toBe(false);
+    await client.close();
+  });
+
   it('retires a stale blocked-delivery claim after exact authoritative absence without manufacturing acceptance', async () => {
     const deliveryState = { mode: 'provider' as const, unresolved: true };
     const client = await createClient({

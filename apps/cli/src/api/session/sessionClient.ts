@@ -685,9 +685,12 @@ export class ApiSessionClient extends EventEmitter {
     // already-settled claim instead of overwriting the durable reason.
     private readonly canonicalPendingDeliveryBlockWritesByLocalId = new Map<string, Promise<boolean>>();
     private readonly pendingCanonicalDeliveryBlockRetriesByLocalId = new Map<string, Readonly<{
+        claim: unknown;
         reason: PendingQueueDeliveryBlockedReason;
         providerEffect?: 'none';
     }>>();
+    private pendingCanonicalDeliveryBlockRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    private pendingCanonicalDeliveryBlockRetryAttempt = 0;
     private readonly agentQueueEchoSuppressedLocalIds = new Set<string>();
     private readonly agentQueueDeliveredLocalIds = new Set<string>();
     private readonly explicitUserRecoveryDecisionsByLocalId = new Map<string, Promise<ExplicitUserRecoveryDecision>>();
@@ -1736,6 +1739,9 @@ export class ApiSessionClient extends EventEmitter {
         if (this.canonicalPendingDeliveryByLocalId.delete(localId)) didClear = true;
         if (this.serverBlockedCanonicalPendingDeliveryLocalIds.delete(localId)) didClear = true;
         this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
+        if (this.pendingCanonicalDeliveryBlockRetriesByLocalId.size === 0) {
+            this.clearPendingCanonicalDeliveryBlockRetryTimer();
+        }
         if (this.providerInputTerminalOutcomeByLocalId.delete(localId)) didClear = true;
         if (this.providerInputUncertainLocalIds.delete(localId)) didClear = true;
         const hadMaterializedLocalId = this.hasMaterializedLocalId(localId);
@@ -2040,14 +2046,21 @@ export class ApiSessionClient extends EventEmitter {
         if (opts.canonicalOnly && !wasCanonical) return false;
 
         const retainedPreciseRetry = this.pendingCanonicalDeliveryBlockRetriesByLocalId.get(localId);
+        const matchingRetainedPreciseRetry = (
+            retainedPreciseRetry !== undefined
+            && wasCanonical
+            && retainedPreciseRetry.claim === canonicalClaim
+                ? retainedPreciseRetry
+                : undefined
+        );
         const effectiveReason =
-            retainedPreciseRetry
+            matchingRetainedPreciseRetry
             && (
                 reason === 'ambiguous_terminal_delivery'
                 || reason === 'delivery_outcome_uncertain'
                 || reason === 'unknown'
             )
-                ? retainedPreciseRetry.reason
+                ? matchingRetainedPreciseRetry.reason
                 : reason;
 
         const settlementReason =
@@ -2082,17 +2095,26 @@ export class ApiSessionClient extends EventEmitter {
             const didRequeueConditionalSteer =
                 settlementReason === 'conditional_steer_unavailable'
                 && result.usedLegacySteeringUnavailableFallback !== true;
+            const isSameCanonicalClaim = wasCanonical && this.canonicalPendingDeliveryByLocalId.get(localId) === canonicalClaim;
             if (
-                retainedPreciseRetry === undefined
-                || settlementReason === retainedPreciseRetry.reason
-                || didRequeueConditionalSteer
+                isSameCanonicalClaim
+                && (
+                    matchingRetainedPreciseRetry === undefined
+                    || settlementReason === matchingRetainedPreciseRetry.reason
+                    || didRequeueConditionalSteer
+                )
             ) {
                 this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
+                if (this.pendingCanonicalDeliveryBlockRetriesByLocalId.size === 0) {
+                    this.clearPendingCanonicalDeliveryBlockRetryTimer();
+                }
             }
             if (didRequeueConditionalSteer) {
-                this.clearCanonicalPendingDeliveryLocalState(localId);
+                if (isSameCanonicalClaim) {
+                    this.clearCanonicalPendingDeliveryLocalState(localId);
+                }
                 this.clearAgentQueueDeliveryAttempt(localId);
-            } else if (wasCanonical && this.canonicalPendingDeliveryByLocalId.has(localId)) {
+            } else if (isSameCanonicalClaim) {
                 if (
                     settlementReason !== 'ambiguous_terminal_delivery'
                     && settlementReason !== 'delivery_outcome_uncertain'
@@ -2134,11 +2156,17 @@ export class ApiSessionClient extends EventEmitter {
                 });
             if (this.recordTerminalCanonicalPendingDeliveryMiss(localId, 'block', error)) {
                 this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
+                if (this.pendingCanonicalDeliveryBlockRetriesByLocalId.size === 0) {
+                    this.clearPendingCanonicalDeliveryBlockRetryTimer();
+                }
                 return false;
             }
             const liveClaim = this.canonicalPendingDeliveryByLocalId.get(localId);
             if (
                 !this.closed
+                && !this.runtimeTerminationAbortController.signal.aborted
+                && wasCanonical
+                && liveClaim === canonicalClaim
                 && liveClaim?.providerAction === 'interrupt_and_send'
                 && settlementReason === 'provider_rejected_before_acceptance'
                 && this.providerInputTerminalOutcomeByLocalId.get(localId) !== 'accepted'
@@ -2152,30 +2180,110 @@ export class ApiSessionClient extends EventEmitter {
                     });
                 }
                 this.pendingCanonicalDeliveryBlockRetriesByLocalId.set(localId, {
+                    claim: canonicalClaim,
                     reason: settlementReason,
                     ...(opts.providerEffect ? { providerEffect: opts.providerEffect } : {}),
                 });
+                this.schedulePendingCanonicalDeliveryBlockRetry();
             }
             return opts.canonicalOnly && wasCanonical;
         }
     }
 
-    private async retryPendingCanonicalDeliveryBlocks(): Promise<void> {
-        if (this.closed || this.pendingCanonicalDeliveryBlockRetriesByLocalId.size === 0) return;
-        for (const [localId, retry] of [...this.pendingCanonicalDeliveryBlockRetriesByLocalId.entries()]) {
-            if (this.closed) return;
+    private clearPendingCanonicalDeliveryBlockRetryTimer(): void {
+        if (this.pendingCanonicalDeliveryBlockRetryTimer) {
+            clearTimeout(this.pendingCanonicalDeliveryBlockRetryTimer);
+            this.pendingCanonicalDeliveryBlockRetryTimer = null;
+        }
+        this.pendingCanonicalDeliveryBlockRetryAttempt = 0;
+    }
+
+    private schedulePendingCanonicalDeliveryBlockRetry(): void {
+        if (
+            this.closed
+            || this.runtimeTerminationAbortController.signal.aborted
+            || this.pendingCanonicalDeliveryBlockRetriesByLocalId.size === 0
+        ) {
+            this.clearPendingCanonicalDeliveryBlockRetryTimer();
+            return;
+        }
+        if (this.pendingCanonicalDeliveryBlockRetryTimer) return;
+        const delayMs = Math.min(10_000, 250 * (2 ** Math.min(this.pendingCanonicalDeliveryBlockRetryAttempt, 6)));
+        this.pendingCanonicalDeliveryBlockRetryAttempt += 1;
+        this.pendingCanonicalDeliveryBlockRetryTimer = setTimeout(() => {
+            this.pendingCanonicalDeliveryBlockRetryTimer = null;
             if (
-                !this.canonicalPendingDeliveryByLocalId.has(localId)
+                this.closed
+                || this.runtimeTerminationAbortController.signal.aborted
+                || this.pendingCanonicalDeliveryBlockRetriesByLocalId.size === 0
+            ) {
+                this.pendingCanonicalDeliveryBlockRetryAttempt = 0;
+                return;
+            }
+            void this.reconcileCanonicalPendingDeliveriesBeforeMaterialization(false)
+                .then((canMaterialize) => {
+                    if (this.closed || this.runtimeTerminationAbortController.signal.aborted) return;
+                    if (this.pendingCanonicalDeliveryBlockRetriesByLocalId.size === 0) {
+                        this.clearPendingCanonicalDeliveryBlockRetryTimer();
+                        if (canMaterialize) {
+                            this.publishPendingEligibilityWake();
+                        }
+                    } else {
+                        this.schedulePendingCanonicalDeliveryBlockRetry();
+                    }
+                })
+                .catch(() => {
+                    if (
+                        !this.closed
+                        && !this.runtimeTerminationAbortController.signal.aborted
+                        && this.pendingCanonicalDeliveryBlockRetriesByLocalId.size > 0
+                    ) {
+                        this.schedulePendingCanonicalDeliveryBlockRetry();
+                    }
+                });
+        }, delayMs);
+        this.pendingCanonicalDeliveryBlockRetryTimer.unref?.();
+    }
+
+    private async retryPendingCanonicalDeliveryBlocks(
+        eligibleRetries: ReadonlyArray<readonly [string, Readonly<{
+            claim: unknown;
+            reason: PendingQueueDeliveryBlockedReason;
+            providerEffect?: 'none';
+        }>]>,
+    ): Promise<void> {
+        if (
+            this.closed
+            || this.runtimeTerminationAbortController.signal.aborted
+            || eligibleRetries.length === 0
+        ) {
+            return;
+        }
+        for (const [localId, retry] of eligibleRetries) {
+            if (this.closed || this.runtimeTerminationAbortController.signal.aborted) return;
+            if (this.pendingCanonicalDeliveryBlockRetriesByLocalId.get(localId) !== retry) continue;
+            if (
+                this.canonicalPendingDeliveryByLocalId.get(localId) !== retry.claim
                 || this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
                 || this.acceptedProviderInputLocalIds.has(localId)
             ) {
                 this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
                 continue;
             }
+            const inFlightWrite = this.canonicalPendingDeliveryBlockWritesByLocalId.get(localId);
+            if (inFlightWrite) {
+                await inFlightWrite.catch(() => undefined);
+                continue;
+            }
             await this.blockPendingQueueDeliveryLocalId(localId, retry.reason, {
                 canonicalOnly: true,
                 ...(retry.providerEffect ? { providerEffect: retry.providerEffect } : {}),
             });
+        }
+        if (this.pendingCanonicalDeliveryBlockRetriesByLocalId.size === 0) {
+            this.clearPendingCanonicalDeliveryBlockRetryTimer();
+        } else {
+            this.schedulePendingCanonicalDeliveryBlockRetry();
         }
     }
 
@@ -2189,42 +2297,87 @@ export class ApiSessionClient extends EventEmitter {
             // This claim can carry held custody and receive its exact statuses in the same reply.
             return true;
         }
-        await this.reconcileCanonicalPendingDeliveriesFromList([...this.canonicalPendingDeliveryByLocalId.keys()]);
-        await this.retryPendingCanonicalDeliveryBlocks();
+        // Snapshot only parked retries that are already idle before the status read starts so a
+        // write that settles and parks *during* this read cannot be replayed against pre-failure truth.
+        const eligibleRetriesBeforeList = [...this.pendingCanonicalDeliveryBlockRetriesByLocalId.entries()]
+            .filter(([localId]) => !this.canonicalPendingDeliveryBlockWritesByLocalId.has(localId));
+        const didReadStatuses = await this.reconcileCanonicalPendingDeliveriesFromList([...this.canonicalPendingDeliveryByLocalId.keys()]);
+        if (didReadStatuses) {
+            await this.retryPendingCanonicalDeliveryBlocks(eligibleRetriesBeforeList);
+        } else if (this.pendingCanonicalDeliveryBlockRetriesByLocalId.size > 0) {
+            this.schedulePendingCanonicalDeliveryBlockRetry();
+        }
         return !this.hasMaterializationBlockingCanonicalPendingDelivery();
     }
 
-    private async reconcileCanonicalPendingDeliveriesFromList(localIds: readonly string[]): Promise<void> {
+    private async reconcileCanonicalPendingDeliveriesFromList(localIds: readonly string[]): Promise<boolean> {
         // Blocked delivery can still own an ambiguous terminal attempt. Reconcile its exact
         // server identity too, so manual handling retires that custody without inventing acceptance.
         const claimedLocalIds = localIds.filter(localId => !this.hasLivePendingAcceptance(localId));
-        if (claimedLocalIds.length === 0) return;
+        if (claimedLocalIds.length === 0) return true;
+        const expectedClaimsByLocalId = new Map<string, unknown>(
+            claimedLocalIds.map((localId) => [localId, this.canonicalPendingDeliveryByLocalId.get(localId)]),
+        );
 
         try {
             const statuses = await listPendingQueueV2DeliveryStatusesFromServer({
                 token: this.token,
                 sessionId: this.sessionId,
             });
-            this.reconcileCanonicalPendingDeliveryStatuses(claimedLocalIds, new Map(statuses.map(entry => [entry.localId, entry.status])));
+            this.reconcileCanonicalPendingDeliveryStatuses(
+                claimedLocalIds,
+                new Map(statuses.map(entry => [entry.localId, entry.status])),
+                expectedClaimsByLocalId,
+            );
+            return true;
         } catch (error) {
             logger.debug('[pendingQueue] exact local provider custody reconciliation failed closed', {
                 sessionId: this.sessionId,
                 localIds: claimedLocalIds,
                 error: serializeAxiosErrorForLog(error),
             });
+            return false;
         }
     }
 
     private reconcileCanonicalPendingDeliveryStatuses(
         localIds: readonly string[],
         statusByLocalId: ReadonlyMap<string, string>,
+        expectedClaimsByLocalId?: ReadonlyMap<string, unknown>,
     ): void {
         for (const localId of localIds) {
             const status = statusByLocalId.get(localId);
             // An in-flight exact settlement retains custody until its own reply determines its outcome.
             if (this.acceptedCanonicalPendingDeliveryResolutionLocalIdsInFlight.has(localId)) continue;
+            const liveClaim = this.canonicalPendingDeliveryByLocalId.get(localId);
+            if (!liveClaim) continue;
+            if (expectedClaimsByLocalId && expectedClaimsByLocalId.get(localId) !== liveClaim) continue;
+            const parkedRetry = this.pendingCanonicalDeliveryBlockRetriesByLocalId.get(localId);
+            const hasPendingBlockRetry = (
+                parkedRetry !== undefined
+                && parkedRetry.claim === liveClaim
+                && !this.canonicalPendingDeliveryBlockWritesByLocalId.has(localId)
+                && this.providerInputTerminalOutcomeByLocalId.get(localId) !== 'accepted'
+                && !this.acceptedProviderInputLocalIds.has(localId)
+            );
+            const canRetireFromBlockedStatus = (
+                status === 'blocked'
+                && !this.serverBlockedCanonicalPendingDeliveryLocalIds.has(localId)
+            );
+            // If an interrupt-rejection block retry is parked but the server already reports the row
+            // as 'blocked' (first write committed despite lost HTTP response, not an earlier weak
+            // server block) or 'queued' (user already updated/re-queued the row to a newer action),
+            // retire stale local custody instead of replaying the old rejection over the newer action.
+            if (hasPendingBlockRetry && (status === 'queued' || canRetireFromBlockedStatus)) {
+                logger.debug('[pendingQueue] server status retired parked interrupt-rejection block retry without replay', {
+                    sessionId: this.sessionId,
+                    localId,
+                    serverStatus: status,
+                });
+                this.clearCanonicalPendingDeliveryLocalState(localId);
+                continue;
+            }
             if (status !== undefined && status !== 'discarded') continue;
-            if (!this.canonicalPendingDeliveryByLocalId.has(localId)) continue;
             logger.debug('[pendingQueue] exact terminal server truth retired local provider custody', {
                 sessionId: this.sessionId, localId, serverStatus: status ?? 'absent',
             });
@@ -2243,6 +2396,7 @@ export class ApiSessionClient extends EventEmitter {
             if (
                 this.providerInputTerminalOutcomeByLocalId.get(localId) === 'accepted'
                 || !this.serverBlockedCanonicalPendingDeliveryLocalIds.has(localId)
+                || this.pendingCanonicalDeliveryBlockRetriesByLocalId.get(localId)?.claim === claim
             ) {
                 return true;
             }
@@ -5793,6 +5947,9 @@ export class ApiSessionClient extends EventEmitter {
             // Exact provider acceptance supersedes any earlier ambiguity/pre-effect block write
             // that failed and was parked for retry. A late failure must not resurrect that block.
             this.pendingCanonicalDeliveryBlockRetriesByLocalId.delete(localId);
+            if (this.pendingCanonicalDeliveryBlockRetriesByLocalId.size === 0) {
+                this.clearPendingCanonicalDeliveryBlockRetryTimer();
+            }
             this.acceptedProviderInputLocalIds.add(localId);
             this.scheduleAcceptedCanonicalPendingDeliveryResolution(
                 localId,
@@ -6251,6 +6408,7 @@ export class ApiSessionClient extends EventEmitter {
             this.userSocketDisconnectTimer = null;
         }
         this.clearReconnectPresenceReassertTimer();
+        this.clearPendingCanonicalDeliveryBlockRetryTimer();
         await this.drainBestEffortSessionWrites();
         await this.rpcHandlerManager.waitForIdle();
         await this.disposeRpcLifecycleRegistrations();
@@ -6272,6 +6430,7 @@ export class ApiSessionClient extends EventEmitter {
         this.serverBlockedCanonicalPendingDeliveryLocalIds.clear();
         this.canonicalPendingDeliveryBlockWritesByLocalId.clear();
         this.pendingCanonicalDeliveryBlockRetriesByLocalId.clear();
+        this.clearPendingCanonicalDeliveryBlockRetryTimer();
         this.committedUserMessageSeqTracker.clear();
         this.agentQueueEchoSuppressedLocalIds.clear();
         this.agentQueueDeliveredLocalIds.clear();
@@ -6646,6 +6805,7 @@ export class ApiSessionClient extends EventEmitter {
         }
         let materializeResult: PendingQueueMaterializeNextResult;
         let custodyLocalIds: string[] = [];
+        let custodyClaimsByLocalId: Map<string, unknown> | undefined;
         reportPendingMaterializationDiagnosticPhase(opts.onDiagnosticPhase, 'materialize.server_claim');
         if (serverContract.pendingInput === 'released_server_v0_2_1') {
             const releasedResult = await continuePendingQueueV2OnReleasedServer({
@@ -6679,6 +6839,9 @@ export class ApiSessionClient extends EventEmitter {
             };
         } else {
             custodyLocalIds = [...this.canonicalPendingDeliveryByLocalId.keys()];
+            custodyClaimsByLocalId = new Map<string, unknown>(
+                custodyLocalIds.map((localId) => [localId, this.canonicalPendingDeliveryByLocalId.get(localId)]),
+            );
             const acceptedCustodyLocalIds = custodyLocalIds.filter(localId => this.hasLivePendingAcceptance(localId));
             try {
                 materializeResult = await runSupervisedRequest({
@@ -6772,9 +6935,11 @@ export class ApiSessionClient extends EventEmitter {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
         }
         if (materializeResult.custodyDeliveryStatuses) {
-            this.reconcileCanonicalPendingDeliveryStatuses(custodyLocalIds, new Map(
-                materializeResult.custodyDeliveryStatuses.map(({ localId, deliveryStatus }) => [localId, deliveryStatus.status]),
-            ));
+            this.reconcileCanonicalPendingDeliveryStatuses(
+                custodyLocalIds,
+                new Map(materializeResult.custodyDeliveryStatuses.map(({ localId, deliveryStatus }) => [localId, deliveryStatus.status])),
+                custodyClaimsByLocalId,
+            );
         } else if (custodyLocalIds.length > 0) {
             // Earlier relays ignore the optional custody fields. Their rejoined row still owns
             // its live local claim, even if a separate legacy list read races that response.
