@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fastify from 'fastify';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { CHANGES_AFTER_CURSOR_HTTP_HEADER } from '@happier-dev/protocol/changes';
+import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import {
@@ -74,6 +75,28 @@ describe('API_CORS_EXPOSED_HEADERS', () => {
 });
 
 describe('createApiCorsOptions', () => {
+  it('lets a split-origin App publish signed Session grants after preflight', async () => {
+    const app = fastify();
+    app.register(import('@fastify/cors'), createApiCorsOptions({}));
+    const grantHeaders = ['authorization', 'content-type', RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER];
+    try {
+      const preflight = await app.inject({
+        method: 'OPTIONS',
+        url: '/v1/sessions/session-1/machine-secret-grants',
+        headers: {
+          origin: 'https://app.example.test',
+          'access-control-request-method': 'POST',
+          'access-control-request-headers': grantHeaders.join(','),
+        },
+      });
+      expect(preflight.statusCode).toBe(204);
+      expect(String(preflight.headers['access-control-allow-headers']).split(/,\s*/u))
+        .toEqual(expect.arrayContaining(grantHeaders));
+    } finally {
+      await app.close();
+    }
+  });
+
   it('lets browser MCP clients send the modern protocol, method and tool headers', async () => {
     const app = fastify();
     app.register(import('@fastify/cors'), createApiCorsOptions({}));

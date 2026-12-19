@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { TEAM_OAUTH_INVITATION_HEADER_V1 } from '@happier-dev/protocol/auth/externalOAuth';
+import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { log } from "@/utils/logging/log";
@@ -139,6 +140,7 @@ export const API_CORS_ALLOWED_HEADERS = [
     'x-happier-request-purpose',
     REQUEST_ORIGIN_HEADER,
     AUTHORITY_CEILING_HEADER_V1,
+    RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
