@@ -46,6 +46,12 @@ export async function readHostedDeployLearning(
         }
     }));
     const results = new Map<string, HostedDeployLearningResult>();
+    const pendingRecencyCheck: Array<Readonly<{
+        siteId: string;
+        finishedAtMs: number;
+        machineArtifactId: string;
+        result: Extract<HostedDeployLearningResult, { status: 'written' }>;
+    }>> = [];
     await Promise.all(Array.from(latestBySite, async ([siteId, run]) => {
         const detail = await read('workflow.run.get', { runId: run.id, includeUsage: false }, options);
         if (isPluginActionApprovalRequestCreated(detail)) return;
@@ -56,16 +62,30 @@ export async function readHostedDeployLearning(
         } else if (value.status === 'written' && 'artifactId' in value && typeof value.artifactId === 'string'
             && 'changedPages' in value && typeof value.changedPages === 'number'
             && 'insufficientSample' in value && typeof value.insufficientSample === 'boolean') {
+            const candidate: Extract<HostedDeployLearningResult, { status: 'written' }> = {
+                status: value.status, artifactId: value.artifactId,
+                changedPages: value.changedPages, insufficientSample: value.insufficientSample,
+            };
             const machineArtifactId = machineArtifactBySite.get(siteId);
             if (machineArtifactId && machineArtifactId !== value.artifactId) {
-                // Editing takeaways does not change when the review was produced.
-                const headers = await read('artifact.list', { artifactIds: [machineArtifactId] }, options);
-                if (!isPluginActionApprovalRequestCreated(headers) && headers.items.some(artifact =>
-                    artifact.artifactId === machineArtifactId && artifact.createdAt > Date.parse(run.finishedAt))) return;
+                pendingRecencyCheck.push({ siteId, finishedAtMs: Date.parse(run.finishedAt), machineArtifactId, result: candidate });
+            } else {
+                results.set(siteId, candidate);
             }
-            results.set(siteId, { status: value.status, artifactId: value.artifactId,
-                changedPages: value.changedPages, insufficientSample: value.insufficientSample });
         }
     }));
+    if (pendingRecencyCheck.length > 0) {
+        const artifactIds = [...new Set(pendingRecencyCheck.map(item => item.machineArtifactId))];
+        // Editing takeaways does not change when the review was produced.
+        const headers = await read('artifact.list', { artifactIds }, options);
+        const createdAtByArtifactId = isPluginActionApprovalRequestCreated(headers)
+            ? null
+            : new Map(headers.items.map(artifact => [artifact.artifactId, artifact.createdAt]));
+        for (const item of pendingRecencyCheck) {
+            const machineCreatedAt = createdAtByArtifactId?.get(item.machineArtifactId);
+            if (machineCreatedAt !== undefined && machineCreatedAt > item.finishedAtMs) continue;
+            results.set(item.siteId, item.result);
+        }
+    }
     return results;
 }

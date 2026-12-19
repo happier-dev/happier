@@ -4,9 +4,9 @@ import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { collectPages, openSeoDatabase, readJsonPage } from './database.js';
 import { readCloudDeploySearchEvidence, readDeploySearchEvidence } from './gsc.js';
 import { gscAccountRef } from './gscContract.js';
-import { diffCloudCrawl, readDeployChanges } from './history.js';
+import { countCloudCrawlPages, openCloudDiff, readDeployChanges } from './history.js';
 import { readCloudLabHistory } from './cwvHistory.js';
-import { cloudCrawlHeaders } from './crawlRepository.js';
+import { cloudCrawlHeaders, previousSuccessfulCloudCrawl } from './crawlRepository.js';
 import { readSite, saveSiteLearningArtifact, text } from './sites.js';
 
 export const deployLearningInput = defineProtocolObject({
@@ -105,22 +105,29 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, s
         else labByUrl.set(run.url, [run]);
     }
 
+    const searchResults = await Promise.all(deployEvidence.map(({ deploy, changed }) =>
+        changed.previousId && changed.urls.length && readSearch
+            ? readSearch(deploy.observedAt, changed.urls).catch(error => {
+                signal.throwIfAborted();
+                if (!isPluginError(error)) throw error;
+                return { status: 'unavailable' as const, code: error.code };
+            })
+            : undefined,
+    ));
+
     const lines = ['# Deploy impact', '', 'The comparisons below show observed differences. Analytics conversion evidence is unavailable in this run.'];
     let changedPages = 0;
     let searchComparisons = 0;
     let labComparisons = 0;
-    for (const { deploy, changed, previous } of deployEvidence) {
+    for (let index = 0; index < deployEvidence.length; index += 1) {
+        const { deploy, changed, previous } = deployEvidence[index]!;
         const deployDay = date(deploy.observedAt);
         lines.push('', '## ' + markdown(deploy.deploymentId) + ' · ' + deployDay);
         if (!changed.previousId || !changed.urls.length) {
             lines.push('No changed canonical pages with retained comparison evidence.');
             continue;
         }
-        const search = await readSearch?.(deploy.observedAt, changed.urls).catch(error => {
-            signal.throwIfAborted();
-            if (!isPluginError(error)) throw error;
-            return { status: 'unavailable' as const, code: error.code };
-        });
+        const search = searchResults[index];
         if (search?.status === 'comparable') {
             lines.push(`Search Console ${search.before.startDate} through ${search.before.endDate} versus ${search.after.startDate} through ${search.after.endDate}.`);
             if (search.incomplete) lines.push('Search Console returned only its top pages for at least one period.');
@@ -154,32 +161,40 @@ async function renderDeployLearningDocument({ lab, deployEvidence, readSearch, s
 /** A scheduled Home review uses only the site's admitted retained Cloud evidence. */
 export async function readCloudDeployLearningDocument(input: Readonly<{
     siteId: string; gscProperty?: string; invokedAtMs: number; signal: AbortSignal;
-    history: Parameters<typeof diffCloudCrawl>[2];
+    history: Parameters<typeof openCloudDiff>[2];
 }>) {
     const { siteId, gscProperty, invokedAtMs, signal, history } = input;
     const crawls = await cloudCrawlHeaders(history, siteId, signal);
-    const deployEvidence: DeployEvidence[] = [];
-    for (const { row } of crawls) {
-        const observedAt = row.deployment_observed_at;
-        if (row.state !== 'succeeded' || !row.deployment_id || observedAt === null
-            || observedAt < invokedAtMs - 28 * day || observedAt > invokedAtMs - 14 * day) continue;
+    const eligible = crawls.filter(({ row }) =>
+        row.state === 'succeeded' && Boolean(row.deployment_id) && row.deployment_observed_at !== null
+        && row.deployment_observed_at >= invokedAtMs - 28 * day && row.deployment_observed_at <= invokedAtMs - 14 * day,
+    );
+    if (!eligible.length) return null;
+    const crawlById = new Map(crawls.map(item => [item.row.id, item]));
+    const countTargets: (typeof crawls)[number][] = [];
+    for (const item of eligible) {
+        countTargets.push(item);
+        const previous = previousSuccessfulCloudCrawl(crawls, item.row.id, item.row.started_at);
+        if (previous) countTargets.push(previous);
+    }
+    const rowCountByCrawlId = await countCloudCrawlPages(history, siteId, countTargets, signal);
+    const deployEvidence: DeployEvidence[] = await Promise.all(eligible.map(async ({ row }) => {
+        const diff = await openCloudDiff(siteId, row.id, history, signal, crawls, rowCountByCrawlId);
         let after = '';
-        let previousId: string | null = null;
         const urls = new Set<string>();
         do {
             signal.throwIfAborted();
-            const page = await diffCloudCrawl(siteId, row.id, history, signal, after, crawls);
-            previousId = page.previousCrawlId;
+            const page = await diff.readPage(after);
             for (const { url, code, current } of page.changes) {
                 if (code !== 'ttfb_changed' && (!current?.canonicalUrl || current.canonicalUrl === url)) urls.add(url);
             }
             after = page.nextCursor ?? '';
         } while (after);
-        const previous = crawls.find(item => item.row.id === previousId)?.row;
-        deployEvidence.push({ deploy: { id: row.id, deploymentId: row.deployment_id, observedAt },
-            changed: { previousId, urls: [...urls] }, previous });
-    }
-    if (!deployEvidence.length) return null;
+        const previousId = diff.header.previousId;
+        const previous = previousId ? crawlById.get(previousId)?.row : undefined;
+        return { deploy: { id: row.id, deploymentId: row.deployment_id!, observedAt: row.deployment_observed_at! },
+            changed: { previousId, urls: [...urls] }, previous };
+    }));
     const changedUrls = new Set<string>();
     const comparedDeployments = new Set<string>();
     for (const { changed, previous, deploy } of deployEvidence) {

@@ -365,10 +365,17 @@ export async function readCloudDeploySearchEvidence(
 ) {
     const { daily, dimensions } = await readCloudSearchHistory(service, site, 'gsc', signal);
     const latestFinalDate = daily.at(-1)?.date ?? null;
-    const search = async (_groupBy: Dimension[], window: Window): Promise<SearchRow[]> => dimensions.flatMap(row =>
-        row.dimension === 'page' && row.windowStart === window.startDate && row.windowEnd === window.endDate
-            && row.ctr !== null && row.position !== null
-            ? [{ keys: [row.key], clicks: row.clicks, impressions: row.impressions, ctr: row.ctr, position: row.position }] : []);
+    const pageRowsByWindow = new Map<string, SearchRow[]>();
+    for (const row of dimensions) {
+        if (row.dimension !== 'page' || row.ctr === null || row.position === null) continue;
+        const key = `${row.windowStart}\0${row.windowEnd}`;
+        const existing = pageRowsByWindow.get(key);
+        const projected: SearchRow = { keys: [row.key], clicks: row.clicks, impressions: row.impressions, ctr: row.ctr, position: row.position };
+        if (existing) existing.push(projected);
+        else pageRowsByWindow.set(key, [projected]);
+    }
+    const search = async (_groupBy: Dimension[], window: Window): Promise<SearchRow[]> =>
+        pageRowsByWindow.get(`${window.startDate}\0${window.endDate}`) ?? [];
     return deploySearchEvidence(latestFinalDate, search);
 }
 

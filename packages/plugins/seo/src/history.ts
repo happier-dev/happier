@@ -155,43 +155,108 @@ export async function diffCrawl(siteId: string, crawlId: string, db: DaemonDatab
     return { ...projectDiffHeader(crawlId, header), ...await readDiffPage(crawlId, header, db, signal, after) };
 }
 
+type CloudDiffReader = CloudHistoryReader
+    & Pick<NonNullable<PluginAccountActionContext['services']['growthPlacement']>, 'countSiteRows'>;
+
+function buildCloudDiffHeader(
+    current: Crawl, previous: Crawl | undefined, currentCount: number, previousCount: number,
+): DiffHeader {
+    return {
+        currentState: current.state, previousId: previous?.id ?? null,
+        truncated: current.truncated, previousTruncated: previous?.truncated ?? null,
+        currentSitemap: current.sitemap_status, previousSitemap: previous?.sitemap_status ?? null,
+        currentDiscovery: current.discovery, currentPruned: Number(currentCount < current.pages_total),
+        previousPruned: previous ? Number(previousCount < previous.pages_total) : null,
+    };
+}
+
+function projectCloudDiffPages(
+    header: DiffHeader,
+    currentPage: Awaited<ReturnType<typeof readCloudCrawlPage>>,
+    previousPage: Awaited<ReturnType<typeof readCloudCrawlPage>>,
+) {
+    if (!canCompare(header)) return projectDiffPage(header, { items: [], hasMore: false });
+    const rows = new Map<string, DiffRow>();
+    for (const current of currentPage.items) rows.set(current.url, { url: current.url, current, previous: null });
+    for (const previous of previousPage.items) {
+        const row = rows.get(previous.url);
+        if (row) row.previous = previous;
+        else rows.set(previous.url, { url: previous.url, current: null, previous });
+    }
+    const ordered = [...rows.keys()].sort().map(url => rows.get(url)!);
+    const page = cloudResultPage(ordered, '');
+    return projectDiffPage(header, { ...page, hasMore: page.hasMore || currentPage.hasMore || previousPage.hasMore });
+}
+
+export async function countCloudCrawlPages(
+    service: CloudDiffReader, siteId: string,
+    targets: readonly Awaited<ReturnType<typeof cloudCrawlHeaders>>[number][],
+    signal: AbortSignal,
+): Promise<ReadonlyMap<string, number>> {
+    const unique = new Map<string, (typeof targets)[number]>();
+    for (const target of targets) unique.set(target.row.id, target);
+    const entries = await Promise.all(Array.from(unique.values(), async target => [
+        target.row.id,
+        await service.countSiteRows(siteId, target.native ? 'crawlPage' : 'seoHistory',
+            target.native ? crawlMemberPrefix(target.row.id) : transferPrefix('crawl_pages', target.row.id), { signal }),
+    ] as const));
+    return new Map(entries);
+}
+
+export async function openCloudDiff(
+    siteId: string, crawlId: string, service: CloudDiffReader, signal: AbortSignal,
+    retainedCrawls?: Awaited<ReturnType<typeof cloudCrawlHeaders>>,
+    rowCountByCrawlId?: ReadonlyMap<string, number>,
+) {
+    const crawls = retainedCrawls ?? await cloudCrawlHeaders(service, siteId, signal);
+    const selection = crawls.find(({ row }) => row.id === crawlId);
+    if (!selection) throw new PluginError({ code: 'seo_crawl_not_found' });
+    const previous = previousSuccessfulCloudCrawl(crawls, crawlId, selection.row.started_at);
+    const [currentCount, previousCount] = await Promise.all([
+        rowCountByCrawlId?.has(selection.row.id)
+            ? rowCountByCrawlId.get(selection.row.id)!
+            : service.countSiteRows(siteId, selection.native ? 'crawlPage' : 'seoHistory',
+                selection.native ? crawlMemberPrefix(selection.row.id) : transferPrefix('crawl_pages', selection.row.id), { signal }),
+        previous
+            ? (rowCountByCrawlId?.has(previous.row.id)
+                ? rowCountByCrawlId.get(previous.row.id)!
+                : service.countSiteRows(siteId, previous.native ? 'crawlPage' : 'seoHistory',
+                    previous.native ? crawlMemberPrefix(previous.row.id) : transferPrefix('crawl_pages', previous.row.id), { signal }))
+            : 0,
+    ]);
+    const header = buildCloudDiffHeader(selection.row, previous?.row, currentCount, previousCount);
+    return {
+        header,
+        async readPage(after: string) {
+            if (!previous || !canCompare(header)) return projectDiffPage(header, { items: [], hasMore: false });
+            const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
+            const [currentPage, previousPage] = await Promise.all([
+                readCloudCrawlPage(service, siteId, selection, signal, after, limit),
+                readCloudCrawlPage(service, siteId, previous, signal, after, limit),
+            ]);
+            return projectCloudDiffPages(header, currentPage, previousPage);
+        },
+    };
+}
+
 export async function diffCloudCrawl(siteId: string, crawlId: string,
-    service: CloudHistoryReader & Pick<NonNullable<PluginAccountActionContext['services']['growthPlacement']>, 'countSiteRows'>,
+    service: CloudDiffReader,
     signal: AbortSignal, after = '', retainedCrawls?: Awaited<ReturnType<typeof cloudCrawlHeaders>>) {
     const crawls = retainedCrawls ?? await cloudCrawlHeaders(service, siteId, signal);
     const selection = crawls.find(({ row }) => row.id === crawlId);
     if (!selection) throw new PluginError({ code: 'seo_crawl_not_found' });
     const previous = previousSuccessfulCloudCrawl(crawls, crawlId, selection.row.started_at);
+    const limit = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
     const [currentPage, previousPage, currentCount, previousCount] = await Promise.all([
-        readCloudCrawlPage(service, siteId, selection, signal, after,
-            PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows),
-        previous ? readCloudCrawlPage(service, siteId, previous, signal, after,
-            PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows) : { items: [], hasMore: false },
+        readCloudCrawlPage(service, siteId, selection, signal, after, limit),
+        previous ? readCloudCrawlPage(service, siteId, previous, signal, after, limit) : { items: [], hasMore: false },
         service.countSiteRows(siteId, selection.native ? 'crawlPage' : 'seoHistory',
             selection.native ? crawlMemberPrefix(selection.row.id) : transferPrefix('crawl_pages', selection.row.id), { signal }),
         previous ? service.countSiteRows(siteId, previous.native ? 'crawlPage' : 'seoHistory',
             previous.native ? crawlMemberPrefix(previous.row.id) : transferPrefix('crawl_pages', previous.row.id), { signal }) : 0,
     ]);
-    const current = selection.row;
-    const header: DiffHeader = { currentState: current.state, previousId: previous?.row.id ?? null,
-        truncated: current.truncated, previousTruncated: previous?.row.truncated ?? null,
-        currentSitemap: current.sitemap_status, previousSitemap: previous?.row.sitemap_status ?? null,
-        currentDiscovery: current.discovery, currentPruned: Number(currentCount < current.pages_total),
-        previousPruned: previous ? Number(previousCount < previous.row.pages_total) : null };
-    const rows = new Map<string, DiffRow>();
-    if (canCompare(header)) {
-        for (const current of currentPage.items) rows.set(current.url, { url: current.url, current, previous: null });
-        for (const previous of previousPage.items) {
-            const row = rows.get(previous.url);
-            if (row) row.previous = previous;
-            else rows.set(previous.url, { url: previous.url, current: null, previous });
-        }
-    }
-    const ordered = [...rows.keys()].sort().map(url => rows.get(url)!);
-    const page = cloudResultPage(ordered, '');
-    return { ...projectDiffHeader(crawlId, header), ...projectDiffPage(header, canCompare(header)
-        ? { ...page, hasMore: page.hasMore || currentPage.hasMore || previousPage.hasMore }
-        : { items: [], hasMore: false }) };
+    const header = buildCloudDiffHeader(selection.row, previous?.row, currentCount, previousCount);
+    return { ...projectDiffHeader(crawlId, header), ...projectCloudDiffPages(header, currentPage, previousPage) };
 }
 
 function criticalRegressionNotice(crawlId: string) {
