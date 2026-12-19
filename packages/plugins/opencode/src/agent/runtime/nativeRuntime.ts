@@ -30,7 +30,10 @@ import {
   createOpenCodeNativeSessionControls,
   type OpenCodeActiveSkillsReaderRegistrar,
 } from './controls.js';
-import { readOpenCodeProviderConfigPart } from '../providerBinding/runtime.js';
+import {
+  readOpenCodeProviderConfigPart, requireOpenCodeProviderRequestBodySupport, withOpenCodeProviderRequestBodySupport,
+} from '../providerBinding/runtime.js';
+import type { OpenCodeConfigPart } from './server/opencodeConfigContent.js';
 import { buildOpenCodeConfigLaunchEnvironment } from './server/spawnSpec.js';
 import { prepareOpenCodeQualifiedConnectedAccounts } from '../auth/services/qualifiedPurposeLaunch.js';
 import { openCodeHandoffSurface } from '../surfaces/sessions/handoff/descriptor.js';
@@ -101,13 +104,13 @@ function readOpenCodeSystemToolId(
 
 function withOpenCodeConfigLaunchEnvironment<
   Request extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
->(request: Request): Request {
+>(request: Request, providerConfig: OpenCodeConfigPart | undefined): Request {
   if (request.configuration?.workspaceWrites === 'deny') {
     throw new PluginError({ code: 'role_policy_unenforceable',
       message: 'OpenCode workspace-write denial requires the server runtime.' });
   }
-  const providerConfig = readOpenCodeProviderConfigPart(request.providerBinding, request.launchEnvironment?.values);
   const configuration = request.configuration;
+  requireOpenCodeProviderRequestBodySupport(providerConfig, configuration?.options, false);
   // The admitted Provider binding installs its native model under a generated provider ID.
   // Pass that ID to ACP so catalog admission can compare it with the native session's model.
   const nativeModelId = providerConfig?.model;
@@ -137,7 +140,8 @@ async function openOpenCodeAcpExecutionRunConversation(
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
 ): Promise<AgentExecutionRunConversationRuntimeV1> {
   const open = requireAcpExecutionRunConversation(context.protocols.acp);
-  const launchRequest = withOpenCodeConfigLaunchEnvironment(request);
+  const providerConfig = readOpenCodeProviderConfigPart(request.providerBinding, request.launchEnvironment?.values);
+  const launchRequest = withOpenCodeConfigLaunchEnvironment(request, providerConfig);
   return await open(launchRequest, openCodeAcpOptions(request, catalogConfidence));
 }
 
@@ -165,8 +169,10 @@ async function openOpenCodeAcpSession(
   context: AgentRuntimeContext,
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
 ) {
-  const launchRequest = withOpenCodeConfigLaunchEnvironment(request);
-  return context.protocols.acp.open(launchRequest, openCodeAcpOptions(request, catalogConfidence));
+  const providerConfig = readOpenCodeProviderConfigPart(request.providerBinding, request.launchEnvironment?.values);
+  const launchRequest = withOpenCodeConfigLaunchEnvironment(request, providerConfig);
+  const runtime = await context.protocols.acp.open(launchRequest, openCodeAcpOptions(request, catalogConfidence));
+  return withOpenCodeProviderRequestBodySupport(runtime, providerConfig, false);
 }
 
 function openCodeAcpOptions(

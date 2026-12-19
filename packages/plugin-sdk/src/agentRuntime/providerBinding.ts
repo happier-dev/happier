@@ -135,6 +135,8 @@ export type AgentProviderBindingAdapter = Readonly<{
     modelRoles?: AgentProviderRequirementsV1['modelRoles'];
     /** Consumes connection-owned selected-model generation settings. */
     supportsModelSettings?: true;
+    /** Endpoint protocols for which this adapter consumes admitted request routing. */
+    requestRoutingProtocols?: readonly AgentProviderBindingResolvedFacts['endpoint']['protocol'][];
     prepare(input: AgentProviderBindingPrepareInput): AgentProviderBindingPrepared;
     materialize(
         input: AgentProviderBindingMaterializeInput,

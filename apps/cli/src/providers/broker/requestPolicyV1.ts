@@ -1,4 +1,9 @@
-import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { readProviderRequestFallbackModelIdsV1 } from '@happier-dev/protocol/providers/requestRoutingV1';
+import type { TeamCredentialRequestModelCatalog } from './teamCredentialModelCatalog';
+import {
+    isProviderThinkingSwitchValue, readProviderChatThinkingSwitch, readProviderOpenAiRequestReasoning,
+    REASONING_EFFORT_NOT_ALLOWED,
+} from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
 import type { MachineProvisionerNativeCredentialBindingV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import {
@@ -175,6 +180,10 @@ export function readProviderBrokerGenerationRouteV1(protocol: string): Readonly<
     return { kind: route.kind, path: route.brokerPath, backgroundTaskOutputTokenBudget: route.backgroundTaskOutputTokenBudget };
 }
 
+export function readProviderBrokerGenerationWireProtocolV1(kind: TeamCredentialRequestProtocolKindV1): string | undefined {
+    return REQUEST_ROUTES.find(route => route.generation && route.kind === kind)?.wireProtocol;
+}
+
 /** Exact native rules from an already source-admitted endpoint. Syntax checks
  * do not grant endpoint/DNS authority; the Provider source owner still does. */
 export function projectTeamCredentialNativeRequestMatchesV1(input: Readonly<{
@@ -254,7 +263,8 @@ function hasUsableOutputTokens(body: JsonObject, field: string, required: boolea
 export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
     policy: TeamCredentialRequestPolicyV1;
     request: ManagedServiceRequest;
-    resolveCanonicalModelId?: (requestedModelId: string) => string | null;
+    resolveModel?: TeamCredentialRequestModelCatalog['resolveModel'];
+    pinnedModelId?: string;
 }>): TeamCredentialRequestPolicyEvaluationV1 {
     const parsedPolicy = TeamCredentialRequestPolicyV1Schema.safeParse(input.policy);
     if (!parsedPolicy.success) return { ok: false, reasonCode: 'request_constraint_unsupported' };
@@ -270,12 +280,23 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         return { ok: false, reasonCode: 'request_malformed' };
     }
     const requestedModelId = body.model;
-    const canonicalModelId = input.resolveCanonicalModelId
-        ? input.resolveCanonicalModelId(requestedModelId)
-        : requestedModelId;
+    const selectedModel = input.resolveModel?.(requestedModelId);
+    const canonicalModelId = input.resolveModel ? selectedModel?.id : requestedModelId;
     if (!canonicalModelId) return { ok: false, reasonCode: 'model_not_allowed' };
-    if (parsedPolicy.data.allowedModelIds && !parsedPolicy.data.allowedModelIds.includes(canonicalModelId)) {
-        return { ok: false, reasonCode: 'model_not_allowed' };
+    const allowsModel = (modelId: string) =>
+        parsedPolicy.data.allowedModelIds === null || parsedPolicy.data.allowedModelIds.includes(modelId);
+    if (!allowsModel(canonicalModelId)) return { ok: false, reasonCode: 'model_not_allowed' };
+
+    if (route.generation && route.kind !== 'anthropic_messages') {
+        const fallbackModelIds = readProviderRequestFallbackModelIdsV1(body);
+        if (fallbackModelIds === null) return { ok: false, reasonCode: 'request_malformed' };
+        for (const id of fallbackModelIds) {
+            const canonicalId = input.resolveModel ? input.resolveModel(id)?.id : id;
+            if (!canonicalId || !allowsModel(canonicalId)
+                || (input.pinnedModelId !== undefined && canonicalId !== input.pinnedModelId)) {
+                return { ok: false, reasonCode: 'model_not_allowed' };
+            }
+        }
     }
     if (!route.generation) {
         return {
@@ -291,22 +312,37 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         };
     }
 
+    const chatThinking = route.kind === 'openai_chat_completions' && selectedModel?.thinkingControl === 'thinking-type'
+        ? readProviderChatThinkingSwitch(body) : undefined;
     let effort: Readonly<{ ok: true; value: string | null }> | Readonly<{ ok: false; reasonCode: TeamCredentialRequestPolicyFailureCodeV1 }>;
-    if (route.kind === 'openai_responses') {
-        if (body.reasoning !== undefined && !isObject(body.reasoning)) return { ok: false, reasonCode: 'request_malformed' };
-        const reasoning = body.reasoning as JsonObject | undefined;
-        effort = configuredEffort(parsedPolicy.data, reasoning?.effort);
-        if (!effort.ok) return effort;
-        if (!hasUsableOutputTokens(body, 'max_output_tokens', false)) {
+    let preserveWireEffort = false;
+    if (route.kind !== 'anthropic_messages') {
+        const chat = route.kind === 'openai_chat_completions';
+        if (body.reasoning !== undefined && !isObject(body.reasoning)
+            && (!chat || parsedPolicy.data.reasoningEffort)) {
             return { ok: false, reasonCode: 'request_malformed' };
         }
-    } else if (route.kind === 'openai_chat_completions') {
-        if (body.max_tokens !== undefined && body.max_completion_tokens !== undefined) {
+        const nested = readProviderOpenAiRequestReasoning(body);
+        if (nested === null) return { ok: false, reasonCode: 'request_malformed' };
+        const flatEffort = chat ? body.reasoning_effort : undefined;
+        if (parsedPolicy.data.reasoningEffort) {
+            const modes = [chatThinking, flatEffort, nested.effort].filter(value => value !== undefined);
+            if (modes.length > 1 || nested.conflicting) return { ok: false, reasonCode: 'request_malformed' };
+            if (nested.hasBudget) return { ok: false, reasonCode: 'request_constraint_unsupported' };
+        }
+        const requestedEffort = chatThinking ?? (nested.effort === undefined ? flatEffort : nested.effort);
+        effort = configuredEffort(parsedPolicy.data, requestedEffort);
+        if (!effort.ok) return effort;
+        if (requestedEffort === undefined && isProviderThinkingSwitchValue(effort.value)) {
+            return { ok: false, reasonCode: 'request_constraint_unsupported' };
+        }
+        preserveWireEffort = chatThinking !== undefined || nested.effort !== undefined;
+        if (chat && body.max_tokens !== undefined && body.max_completion_tokens !== undefined) {
             return { ok: false, reasonCode: 'request_malformed' };
         }
-        effort = configuredEffort(parsedPolicy.data, body.reasoning_effort);
-        if (!effort.ok) return effort;
-        const outputField = body.max_tokens === undefined ? 'max_completion_tokens' : 'max_tokens';
+        const outputField = chat
+            ? body.max_tokens === undefined ? 'max_completion_tokens' : 'max_tokens'
+            : 'max_output_tokens';
         if (!hasUsableOutputTokens(body, outputField, false)) {
             return { ok: false, reasonCode: 'request_malformed' };
         }
@@ -339,7 +375,10 @@ export function evaluateTeamCredentialRequestPolicyV1(input: Readonly<{
         }
     }
 
-    if (effort.value !== null) applyProviderBrokerGenerationEffortV1(body, route.kind, effort.value);
+    if (!preserveWireEffort && isProviderThinkingSwitchValue(effort.value)) {
+        return { ok: false, reasonCode: 'request_constraint_unsupported' };
+    }
+    if (effort.value !== null && !preserveWireEffort) applyProviderBrokerGenerationEffortV1(body, route.kind, effort.value);
     return {
         ok: true,
         request: {

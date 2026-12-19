@@ -292,7 +292,8 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
       if (!route) return refuse('provider_incompatible_with_agent');
       return await withSource<BackgroundManagedPurposeLaunch>(scope, (source, endpointUrl, resources) => {
         const request = bindManagedBackgroundTaskBrokerRequest({ endpointUrl, signal, request: source.access.request });
-        const generateBackgroundTaskText = bindBackgroundTaskGeneration({ route, request, modelId: row.descriptor.id, configOptions });
+        const generateBackgroundTaskText = bindBackgroundTaskGeneration({ route, request, modelId: row.descriptor.id,
+          thinkingControl: row.descriptor.thinkingControl, configOptions });
         return { ok: true, generateBackgroundTaskText, cleanup: resources.transfer() };
       });
     },

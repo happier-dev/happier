@@ -280,7 +280,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     expect(routed).toMatchObject({ kind: 'application', application: { protocol: 'anthropic' } });
     if (routed?.kind !== 'application') throw new Error('Expected Messages source application');
     expect(routed.application).not.toHaveProperty('agentTargetKey');
-    expect(routed.modelCatalog.resolveCanonicalModelId('claude-sonnet')).toBe('claude-sonnet');
+    expect(routed.modelCatalog.resolveModel('claude-sonnet')?.id).toBe('claude-sonnet');
     expect(sourceReads).toBe(2);
     fixture.update(current => ProviderSettingsV1Schema.parse({ ...current, accountGrants: [] }));
     await expect(resolve(request)).rejects.toMatchObject({ failure: { reasonCode: 'provider_connection_disabled' } });

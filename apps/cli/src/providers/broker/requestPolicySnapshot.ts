@@ -34,6 +34,6 @@ export async function resolveTeamCredentialBrokerRequestPolicy(input: Readonly<{
     ...(input.authorizedResource && observation.source.kind !== 'provider_connection' ? { sourceCatalog } : {}),
     modelCatalog: { models: catalog.rows.map(row => ({ id: row.descriptor.id,
       ...(row.descriptor.name === undefined ? {} : { name: row.descriptor.name }) })),
-      resolveCanonicalModelId: catalog.resolveCanonicalModelId },
+      resolveModel: catalog.resolveModel },
   };
 }

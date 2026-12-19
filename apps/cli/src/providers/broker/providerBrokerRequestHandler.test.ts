@@ -81,7 +81,10 @@ const context = { authenticatedRemoteEndpointId: payload.initiator.endpointId, a
 const modelCatalog = (
     resolveCanonicalModelId: (modelId: string) => string | null = (modelId) => modelId,
     models: readonly string[] = ['gpt-5'],
-) => ({ models: models.map((id) => ({ id })), resolveCanonicalModelId });
+) => ({ models: models.map((id) => ({ id })), resolveModel: (requestedModelId: string) => {
+    const id = resolveCanonicalModelId(requestedModelId);
+    return id && models.includes(id) ? { id } : null;
+} });
 const handlerSecurity = {
     resolveRequestPolicy: async () => ({
         resourceRevision: 7,

@@ -4640,7 +4640,7 @@ export async function startDaemon(
                               id: row.descriptor.id,
                               ...(row.descriptor.name === undefined ? {} : { name: row.descriptor.name }),
                             })),
-                            resolveCanonicalModelId: catalog.resolveCanonicalModelId,
+                            resolveModel: catalog.resolveModel,
                           },
                         }
                       : null;

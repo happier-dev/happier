@@ -6,7 +6,9 @@ export type { ProviderReasoningEffortLevelV1 } from './projections.js';
 export {
     PROVIDER_REASONING_EFFORT_LEVELS_V1,
     PROVIDER_REASONING_EFFORT_OPTION_ID,
+    buildProviderThinkingControlBody,
     buildProviderReasoningModelOptions,
+    isProviderThinkingSwitchValue,
     readProviderReasoningEffortOption,
     readProviderReasoningEffortSelection,
 } from './projections.js';
@@ -48,6 +50,7 @@ export type { ProviderCredentialFormatV1 } from './projections.js';
 export type { ProviderCredentialTransportV1 } from './projections.js';
 export type { ProviderDetectionDescriptorV1 } from './projections.js';
 export type { ProviderEndpointTemplateV1 } from './projections.js';
+export { formatProviderRequestRoutingV1 } from './projections.js';
 export { ProviderEndpointUrlSyntaxSchema } from './projections.js';
 export type { ProviderLegacyProfileMigrationDescriptorV1 } from './projections.js';
 export type { ProviderLocalId } from './projections.js';

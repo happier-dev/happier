@@ -41,7 +41,7 @@ export async function resolveTeamCredentialModelCompatibility(input: Readonly<{
     compatibilityOverrides: facts.data.compatibilityOverrides, model: input.model.descriptor,
   });
   return { compatibility: { ...compatibility, confirmed: compatibility.result.status !== 'incompatible' },
-    descriptor: projectProviderModelReasoningForAgent(input.model.descriptor, adapter.support) };
+    descriptor: projectProviderModelReasoningForAgent(input.model.descriptor, adapter.support, input.model.application.protocol) };
 }
 
 export async function assertTeamCredentialModelAdmission(input: Parameters<typeof resolveTeamCredentialModelCompatibility>[0]): Promise<TeamCredentialModelCompatibilityInput['descriptor']> {

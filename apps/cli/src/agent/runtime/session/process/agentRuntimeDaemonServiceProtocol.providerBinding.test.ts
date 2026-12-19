@@ -78,6 +78,19 @@ describe('Agent runtime daemon provider binding service protocol', () => {
     ).toBe(false);
   });
 
+  it.each([undefined, 'thinking-type'] as const)('accepts a prepared voice endpoint with thinking control %s', thinkingControl => {
+    const response = {
+      ok: true,
+      result: { kind: 'execution_run.provider.prepared', ok: true, environmentOverlay: [], additionalRedactionValues: [],
+        voiceStreamingEndpoint: {
+          endpointUrl: 'http://127.0.0.1:43123/v1', credentialHeader: 'authorization', credentialValue: 'fixture-token',
+          route: { kind: 'openai_chat_completions', path: '/v1/chat/completions' }, modelId: 'glm-5.2', thinkingControl,
+        } },
+    };
+    const serialized = JSON.parse(JSON.stringify(response));
+    expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(serialized)).toEqual(serialized);
+  });
+
   it('carries exact Execution Run open identity and an opaque terminal cleanup handle', () => {
     expect(AgentRuntimeDaemonServiceRequestV1Schema.parse({
       v: 1,

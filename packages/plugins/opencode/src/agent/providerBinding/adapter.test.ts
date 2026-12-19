@@ -5,17 +5,11 @@ import {
   resolveProviderBindingCompatibilityWithFingerprintV1,
 } from '@happier-dev/protocol';
 import { buildProviderReasoningModelOptions } from '@happier-dev/plugin-sdk/providers';
-import type {
-  AgentProviderBindingMaterializeInput,
-  AgentProviderBindingPrepareInput,
-} from '@happier-dev/plugin-sdk/agents/runtime';
-
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { OPENCODE_CONFIG_CONTENT_ENV_KEY, OPENCODE_PROVIDER_BINDING_ADAPTER_V1, OPENCODE_PROVIDER_OWNED_ENV_KEYS } from './adapter.js';
 import { OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS } from '../auth/services/purposes.js';
 import { buildOpenCodeManagedLaunchEnvironment } from '../runtime/server/spawnSpec.js';
-
-const connectionId = ProviderConnectionIdSchema.parse('pc_openrouter_work');
+import { inlineConfig, inlineConfigText, materializeInput, prepareInput } from './adapter.test-support.js';
 
 const bearerTransport = {
   id: 'runtime-bearer',
@@ -23,53 +17,6 @@ const bearerTransport = {
   uses: ['runtime'],
   destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
 } as const;
-
-function prepareInput(
-  overrides: Partial<AgentProviderBindingPrepareInput> = {},
-): AgentProviderBindingPrepareInput {
-  return {
-    v: 1,
-    agentTargetKey: 'backend:opencode:built_in',
-    connectionId,
-    ...overrides,
-  };
-}
-
-function materializeInput(
-  overrides: Partial<AgentProviderBindingMaterializeInput> = {},
-): AgentProviderBindingMaterializeInput {
-  return {
-    v: 1,
-    binding: {
-      v: 1,
-      agentTargetKey: 'backend:opencode:built_in',
-      selection: { connectionId, model: { id: 'vendor/model', name: 'Vendor model' } },
-      contributionKey: 'happier.provider.openrouter/openrouter',
-      endpoint: {
-        endpointTemplateId: 'openrouter-openai-chat',
-        normalizedUrl: 'https://openrouter.ai/api/v1',
-        protocol: 'openai-chat',
-        publicHeaders: {},
-      },
-      runtimeCredentialTransport: null,
-      compatibilityFingerprint: 'pcf1:opencode-fixture',
-    },
-    prepared: OPENCODE_PROVIDER_BINDING_ADAPTER_V1.prepare(prepareInput()),
-    credential: { kind: 'none' },
-    ...overrides,
-  };
-}
-
-function inlineConfigText(output: Awaited<ReturnType<typeof OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize>>) {
-  if (output.kind !== 'spawnEnv') throw new Error('Expected OpenCode environment materialization');
-  const content = output.env.find(({ name }) => name === OPENCODE_CONFIG_CONTENT_ENV_KEY)?.value;
-  if (typeof content !== 'string') throw new Error('Expected prepared inline config');
-  return content;
-}
-
-function inlineConfig(output: Awaited<ReturnType<typeof OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize>>) {
-  return JSON.parse(inlineConfigText(output)) as Readonly<Record<string, unknown>>;
-}
 
 describe('OpenCode provider-binding adapter V1', () => {
   it.each(['modelId', 'modelName', 'publicHeader', 'endpoint'] as const)(
@@ -182,6 +129,7 @@ describe('OpenCode provider-binding adapter V1', () => {
       applyPolicy: 'restart_session',
       supportsFreeformModelIds: true,
       supportsReasoningEffort: true,
+      supportsThinkingControl: true,
     });
     expect(OPENCODE_PROVIDER_BINDING_ADAPTER_V1.prepare(prepareInput())).toEqual({
       v: 1,

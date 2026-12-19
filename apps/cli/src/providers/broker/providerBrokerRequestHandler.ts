@@ -22,7 +22,7 @@ import type {
     TeamCredentialUsageLimitDenialV1,
 } from '@happier-dev/protocol/teams';
 import { createExternalProviderTerminalTokenReader } from './externalProviderTerminalTokens';
-import { isSameTeamCredentialBrokerApplication } from './teamCredentialModelCatalog';
+import { isSameTeamCredentialBrokerApplication, type TeamCredentialRequestModelCatalog } from './teamCredentialModelCatalog';
 import { readProviderBrokerTransportFailure } from './providerBrokerTransportFailure';
 import { providerBrokerEndpointPhaseDiagnostic, runProviderBrokerApplicationPhase } from './providerBrokerApplicationFailureContext';
 import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
@@ -72,11 +72,6 @@ export type ProviderBrokerRequestAdmission = Readonly<{
         modelId: string;
         reasoningEffort: string | null;
     }>;
-}>;
-
-export type TeamCredentialRequestModelCatalog = Readonly<{
-    models: readonly Readonly<{ id: string; name?: string }>[];
-    resolveCanonicalModelId(requestedModelId: string): string | null;
 }>;
 
 export type ProviderBrokerRequestPolicySnapshot = Readonly<{
@@ -466,7 +461,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                         allowedProtocolKinds: null, allowedModelIds: null, reasoningEffort: null,
                     },
                     request,
-                    resolveCanonicalModelId: snapshot.modelCatalog.resolveCanonicalModelId,
+                    resolveModel: snapshot.modelCatalog.resolveModel,
                 });
                 if (!evaluated.ok) return evaluated;
                 if (!routeMatchesApplicationProtocol(evaluated.routeKind, snapshot.application.protocol)) {
@@ -524,7 +519,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                     allowedProtocolKinds: null, allowedModelIds: null, reasoningEffort: null,
                 },
                 request,
-                resolveCanonicalModelId: snapshot.modelCatalog.resolveCanonicalModelId,
+                resolveModel: snapshot.modelCatalog.resolveModel,
             });
             if (!evaluated.ok) return evaluated;
             if (!routeMatchesApplicationProtocol(evaluated.routeKind, snapshot.application.protocol)) {
@@ -645,8 +640,8 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
         )) return { ok: false, reasonCode: 'resource_changed' };
         if (resolvingEndpoint && streamLifetime) {
             const requestedModel = readProviderBrokerModelIdHeader(request.headers);
-            const modelId = requestedModel ? policySnapshot.modelCatalog.resolveCanonicalModelId(requestedModel) : null;
-            if (!modelId || !policySnapshot.modelCatalog.models.some(model => model.id === modelId)) {
+            const modelId = requestedModel ? policySnapshot.modelCatalog.resolveModel(requestedModel)?.id : undefined;
+            if (!modelId) {
                 return { ok: false, reasonCode: 'model_not_allowed' };
             }
             request.signal?.throwIfAborted();
@@ -714,7 +709,8 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
         const evaluated = evaluateTeamCredentialRequestPolicyV1({
             policy,
             request,
-            resolveCanonicalModelId: policySnapshot.modelCatalog.resolveCanonicalModelId,
+            resolveModel: policySnapshot.modelCatalog.resolveModel,
+            pinnedModelId: authority.payload.poolRequest?.modelId,
         });
         if (!evaluated.ok) return evaluated;
         if (!routeMatchesApplicationProtocol(evaluated.routeKind, authority.payload.application.protocol)) {

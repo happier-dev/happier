@@ -120,6 +120,8 @@ export type ProviderModelDescriptorV1 = Readonly<{
   /** Request formats advertised by the model's catalog source. */
   requestProtocols?: readonly ProviderWireProtocol[];
   modelOptions?: readonly AgentModelOption[];
+  /** How the model's binary thinking choice is serialized on Chat Completions. */
+  thinkingControl?: 'thinking-type' | 'reasoning-enabled';
   capabilities?: Readonly<{
     imageInput?: z.infer<typeof CapabilitySupportSchema>;
     toolRoundTrips?: z.infer<typeof CapabilitySupportSchema>;
@@ -146,6 +148,7 @@ export const ProviderModelSourceDescriptorV1Schema = z.strictObject({
   extendedContextModelId: z.optional(ProviderModelIdSchema),
   requestProtocols: z.optional(z.array(ProviderWireProtocolSchema)),
   modelOptions: z.optional(z.array(AgentModelOptionSchema)),
+  thinkingControl: z.optional(z.enum(['thinking-type', 'reasoning-enabled'])),
   capabilities: z.optional(z.strictObject({
     imageInput: z.optional(CapabilitySupportSchema),
     toolRoundTrips: z.optional(CapabilitySupportSchema),

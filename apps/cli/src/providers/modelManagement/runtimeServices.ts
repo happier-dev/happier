@@ -1392,7 +1392,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 : null;
               return ({
               ref: row.ref,
-              descriptor: projectProviderModelReasoningForAgent(row.descriptor, adapter.support),
+              descriptor: projectProviderModelReasoningForAgent(row.descriptor, adapter.support, selectedProtocol ?? undefined),
               ...(row.gatewaySlots ? { gatewaySlots: row.gatewaySlots } : {}),
               ...(exactApplication ? { application: exactApplication } : {}),
               ...(requestPolicySupport ? { requestPolicySupport } : {}),

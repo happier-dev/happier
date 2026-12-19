@@ -210,7 +210,7 @@ describe('Provider broker target application integration', () => {
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
       resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision,
         application: payload.application, source, policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
+        modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
       createRequestId: () => 'broker-source-refusal',
       admit: async () => ({ ok: true, access: { endpointUrl: () => 'http://127.0.0.1:43120/v1',
         // Managed access is the Provider effect boundary. Preserve the real
@@ -279,7 +279,7 @@ describe('Provider broker target application integration', () => {
       implementationIdentity: { pluginId: `happier.provider.${definition.id}`, localId: definition.id } } };
     const requestPolicy = { resourceRevision: 7, sourceRevision: providerPayload.sourceRevision,
       application: providerPayload.application, source, policy: null,
-      modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id: string) => id } };
+      modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (id: string) => ({ id: id }) } };
     let quotaVisible = true;
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
       resolveRequestPolicy: async () => requestPolicy,
@@ -324,7 +324,7 @@ describe('Provider broker target application integration', () => {
     let upstreamRequests = 0;
     const requestPolicy = { resourceRevision: 7, sourceRevision: payload.sourceRevision,
       application: payload.application, source, policy: null,
-      modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id: string) => id } };
+      modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (id: string) => ({ id: id }) } };
     const admit = async () => ({ ok: true as const, quotaVisible, access: {
       endpointUrl: () => 'http://127.0.0.1:43120/v1',
       quotaTelemetry: ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION).quotaTelemetry,
@@ -444,7 +444,7 @@ describe('Provider broker target application integration', () => {
         source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
           connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' }),
         policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
+        modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
       createRequestId: () => 'broker-request-stream',
       admit: async () => ({ ok: true, access: { endpointUrl: () => upstreamUrl,
         request: async request => {
@@ -494,7 +494,7 @@ describe('Provider broker target application integration', () => {
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
       resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision,
         application: payload.application, source, policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id } }),
+        modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) } }),
       createRequestId: () => `broker-request-${++requestIdsCreated}`,
       admit: async input => {
         admissionIds.push(input.requestId);
@@ -832,7 +832,7 @@ describe('Provider broker target application integration', () => {
         source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
           connectionId: 'pc_source', connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' }),
         policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id: string) => id },
+        modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (id: string) => ({ id: id }) },
       }),
       createRequestId: () => 'request-large',
       admit: async () => ({ ok: true, access }),
@@ -1064,7 +1064,7 @@ describe('Provider broker target application integration', () => {
         policy: null,
         modelCatalog: {
           models: [{ id: 'gpt-5' }],
-          resolveCanonicalModelId: (modelId: string) => modelId,
+          resolveModel: (modelId: string) => ({ id: modelId }),
         },
       }),
       createRequestId: () => 'request-1',
@@ -1110,7 +1110,7 @@ describe('Provider broker target application integration', () => {
       resolveRequestPolicy: async () => ({ resourceRevision: 7, sourceRevision: payload.sourceRevision, application,
         source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection', connectionId: 'pc_source',
           connectionSecurityFingerprint: 'connection-security:v1:source', credentialSlotId: 'apiKey' }),
-        policy: null, modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: id => id },
+        policy: null, modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: id => ({ id: id }) },
       }),
       createRequestId: () => 'request-1',
       admit: async () => accessRemoved ? { ok: false, reasonCode: 'access_removed' }
@@ -1153,7 +1153,7 @@ describe('Provider broker target application integration', () => {
           credentialSlotId: 'apiKey',
         }),
         policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (modelId: string) => modelId },
+        modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (modelId: string) => ({ id: modelId }) },
       }),
       createRequestId: () => 'request-1',
       admit,

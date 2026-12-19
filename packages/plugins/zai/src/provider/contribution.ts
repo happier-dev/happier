@@ -5,6 +5,12 @@ const alwaysThinking = {
   modelOptions: [...buildProviderReasoningModelOptions({ supportedLevels: ['low', 'high', 'max'], defaultEffort: 'max' })],
 };
 
+const toggleableThinking = {
+  capabilities: { reasoningControls: 'supported' as const },
+  thinkingControl: 'thinking-type' as const,
+  modelOptions: buildProviderReasoningModelOptions({ supportedLevels: ['off', 'on'], defaultEffort: 'on' }),
+};
+
 export const ZAI_PROVIDER_CONTRIBUTION = {
   v: 1,
   id: 'zai',
@@ -54,9 +60,9 @@ export const ZAI_PROVIDER_CONTRIBUTION = {
       { id: 'glm-5.4', name: 'GLM-5.4', ...alwaysThinking, contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.4' } },
       { id: 'glm-5.3', name: 'GLM-5.3', ...alwaysThinking, contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.3' } },
       { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', ...alwaysThinking, contextWindowTokens: 1_000_000, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.3-flash' } },
-      { id: 'glm-5.2', name: 'GLM-5.2', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.2' } },
+      { id: 'glm-5.2', name: 'GLM-5.2', ...toggleableThinking, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5.2' } },
       { id: 'glm-5-turbo', name: 'GLM-5 Turbo', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-5-turbo' } },
-      { id: 'glm-4.7', name: 'GLM-4.7', upstreamRef: { vendor: 'zai', vendorModelId: 'glm-4.7' } },
+      { id: 'glm-4.7', name: 'GLM-4.7', ...toggleableThinking, upstreamRef: { vendor: 'zai', vendorModelId: 'glm-4.7' } },
     ],
   },
   legacyProfileMigrations: [{

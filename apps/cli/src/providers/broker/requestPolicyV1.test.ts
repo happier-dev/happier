@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ZAI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/zai/src/provider/contribution';
 import type { TeamCredentialRequestPolicyV1 } from '@happier-dev/protocol/teams';
 import { classifyTeamCredentialRequestRouteV1, evaluateTeamCredentialRequestPolicyV1, projectTeamCredentialNativeRequestMatchesV1 } from './requestPolicyV1';
 
@@ -66,6 +67,30 @@ describe('projectTeamCredentialNativeRequestMatchesV1', () => {
 });
 
 describe('evaluateTeamCredentialRequestPolicyV1', () => {
+  it.each([
+    ['/v1/responses', { input: 'Check the selected model.' }],
+    ['/v1/chat/completions', { messages: [{ role: 'user', content: 'Check the selected model.' }] }],
+  ] as const)('preserves the admitted OpenRouter thinking switch at %s', (route, input) => {
+    const body = { model: 'ricursiveai/ripple-65b-preview', ...input, reasoning: { enabled: false } };
+    const evaluate = (allowedValues: string[], value: unknown = body.reasoning) => evaluateTeamCredentialRequestPolicyV1({
+      policy: { allowedProtocolKinds: null, allowedModelIds: null,
+        reasoningEffort: { allowedValues, defaultValue: allowedValues[0]! } },
+      request: request(route, { ...body, reasoning: value }),
+    });
+
+    const allowed = evaluate(['off']);
+    expect(allowed).toMatchObject({ ok: true, reasoningEffort: 'off' });
+    expect(bodyOf(allowed)).toEqual(body);
+    expect(evaluate(['on'])).toEqual({ ok: false, reasonCode: 'reasoning_effort_not_allowed' });
+    expect(evaluate(['off'], { enabled: true })).toEqual({ ok: false, reasonCode: 'reasoning_effort_not_allowed' });
+    expect(evaluate(['off'], { enabled: 'false' })).toEqual({ ok: false, reasonCode: 'request_malformed' });
+    const tiered = { enabled: true, effort: 'low', summary: 'auto' };
+    const allowedTiered = evaluate(['low'], tiered);
+    expect(allowedTiered).toMatchObject({ ok: true, reasoningEffort: 'low' });
+    expect(bodyOf(allowedTiered)).toEqual({ ...body, reasoning: tiered });
+    expect(evaluate(['low'], { effort: 'high' })).toEqual({ ok: false, reasonCode: 'reasoning_effort_not_allowed' });
+  });
+
   it('admits inference bodies beyond the unrelated catalog response ceiling', () => {
     const input = 'x'.repeat(8 * 1024 * 1024);
     const result = evaluateTeamCredentialRequestPolicyV1({
@@ -91,6 +116,43 @@ describe('evaluateTeamCredentialRequestPolicyV1', () => {
     expect(bodyOf(messages)).toMatchObject({ max_tokens: 4096, output_config: { effort: 'low' }, thinking: { budget_tokens: 3000 } });
   });
 
+  it('applies the Team’s reasoning restriction to an explicit Chat thinking switch', () => {
+    const source = ZAI_PROVIDER_CONTRIBUTION.catalog.staticModels.find(model => model.id === 'glm-5.2');
+    if (!source) throw new Error('Z.AI model missing from catalog');
+    const body = { model: 'glm-5.2', thinking: { type: 'disabled', clear_thinking: false } };
+    const run = (allowedValues: string[]) => evaluateTeamCredentialRequestPolicyV1({
+      resolveModel: id => id === source.id ? source : null,
+      policy: { ...policy, allowedModelIds: ['glm-5.2'], reasoningEffort: { allowedValues, defaultValue: allowedValues[0]! } },
+      request: request('/v1/chat/completions', body),
+    });
+    expect(run(['on'])).toEqual({ ok: false, reasonCode: 'reasoning_effort_not_allowed' });
+    const admitted = run(['on', 'off']);
+    expect(admitted).toMatchObject({ ok: true, reasoningEffort: 'off' });
+    expect(bodyOf(admitted)).toEqual(body);
+  });
+
+  it('preserves the prior tier policy on Chat models without a declared binary control', () => {
+    const body = {
+      model: 'gpt-5', reasoning_effort: 'high',
+      thinking: { type: 'disabled', stream_reasoning: false },
+    };
+    const result = evaluateTeamCredentialRequestPolicyV1({
+      policy, request: request('/v1/chat/completions', body),
+    });
+    expect(result).toMatchObject({ ok: true, modelId: 'gpt-5', reasoningEffort: 'high' });
+    expect(bodyOf(result)).toEqual(body);
+  });
+
+  it('refuses a switch-valued Team default before writing a Messages effort tier', () => {
+    const result = evaluateTeamCredentialRequestPolicyV1({
+      policy: { ...policy, reasoningEffort: { allowedValues: ['on'], defaultValue: 'on' } },
+      request: request('/v1/messages', {
+        model: 'claude', max_tokens: 4096, messages: [{ role: 'user', content: 'hello' }],
+      }),
+    });
+    expect(result).toEqual({ ok: false, reasonCode: 'request_constraint_unsupported' });
+  });
+
   it('rejects malformed, disallowed, conflicting, and unenforceable requests before admission', () => {
     expect(evaluateTeamCredentialRequest('/v1/responses', { model: 'other' })).toMatchObject({ ok: false, reasonCode: 'model_not_allowed' });
     expect(evaluateTeamCredentialRequestPolicyV1({ policy, request: request('/v1/chat/completions', {
@@ -111,30 +173,80 @@ describe('evaluateTeamCredentialRequestPolicyV1', () => {
       ...policy,
       allowedModelIds: ['model-alias', 'canonical-model'],
     };
-    const resolveCanonicalModelId = (modelId: string) => modelId === 'model-alias' ? 'canonical-model' : null;
+    const resolveModel = (modelId: string) => modelId === 'model-alias' ? { id: 'canonical-model' } : null;
 
     expect(evaluateTeamCredentialRequestPolicyV1({
       policy: aliasPolicy,
       request: request('/v1/responses', { model: 'model-alias' }),
-      resolveCanonicalModelId,
+      resolveModel,
     })).toMatchObject({ ok: true, modelId: 'canonical-model' });
     expect(evaluateTeamCredentialRequestPolicyV1({
       policy: { ...aliasPolicy, allowedModelIds: ['canonical-model'] },
       request: request('/v1/responses', { model: 'model-alias' }),
-      resolveCanonicalModelId,
+      resolveModel,
     })).toMatchObject({ ok: true, modelId: 'canonical-model' });
     expect(evaluateTeamCredentialRequestPolicyV1({
       policy: { ...aliasPolicy, allowedModelIds: ['model-alias'] },
       request: request('/v1/responses', { model: 'model-alias' }),
-      resolveCanonicalModelId,
+      resolveModel,
     })).toEqual({ ok: false, reasonCode: 'model_not_allowed' });
+  });
+
+  it('admits only authorized OpenRouter backups and preserves their wire IDs and order', () => {
+    const fallbacks = (models: unknown[]): Record<string, unknown> => ({ models });
+    const allowedModelIds = ['openai/gpt-5.4', 'anthropic/claude-sonnet-4.6', 'google/gemini-3-flash'];
+    const resolveModel = (id: string) => id === 'claude-sonnet'
+      ? { id: 'anthropic/claude-sonnet-4.6' }
+      : id.startsWith('unknown/') ? null : { id };
+    const main = { model: 'openai/gpt-5.4', input: 'Use the selected resource.' };
+    const evaluate = (models: unknown[], allowed: string[] | null = allowedModelIds, pinnedModelId?: string) =>
+      evaluateTeamCredentialRequestPolicyV1({
+        policy: { allowedModelIds: allowed, allowedProtocolKinds: null, reasoningEffort: null },
+        request: request('/v1/responses', { ...main, ...fallbacks(models) }),
+        resolveModel,
+        pinnedModelId,
+      });
+    const allowed = ['claude-sonnet', 'google/gemini-3-flash'];
+
+    expect(bodyOf(evaluate(allowed))).toEqual({ ...main, ...fallbacks(allowed) });
+    expect(evaluate(['claude-sonnet', 'deepseek/deepseek-v3.2'])).toEqual({
+      ok: false, reasonCode: 'model_not_allowed',
+    });
+    expect(evaluate(['unknown/missing'], null)).toEqual({ ok: false, reasonCode: 'model_not_allowed' });
+    expect(evaluate(allowed, null, main.model)).toEqual({ ok: false, reasonCode: 'model_not_allowed' });
+    expect(evaluate(['claude-sonnet', 42])).toEqual({ ok: false, reasonCode: 'request_malformed' });
+  });
+
+  it('admits only authorized Vercel backups and preserves their wire IDs and order', () => {
+    const fallbacks = (models: unknown[]): Record<string, unknown> => ({ providerOptions: { gateway: { order: ['anthropic'], models } } });
+    const allowedModelIds = ['openai/gpt-5.4', 'anthropic/claude-sonnet-4.6', 'google/gemini-3-flash'];
+    const resolveModel = (id: string) => id === 'claude-sonnet'
+      ? { id: 'anthropic/claude-sonnet-4.6' }
+      : id.startsWith('unknown/') ? null : { id };
+    const main = { model: 'openai/gpt-5.4', input: 'Use the selected resource.' };
+    const evaluate = (models: unknown[], allowed: string[] | null = allowedModelIds, pinnedModelId?: string) =>
+      evaluateTeamCredentialRequestPolicyV1({
+        policy: { allowedModelIds: allowed, allowedProtocolKinds: null, reasoningEffort: null },
+        request: request('/v1/responses', { ...main, ...fallbacks(models) }),
+        resolveModel,
+        pinnedModelId,
+      });
+    const allowed = ['claude-sonnet', 'google/gemini-3-flash'];
+
+    expect(bodyOf(evaluate(allowed))).toEqual({ ...main, ...fallbacks(allowed) });
+    expect(evaluate(['claude-sonnet', 'deepseek/deepseek-v3.2'])).toEqual({
+      ok: false, reasonCode: 'model_not_allowed',
+    });
+    expect(evaluate(['unknown/missing'], null)).toEqual({ ok: false, reasonCode: 'model_not_allowed' });
+    expect(evaluate(allowed, null, main.model)).toEqual({ ok: false, reasonCode: 'model_not_allowed' });
+    expect(evaluate(['claude-sonnet', 42])).toEqual({ ok: false, reasonCode: 'request_malformed' });
   });
 
   it('rejects a model the catalog resolver does not recognize', () => {
     expect(evaluateTeamCredentialRequestPolicyV1({
       policy: { ...policy, allowedModelIds: null },
       request: request('/v1/responses', { model: 'unknown-alias' }),
-      resolveCanonicalModelId: () => null,
+      resolveModel: () => null,
     })).toEqual({ ok: false, reasonCode: 'model_not_allowed' });
   });
 

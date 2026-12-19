@@ -341,7 +341,7 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
           agent: input.support, adapterVersion: input.adapterVersion, endpoints: [facts.endpoint],
           credential: brokerCredential ?? facts.credential, compatibilityOverrides: facts.compatibilityOverrides, model: row.descriptor })
         : row.compatibility;
-      return [{ ...row, descriptor: input.support ? projectProviderModelReasoningForAgent(row.descriptor, input.support) : row.descriptor,
+      return [{ ...row, descriptor: input.support ? projectProviderModelReasoningForAgent(row.descriptor, input.support, group.application.protocol) : row.descriptor,
         application: { ...row.application, agentTargetKey: input.request.agentTargetKey },
         ref: input.sessionPurpose ? {
           source: 'connected_account' as const, purpose: input.sessionPurpose,

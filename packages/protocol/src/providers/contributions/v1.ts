@@ -24,6 +24,7 @@ import { ProviderDetectionDescriptorV1Schema } from '../detection/descriptorV1.j
 import { ProviderLocalIdSchema } from '../ids.js';
 import { ProviderOriginRelativePathSchema } from '../originRelativePathSchema.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../endpointUrlSchema.js';
+import { ProviderRequestRoutingDeclarationV1Schema } from '../requestRoutingV1.js';
 import { ProviderHttpsUrlSchema } from '../httpsUrlSchema.js';
 import { ProviderPublicHeadersV1Schema } from '../publicHeadersSchema.js';
 import { ProviderEndpointPolicyV1Shape, ProviderPublicHeaderNameV1Schema } from '../endpointPolicyV1.js';
@@ -108,6 +109,7 @@ export const ProviderEndpointTemplateV1Schema = lazyZodSchema(() => z.strictObje
   localUrlCandidates: z.optional(z.array(ProviderEndpointUrlSyntaxSchema).check(z.minLength(1), z.maxLength(16))),
   publicHeaders: z.optional(ProviderPublicHeadersV1Schema),
   ...ProviderEndpointPolicyV1Shape,
+  requestRouting: z.optional(ProviderRequestRoutingDeclarationV1Schema),
   capabilities: ProviderCompatibilityCapabilitiesV1Schema,
 }).check(z.superRefine((value, ctx) => {
   if ([Boolean(value.baseUrl), Boolean(value.localUrlCandidates), value.requiresEndpointOverride === true].filter(Boolean).length !== 1) {

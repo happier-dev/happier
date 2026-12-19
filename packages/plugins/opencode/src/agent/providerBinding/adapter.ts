@@ -7,7 +7,13 @@ import type {
   AgentProviderBindingPrepareInput,
   AgentProviderBindingPrepared,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isOpenAIResponsesBearerDestinationV1, readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
+import {
+  buildProviderThinkingControlBody,
+  formatProviderRequestRoutingV1,
+  isOpenAIResponsesBearerDestinationV1,
+  isProviderThinkingSwitchValue,
+  readProviderReasoningEffortOption,
+} from '@happier-dev/plugin-sdk/providers';
 
 type ProviderBindingMaterialization = Awaited<ReturnType<AgentProviderBindingAdapter['materialize']>>;
 type ProviderBindingEnvOverlay = Extract<ProviderBindingMaterialization, { kind: 'spawnEnv' }>['env'];
@@ -171,6 +177,11 @@ async function materializeOpenCodeProviderBindingV1(
   }
   const model = input.binding.selection.model;
   const effortValues = readProviderReasoningEffortOption(model)?.options?.map(({ value }) => value) ?? [];
+  const variants = effortValues.flatMap<readonly [string, Readonly<Record<string, unknown>>]>(value => {
+    if (!isProviderThinkingSwitchValue(value)) return [[value, { reasoningEffort: value }]];
+    const body = buildProviderThinkingControlBody(model.thinkingControl, protocol, value);
+    return body ? [[value, protocol === 'openai-responses' ? { extraBody: body } : body]] : [];
+  });
   // Native config expands environment/file references before consuming model
   // and header strings. Provider catalog data is literal, not native config.
   // Only this adapter may author the credential reference below.
@@ -180,6 +191,7 @@ async function materializeOpenCodeProviderBindingV1(
     effortValues,
     input.binding.endpoint.normalizedUrl,
     input.binding.endpoint.publicHeaders,
+    input.binding.modelSettings?.requestRouting,
   ]);
   if (/\{(?:env|file):[^}]*\}/u.test(literalData)) {
     throw new Error('OpenCode Provider data cannot contain native config substitutions');
@@ -200,6 +212,11 @@ async function materializeOpenCodeProviderBindingV1(
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
   };
   const modelSettings = input.binding.modelSettings;
+  const requestRouting = modelSettings?.requestRouting;
+  const routingFormat = input.binding.requestRoutingFormat;
+  const extraBody = requestRouting != null && routingFormat !== undefined
+    ? formatProviderRequestRoutingV1(routingFormat, requestRouting)
+    : undefined;
   const temperature = modelSettings?.temperature;
   const maxTokens = modelSettings?.maxTokens;
   // Native maxOutputTokens uses zero as "use the default" and negative values
@@ -223,9 +240,9 @@ async function materializeOpenCodeProviderBindingV1(
         models: {
           [model.id]: {
             name: model.name,
-            ...(effortValues.length > 0 ? {
-              variants: Object.fromEntries(effortValues.map(effort => [effort, { reasoningEffort: effort }])),
-            } : {}),
+            // OpenCode V2 migrates Responses model options.extraBody to its native request body.
+            ...(extraBody ? { options: { extraBody } } : {}),
+            ...(variants.length > 0 ? { variants: Object.fromEntries(variants) } : {}),
             ...(temperature != null ? { temperature: true } : {}),
             // Older OpenCode versions require context alongside output and use
             // zero when the model's context window is unknown.
@@ -250,6 +267,7 @@ export const OPENCODE_PROVIDER_BINDING_ADAPTER_V1 = Object.freeze({
   v: 1,
   adapterVersion: OPENCODE_PROVIDER_BINDING_ADAPTER_VERSION_V1,
   supportsModelSettings: true,
+  requestRoutingProtocols: ['openai-responses'],
   prepare: prepareOpenCodeProviderBindingV1,
   materialize: materializeOpenCodeProviderBindingV1,
 } satisfies AgentProviderBindingAdapter);

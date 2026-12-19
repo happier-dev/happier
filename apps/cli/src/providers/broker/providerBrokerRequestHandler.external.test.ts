@@ -42,7 +42,7 @@ describe('Provider broker external authenticated context', () => {
       const handler = createProviderBrokerRequestHandler({
         resolveRequestPolicy: vi.fn(), admit: vi.fn(), createRequestId: () => 'unused',
         resolveExternalRequestPolicy: async () => ({ kind: 'application', resourceRevision: 4, policy: null,
-          modelCatalog: { models: [{ id: 'model' }], resolveCanonicalModelId: (id) => id },
+          modelCatalog: { models: [{ id: 'model' }], resolveModel: (id) => ({ id: id }) },
           application: { agentTargetKey: 'agent:happier.agent.codex/codex',
             implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
             endpointTemplateId: 'cliproxyapi-openai-chat', protocol: 'openai-chat' } }),
@@ -111,7 +111,7 @@ describe('Provider broker external authenticated context', () => {
             policy: null,
             modelCatalog: {
               models: [{ id: 'gpt-5' }],
-              resolveCanonicalModelId: (id: string) => id,
+              resolveModel: (id: string) => ({ id: id }),
             },
             application: {
               agentTargetKey: 'agent:happier.agent.codex/codex',
@@ -165,7 +165,7 @@ describe('Provider broker external authenticated context', () => {
         kind: 'application' as const,
         resourceRevision: 4,
         policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id) => id },
+        modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (id) => ({ id: id }) },
         application: {
           agentTargetKey: 'agent:happier.agent.codex/codex',
           implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
@@ -228,7 +228,7 @@ describe('Provider broker external authenticated context', () => {
         kind: 'application' as const,
         resourceRevision: 4,
         policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id) => id },
+        modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (id) => ({ id: id }) },
         application: {
           agentTargetKey: 'agent:happier.agent.codex/codex',
           implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
@@ -298,7 +298,7 @@ describe('Provider broker external authenticated context', () => {
         kind: 'application' as const,
         resourceRevision: 4,
         policy: null,
-        modelCatalog: { models: [{ id: 'claude-sonnet-4-6' }], resolveCanonicalModelId: (id) => id },
+        modelCatalog: { models: [{ id: 'claude-sonnet-4-6' }], resolveModel: (id) => ({ id: id }) },
         application: {
           agentTargetKey: 'agent:happier.agent.claude/claude',
           implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
@@ -350,7 +350,7 @@ describe('Provider broker external authenticated context', () => {
         kind: 'application' as const,
         resourceRevision: 4,
         policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id) => id },
+        modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (id) => ({ id: id }) },
         application: {
           agentTargetKey: 'agent:happier.agent.codex/codex',
           implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
@@ -386,7 +386,7 @@ describe('Provider broker external authenticated context', () => {
         kind: 'application' as const,
         resourceRevision: 4,
         policy: null,
-        modelCatalog: { models: [{ id: 'gpt-5' }], resolveCanonicalModelId: (id) => id },
+        modelCatalog: { models: [{ id: 'gpt-5' }], resolveModel: (id) => ({ id: id }) },
         application: {
           agentTargetKey: 'agent:happier.agent.codex/codex',
           implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
@@ -451,7 +451,7 @@ describe('Provider broker external authenticated context', () => {
         applications: [responses, chat],
         modelCatalog: {
           models: [{ id: 'shared-model' }],
-          resolveCanonicalModelId: (id) => id,
+          resolveModel: (id) => ({ id: id }),
         },
       }),
       authorizeModelCatalog,
@@ -503,7 +503,7 @@ describe('Provider broker external authenticated context', () => {
         application: anthropicApplication,
         modelCatalog: {
           models: [{ id: 'claude' }],
-          resolveCanonicalModelId: (id) => id,
+          resolveModel: (id) => ({ id: id }),
         },
       }),
       admitExternal,

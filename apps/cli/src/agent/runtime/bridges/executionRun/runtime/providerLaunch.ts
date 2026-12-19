@@ -258,6 +258,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
                 }
                 generateBackgroundTaskText = bindBackgroundTaskGeneration({ route, request,
                     modelId: teamBinding.providerBinding.model.id, redaction,
+                    thinkingControl: teamBinding.providerBinding.model.thinkingControl,
                     configOptions: input.sessionConfigOptionOverrides });
             }
             input.retainCleanup?.(cleanupOnExit);

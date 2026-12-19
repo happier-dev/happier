@@ -15163,6 +15163,32 @@ on intermediate 0.3 states, this direct cut has no dual read, migration or
 backfill for the earlier development shapes. Re-select an affected development
 model source if its old selection no longer resolves.
 
+Unreleased 0.3 Vercel public Responses adds a second routing format using the
+same per-model connection settings. Saved provider ordering and backup models
+apply at the declared public endpoint. Match the Provider plugin, SDK, CLI and
+Protocol loaders for that format. Connections without routing settings keep
+their existing endpoint and defaults.
+
+Unreleased 0.3 OpenRouter Responses routing adds an optional routing format to
+the Provider endpoint declaration and optional `requestRouting` to existing
+per-model connection settings. Earlier development readers reject those fields
+in closed declarations, bindings or stored settings. Match Protocol, SDK,
+declaring plugins, CLI and UI before saving the setting. Existing connections
+and bindings omit the field and use their ordinary vendor defaults.
+
+Unreleased 0.3 OpenRouter binary thinking extends the native encoding with the
+`reasoning.enabled` shape for Responses and Chat. The same descriptor and Agent
+capability describe both supported encodings. Deploy the catalog producers,
+Protocol, SDK, CLI and UI together when retaining bindings with that field.
+Old effort-only model options keep their existing values.
+
+Unreleased 0.3 Provider model descriptors can carry an optional native Chat
+thinking encoding for a declared binary choice. The OpenCode Agent declaration
+advertises its ability to apply it. Session configuration Actions and persisted
+model options reuse their string-valued effort selection. Existing rows omit the
+encoding. Match the declaring plugins, Protocol, SDK, CLI and UI with the strict
+development readers of the model descriptor and binding.
+
 Unreleased 0.3 Provider model descriptors can carry optional `requestProtocols`
 from the Cloudflare catalog. Endpoint admission continues to use the selected
 connection's deployed endpoint. Existing rows omit the list. Match the catalog

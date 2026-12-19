@@ -11,19 +11,26 @@ export type TeamCredentialSourceCatalogRow = Omit<TeamCredentialProviderModelCat
   selection?: TeamCredentialProviderModelCatalogEntryV1['selection'];
 }>;
 
+type TeamCredentialModelDescriptor = TeamCredentialProviderModelCatalogEntryV1['descriptor'];
+
+export type TeamCredentialRequestModelCatalog = Readonly<{
+  models: readonly Readonly<{ id: string; name?: string }>[];
+  resolveModel(requestedModelId: string): Pick<TeamCredentialModelDescriptor, 'id' | 'thinkingControl'> | null;
+}>;
+
 export type TeamCredentialModelCatalogResolver<TApplication extends ProviderBrokerSourceApplicationBindingV1 = ProviderBrokerSourceApplicationBindingV1> = Readonly<{
   resourceId: string;
   resourceRevision: number;
   sourceRevision: string;
   application: TApplication;
   rows: readonly TeamCredentialSourceCatalogRow[];
-  resolveCanonicalModelId(requestedModelId: string): string | null;
+  resolveModel(requestedModelId: string): TeamCredentialModelDescriptor | null;
 }>;
 
 export type TeamCredentialExternalModelCatalog = Readonly<{
   applications: readonly ProviderBrokerSourceApplicationBindingV1[];
   models: readonly Readonly<{ id: string; name?: string }>[];
-  resolveCanonicalModelId(requestedModelId: string): string | null;
+  resolveModel(requestedModelId: string): TeamCredentialModelDescriptor | null;
 }>;
 
 export function isSameTeamCredentialBrokerApplication(
@@ -35,6 +42,17 @@ export function isSameTeamCredentialBrokerApplication(
     && left.implementationIdentity.localId === right.implementationIdentity.localId
     && left.endpointTemplateId === right.endpointTemplateId
     && left.protocol === right.protocol;
+}
+
+function resolveUniqueModel(
+  candidatesBySpelling: ReadonlyMap<string, ReadonlySet<string>>,
+  descriptorById: ReadonlyMap<string, TeamCredentialModelDescriptor>,
+  requestedModelId: string,
+): TeamCredentialModelDescriptor | null {
+  const candidates = candidatesBySpelling.get(requestedModelId);
+  if (!candidates || candidates.size !== 1) return null;
+  const modelId = candidates.values().next().value;
+  return modelId === undefined ? null : descriptorById.get(modelId) ?? null;
 }
 
 function applicationKey(application: ProviderBrokerSourceApplicationBindingV1): string {
@@ -80,11 +98,7 @@ export function createTeamCredentialExternalModelCatalog(
       id: descriptor.id,
       ...(descriptor.name === undefined ? {} : { name: descriptor.name }),
     }))),
-    resolveCanonicalModelId(requestedModelId) {
-      const candidates = candidatesBySpelling.get(requestedModelId);
-      if (!candidates || candidates.size !== 1) return null;
-      return candidates.values().next().value ?? null;
-    },
+    resolveModel: (requestedModelId) => resolveUniqueModel(candidatesBySpelling, descriptorById, requestedModelId),
   });
 }
 
@@ -102,6 +116,7 @@ export function createTeamCredentialModelCatalogResolver<TApplication extends Pr
 }>): TeamCredentialModelCatalogResolver<TApplication> | null {
   if (input.rows.length === 0) return null;
   const sourceRevisions = new Set<string>();
+  const descriptorById = new Map<string, TeamCredentialModelDescriptor>();
   const candidatesBySpelling = new Map<string, Set<string>>();
   const rows: TeamCredentialSourceCatalogRow[] = [];
   for (const row of input.rows) {
@@ -113,15 +128,15 @@ export function createTeamCredentialModelCatalogResolver<TApplication extends Pr
       || !isSameTeamCredentialBrokerApplication(row.application, input.application)
     ) return null;
     sourceRevisions.add(row.sourceRevision);
+    const descriptor = Object.freeze({
+      ...row.descriptor,
+      ...(row.descriptor.aliases ? { aliases: [...row.descriptor.aliases] } : {}),
+    });
+    if (!descriptorById.has(descriptor.id)) descriptorById.set(descriptor.id, descriptor);
     rows.push(Object.freeze({
       ...row,
       ...(row.selection ? { selection: Object.freeze({ ...row.selection }) } : {}),
-      descriptor: Object.freeze({
-        ...row.descriptor,
-        ...(row.descriptor.aliases
-          ? { aliases: [...row.descriptor.aliases] }
-          : {}),
-      }),
+      descriptor,
       application: Object.freeze({
         ...row.application,
         implementationIdentity: Object.freeze({
@@ -149,10 +164,6 @@ export function createTeamCredentialModelCatalogResolver<TApplication extends Pr
       }),
     }),
     rows: Object.freeze(rows),
-    resolveCanonicalModelId(requestedModelId) {
-      const targets = candidatesBySpelling.get(requestedModelId);
-      if (!targets || targets.size !== 1) return null;
-      return targets.values().next().value ?? null;
-    },
+    resolveModel: (requestedModelId) => resolveUniqueModel(candidatesBySpelling, descriptorById, requestedModelId),
   });
 }

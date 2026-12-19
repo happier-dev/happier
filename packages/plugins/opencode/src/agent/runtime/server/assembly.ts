@@ -2,6 +2,7 @@ import type {
   AgentExecutionRunOpenRequest,
   AgentExecutionRunConversationRuntimeV1,
   AgentSessionOpenRequest,
+  AgentSessionConfigurationSnapshot,
   AgentSessionMcpService,
   AgentSessionRuntime,
   AgentSessionRuntimeContext,
@@ -26,7 +27,9 @@ import {
 import { resolveOpenCodeManagedServerDialect } from './managedServerDialect.js';
 import { buildOpenCodeManagedServerAttachSpec } from './attachSpec.js';
 import { buildOpenCodeManagedServerSpawnSpec } from './spawnSpec.js';
-import { readOpenCodeProviderConfigPart } from '../../providerBinding/runtime.js';
+import {
+  readOpenCodeProviderConfigPart, requireOpenCodeProviderRequestBodySupport, withOpenCodeProviderRequestBodySupport,
+} from '../../providerBinding/runtime.js';
 import type { OpenCodeConfigPart } from './opencodeConfigContent.js';
 import {
   buildOpenCodeSessionMcpProjection,
@@ -104,6 +107,8 @@ async function resolveOpenCodeServer(params: Readonly<{
   endpoint: OpenCodeServerEndpoint;
   env?: Readonly<Record<string, string>>;
   hasProviderBinding: boolean;
+  providerConfigPart?: OpenCodeConfigPart;
+  configurationOptions?: AgentSessionConfigurationSnapshot['options'];
   configParts?: readonly OpenCodeConfigPart[];
   policyConfigParts?: readonly OpenCodeConfigPart[];
   permissionMode?: string | null;
@@ -152,6 +157,9 @@ async function resolveOpenCodeServer(params: Readonly<{
     logger: params.ctx.logger,
     systemToolId: params.systemToolId,
   });
+  requireOpenCodeProviderRequestBodySupport(
+    params.providerConfigPart, params.configurationOptions, managedServerResolution.dialect === 'v2',
+  );
   const spec: ManagedServiceSpec = buildOpenCodeManagedServerSpawnSpec({
     id: 'opencode-server',
     dialect: managedServerResolution.dialect,
@@ -258,6 +266,8 @@ export async function createOpenCodeServerRuntimeAssembly(
       endpoint: params.endpoint,
       env: params.env,
       hasProviderBinding: params.request.providerBinding !== undefined,
+      configurationOptions: configuration?.options,
+      ...(providerConfigPart ? { providerConfigPart } : {}),
       configParts: params.configParts,
       policyConfigParts: noTools ? [{ default_agent: noToolsAgentId,
         agent: { [noToolsAgentId]: { mode: 'primary', permission: { '*': 'deny' } } } }] : [],
@@ -387,7 +397,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       await disposeBestEffort(params.ctx, 'managed service', managedService);
     };
     const runtime = params.executionRunId === undefined
-      ? createOpenCodeSessionRuntime({
+      ? withOpenCodeProviderRequestBodySupport(createOpenCodeSessionRuntime({
           operations,
           request: params.request,
           disposeOperations: dispose,
@@ -428,7 +438,7 @@ export async function createOpenCodeServerRuntimeAssembly(
             return describeOpenedOpenCodeTranscriptSource(params.directory,
               params.endpoint.mode === 'external-attach' ? params.endpoint.baseUrl : undefined);
           },
-        })
+        }), providerConfigPart, dialectDetection.dialect === 'v2')
       : createOpenCodeExecutionRunConversation({
           operations,
           executionRunId: params.executionRunId,

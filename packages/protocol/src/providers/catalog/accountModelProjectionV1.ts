@@ -168,16 +168,18 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
       manualModelPolicy: source.catalog.manualModelPolicy,
       sourceKind: connection.source.kind === 'custom' ? 'custom' : declaration!.definition.kind,
       authorization: { authorized: false, errorCode: 'provider_machine_unavailable' },
-      staleRows: [], rows: [...merged.rows, ...freeformCurrent].map(row => ({
-        ref: { agentTargetKey: request.agentTargetKey, providerConnectionId: connection.id, modelId: row.descriptor.id },
-        descriptor: projectProviderModelReasoningForAgent(row.descriptor, agent), sources: row.sources, confidence: 'account_unverified',
-        presentation: {
-          compatibility: resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey: request.agentTargetKey,
-            endpoints, credential: source.credential, runtimeCredentialConfigured, agent, model: row.descriptor,
-            ...(declaration ? { compatibilityOverrides: declaration.definition.compatibilityOverrides } : {}) }),
-          endpointHealth: null, catalog: { stale: row.stale === true }, loadState: 'unknown',
-        },
-      })),
+      staleRows: [], rows: [...merged.rows, ...freeformCurrent].map(row => {
+        const compatibility = resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey: request.agentTargetKey,
+          endpoints, credential: source.credential, runtimeCredentialConfigured, agent, model: row.descriptor,
+          ...(declaration ? { compatibilityOverrides: declaration.definition.compatibilityOverrides } : {}) });
+        const protocol = compatibility.result.status === 'incompatible' ? undefined : compatibility.result.selectedProtocol;
+        return {
+          ref: { agentTargetKey: request.agentTargetKey, providerConnectionId: connection.id, modelId: row.descriptor.id },
+          descriptor: projectProviderModelReasoningForAgent(row.descriptor, agent, protocol),
+          sources: row.sources, confidence: 'account_unverified',
+          presentation: { compatibility, endpointHealth: null, catalog: { stale: row.stale === true }, loadState: 'unknown' },
+        };
+      }),
     });
   }
   const projection = projectProviderCatalogForPicker({ catalogs, observationScope: 'account',

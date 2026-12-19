@@ -205,6 +205,7 @@ export const OPENCODE_PLUGIN = definePlugin({
           applyPolicy: 'restart_session',
           supportsFreeformModelIds: true,
           supportsReasoningEffort: true,
+          supportsThinkingControl: true,
         },
         surfaces: { externalSession: {
           externalLinkedTakeover: { writerSafety: 'unsupported' },

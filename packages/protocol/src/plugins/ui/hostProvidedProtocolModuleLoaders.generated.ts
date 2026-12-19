@@ -2423,6 +2423,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/providers/providerActionsV1': () => require('@happier-dev/protocol/providers/providerActionsV1'),
     '@happier-dev/protocol/providers/public-headers': () => require('@happier-dev/protocol/providers/public-headers'),
     '@happier-dev/protocol/providers/publicHeadersSchema': () => require('@happier-dev/protocol/providers/publicHeadersSchema'),
+    '@happier-dev/protocol/providers/requestRoutingV1': () => require('@happier-dev/protocol/providers/requestRoutingV1'),
     '@happier-dev/protocol/providers/runtimeState/v1': () => require('@happier-dev/protocol/providers/runtimeState/v1'),
     '@happier-dev/protocol/providers/safety/headers': () => require('@happier-dev/protocol/providers/safety/headers'),
     '@happier-dev/protocol/providers/safety/index': () => require('@happier-dev/protocol/providers/safety/index'),

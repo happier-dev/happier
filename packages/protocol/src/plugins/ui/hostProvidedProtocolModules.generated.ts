@@ -2424,6 +2424,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/providers/providerActionsV1': () => import('../../providers/providerActionsV1.js'),
     '@happier-dev/protocol/providers/public-headers': () => import('../../providers/publicHeadersSchema.js'),
     '@happier-dev/protocol/providers/publicHeadersSchema': () => import('../../providers/publicHeadersSchema.js'),
+    '@happier-dev/protocol/providers/requestRoutingV1': () => import('../../providers/requestRoutingV1.js'),
     '@happier-dev/protocol/providers/runtimeState/v1': () => import('../../providers/runtimeState/v1.js'),
     '@happier-dev/protocol/providers/safety/headers': () => import('../../providers/safety/headers.js'),
     '@happier-dev/protocol/providers/safety/index': () => import('../../providers/safety/index.js'),

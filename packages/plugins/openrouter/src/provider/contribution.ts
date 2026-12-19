@@ -38,6 +38,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
     {
       id: 'openrouter-openai-responses',
       protocol: 'openai-responses',
+      requestRouting: { format: 'openrouter-v1', baseUrl: `${OPENROUTER_ORIGIN}/api/v1` },
       baseUrl: `${OPENROUTER_ORIGIN}/api/v1`,
       modelIdPattern: synchronousModelIdPattern,
       publicHeaderHints: responseCacheHeaderHints,

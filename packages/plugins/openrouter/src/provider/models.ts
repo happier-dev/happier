@@ -1,4 +1,5 @@
 import {
+  buildProviderReasoningModelOptions,
   providerCatalogFields,
   resolveProviderCatalogFormatParser,
   type ProviderCatalogFormatParser,
@@ -12,9 +13,23 @@ export const parseOpenRouterModelCatalog: ProviderCatalogFormatParser = input =>
   return {
     ...parsed,
     models: parsed.models.map((model, index) => {
-      const slug = providerCatalogFields.optionalData(rows[index], 'canonical_slug');
+      const row = rows[index];
+      const slug = providerCatalogFields.optionalData(row, 'canonical_slug');
       const upstream = typeof slug === 'string' ? /^([^/\s]+)\/([^/\s]+)$/u.exec(slug) : null;
-      return upstream ? { ...model, upstreamRef: { vendor: upstream[1]!, vendorModelId: upstream[2]! } } : model;
+      const reasoning = providerCatalogFields.optionalData(row, 'reasoning');
+      const defaultEnabled = providerCatalogFields.optionalData(reasoning, 'default_enabled');
+      const hasBinaryControl = providerCatalogFields.optionalData(reasoning, 'mandatory') === false
+        && providerCatalogFields.optionalData(reasoning, 'supported_efforts') === undefined
+        && typeof defaultEnabled === 'boolean';
+      return {
+        ...model,
+        ...(upstream ? { upstreamRef: { vendor: upstream[1]!, vendorModelId: upstream[2]! } } : {}),
+        ...(hasBinaryControl ? {
+          capabilities: { ...model.capabilities, reasoningControls: 'supported' as const },
+          thinkingControl: 'reasoning-enabled' as const,
+          modelOptions: buildProviderReasoningModelOptions({ supportedLevels: ['off', 'on'], defaultEffort: defaultEnabled ? 'on' : 'off' }),
+        } : {}),
+      };
     }),
   };
 };

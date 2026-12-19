@@ -243,8 +243,10 @@ export function mergeProviderCatalogV1(input: Readonly<{
       const source = [probe, staticById.get(id)].find(hasReasoningFacts);
       const reasoningControls = source ? source.capabilities?.reasoningControls : 'supported';
       const { reasoningControls: _previous, ...otherCapabilities } = descriptor.capabilities ?? {};
+      const { thinkingControl: _previousControl, ...otherFacts } = descriptor;
       descriptor = {
-        ...descriptor,
+        ...otherFacts,
+        ...(source?.thinkingControl ? { thinkingControl: source.thinkingControl } : {}),
         capabilities: { ...otherCapabilities, ...(reasoningControls === undefined ? {} : { reasoningControls }) },
         modelOptions: [
           ...(descriptor.modelOptions?.filter(option => !isReasoningOption(option)) ?? []),

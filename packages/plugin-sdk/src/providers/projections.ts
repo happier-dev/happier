@@ -6,6 +6,8 @@
  * SDK-owned registration, managed-runtime, and service contracts. Publication
  * remains owned by the normal-surface export gate.
  */
+export { formatProviderRequestRoutingV1 } from '@happier-dev/protocol/providers/requestRoutingV1';
+
 import type {
     DaemonProviderBindingStatusRequestV1,
     DaemonProviderBindingStatusResponseV1,
@@ -73,7 +75,9 @@ export {
 export {
     PROVIDER_REASONING_EFFORT_LEVELS_V1,
     PROVIDER_REASONING_EFFORT_OPTION_ID,
+    buildProviderThinkingControlBody,
     buildProviderReasoningModelOptions,
+    isProviderThinkingSwitchValue,
     readProviderReasoningEffortOption,
     readProviderReasoningEffortSelection,
 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';

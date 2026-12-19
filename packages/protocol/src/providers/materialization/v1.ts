@@ -8,6 +8,7 @@ import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderContr
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
 import { ProviderWireProtocolSchema } from '../capabilities/v1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../endpointUrlSchema.js';
+import { ProviderRequestRoutingFormatV1Schema } from '../requestRoutingV1.js';
 import { ProviderCredentialTransportV1Schema } from '../credentials/v1.js';
 import { ProviderModelGenerationSettingsV1Schema, ProviderRoleModelsV1Schema } from '../connections/v1.js';
 
@@ -59,6 +60,8 @@ export const AgentProviderBindingResolvedFactsV1Schema = lazyZodSchema(() => z.s
   }),
   runtimeCredentialTransport: z.nullable(ProviderCredentialTransportV1Schema),
   modelSettings: z.optional(ProviderModelGenerationSettingsV1Schema),
+  /** Routing format admitted for the selected model settings. */
+  requestRoutingFormat: z.optional(ProviderRequestRoutingFormatV1Schema),
   roleModels: z.optional(ProviderRoleModelsV1Schema),
   compatibilityFingerprint: z.string().check(z.minLength(1), z.maxLength(512)),
 }));

@@ -3,6 +3,8 @@ import { resolveProviderConnectionBrokerDownstreamUrl } from './providerConnecti
 import { createProviderBrokerEndpointDiscovery } from './providerBrokerEndpointDiscovery';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
+import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
@@ -599,6 +601,57 @@ describe('Session Team credential Provider binding', () => {
     new Response(null, { status: 204, headers: { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' } }))));
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each(['default', 'off'] as const)('generates a detached Team Run through Chat with thinking %s', async mode => {
+    const protocol = 'openai-chat';
+    const application = { ...row.application, endpointTemplateId: 'chat', protocol };
+    const descriptor = { id: 'glm-5.2', name: 'GLM-5.2', thinkingControl: 'thinking-type' } as const;
+    const selection = { ...row.selection, modelId: descriptor.id };
+    const signal = new AbortController().signal;
+    const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+      const path = new URL(url instanceof Request ? url.url : String(url)).pathname;
+      if (path === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
+        return new Response(null, { status: 204, headers: { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' } });
+      }
+      requests.push({ path, body: JSON.parse(String(init?.body)) });
+      return Response.json({ choices: [{ message: { content: 'Task result' } }] });
+    }));
+    const launch = await prepareExecutionRunRuntimeProviderLaunch({
+      scope: 'detached', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      agentId: 'codex', runId: 'run-1', machineId: 'worker-1', happyHomeDir: '/tmp/happier-team-endpoint-test',
+      teamCredentialModel: selection, backgroundTaskDirect: true,
+      ...(mode === 'off' ? { sessionConfigOptionOverrides: {
+        v: 1, updatedAt: 1, overrides: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'off', updatedAt: 1 } },
+      } } : {}),
+      prepareTeamCredentialProviderBinding: async ({ runId, agentId, machineId, selection }) => {
+        if (!machineId || !selection) throw new Error('Expected the selected Team binding for the Run');
+        const consumer = { kind: 'execution_run' as const, executionRunId: runId };
+        return await openExactSessionTeamCredentialProviderBinding({
+          consumer, machineId, agentId,
+          selection: { ...selection, brokerMachineId: 'broker-1', descriptor, application, sourceRevision: row.sourceRevision,
+            sourceFacts: { ...row.sourceFacts, endpoint: { ...row.sourceFacts.endpoint, id: application.endpointTemplateId, protocol },
+              compatibilityOverrides: row.sourceFacts.compatibilityOverrides!.map(override => ({ ...override, protocol })) } },
+          lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }, protocol, 'authorization'),
+          materializationBaseDir: '/tmp/happier-team-endpoint-test', signal,
+          openBroker: async () => ({ ok: true, authority: { ...authority, payload: { ...authority.payload, application, consumer } },
+            target: { custodianAccountId: 'account-2', brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64),
+              endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
+          openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'relay',
+            retire: async () => undefined, close: async () => undefined }),
+        });
+      },
+    });
+    try {
+      if (!launch.generateBackgroundTaskText) throw new Error('Expected bound Team generation');
+      await expect(launch.generateBackgroundTaskText('Task prompt', signal)).resolves.toBe('Task result');
+      expect(requests).toEqual([{ path: '/v1/chat/completions', body: expect.objectContaining({ model: descriptor.id }) }]);
+      const body = requests[0]!.body;
+      if (mode === 'off') expect(body.thinking).toEqual({ type: 'disabled' });
+      else expect(body).not.toHaveProperty('thinking');
+      expect(body).not.toHaveProperty('reasoning_effort');
+    } finally { await launch.cleanupOnExit?.(); }
+  });
+
   it.each([
     ['anthropic', 'cliproxyapi-anthropic', '/v1/messages'],
     ['openai-responses', 'cliproxyapi-openai-responses', '/v1/responses'],
@@ -637,7 +690,7 @@ describe('Session Team credential Provider binding', () => {
         policyResult = evaluateTeamCredentialRequestPolicyV1({ policy: {
           allowedProtocolKinds: null, allowedModelIds: null, reasoningEffort: null,
         }, request: { pathAndQuery: requestedPath, method: 'POST',
-          body: new TextEncoder().encode(String(init?.body)) }, resolveCanonicalModelId: model => model });
+          body: new TextEncoder().encode(String(init?.body)) }, resolveModel: model => ({ id: model }) });
         return Response.json({ id: 'result', type: 'message', role: 'assistant', content: [], model: row.descriptor.id,
           object: 'response', output: [], choices: [], usage: { input_tokens: 0, output_tokens: 0 } });
       };

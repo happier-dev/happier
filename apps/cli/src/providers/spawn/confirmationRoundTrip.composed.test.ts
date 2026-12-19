@@ -20,7 +20,6 @@ import { requestInactiveSessionResume } from '@/session/services/requestInactive
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { createProviderLaunchResourceScope } from '../lifecycle/resourceScope';
-import { readPersistedProviderResumeState } from '../lifecycle/readPersistedResumeSelection';
 import { withRealForegroundAdmissionFixture } from '@/daemon/agentRuntime/foregroundAdmission.testkit';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
@@ -31,7 +30,10 @@ import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSe
 import { createCliAccountProviderActionExecuteV1 } from '../connections/accountActions';
 import { resolveProviderConnectionForMachine } from '../registry/resolve';
 import { readProviderSettingsForCli } from '../settings/read';
-import { createRuntimeProviderSpawnAuthorizationAttempt } from './authorize';
+import { createRuntimeProviderSpawnAuthorizationAttempt, type ProviderSpawnMaterializationResult } from './authorize';
+import { readPersistedProviderResumeState } from '../lifecycle/readPersistedResumeSelection';
+import { applySessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { OPENCODE_CONFIG_CONTENT_ENV_KEY } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -39,8 +41,12 @@ it.each([
   { agentId: 'pi', provider: 'vercel-ai-gateway', modelId: 'meta/llama-3.3-70b' },
   { agentId: 'codex', provider: 'vercel-ai-gateway', modelId: 'openai/gpt-4.1-mini' },
   { agentId: 'codex', provider: 'openrouter', modelId: 'liquid/lfm-3-1.7b:free' },
+  { agentId: 'opencode', provider: 'openrouter', modelId: 'openai/gpt-4.1-mini' },
+  { agentId: 'opencode', provider: 'vercel-ai-gateway', modelId: 'anthropic/claude-sonnet-5' },
 ] as const)(
   'launches a confirmed $provider model for $agentId from a cold requester Home', async ({ agentId, provider, modelId }) => {
+    const vercelPublic = agentId === 'opencode' && provider === 'vercel-ai-gateway';
+    const vercelPublicBase = 'https://ai-gateway.vercel.sh/v1';
     const alternateModelId = 'recursive/flint-v1.1:free';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
     const secretContent = sealSavedSecretResourceStoredContentV1({ resourceId: 'confirmation-fixture', mode: 'plain', content: { v: 1, name: 'Test', kind: 'apiKey', value: 'test-only-secret' } });
@@ -126,6 +132,7 @@ it.each([
             const model = { id: modelId, name: modelId };
             catalog = { ...catalog, connections: [{ v: 1, id: connectionId,
               source: { kind: 'contribution', contributionKey: `happier.provider.${provider}/${provider}` },
+              ...(vercelPublic ? { endpointOverrides: [{ endpointTemplateId: 'vercel-responses', baseUrl: vercelPublicBase }] } : {}),
               role: 'named', displayName: provider, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
               secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: formatSharedSavedSecretRefV1('confirmation-fixture') } } } };
             revision++;
@@ -136,7 +143,7 @@ it.each([
             const providerSettings = readProviderSettingsForCli(snapshot).settings;
             const registry = runtime.registry.contributes;
             const resolved = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a', providerSettings,
-              registry, dnsEvidenceByEndpointUrl: new Map(['https://ai-gateway.vercel.sh/claude-code', 'https://ai-gateway.vercel.sh/codex/v1', 'https://ai-gateway.vercel.sh/coding-agent/v1', 'https://openrouter.ai/api/v1', 'https://openrouter.ai/api'].map(url => [url, ['1.1.1.1']])) });
+              registry, dnsEvidenceByEndpointUrl: new Map(['https://ai-gateway.vercel.sh/claude-code', 'https://ai-gateway.vercel.sh/codex/v1', 'https://ai-gateway.vercel.sh/coding-agent/v1', 'https://openrouter.ai/api/v1', 'https://openrouter.ai/api', vercelPublicBase].map(url => [url, ['1.1.1.1']])) });
             if (resolved.status !== 'resolved') throw new Error(`Authored Provider connection: ${resolved.status}`);
             revision++;
             catalog = { ...catalog, accountGrants: [{ v: 1, connectionId, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }] };
@@ -165,9 +172,10 @@ it.each([
             if (compatibility.result.status !== 'experimental') throw new Error('Expected confirmation requirement');
             const launchStore = createProviderRuntimeStateStore({ happyHomeDir: join(runtime.happyHomeDir, 'requester'), machineId: 'machine-a' });
             const cancellation = new AbortController();
-            const admit = (sessionId: string) => createRuntimeProviderSpawnAuthorizationAttempt({
+            const initialSelection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } };
+            const admit = (sessionId: string, selection: import('@happier-dev/protocol/providers/selection/v2').SessionModelSelection = initialSelection) => createRuntimeProviderSpawnAuthorizationAttempt({
               signal: cancellation.signal,
-              selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id } },
+              selection,
               machineId: 'machine-a', agentTargetKey, agentId, lease: runtime.lease, runtimeStateStore: launchStore,
               readModelProjection: (request, signal) => services.projectModels(request, signal),
               getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
@@ -193,7 +201,7 @@ it.each([
             const materialized = await attempt.attempt.materializeAfterHooks();
             expect(materialized.ok ? null : materialized.error).toBeNull();
             expect(materialized).toMatchObject({ ok: true, sessionBindingMetadata: { connectionId, model: { id: model.id } } });
-            if (provider === 'openrouter') {
+            if (agentId === 'codex' && provider === 'openrouter') {
               if (!materialized.ok) throw new Error('Expected first Provider materialization');
               const alternate = projection.groups.flatMap(group => group.rows).find(candidate => candidate.descriptor.id === alternateModelId);
               expect(compatibility.result.confirmationScope.kind).toBe('connection');
@@ -311,6 +319,85 @@ it.each([
             if (boundaryError) throw boundaryError;
             expect(foregroundAdmission, JSON.stringify(foregroundAdmission)).toMatchObject({ ok: true });
             if (foregroundAdmission.ok) await foregroundAdmission.prepared.cleanup();
+            if (agentId === 'opencode') {
+              if (!materialized.ok) throw new Error('Expected baseline OpenCode materialization');
+              expect(materialized.sessionBindingMetadata.protocol).toBe('openai-responses');
+              attempt.attempt.cleanupOnFailure();
+              attempt = undefined;
+              const providers = vercelPublic ? ['bedrock', 'anthropic'] : ['openai', 'azure'];
+              const fallback = vercelPublic ? 'anthropic/claude-opus-5' : 'openai/gpt-4.1';
+              const update = await execute(parseProviderActionRequestV1('providers.connections.update', {
+                action: 'update', connectionId, expectedRevision: materialized.sessionBindingMetadata.connectionRevision,
+                modelSettings: {
+                  [model.id]: { requestRouting: {
+                    providerOrder: providers, providerOnly: providers, fallbackModelIds: [fallback],
+                    ...(provider === 'openrouter' ? { providerIgnore: ['example-provider'], allowProviderFallbacks: false } : {}),
+                  } },
+                  [fallback]: { requestRouting: { providerOrder: ['different-provider'] } },
+                },
+              }), { surface: 'cli' });
+              expect(update).toMatchObject({ ok: true });
+              const assertNativeRouting = (result: ProviderSpawnMaterializationResult) => {
+                if (!result.ok) throw new Error(JSON.stringify(result.error));
+                const config = result.materialization.providerEnvironmentOverlay.find(
+                  ({ name }) => name === OPENCODE_CONFIG_CONTENT_ENV_KEY,
+                )?.value;
+                if (typeof config !== 'string') throw new Error('Expected OpenCode config');
+                expect(JSON.parse(config)).toMatchObject({
+                  model: `${result.sessionBindingMetadata.adapterBindingKey}/${model.id}`,
+                  provider: { [result.sessionBindingMetadata.adapterBindingKey!]: {
+                    npm: '@ai-sdk/openai',
+                    ...(vercelPublic ? { options: { baseURL: vercelPublicBase } } : {}),
+                    models: { [model.id]: { options: { extraBody: vercelPublic ? {
+                      providerOptions: { gateway: { order: providers, only: providers, models: [fallback] } },
+                    } : {
+                      provider: { order: providers, only: providers, ignore: ['example-provider'], allow_fallbacks: false },
+                      models: [fallback],
+                    } } } },
+                  } },
+                });
+              };
+              attempt = await admit('confirmed-session');
+              if (!attempt.ok || !('materializeAfterHooks' in attempt.attempt)) throw new Error(JSON.stringify(attempt));
+              const first = await attempt.attempt.materializeAfterHooks();
+              assertNativeRouting(first);
+              if (!first.ok) throw new Error(JSON.stringify(first.error));
+              const reopen = readPersistedProviderResumeState(JSON.parse(JSON.stringify(applySessionProviderBindingMetadataV1({
+                modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: {
+                  source: 'account_provider_connection', agentTargetKey, providerConnectionId: connectionId, modelId: model.id,
+                } },
+              }, first.sessionBindingMetadata))));
+              if (!reopen.selection) throw new Error('Expected persisted model selection');
+              expect(reopen.binding?.modelSettings?.requestRouting).toMatchObject({
+                providerOrder: expect.any(Array), fallbackModelIds: expect.any(Array),
+              });
+              expect(reopen.binding?.modelSettings?.requestRouting).toEqual(first.sessionBindingMetadata.modelSettings?.requestRouting);
+              expect(reopen.binding?.runtimeBindingBasis?.endpoint).toEqual(materialized.sessionBindingMetadata.runtimeBindingBasis?.endpoint);
+              attempt.attempt.cleanupOnFailure();
+              attempt = await admit('confirmed-session', reopen.selection);
+              if (!attempt.ok || !('materializeAfterHooks' in attempt.attempt)) throw new Error(JSON.stringify(attempt));
+              assertNativeRouting(await attempt.attempt.materializeAfterHooks());
+            }
+            if (agentId === 'codex' && provider === 'vercel-ai-gateway') {
+              if (!materialized.ok) throw new Error('Expected baseline Codex materialization');
+              const update = await execute(parseProviderActionRequestV1('providers.connections.update', {
+                action: 'update', connectionId, expectedRevision: materialized.sessionBindingMetadata.connectionRevision,
+                modelSettings: { [model.id]: { requestRouting: {} } },
+              }), { surface: 'cli' });
+              expect(update).toMatchObject({ ok: true });
+              const saved = readPersistedProviderResumeState(JSON.parse(JSON.stringify(applySessionProviderBindingMetadataV1({
+                modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: {
+                  source: 'account_provider_connection', agentTargetKey, providerConnectionId: connectionId, modelId: model.id,
+                } },
+              }, materialized.sessionBindingMetadata))));
+              if (!saved.selection) throw new Error('Expected persisted model selection');
+              attempt.attempt.cleanupOnFailure();
+              attempt = await admit('confirmed-session', saved.selection);
+              if (!attempt.ok || !('materializeAfterHooks' in attempt.attempt)) throw new Error(JSON.stringify(attempt));
+              expect(await attempt.attempt.materializeAfterHooks()).toMatchObject({
+                ok: true, sessionBindingMetadata: { connectionId, model: { id: model.id } },
+              });
+            }
             // A subsequent admission observes the changed Account grant.
             expect(await execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
               action: 'setEnabled', scope: 'account', connectionId, enabled: false,

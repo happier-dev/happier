@@ -57,6 +57,16 @@ The shared endpoint supplies Codex's startup model metadata; Vercel documents
 ordinary Responses handlers for other paths. Chat-compatible requests use the
 generic [coding-agent endpoint](https://vercel.com/docs/ai-gateway/coding-agents).
 
+In 0.3 development, set the Responses endpoint override to
+`https://ai-gateway.vercel.sh/v1` to use Vercel's public Responses API with
+Personal managed OpenCode 2.5.1. The `providers.connections.update` Action
+can save `providerOrder`, `providerOnly` and `fallbackModelIds` in the
+selected model's `modelSettings.requestRouting`. Starting or reopening a
+Session applies the saved defaults to each request. A virtual model can apply
+its own saved policy.
+[Provider ordering](https://vercel.com/docs/ai-gateway/models-and-providers/provider-filtering-and-ordering)
+[Model fallbacks](https://vercel.com/docs/ai-gateway/models-and-providers/model-fallbacks)
+
 Requests identify Happier through Vercel's optional
 [app-attribution headers](https://vercel.com/docs/ai-gateway/ecosystem/app-attribution).
 Vercel owns Gateway billing, budgets, routing and upstream availability.

@@ -33,7 +33,7 @@ export async function resolveTeamCredentialExternalRequestPolicy(input: Readonly
   if (input.request.method === 'GET' && input.request.pathAndQuery === '/v1/models') {
     const catalog = createTeamCredentialExternalModelCatalog(catalogs);
     return catalog ? { kind: 'model_catalog', resourceRevision: resource.revision, policy: resource.requestPolicy,
-      applications: catalog.applications, modelCatalog: { models: catalog.models, resolveCanonicalModelId: catalog.resolveCanonicalModelId } } : null;
+      applications: catalog.applications, modelCatalog: { models: catalog.models, resolveModel: catalog.resolveModel } } : null;
   }
   const route = classifyTeamCredentialRequestRouteV1(input.request.pathAndQuery);
   const protocol = route?.kind === 'openai_responses' ? 'openai-responses'
@@ -46,7 +46,7 @@ export async function resolveTeamCredentialExternalRequestPolicy(input: Readonly
   let firstFailure: Extract<ReturnType<typeof evaluateTeamCredentialRequestPolicyV1>, { ok: false }> | null = null;
   for (const catalog of protocolCatalogs) {
     const evaluated = evaluateTeamCredentialRequestPolicyV1({ policy, request: input.request,
-      resolveCanonicalModelId: catalog.resolveCanonicalModelId });
+      resolveModel: catalog.resolveModel });
     if (evaluated.ok) evaluatedCatalogs.push(catalog);
     else firstFailure ??= evaluated;
   }
@@ -56,5 +56,5 @@ export async function resolveTeamCredentialExternalRequestPolicy(input: Readonly
   return { kind: 'application', resourceRevision: resource.revision, policy: resource.requestPolicy, application: catalog.application,
     modelCatalog: { models: catalog.rows.map(row => ({ id: row.descriptor.id,
       ...(row.descriptor.name === undefined ? {} : { name: row.descriptor.name }) })),
-      resolveCanonicalModelId: catalog.resolveCanonicalModelId } };
+      resolveModel: catalog.resolveModel } };
 }

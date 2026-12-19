@@ -513,6 +513,16 @@ lists the alias's `model_slug` as a language model in the same response. The
 manual-model path also accepts these IDs. The endpoint receives the ID
 unchanged so that Vercel applies the routing saved for the virtual model.
 
+For Personal managed OpenCode 2.5.1, a `vercel-responses` connection override
+of `https://ai-gateway.vercel.sh/v1` uses Vercel's public Responses API. The
+existing `providers.connections.update` Action accepts selected-model
+`modelSettings.requestRouting` with `providerOrder`, `providerOnly` and
+`fallbackModelIds`. Each request from a started or reopened Session carries
+these values as `providerOptions.gateway.order`, `only` and `models`. Vercel's
+saved virtual-model policy can override those defaults.
+[Provider ordering](https://vercel.com/docs/ai-gateway/models-and-providers/provider-filtering-and-ordering)
+[Model fallbacks](https://vercel.com/docs/ai-gateway/models-and-providers/model-fallbacks)
+
 The connection detail and Connected Account source use the same credits parser
 and Usage view. Sign-in supplies the selected team as a query parameter on
 `/v1/credits`. The Enterprise and Flex plans show lifetime spend with the balance
@@ -727,6 +737,21 @@ The binding preserves automatic-routing IDs such as
 `openrouter/auto` and `openrouter/auto-code` and the vendor's `:nitro`, `:floor`
 and `:exacto` model suffixes. [Presets](https://openrouter.ai/docs/guides/features/presets#using-presets), [model variants](https://openrouter.ai/docs/guides/routing/model-variants/overview)
 
+On a Personal OpenRouter Responses connection in 0.3 development, the existing
+`providers.connections.update` Action accepts `modelSettings` for the selected
+model with `requestRouting.providerOrder`, `providerOnly`, `providerIgnore`,
+`allowProviderFallbacks` and `fallbackModelIds`. Managed OpenCode 2.5.1 applies
+the saved defaults to each request when a Session starts or reopens. OpenRouter
+receives the selected model in `model` and the backup IDs in `models`.
+[Provider selection](https://openrouter.ai/docs/guides/routing/provider-selection)
+[Model fallbacks](https://openrouter.ai/docs/guides/routing/model-fallbacks)
+
+The OpenRouter v1 catalog can report a thinking default for models that offer
+an On or Off choice. Managed OpenCode 2.5.1 carries a saved binary selection to
+`reasoning.enabled` on Responses requests, including after the Session reopens.
+Models with published effort tiers continue to display those tiers.
+[OpenRouter reasoning](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+
 The managed CLIProxyAPI source in 0.3 development also accepts an explicitly
 bound OpenRouter API key Connected Account. The existing Provider catalog
 observation supplies eligible model IDs from `/api/v1/models/user` for that
@@ -760,6 +785,9 @@ catalog uses the vendor's exact 1,048,576-token context window for Flash and Pro
 DeepSeek uses its [stateless Responses API](https://api-docs.deepseek.com/api/create-response/)
 for compatible agents. The API accepts the same scoped bearer as Chat
 Completions and requires clients to send the conversation history on each turn.
+The Responses reasoning control offers **Off** alongside the model’s enabled
+effort levels. Codex carries the saved Session choice as `reasoning.effort`
+with value `none`. [DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/)
 
 DeepSeek contributes `/user/balance` through the same admitted GET and
 plugin-parser path. Each `balance_infos` entry produces a separate balance
@@ -769,6 +797,13 @@ meter's optional `currency` presentation field takes precedence when formatting;
 older `unit: 'usd'` meters without it still mean USD. CNY uses the existing
 neutral `unknown` unit so an older reader cannot mistake it for dollars. No
 conversion or cross-currency total is produced.
+
+For Z.AI Coding Plan v4 Chat, OpenCode exposes the contributed thinking
+switch for GLM-5.2 and GLM-4.7. The existing Session reasoning option saves
+the choice. OpenCode maps it to `thinking.type` on the request. Models with
+vendor-required thinking keep their supported effort tiers. A Team policy
+that disallows the chosen value returns the existing reasoning-effort refusal.
+[Z.AI thinking mode](https://docs.z.ai/guides/capabilities/thinking-mode)
 
 `ProviderConnectionDetailScreen` mounts `ProviderConnectionUsageSection` for
 connections with declared usage sources. The section groups money rows by
