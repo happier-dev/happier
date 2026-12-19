@@ -292,6 +292,26 @@ it.each([false, true])('resolves the captured partial draft through Account plac
         // retires that registry; a later real ingress acquires its replacement.
         // Keep filtering the configured scope on the unchanged receiver.
         if (!hydrateReceiver) {
+            const { draftInput, draftInput: { credentialPrincipal } } = input;
+            const readsBeforeRefusals = credentialReads;
+            const substitutedPrincipal = await daemon.execute('action.options.resolve', {
+                ...input,
+                draftInput: { ...draftInput, credentialPrincipal: {
+                    ...credentialPrincipal, accountId: 'aa5cc58a-211f-4f35-8649-193c851be145',
+                } },
+            }, context);
+            expect(substitutedPrincipal).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+
+            const mismatchedPurpose = await daemon.execute('action.options.resolve', {
+                ...input,
+                draftInput: { ...draftInput, credentialPrincipal: {
+                    ...credentialPrincipal, purpose: { ...credentialPrincipal.purpose, purpose: 'different-purpose' },
+                } },
+            }, context);
+            expect(mismatchedPurpose).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+            expect(credentialReads).toBe(readsBeforeRefusals);
+            expect(providerReads).toEqual([]);
+
             const prepared = await daemon.prepare('action.options.resolve', { ...input, query: 'other-scope' }, context);
             expect(prepared.kind).toBe('ready');
             expect(providerReads).toEqual([]);

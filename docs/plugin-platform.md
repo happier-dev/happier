@@ -15419,8 +15419,11 @@ reads provider facts without creating or deploying a target. Both plugins'
 declared input types use a global, non-surface `target-options` Resource through
 the existing `action.options.resolve` partial-draft query contract above.
 Its read-only backing Action retains credential custody; draft account, product,
-project and environment selections do not grant authority. This is source
-wiring, not a claim that the platform-link UI or a real tenant journey is complete.
+project and environment selections do not grant authority. The backing Action
+refuses an explicit credential purpose name that differs from its declared
+binding with `deployment_access_denied` before acquiring credential material.
+This is source wiring, not a claim that the platform-link UI or a real tenant
+journey is complete.
 Vercel account choices use the selected Connected Account's configured Team
 scope and connection label. They do not enumerate personal or unrelated Team
 identities, so project-scoped tokens need no user or Team metadata access.
