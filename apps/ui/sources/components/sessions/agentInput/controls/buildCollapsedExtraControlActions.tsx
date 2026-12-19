@@ -68,6 +68,7 @@ export function buildCollapsedExtraControlActions(params: Readonly<{
             actions = {
                 id: chip.key,
                 label: chip.collapsedContentPopover.label ?? chip.collapsedContentPopover.title,
+                ...(chip.collapsedContentPopover.fieldValue === undefined ? {} : { value: chip.collapsedContentPopover.fieldValue }),
                 ...(chip.collapsedContentPopover.accessibilityLabel === undefined
                     ? {}
                     : { accessibilityLabel: chip.collapsedContentPopover.accessibilityLabel }),

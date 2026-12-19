@@ -668,7 +668,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
         const routeSource = presentSessionRouteSource(routePresentation, { label: authLabel.label, authSource: nativeAuthSource });
         return createConnectedServicesAuthActionChip({
             placementId: params.placementId,
-            ...(routeSource?.kind === 'source' ? { fieldValue: routeSource.source } : {}),
+            ...(params.mixedLabel === undefined && routeSource && routeSource.kind !== 'armed' ? { fieldValue: routeSource.source } : {}),
             pending: params.placementPending === true || authLabel.warningCodes.length > 0 || connectedAccountDefaultsStatus === 'unavailable',
             label: params.mixedLabel ?? routeChip?.label ?? (connectedAccountDefaultsStatus !== 'ready' && authLabel.connectedCount === 0
                 ? t(connectedAccountDefaultsStatus === 'loading' ? 'common.loading' : 'common.unavailable')

@@ -313,8 +313,8 @@ export type AgentInputExtraActionChip = Readonly<{
         title: string;
         label?: string | null;
         /**
-         * The value alone ("ChatGPT · Work"), for a field select that names its field apart from it; `label` keeps the
-         * chip's whole phrase ("Runs through ChatGPT · Work"). Absent: the select shows `label`.
+         * The value alone ("ChatGPT · Work"), for a field select or a + menu row that names its field apart from it;
+         * `label` keeps the chip's whole phrase ("Runs through ChatGPT · Work"). Absent: they read `label`.
          */
         fieldValue?: string;
         /** Optional menu-row name when its visible fallback label is not descriptive enough. */

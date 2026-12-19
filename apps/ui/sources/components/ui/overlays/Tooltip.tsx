@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
+import { isHappierFocusVisible } from '@happier-dev/plugin-ui/presentation';
 
 import { DeferredAnchoredTooltip } from './DeferredAnchoredTooltip';
 import { TriggerTooltipOverlayContext, useActionTooltip } from '@/components/ui/buttons/ActionTooltip';
@@ -79,7 +80,9 @@ export function Tooltip(props: Readonly<{
                 onPointerLeave: () => { setHovered(false); resetSuppression(); },
                 onPointerDown: suppress,
             } : {})}
-            onFocus={props.showOnFocus === false ? undefined : () => setFocused(true)}
+            // Only the keyboard's focus asks for help: focus a closing popover hands back after a press does not.
+            onFocus={props.showOnFocus === false ? undefined
+                : (event?: Readonly<{ target?: unknown }>) => setFocused(isHappierFocusVisible(event?.target))}
             // Focus moving on (a press opened a chooser) takes the help with it, even under a resting pointer: the next
             // pointer enter or keyboard focus shows it again.
             onBlur={() => { setFocused(false); setHovered(false); resetSuppression(); }}

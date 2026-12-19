@@ -1224,8 +1224,8 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         // No gap of its own: Send's leading margin is the one gap before it (`AGENT_INPUT_SEND_LEADING_GAP_PX`).
     },
     /**
-     * Phone, with an armed switch: the send cluster is the only occupant of its own row, under the
-     * chip rail and at the trailing edge where Send sits, so the rail keeps its natural wrap and
+     * Phone, with an armed switch or a named Send: the send cluster is the only occupant of its own row,
+     * under the chip rail and at the trailing edge where Send sits, so the rail keeps its natural wrap and
      * the sentence ("Continue via ...") gets the card's whole width before it ellipsizes.
      */
     actionButtonsContainerArmedRow: {
@@ -4292,11 +4292,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // An armed switch (Agent, source or model) names its destination in words and brings its own
     // cancel, so on a phone the send cluster needs most of the card's width. Beside a scrolling rail it
     // takes its own row under the rail instead of squeezing the rail; a wrapping rail carries it on its
-    // last line (`trailingClusterRidesRail`).
-    const armedFooterOwnsRow = submitEnabled
+    // last line (`trailingClusterRidesRail`). A Send the host names ("Create automation") fills a row of its own
+    // under either rail, so every chip above it stays readable (lab `fAuto` setp).
+    const namedSubmitFillsRow = submitEnabled && props.submitLabel !== undefined && isMobileLayoutWidth(screenWidth);
+    const submitOwnsRow = namedSubmitFillsRow || (submitEnabled
         && (props.armedContinuationTarget != null || props.armedRouteContinuation != null)
         && isMobileLayoutWidth(screenWidth)
-        && actionBarShouldScroll;
+        && actionBarShouldScroll);
 
     // Each rail's controls take half of the one chip gap (`actionButtonsLeft*` and the native chip margin).
     const chipRowReach = React.useMemo(() => resolveAgentInputChipRailHitReach(AGENT_INPUT_ACTION_CHIP_GAP_X), []);
@@ -4620,6 +4622,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             sessionId={props.sessionId}
             submitAccessibilityLabel={submitAccessibilityLabel}
             submitLabel={redirectLabel ?? props.submitLabel}
+            fillsRow={namedSubmitFillsRow}
             // A named Send says its key too ("Post to GitHub (⌘↵)"): the second send key, as the person bound it.
             submitTooltipLabel={props.submitTooltipLabel === undefined ? undefined
                 : withShortcut(props.submitTooltipLabel, sendMenuShortcuts[props.alternateSendMode ?? 'agent_queue'])}
@@ -4647,7 +4650,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // last rail, at the card's bottom-right corner (calm-shell C2p, b-new3-Ap): beside the last chips when
     // they fit, otherwise on their own line. Beside both rails, as on wider screens, the pair narrowed every
     // rail into extra lines and stranded Send mid-card. A scrolling rail keeps the pair beside it.
-    const trailingClusterRidesRail = isMobileLayoutWidth(screenWidth) && !actionBarShouldScroll;
+    const trailingClusterRidesRail = isMobileLayoutWidth(screenWidth) && !actionBarShouldScroll && !submitOwnsRow;
     const railTrailingCluster = trailingClusterRidesRail && (trailingAccessory != null || submitButtonNode != null) ? (
         <View style={styles.trailingClusterOnRail}>
             {trailingAccessory}
@@ -4862,13 +4865,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     updateLayoutHeight(setActionFooterHeightPx, event.nativeEvent.layout.height);
                 }}
             >
-                <View style={[styles.actionButtonsContainer, armedFooterOwnsRow ? styles.actionButtonsContainerArmedRow : null]}>
+                <View style={[styles.actionButtonsContainer, submitOwnsRow ? styles.actionButtonsContainerArmedRow : null]}>
                 <View
                     style={[
                         screenWidth < 420 ? styles.actionButtonsColumnNarrow : styles.actionButtonsColumn,
                         isMobileLayoutWidth(screenWidth) ? styles.actionButtonsColumnMobile : null,
                         showSecondaryControlsRow ? styles.actionButtonsColumnTwoRails : null,
-                        armedFooterOwnsRow ? styles.actionButtonsColumnArmedRow : null,
+                        submitOwnsRow ? styles.actionButtonsColumnArmedRow : null,
                     ]}
                 >{[
                     <View
@@ -4932,7 +4935,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     <View
                         style={[
                             styles.trailingAccessoryInline,
-                            armedFooterOwnsRow ? styles.trailingAccessoryArmedRow : null,
+                            submitOwnsRow ? styles.trailingAccessoryArmedRow : null,
                         ]}
                     >
                         {trailingAccessory}

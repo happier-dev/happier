@@ -22581,7 +22581,7 @@ const ca: WorkflowTriggersCopy = {
         needsAgent: 'Tria un agent per crear aquesta automatització.',
         editorCannotOpen: 'L’editor de fluxos encara no pot obrir aquest esborrany.',
         summaryNew: ({ when }: { when: string }) => `Crea una automatització: una sessió nova comença amb aquest prompt ${when}. Ara no comença res.`,
-        summaryHere: ({ when }: { when: string }) => `Aquesta sessió comença quan envies. Després, ${when}, rep el missatge de sota.`,
+        summaryHere: ({ when }: { when: string }) => `Aquesta sessió comença quan envies. Després, ${when}, rep el missatge de dalt.`,
         created: ({ when }: { when: string }) => `Automatització creada. S’executa ${when}.`,
         whenAt: ({ when, time }: { when: string; time: string }) => `${when} a les ${time}`,
     },

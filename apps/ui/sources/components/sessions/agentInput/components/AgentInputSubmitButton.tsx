@@ -37,6 +37,8 @@ const SUBMIT_HIT_REACH = { top: 6, bottom: 0, left: 0, right: 0 } as const;
 
 /** The armed button's own box gives way to its clip so the label truncates (RoundButton's pressable is flexShrink 0). */
 const ARMED_SUBMIT_SHRINKABLE_STYLE = { flexShrink: 1, minWidth: 0 } as const;
+/** A named Send alone on its row (a phone) takes the row's width. */
+const SUBMIT_FILLS_ROW_STYLE = { flexGrow: 1, flexShrink: 1, minWidth: 0 } as const;
 
 const stylesheet = StyleSheet.create(() => ({
     shapeClip: {
@@ -54,6 +56,11 @@ const stylesheet = StyleSheet.create(() => ({
         paddingBottom: SUBMIT_HIT_REACH.bottom,
         marginTop: -SUBMIT_HIT_REACH.top,
         marginBottom: -SUBMIT_HIT_REACH.bottom,
+    },
+    // Filling its row, the button stands the same distance from both of the card's edges.
+    shapeClipFillsRow: {
+        flexGrow: 1,
+        marginLeft: 8,
     },
 }));
 
@@ -93,7 +100,7 @@ const stylesheet = StyleSheet.create(() => ({
  * that decision here rather than letting the library read the device setting a
  * second time and disagree with the app's own preference.
  */
-function AgentInputSubmitShape(props: Readonly<{ children: React.ReactNode }>) {
+function AgentInputSubmitShape(props: Readonly<{ fillsRow?: boolean; children: React.ReactNode }>) {
     const styles = stylesheet;
     const reducedMotion = useReducedMotionPreference();
     const layout = React.useMemo(() => {
@@ -105,7 +112,7 @@ function AgentInputSubmitShape(props: Readonly<{ children: React.ReactNode }>) {
     }, [reducedMotion]);
 
     return (
-        <Animated.View layout={layout} style={styles.shapeClip}>
+        <Animated.View layout={layout} style={props.fillsRow ? [styles.shapeClip, styles.shapeClipFillsRow] : styles.shapeClip}>
             {props.children}
         </Animated.View>
     );
@@ -119,6 +126,8 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     submitAccessibilityLabel?: string;
     submitTooltipLabel?: string;
     submitLabel?: string;
+    /** The composer gave a named Send its own row (a phone): it takes the row's width. */
+    fillsRow?: boolean;
     disabled: boolean;
     isSending?: boolean;
     isStopping?: boolean;
@@ -246,6 +255,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
         />
     ) : null;
 
+    const armedSubmitStyle = props.fillsRow ? SUBMIT_FILLS_ROW_STYLE : ARMED_SUBMIT_SHRINKABLE_STYLE;
     let armedSubmit: React.ReactNode = null;
     if (armedContinuation || (props.submitLabel && !showDictation && !showStopWhenEmpty)) {
         const canonicalMark = armed?.kind === 'agent' && canonicalIdentityMark
@@ -265,7 +275,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
             />
         ) : undefined);
         armedSubmit = (
-            <AgentInputSubmitShape>
+            <AgentInputSubmitShape fillsRow={props.fillsRow}>
                 {unarmRoute}
                 <RoundButton
                     themeSurface={{ surface: 'composer', part: 'send' }}
@@ -281,7 +291,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
                     // The full sentence, always in words: this press commits an Agent
                     // switch, and a glyph reads as nothing to a screen reader.
                     accessibilityLabel={props.submitLabel ?? armedContinuation?.accessibilityLabel}
-                    style={ARMED_SUBMIT_SHRINKABLE_STYLE}
+                    style={armedSubmitStyle}
                     leading={armedContinuation?.markPlacement === 'leading' ? mark : undefined}
                     trailing={armedContinuation?.markPlacement === 'trailing' ? mark : undefined}
                     loading={props.isSending}
@@ -312,7 +322,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
         <View
             ref={sendMenuAnchorRef}
             collapsable={false}
-            style={armedSubmit ? ARMED_SUBMIT_SHRINKABLE_STYLE : undefined}
+            style={armedSubmit ? armedSubmitStyle : undefined}
             {...(Platform.OS === 'web' && sendMenuEnabled ? {
                 onContextMenu: (event: React.MouseEvent) => {
                     event.preventDefault();

@@ -197,6 +197,11 @@ describe('New workflow entry', () => {
                 <OverlayPortalHost /></OverlayPortalProvider>, { createNodeMock: workflowPopoverOptions.createNodeMock });
             try {
                 await screen.pressByTestIdAsync('session-agents-launch-button');
+                // The menu opens on the frame after its press (`DropdownMenu` schedules it); wait for its expanded state.
+                await vi.waitFor(async () => {
+                    await act(async () => {});
+                    expect(screen.findByTestId('session-agents-launch-button')?.props.accessibilityState?.expanded).toBe(true);
+                });
                 await act(async () => { reportPopoverContentLayout(screen.tree, { width: 420, height: 400 }); });
                 await screen.pressByTestIdAsync('session-agents-launch:run-workflow');
                 await act(async () => { reportPopoverContentLayout(screen.tree, { width: 420, height: 400 }); });

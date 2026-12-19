@@ -41,7 +41,7 @@ export const en = {
         needsAgent: 'Choose an agent to create this automation.',
         editorCannotOpen: 'The workflow editor can’t open this draft yet.',
         summaryNew: ({ when }: { when: string }) => `Creates an automation: a new session starts with this prompt ${when}. Nothing starts now.`,
-        summaryHere: ({ when }: { when: string }) => `This session starts when you send. Then, ${when}, it gets the message below.`,
+        summaryHere: ({ when }: { when: string }) => `This session starts when you send. Then, ${when}, it gets the message above.`,
         created: ({ when }: { when: string }) => `Automation created. It runs ${when}.`,
         whenAt: ({ when, time }: { when: string; time: string }) => `${when} at ${time}`,
     },

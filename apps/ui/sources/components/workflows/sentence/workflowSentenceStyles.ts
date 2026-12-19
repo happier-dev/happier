@@ -16,6 +16,10 @@ export const workflowSentenceStyles = StyleSheet.create((theme) => ({
     rowGap: theme.space.s8,
     minWidth: 0,
   },
+  /** A clock time typed inside the sentence (`FieldTextInput` `presentation="inline"`): as wide as its five digits. */
+  timeField: {
+    width: 72,
+  },
   /** A loop's, a lane's, a Group's or a failure handler's own steps indent under the step that owns them. */
   nested: (depth: number) => ({
     paddingStart: theme.space.s16 * depth,

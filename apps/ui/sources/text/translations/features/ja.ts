@@ -22499,7 +22499,7 @@ const ja: WorkflowTriggersCopy = {
         needsAgent: 'このオートメーションを作成するには、エージェントを選んでください。',
         editorCannotOpen: 'ワークフローエディターではまだこの下書きを開けません。',
         summaryNew: ({ when }: { when: string }) => `オートメーションを作成します：${when}、このプロンプトで新しいセッションが始まります。今は何も始まりません。`,
-        summaryHere: ({ when }: { when: string }) => `送信するとこのセッションが始まります。その後、${when}、下のメッセージを受け取ります。`,
+        summaryHere: ({ when }: { when: string }) => `送信するとこのセッションが始まります。その後、${when}、上のメッセージを受け取ります。`,
         created: ({ when }: { when: string }) => `オートメーションを作成しました。${when}に実行されます。`,
         whenAt: ({ when, time }: { when: string; time: string }) => `${when} ${time}`,
     },

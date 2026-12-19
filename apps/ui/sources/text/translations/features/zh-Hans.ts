@@ -22439,7 +22439,7 @@ const zhHans: WorkflowTriggersCopy = {
         needsAgent: '请选择代理以创建此自动化。',
         editorCannotOpen: '工作流编辑器暂时无法打开此草稿。',
         summaryNew: ({ when }: { when: string }) => `创建一个自动化：${when}以此提示开始一个新会话。现在不会开始任何内容。`,
-        summaryHere: ({ when }: { when: string }) => `发送后此会话开始。之后，${when}，它会收到下面的消息。`,
+        summaryHere: ({ when }: { when: string }) => `发送后此会话开始。之后，${when}，它会收到上面的消息。`,
         created: ({ when }: { when: string }) => `已创建自动化。它会在${when}运行。`,
         whenAt: ({ when, time }: { when: string; time: string }) => `${when} ${time}`,
     },

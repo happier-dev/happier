@@ -119,3 +119,45 @@ describe('the empty composer at rest, as a browser lays it out', () => {
     expect(contentInset).toBeLessThanOrEqual(18.5);
   });
 });
+
+describe('a phone composer whose Send is named', () => {
+  it('gives "Create automation" a full row under the chips, so every chip keeps the card\'s width', async () => {
+    const width = 390;
+    setWindowWidth(width);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const suggestions = async () => [];
+    await act(async () => {
+      root!.render(
+        <runtime.Wrapper>
+          <div style={{ width, padding: '0 16px', boxSizing: 'border-box' }}>
+            <AgentInput
+              value="Check the inbox"
+              placeholder="Message"
+              onChangeText={() => {}}
+              onSend={() => {}}
+              submitLabel="Create automation"
+              onMachineClick={() => {}}
+              machineName="Unnamed machine"
+              onPathClick={() => {}}
+              currentPath="/repo"
+              autocompleteKinds={[]}
+              autocompleteSuggestions={suggestions}
+            />
+          </div>
+        </runtime.Wrapper>,
+      );
+    });
+    const layout = await measureWebLayout(container, {
+      viewport: { width, height: 844 },
+      settle: (replay) => act(replay),
+    });
+    const card = layout.rect('agent-input-material-surface');
+    const send = layout.rect('new-session-composer-send');
+    const lastChip = layout.rect('agent-input-path-chip');
+    expect(send.top).toBeGreaterThanOrEqual(lastChip.bottom);
+    expect(send.width).toBeGreaterThanOrEqual(card.width - 48);
+    expect(Math.abs((send.left - card.left) - (card.right - send.right))).toBeLessThanOrEqual(2);
+  });
+});

@@ -7,7 +7,6 @@ import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/Round
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { MenuRowValue } from '@/components/ui/lists/SelectableRow';
 import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/overlays/FloatingOverlay';
@@ -63,7 +62,8 @@ function whenLabel(when: WhenChoice): string {
 function describeNewSessionAutomationWhen(when: NewSessionAutomationWhen, triggerWhen: TriggerWhenValue): string {
     if (when.kind === 'event' || when.repeat === 'hourly') return whenLabel(when);
     if (when.repeat === 'weekly' && triggerWhen.kind === 'schedule') {
-        return formatCronSentence(triggerWhen.expression) ?? whenLabel(when);
+        const sentence = formatCronSentence(triggerWhen.expression);
+        return sentence === null ? whenLabel(when) : lowerTriggerSentenceStart(sentence);
     }
     return t('workflows.triggers.composerSentence.whenAt', { when: whenLabel(when), time: formatClockTime(when) });
 }
@@ -240,15 +240,18 @@ export function NewSessionAutomationSentence(props: Readonly<{
     };
 
     const atWord = word('at');
+    // The quiet way out to a fuller editor: beside the actions, or under them on a phone's sheet.
+    const elsewhere = here || controls === undefined ? null : <View><TextLinkButton testID={`${testID}-editor`} size="body"
+        label={word('openEditor')} disabled={triggerWhen === null} onPress={() => openEditor(withDraft(controls.triggers))} /></View>;
     return <FloatingOverlay maxHeight={props.maxHeight} scrollEnabled surfaceChrome="theme" arrow={props.arrow ?? false}
-        footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={styles.foot}>
-            {here || controls === undefined ? null : <TextLinkButton testID={`${testID}-editor`} label={word('openEditor')}
-                disabled={triggerWhen === null} onPress={() => openEditor(withDraft(controls.triggers))} />}
+        footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={props.titled ? styles.foot : [styles.foot, styles.footSheet]}>
+            {props.titled ? elsewhere : null}
             <View style={styles.footEnd}>
                 <RoundButton size="small" display="inverted" testID={`${testID}-cancel`} title={t('common.cancel')} onPress={props.onCancel} />
                 {here || controls?.replaceTriggers ? <RoundButton size="small" testID={`${testID}-add`}
                     title={word('add')} disabled={!complete} onPress={add} /> : null}
             </View>
+            {props.titled ? null : elsewhere}
         </View></RoundButtonSizeScope>}>
         <View testID={testID} style={styles.body}>
             {props.titled ? <Text variant="label" emphasis="semiBold" accessibilityRole="header">
@@ -268,7 +271,7 @@ export function NewSessionAutomationSentence(props: Readonly<{
                 {when.kind === 'time' && !hourly ? <WorkflowSentenceUnit {...(atWord ? { word: atWord } : {})}>
                     <FieldTextInput testID={`${testID}-time`} value={clockTime} invalid={parsedTime === null}
                         accessibilityLabel={t('workflows.triggers.popover.at')} autoCapitalize="none" selectTextOnFocus
-                        placeholder="HH:MM" style={styles.time} onChangeText={(text) => {
+                        placeholder="HH:MM" presentation="inline" style={workflowSentenceStyles.timeField} textAlign="center" onChangeText={(text) => {
                             setRefusal(null);
                             setClockTime(text);
                         }} />
@@ -298,7 +301,6 @@ const styles = StyleSheet.create((theme) => ({
         paddingTop: theme.space.s16,
         gap: theme.space.s16,
     },
-    time: { minWidth: 0, width: FIELD_BOX_METRICS.triggerMinWidthPx },
     field: {
         gap: theme.space.s6,
     },
@@ -321,6 +323,11 @@ const styles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         gap: theme.space.s8,
         padding: theme.space.s16,
+    },
+    footSheet: {
+        flexDirection: 'column',
+        flexWrap: 'nowrap',
+        gap: theme.space.s16,
     },
     footEnd: {
         marginLeft: 'auto',

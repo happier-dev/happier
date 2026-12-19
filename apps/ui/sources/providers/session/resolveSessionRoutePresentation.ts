@@ -194,7 +194,8 @@ export function presentSessionRouteSource(
     if (applied.kind === 'native' && native.authSource === 'unknown') return null;
     const source = routeSourceLabel(applied, native.label);
     if (!source) return null;
-    return { kind: applied.kind === 'native' && native.authSource === 'native' ? 'own_sign_in' : 'source', source };
+    return applied.kind === 'native' && native.authSource === 'native'
+        ? { kind: 'own_sign_in', source: t('connectedServices.authModal.nativeAuthTitle') } : { kind: 'source', source };
 }
 
 export function readProviderRouteConnectionId(selection: RouteSelection): string | null {

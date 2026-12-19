@@ -22602,7 +22602,7 @@ const ru: WorkflowTriggersCopy = {
         needsAgent: 'Выберите агента, чтобы создать эту автоматизацию.',
         editorCannotOpen: 'Редактор процессов пока не может открыть этот черновик.',
         summaryNew: ({ when }: { when: string }) => `Создаёт автоматизацию: новая сессия начинается с этого промпта ${when}. Сейчас ничего не запускается.`,
-        summaryHere: ({ when }: { when: string }) => `Эта сессия начнётся, когда вы отправите. Затем, ${when}, она получит сообщение ниже.`,
+        summaryHere: ({ when }: { when: string }) => `Эта сессия начнётся, когда вы отправите. Затем, ${when}, она получит сообщение выше.`,
         created: ({ when }: { when: string }) => `Автоматизация создана. Она запускается ${when}.`,
         whenAt: ({ when, time }: { when: string; time: string }) => `${when} в ${time}`,
     },

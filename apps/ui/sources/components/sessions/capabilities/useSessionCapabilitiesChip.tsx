@@ -190,7 +190,7 @@ function useCapabilitiesChip(
   const attachedSkills = params.attachedSkills ?? 0;
   const label = modelInput.view ? summary.chipLabel
     : attachedSkills > 0 ? t('capabilities.session.counts', { skills: attachedSkills, mcp: 0 })
-      : `${t('capabilities.skills.title')} · MCP`;
+      : t('settingsAgents.capabilities');
   const attention = summary.attention || sheetAttention;
   // What this Session's sheet last knew (its rows and cost facts), in memory only: the chip outlives the open sheet.
   const knownRef = React.useRef<Readonly<{ key: string; known: SessionCapabilitiesLastKnown }> | null>(null);

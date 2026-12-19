@@ -22591,7 +22591,7 @@ const pl: WorkflowTriggersCopy = {
         needsAgent: 'Wybierz agenta, aby utworzyć tę automatyzację.',
         editorCannotOpen: 'Edytor przepływów nie może jeszcze otworzyć tego szkicu.',
         summaryNew: ({ when }: { when: string }) => `Tworzy automatyzację: nowa sesja zaczyna się od tego promptu ${when}. Teraz nic się nie uruchamia.`,
-        summaryHere: ({ when }: { when: string }) => `Ta sesja zaczyna się po wysłaniu. Potem, ${when}, dostaje wiadomość poniżej.`,
+        summaryHere: ({ when }: { when: string }) => `Ta sesja zaczyna się po wysłaniu. Potem, ${when}, dostaje wiadomość powyżej.`,
         created: ({ when }: { when: string }) => `Utworzono automatyzację. Uruchamia się ${when}.`,
         whenAt: ({ when, time }: { when: string; time: string }) => `${when} o ${time}`,
     },

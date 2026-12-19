@@ -22563,7 +22563,7 @@ const it: WorkflowTriggersCopy = {
         needsAgent: 'Scegli un agente per creare questa automazione.',
         editorCannotOpen: 'L’editor dei workflow non può ancora aprire questa bozza.',
         summaryNew: ({ when }: { when: string }) => `Crea un’automazione: una nuova sessione inizia con questo prompt ${when}. Ora non parte nulla.`,
-        summaryHere: ({ when }: { when: string }) => `Questa sessione inizia quando invii. Poi, ${when}, riceve il messaggio qui sotto.`,
+        summaryHere: ({ when }: { when: string }) => `Questa sessione inizia quando invii. Poi, ${when}, riceve il messaggio qui sopra.`,
         created: ({ when }: { when: string }) => `Automazione creata. Viene eseguita ${when}.`,
         whenAt: ({ when, time }: { when: string; time: string }) => `${when} alle ${time}`,
     },

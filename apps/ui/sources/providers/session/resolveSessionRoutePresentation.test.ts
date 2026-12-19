@@ -211,7 +211,7 @@ describe('session route presentation', () => {
         // A field select says "Runs through" as its field's name, so it reads the same route's source alone (WF-ACCEPT-1118B item 5).
         expect(presentSessionRouteSource(draft, pool)).toEqual({ kind: 'source', source: 'DeepSeek' });
         expect(presentSessionRouteSource(nativeDraft, pool)).toEqual({ kind: 'source', source: 'Claude: Work pool' });
-        expect(presentSessionRouteSource(nativeDraft, { label: 'Native', authSource: 'native' })).toMatchObject({ kind: 'own_sign_in' });
+        expect(presentSessionRouteSource(nativeDraft, { label: 'Native', authSource: 'native' })).toEqual({ kind: 'own_sign_in', source: t('connectedServices.authModal.nativeAuthTitle') });
         const unread = resolveSessionRoutePresentation({ phase: 'running', selection: null, appliedSelection: null,
             sources: [source], native: { ...pool, connectedCount: 1 } });
         // Without applied evidence the chip cannot claim the incumbent native route.

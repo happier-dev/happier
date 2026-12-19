@@ -12,7 +12,7 @@ import { EMPTY_INPUT_OPTIONS, INPUT_OPTIONS_LOADING, type InputFieldOptionsState
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import * as React from 'react';
-import { presentArmedSessionRouteSource, presentNativeRouteSourceLabel, presentSessionRouteChip, resolveSessionRoutePresentation, type SessionRoutePresentationInput } from '@/providers/session/resolveSessionRoutePresentation';
+import { presentArmedSessionRouteSource, presentNativeRouteSourceLabel, presentSessionRouteChip, presentSessionRouteSource, resolveSessionRoutePresentation, type SessionRoutePresentationInput } from '@/providers/session/resolveSessionRoutePresentation';
 import { useConnectedAccountIdentityPrivacy, type ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -1338,12 +1338,16 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         const routeChip = routePresentation
             ? presentSessionRouteChip(routePresentation, { label: label.label, authSource })
             : null;
+        const routeSource = routePresentation
+            ? presentSessionRouteSource(routePresentation, { label: label.label, authSource })
+            : null;
         const armedSource = routePresentation
             ? presentArmedSessionRouteSource(routePresentation, { label: label.label })
             : null;
         const armedNote = armedSource ? t('connectedServices.authChip.armedNote', { source: armedSource }) : null;
         return createConnectedServicesAuthActionChip({
             label: routeChip?.label ?? label.label,
+            ...(routeSource && routeSource.kind !== 'armed' ? { fieldValue: routeSource.source } : {}),
             pending: routePresentation?.pending != null || pendingRestart !== null || partialApplicationNotice !== null
                 || actionableState !== null || providerSessionDiagnosticActionState !== null || label.warningCodes.length > 0
                 || supportedConnectedServiceIds.some((serviceId) => !areServiceBindingsEqual(

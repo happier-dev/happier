@@ -10,7 +10,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { MenuGroupSeparator } from '@/components/ui/lists/MenuGroupSeparator';
 import { Item } from '@/components/ui/lists/Item';
 import { AgentInputSelectionPopover } from '@/components/sessions/agentInput/selection/AgentInputSelectionPopover';
 import { AgentInputPopoverSurface } from '@/components/sessions/agentInput/components/AgentInputPopoverSurface';
@@ -20,7 +20,7 @@ import { describeTriggerTarget } from '@/components/workflows/triggers/sessionTr
 import { formatTriggerSetSummary, formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { SESSION_TRIGGER_WHEN_KINDS, readTriggerThen, readTriggerWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { useTriggerThenOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
-import { useUnistyles } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
@@ -132,15 +132,16 @@ function NewSessionTriggersPopover(props: InitialTriggersProps & Readonly<{
         autoFocusOnOpen onRequestClose={props.onRequestClose}>
         {({ maxHeight, presentation }) => <AgentInputPopoverSurface maxHeight={maxHeight}>
             {/* The automations this composer will make, each removable, then Add another (lab `fAuto` chip). */}
-            <ListPresentationProvider value="page">
-                <ItemGroup surface="none" {...(presentation === 'sheet' ? {} : { title: t('workflows.triggers.section.title') })}>
+                {presentation === 'sheet' ? null : <Text variant="label" emphasis="semiBold" accessibilityRole="header" style={styles.listTitle}>
+                    {t('workflows.triggers.section.title')}</Text>}
+                {scheduled.length > 0 ? <ItemGroup surface="none">
                     {scheduled.map((row) => <Item key={row.clientId} testID={`new-session-automation-row:${row.clientId}`}
                         title={formatTriggerSummary(row.definition)} subtitle={t('workflows.triggers.composerSentence.listNewSession')}
                         showChevron={false}
                         rightElement={replaceScheduled ? <IconButton testID={`new-session-automation-row:${row.clientId}-remove`}
                             iconName="x" variant="plain" accessibilityLabel={`${t('common.remove')} ${formatTriggerSummary(row.definition)}`}
                             onPress={() => replaceScheduled(scheduled.filter((candidate) => candidate.clientId !== row.clientId))} /> : undefined} />)}
-                </ItemGroup>
+                </ItemGroup> : null}
                 {props.initialTriggers.length > 0 ? <ItemGroup surface="none" title={t('workflows.triggers.card.sessionScope.session.title')}>
                     {props.initialTriggers.map((entry, index) => {
                         const then = readTriggerThen(entry.target, undefined, entry.inputs);
@@ -157,12 +158,20 @@ function NewSessionTriggersPopover(props: InitialTriggersProps & Readonly<{
                             }]} />;
                     })}
                 </ItemGroup> : null}
+                <MenuGroupSeparator />
                 <ItemGroup surface="none">
                     <Item testID="new-session-triggers-add" title={t('workflows.triggers.composerSentence.addAnother')}
                         icon={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
                         showChevron={false} onPress={() => setEditing('new')} />
                 </ItemGroup>
-            </ListPresentationProvider>
         </AgentInputPopoverSurface>}
     </AgentInputSelectionPopover>;
 }
+
+const styles = StyleSheet.create((theme) => ({
+    listTitle: {
+        paddingHorizontal: theme.space.s12,
+        paddingTop: theme.space.s12,
+        paddingBottom: theme.space.s4,
+    },
+}));

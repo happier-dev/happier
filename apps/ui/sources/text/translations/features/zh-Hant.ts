@@ -22459,7 +22459,7 @@ const zhHant: WorkflowTriggersCopy = {
         needsAgent: '請選擇代理以建立此自動化。',
         editorCannotOpen: '工作流程編輯器暫時無法開啟此草稿。',
         summaryNew: ({ when }: { when: string }) => `建立一個自動化：${when}以此提示開始一個新工作階段。現在不會開始任何內容。`,
-        summaryHere: ({ when }: { when: string }) => `傳送後此工作階段開始。之後，${when}，它會收到下面的訊息。`,
+        summaryHere: ({ when }: { when: string }) => `傳送後此工作階段開始。之後，${when}，它會收到上面的訊息。`,
         created: ({ when }: { when: string }) => `已建立自動化。它會在${when}執行。`,
         whenAt: ({ when, time }: { when: string; time: string }) => `${when} ${time}`,
     },

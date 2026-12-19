@@ -22643,7 +22643,7 @@ const fr: WorkflowTriggersCopy = {
         needsAgent: 'Choisissez un agent pour créer cette automatisation.',
         editorCannotOpen: 'L’éditeur de workflow ne peut pas encore ouvrir ce brouillon.',
         summaryNew: ({ when }: { when: string }) => `Crée une automatisation : une nouvelle session démarre avec ce prompt ${when}. Rien ne démarre maintenant.`,
-        summaryHere: ({ when }: { when: string }) => `Cette session démarre quand vous envoyez. Ensuite, ${when}, elle reçoit le message ci-dessous.`,
+        summaryHere: ({ when }: { when: string }) => `Cette session démarre quand vous envoyez. Ensuite, ${when}, elle reçoit le message ci-dessus.`,
         created: ({ when }: { when: string }) => `Automatisation créée. Elle s’exécute ${when}.`,
         whenAt: ({ when, time }: { when: string; time: string }) => `${when} à ${time}`,
     },

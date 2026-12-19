@@ -22549,7 +22549,7 @@ const pt: WorkflowTriggersCopy = {
         needsAgent: 'Escolha um agente para criar esta automação.',
         editorCannotOpen: 'O editor de fluxos ainda não consegue abrir este rascunho.',
         summaryNew: ({ when }: { when: string }) => `Cria uma automação: uma nova sessão começa com este prompt ${when}. Nada começa agora.`,
-        summaryHere: ({ when }: { when: string }) => `Esta sessão começa quando envia. Depois, ${when}, recebe a mensagem abaixo.`,
+        summaryHere: ({ when }: { when: string }) => `Esta sessão começa quando envia. Depois, ${when}, recebe a mensagem acima.`,
         created: ({ when }: { when: string }) => `Automação criada. É executada ${when}.`,
         whenAt: ({ when, time }: { when: string; time: string }) => `${when} às ${time}`,
     },

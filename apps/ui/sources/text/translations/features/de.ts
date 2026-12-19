@@ -22065,7 +22065,7 @@ const de: WorkflowTriggersCopy = {
         needsAgent: 'Wähle einen Agent, um diese Automatisierung zu erstellen.',
         editorCannotOpen: 'Der Workflow-Editor kann diesen Entwurf noch nicht öffnen.',
         summaryNew: ({ when }: { when: string }) => `Erstellt eine Automatisierung: Eine neue Sitzung startet mit diesem Prompt ${when}. Jetzt startet nichts.`,
-        summaryHere: ({ when }: { when: string }) => `Diese Sitzung startet, wenn du sendest. Danach erhält sie ${when} die Nachricht unten.`,
+        summaryHere: ({ when }: { when: string }) => `Diese Sitzung startet, wenn du sendest. Danach erhält sie ${when} die Nachricht oben.`,
         created: ({ when }: { when: string }) => `Automatisierung erstellt. Sie läuft ${when}.`,
         whenAt: ({ when, time }: { when: string; time: string }) => `${when} um ${time}`,
     },
