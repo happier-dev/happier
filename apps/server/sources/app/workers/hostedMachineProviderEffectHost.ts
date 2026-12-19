@@ -5,14 +5,14 @@ import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
 import { hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import type { PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { isJsonObject, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
 import { createHappierJsonExecutorFromTextRunner } from '@happier-dev/cli-common/systemTasks';
 import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import { MachineInstallationPublicFactsV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationPublicFactsV1Schema, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MachineProvisionerNativeExecResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 
 const UTF8_DECODER = new TextDecoder();
@@ -153,14 +153,33 @@ export async function openHostedProvider(
         savedSecret: { resourceId: input.resourceId, resourceRevision: input.resourceRevision } };
 }
 
-export async function runManagedMachineProviderSandboxProvision(input: Policy & Readonly<{
+type SandboxProvisionInput = Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     choices: Record<string, unknown>; managedId: string; signal: AbortSignal; fetch: typeof fetch;
     requireRestrictedInstallation?: true;
     retainedResult?: AcquireResultV1;
     recoverUnreportedSubmission?: boolean; requestId?: string;
     reportResult(result: AcquireResultV1): Promise<void>;
-}>) {
+}>;
+
+type SandboxProvisionResult = Readonly<{
+    nativeResource: JsonObject;
+    installationPublicKey: Uint8Array;
+}>;
+type RestrictedSandboxProvisionResult = SandboxProvisionResult & Readonly<{
+    installation: MachineInstallationPublicFactsV1;
+    nativeExecutor: ReturnType<typeof createHappierJsonExecutorFromTextRunner>;
+}>;
+type SandboxProvisionOutcome = RestrictedSandboxProvisionResult | (SandboxProvisionResult & Readonly<{
+    installation?: never;
+    nativeExecutor?: never;
+}>);
+
+export function runManagedMachineProviderSandboxProvision(
+    input: SandboxProvisionInput & Readonly<{ requireRestrictedInstallation: true }>,
+): Promise<RestrictedSandboxProvisionResult>;
+export function runManagedMachineProviderSandboxProvision(input: SandboxProvisionInput): Promise<SandboxProvisionOutcome>;
+export async function runManagedMachineProviderSandboxProvision(input: SandboxProvisionInput): Promise<SandboxProvisionOutcome> {
     const { context, provisioner, invoke } = openManagedMachineProviderEffectHost(input);
     if (provisioner.bootstrapTransport?.kind !== 'native' || !provisioner.actions?.acquire) {
         throw new PluginError({ code: 'provider_unavailable' });

@@ -188,11 +188,15 @@ async function verifyStoredProvisionReceipt(result: unknown, arm: PrivateProvisi
     return stored.success && await verifyPrivateProvisionBrokerOperationReceiptV1(stored.data, arm) ? stored.data : null;
 }
 
-function exactProvisionRequest(arm: PrivateProvisionBrokerArmV1, request: PrivateProvisionBrokerOperationRequestV1 | PrivateProvisionBrokerFundingRequestV1): boolean {
+function readExactProvisionSchedule(
+    arm: PrivateProvisionBrokerArmV1,
+    request: PrivateProvisionBrokerOperationRequestV1 | PrivateProvisionBrokerFundingRequestV1,
+) {
+    const schedule = arm.trigger.schedule;
+    if (schedule.kind !== 'once' || request.occurrence.kind !== 'schedule') return null;
     return request.brokerId === arm.brokerId && request.armId === arm.armId && request.operationId === arm.operationId
         && request.triggerId === arm.triggerId && request.runId === arm.runId && request.managedId === arm.managedId
-        && arm.trigger.schedule.kind === 'once' && request.occurrence.kind === 'schedule'
-        && request.occurrence.scheduledFor === arm.trigger.schedule.scheduledAt;
+        && request.occurrence.scheduledFor === schedule.scheduledAt ? schedule : null;
 }
 
 function exactOperationCorrelation(arm: PrivateProvisionBrokerArmV1, input: Readonly<{
@@ -399,8 +403,9 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         }
 
         if (current.withdrawn) return reply.code(403).send(brokerUnavailable());
-        if (!exactProvisionRequest(arm, operation)) return reply.code(403).send(brokerUnavailable());
-        if (Date.now() < arm.trigger.schedule.scheduledAt) return reply.code(409).send(brokerUnavailable());
+        const schedule = readExactProvisionSchedule(arm, operation);
+        if (!schedule) return reply.code(403).send(brokerUnavailable());
+        if (Date.now() < schedule.scheduledAt) return reply.code(409).send(brokerUnavailable());
         const fundingGrant = admission?.fundingGrant;
         if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId) {
             return reply.code(409).send(brokerUnavailable());
