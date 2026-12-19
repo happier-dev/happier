@@ -111,7 +111,7 @@ import { prepareApprovalReplayAuthorization, resolveRetainedLogsReplayContext } 
 import { observeApprovalReplayOutcome, settleApprovalDecisionFailure } from './executor/approvalDecisionFailure.js';
 import { createConfidentialApprovalContinuation } from './executor/confidentialContinuation.js';
 import { SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 } from './actionIds.js';
-import { REVIEW_IMPORT_ACTION_ID_V1 } from './actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from './actionIds.js';
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
 import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readSessionSpawnConfigurationSource, sameSessionCreationDirectoryApproval } from './executor/sessionSpawn.js';
@@ -3942,12 +3942,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? admittedInput as SessionSpawnNewActionInputV2 : undefined;
       const freshSessionTarget = sessionSpawn?.agentTarget && readSessionSpawnConfigurationSource(sessionSpawn) !== 'retained'
         ? sessionSpawn.agentTarget : undefined;
+      const review = actionId === REVIEW_START_ACTION_ID_V1 && agentStartAction ? admittedInput as ReviewStartInput : undefined;
+      const engineReviewer = review?.reviewers.length === 1 ? review.reviewers[0] : undefined;
+      const attachedReviewRoleId = engineReviewer?.kind === 'engine' && review?.target?.kind !== 'detached'
+        ? engineReviewer.roleId ?? review?.roleId : undefined;
       const resolved = admittedWorkflowLeafStart ? ctx.agentStartContext : await resolveActionAgentStartContextV1(deps,
         { ...ctx, callerPermissionMode: caller.effectiveCallerMode }, typeof targetSessionId === 'string' ? targetSessionId : undefined,
         {
           ...(explicitRunDefault ? { executionRunChildSelection: 'agentDefault' } : attachedRoleFreeRun
             ? { purpose: 'attached_execution_run' } : {}),
           ...(freshSessionTarget ? { freshSessionTarget } : {}),
+          ...(attachedReviewRoleId ? { attachedReviewRoleId } : {}),
           ...(agentStartAction && !userRoleStart ? { readBotPause: true } : {}),
         });
       if (resolved && 'ok' in resolved) return classifyExecutionRunStartPreDispatchFailure(actionId, resolved);

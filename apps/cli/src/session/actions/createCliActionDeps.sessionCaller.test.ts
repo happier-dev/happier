@@ -5,6 +5,8 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { AgentsBackendsListOutputSchema } from '@happier-dev/protocol/actions/agentBackendInventory';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { artifactKindListResponse } from '@/testkit/http/artifactHome';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, createActionExecutor, createRoleSourceReaderV1, readLegacyRolesV1, encodeV2SessionListCursorV2, buildBackendTargetKeyV2, snapshotSessionRolesAtSpawnV1,
@@ -1572,6 +1574,102 @@ describe('daemon Account Action Session caller context', () => {
       expect(readActiveAccountRoleOverrides({ scopeKey, lifetimeToken })).toMatchObject({ status: 'ready',
         overrides: { builder: { workspaceWrites: 'deny' } } });
     } finally { get.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
+  });
+
+  const failedParentModelProof = {
+    phase: 'session.model.readback', errorClass: 'Error', errorCode: 'provider_model_not_found', httpStatus: null,
+  } as const;
+  const unavailableParentProof = { status: 'unavailable', failureCause: failedParentModelProof } as const;
+  it.each([
+    { name: 'an explicit provider-bound reviewer Role over a different outer Role', connection: 'role-connection', parent: unavailableParentProof, outerRoleId: 'foreign-reviewer', inventoryRefusal: true },
+    { name: 'an outer provider-bound Role and no reviewer Role', connection: 'role-connection', parent: unavailableParentProof, outerRoleOnly: true, inventoryRefusal: true },
+    { name: 'a Role that inherits provider custody', parent: unavailableParentProof, inventoryRefusal: false },
+    { name: 'a Role that inherits its engine', inheritEngine: true, parent: unavailableParentProof, inventoryRefusal: false },
+    { name: 'a parent with direct custody', connection: 'role-connection', parent: { status: 'unavailable', reason: 'direct_custody' } as const, inventoryRefusal: false },
+    { name: 'a foreign Role available only to the installed Account', connection: 'role-connection', parent: unavailableParentProof, unavailableRoleId: 'foreign-reviewer', inventoryRefusal: false },
+    { name: 'a Role foreign to the installed Account without a Session Role context', connection: 'role-connection', parent: unavailableParentProof, unavailableRoleId: 'requester-only-reviewer', noSessionRoleContext: true, inventoryRefusal: false },
+    { name: 'an incomplete Role source', connection: 'role-connection', parent: unavailableParentProof, unavailableRoleId: 'missing-reviewer', incompleteRoleSource: true, inventoryRefusal: false },
+    { name: 'a missing Role', connection: 'role-connection', parent: unavailableParentProof, unavailableRoleId: 'missing-reviewer', inventoryRefusal: false },
+    { name: 'a disabled Role', connection: 'role-connection', parent: unavailableParentProof, unavailableRoleId: 'disabled-reviewer', inventoryRefusal: false },
+  ])('adopts the saved reviewer selection only for an independent launch with $name', async ({
+    connection, inheritEngine, parent, inventoryRefusal, outerRoleId, outerRoleOnly, unavailableRoleId, noSessionRoleContext, incompleteRoleSource,
+  }) => {
+    const { params, sessionId, metadata, cleanup } = callerSessionFixture();
+    const roleId = 'saved-reviewer';
+    const requestedRoleId = unavailableRoleId ?? roleId;
+    const targetKey = 'agent:happier.agent.opencode/opencode';
+    const role = { name: 'Reviewer', instructions: 'Check the changes.', enabled: true,
+      runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'deny', secondOpinion: 'off',
+      ...(inheritEngine ? {} : { engine: { agentTargetKey: targetKey, modelId: 'role-model', ...(connection ? { providerConnectionId: connection } : {}) } }),
+    };
+    const requesterAccountId = 'requester-account';
+    const installedAccountId = 'installed-account';
+    const roleArtifact = (artifactId: string, ownerAccountId: string, enabled = true) => ({
+      artifactId, ownerAccountId, access: 'owner' as const,
+      header: { kind: 'role.v1' }, body: JSON.stringify({ ...role, enabled }), revision: { headerVersion: 1, bodyVersion: 1 },
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    const artifacts = [roleArtifact(roleId, requesterAccountId), roleArtifact('disabled-reviewer', requesterAccountId, false),
+      roleArtifact('foreign-reviewer', installedAccountId), roleArtifact('requester-only-reviewer', requesterAccountId)];
+    const rolesFor = (accountId: string) => createRoleSourceReaderV1({ accountId,
+      ...(incompleteRoleSource && accountId === requesterAccountId ? {
+        readRawAccountSettings: async () => { throw new Error('Role settings storage unavailable'); },
+      } : {}),
+      artifactStore: {
+      read: async id => artifacts.find(artifact => artifact.artifactId === id && artifact.ownerAccountId === accountId) ?? null,
+      list: async () => { throw new Error('Review should read only its selected Role'); },
+    } });
+    const roleContext = createSessionRoleContext({
+      readMetadata: () => metadata, readOrganization: async () => ({}), readRoleSources: rolesFor(requesterAccountId),
+      readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }), readAppliedChildSelection: () => parent,
+    });
+    try {
+      const inventory = AgentsBackendsListOutputSchema.parse({ items: [{
+        targetKey, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+        agentId: 'opencode', label: 'OpenCode', enabled: true,
+      }] });
+      const deps = createCliActionDeps({ ...params, sessionId, getCurrentSessionMetadata: () => metadata,
+        getCurrentSessionBackendTarget: () => metadata.backendTarget,
+        ...(noSessionRoleContext ? { getCurrentAppliedChildSelection: () => parent }
+          : { getSessionRoleContext: () => roleContext }),
+        readRoleSources: rolesFor(installedAccountId),
+        rawSession: { path: metadata.path, machineId: metadata.machineId, workDepth: 2 },
+      }, () => ({ agentsBackendsList: async () => inventory }));
+      const executor = createActionExecutor({
+        ...deps,
+        agentsBackendsList: async () => inventory,
+        // The native Machine probe refuses. Requester, Role and selection admission stay real.
+        reviewEnginesList: async ({ engineIds }, context) => {
+          expect(engineIds).toEqual([targetKey]);
+          expect(context?.reviewReviewerLaunchInputs?.[0]).toMatchObject({
+            roleId, modelSelection: { agentTargetKey: targetKey, providerConnectionId: connection, modelId: 'role-model' },
+          });
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'provider_auth_required', error: 'provider_auth_required' });
+        },
+      });
+      const start = executor.execute(REVIEW_START_ACTION_ID_V1, {
+        scope: 'repository', instructions: 'Review.', roleId: outerRoleId ?? roleId,
+        reviewers: [{ kind: 'engine', engineId: targetKey, ...(outerRoleOnly ? {} : { roleId: requestedRoleId }) }],
+      }, { surface: 'agent', authority: 'account_automation', defaultSessionId: sessionId,
+        callerPermissionMode: 'default', workspaceWrites: 'allow',
+        actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 0 },
+        sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'review-turn' },
+      });
+      if (inventoryRefusal) {
+        await expect(start).rejects.toMatchObject({ ok: false, errorCode: 'provider_auth_required' });
+      } else if (incompleteRoleSource) {
+        await expect(start).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable',
+          details: { reason: 'role_source_incomplete' } });
+      } else if (unavailableRoleId) {
+        await expect(start).resolves.toMatchObject({ ok: false, errorCode: 'role_target_unavailable',
+          details: { code: 'role_target_unavailable', roleId: unavailableRoleId } });
+      } else {
+        const refusal = await start;
+        expect(refusal).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'engine_unavailable' } });
+        expect(refusal && typeof refusal === 'object' && 'failureCause' in refusal ? refusal.failureCause : undefined)
+          .toEqual('failureCause' in parent ? parent.failureCause : undefined);
+      }
+    } finally { cleanup(); }
   });
 
   it('refuses a fresh child snapshot when the effective host has no Agent inventory', async () => {

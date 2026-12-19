@@ -1583,6 +1583,12 @@ compatibility adapter. Unavailable applied state or an incompatible choice
 returns a typed refusal requiring a choice, without changing models or
 billing sources.
 
+An attached Review with a single native reviewer can launch from that reviewer's
+saved Role when the Role names both its Provider connection and model. If the
+parent selection is unavailable, admission reads that Role through the requester
+and uses the Role's explicit choices. An inherited model route still requires
+the applied parent selection.
+
 Workflow admission freezes the origin Session's Connected selection when a leaf
 resolves to that same Agent, whether through a Role, a literal engine or an
 input-bound engine. Session and detached Run leaves consume that frozen choice;

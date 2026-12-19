@@ -1,7 +1,7 @@
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { resolveRoleSelectionV1, resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { RoleSourceInventoryV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
@@ -10,6 +10,7 @@ import { createPersonalSessionModelSelection, type PersonalSessionModelRef } fro
 import { readAcpSessionModeIntentFromMetadata, readAcpConfigOptionIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import type { ExecutionRunAppliedParentSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 
@@ -55,6 +56,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   roles?: ResolvedRolesSnapshotV1;
   roleSourceInventory?: RoleSourceInventoryV1;
   availableAgentTargetKeys?: readonly string[];
+  attachedReviewRoleId?: string;
   runCaller?: AgentStartRunCallerBinding | null;
   recordActionStartDiagnostic?: ActionExecutorContext['recordActionStartDiagnostic'];
 }>): AgentStartContextV1 | ReturnType<typeof actionStartTargetUnavailableV1> {
@@ -63,8 +65,8 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   const backgroundRun = runCaller && 'hostSessionId' in runCaller ? runCaller : null;
   const workflowRun = runCaller && 'runId' in runCaller ? runCaller : null;
   const starterDepth = backgroundRun?.callingRunDepth ?? workflowRun?.runDepth ?? input.starterDepth;
-  const refuse = (reason: WorkflowTargetUnavailableReasonV1) =>
-    actionStartTargetUnavailableV1(input, 'agent_start_context', reason);
+  const refuse = (reason: WorkflowTargetUnavailableReasonV1, failureCause?: ActionFailureCauseV1) =>
+    actionStartTargetUnavailableV1(input, 'agent_start_context', reason, failureCause);
   if (!input.machineId) return refuse('caller_machine_unavailable');
   if (!input.directory) return refuse('caller_workspace_unavailable');
   if (!input.backendTarget) return refuse('caller_agent_unavailable');
@@ -103,15 +105,26 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
       settingsOverrides: input.accountRoleOverrides.overrides,
       defaultEngine,
     };
-    // Frozen fields are authoritative even without a running native owner.
-    // Check completeness before availability filtering can hide an unfrozen
-    // Role. Pending metadata or an implicit engine cannot fill that gap.
-    if (!defaultEngine && Object.values(resolveRolesSnapshotV1(roleInputs)).some(role => !role.engine)) {
-      return refuse('engine_unavailable');
+    if (input.attachedReviewRoleId) {
+      const selected = resolveRoleSelectionV1({ ...roleInputs, roleId: input.attachedReviewRoleId,
+        availableAgentTargetKeys: input.availableAgentTargetKeys });
+      if (selected.ok) roles[selected.selection.roleId] = selected.selection;
+      else if (selected.refusal.reason) {
+        const failureCause = selected.refusal.reason === 'engine_unavailable' && !selected.refusal.agentTargetKey
+          && input.appliedChildSelection?.status === 'unavailable' ? input.appliedChildSelection.failureCause : undefined;
+        return refuse(selected.refusal.reason, failureCause);
+      }
+    } else {
+      // Frozen fields are authoritative even without a running native owner.
+      // Check completeness before availability filtering can hide an unfrozen
+      // Role. Pending metadata or an implicit engine cannot fill that gap.
+      if (!defaultEngine && Object.values(resolveRolesSnapshotV1(roleInputs)).some(role => !role.engine)) {
+        return refuse('engine_unavailable');
+      }
+      Object.assign(roles, resolveRolesSnapshotV1({ ...roleInputs,
+        availableAgentTargetKeys: input.availableAgentTargetKeys,
+      }));
     }
-    Object.assign(roles, resolveRolesSnapshotV1({ ...roleInputs,
-      availableAgentTargetKeys: input.availableAgentTargetKeys,
-    }));
   }
   return {
     caller: workflowRun
