@@ -458,7 +458,8 @@ export const StoreDiscoverView = React.memo(function StoreDiscoverView(props: Re
     <View {...{ dataSet: themeSurfaceDataSet('store', 'root', 'default') }} style={styles.page}>
     <DiscoverFrame title={t('capabilities.store.discover.title')} testID="store.discover"
       identityItems={identityItems} presented={props.presented}>
-        {/* The main-screen head every main page draws (ruling 11-13); on a phone it is the Store's title row. */}
+        {/* The main-screen head every main page draws (ruling 11-13); on a phone it is the Store's title row. The
+            Store is search-first: its field stands open across the column (owner 12-19, DESIGN Catalogs §2). */}
         <MainScreenHeader
           testID="store.discover.header"
           title={t(columnVisible ? 'capabilities.store.discover.title' : 'settingsPlugins.surfaces.storeTitle')}
@@ -471,6 +472,7 @@ export const StoreDiscoverView = React.memo(function StoreDiscoverView(props: Re
             placeholder: t(columnVisible ? 'capabilities.store.discover.search' : 'capabilities.store.discover.searchShort'),
             testID: 'store.discover.search',
             onSubmitEditing: submitQuery,
+            open: true,
           }}
           {...(columnVisible ? {} : {
             band: <PhoneStoreChips onOpen={nav.openInstalled} onOpenUpdates={nav.openUpdates} onOpenMine={nav.openMine} onOpenKind={nav.openKind} />,

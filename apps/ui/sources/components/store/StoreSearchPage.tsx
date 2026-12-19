@@ -521,8 +521,9 @@ function SearchResults(
   return (
     <ItemList pageColumn="wide" testID="store.search">
       <PageContentColumn>
-        {/* The main-screen head every main page draws (ruling 11-13). The Store is search-first: its field arrives
-            open (unfocused); the funnel ends it, the result count reports under it, and kinds and conditions narrow it. */}
+        {/* The main-screen head every main page draws (ruling 11-13). The Store is search-first: its field stands open
+            across the column (owner 12-19); the funnel ends it, the result count reports under it, and kinds and
+            conditions narrow it. */}
         <MainScreenHeader
           testID="store.search.header"
           title={t('capabilities.store.discover.title')}
@@ -533,6 +534,7 @@ function SearchResults(
             onChangeText: state.setQuery,
             placeholder: t(phone ? 'capabilities.store.discover.searchShort' : 'capabilities.store.discover.search'),
             testID: 'store.search.field',
+            open: true,
             ...(filter.filterButton ? { trailing: filter.filterButton } : {}),
           }}
           // Kinds narrow what is fetched before it is fetched; a phone reaches the same choice in the filter editor.

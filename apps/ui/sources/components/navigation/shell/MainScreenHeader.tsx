@@ -50,7 +50,7 @@ export function MainScreenHeaderStrip({ children }: Readonly<{ children: React.R
   }}>{children}</View>;
 }
 
-/** The search a main screen keeps behind the magnifier on its title row. */
+/** The search a main screen keeps behind the magnifier on its title row, or stands open across its column. */
 export type MainScreenSearch = Readonly<{
   value: string;
   onChangeText: (query: string) => void;
@@ -60,6 +60,12 @@ export type MainScreenSearch = Readonly<{
   trailing?: React.ReactNode;
   /** A field that hands its query on (Discover opens the Search page with it) rather than filtering in place. */
   onSubmitEditing?: () => void;
+  /**
+   * The field stands open across the top of the column, first under the head, with no magnifier and nothing to
+   * close; Escape clears it. Only the Store's pages, which are search-first (owner 12-19, DESIGN.md Catalogs §2);
+   * every other main page keeps its search behind the magnifier (ruling 11-13).
+   */
+  open?: boolean;
 }>;
 
 export type MainScreenHeaderProps = Readonly<{
@@ -125,6 +131,8 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
   usePublishPageCreateAction(create);
   const search = props.search ?? null;
   const searchState = useMainScreenSearch(search);
+  const standingOpen = search?.open === true;
+  const searchOpen = standingOpen || searchState.open;
   const headRef = React.useRef<View>(null);
   const revealSearch = searchState.reveal;
   const foldedSearch = React.useMemo(() => ({ listRef: headRef, reveal: revealSearch }), [revealSearch]);
@@ -146,7 +154,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
       : create
         ? <CollectionCreateButton create={create} />
         : null;
-  const searchToggle = search ? (
+  const searchToggle = search && !standingOpen ? (
     <CollectionSearchToggle
       testID={`${search.testID}:toggle`}
       controlRef={searchState.toggleRef}
@@ -165,19 +173,20 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
   const pageActions = foldsIntoBar ? searchToggle ?? undefined
     : props.actions != null || search !== null || createControl !== null
       ? <>{searchToggle}{props.actions}{createControl}</> : undefined;
-  const showUnderBand = props.band != null || (search !== null && searchState.open)
+  const showUnderBand = props.band != null || (search !== null && searchOpen)
     || props.conditions != null || props.status != null || hasCount;
-  const searchField = search && (searchState.open || retainSearchField) ? (
+  const searchField = search && (searchOpen || retainSearchField) ? (
     <CompactSearchField
       testID={search.testID}
       value={search.value}
       onChangeText={search.onChangeText}
       placeholder={search.placeholder}
-      autoFocus={searchState.focusOnOpen}
+      autoFocus={!standingOpen && searchState.focusOnOpen}
       onKeyPress={searchState.onKeyPress}
       {...(search.onSubmitEditing === undefined ? {} : { onSubmitEditing: search.onSubmitEditing })}
-      // The field ends with what narrows it (a funnel), then its close (My work's field, owner 11-11).
-      trailing={
+      // The field ends with what narrows it (a funnel), then its close (My work's field, owner 11-11). A field that
+      // stands open has nothing to close: the shared field offers to clear its query instead.
+      trailing={standingOpen ? search.trailing : (
         <>
           {search.trailing}
           <IconButton
@@ -190,7 +199,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
             onPress={searchState.close}
           />
         </>
-      }
+      )}
     />
   ) : null;
   return (
@@ -233,10 +242,11 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
         // The sheets' measure (capped and centred like `ItemGroup`), so the rows stand on the cards' edge at any width.
         <View style={[styles.underBand, !showUnderBand && { display: 'none' }]}>
           <View style={[styles.under, { maxWidth: columnMaxWidth, paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() }]}>
+          {standingOpen ? searchField : null}
           {props.band}
-          {retainSearchField ? (
-            <CollectionFoldedSearchContext.Provider value={searchState.open ? null : foldedSearch}>
-              <View style={{ display: searchState.open ? 'contents' : 'none' }}>{searchField}</View>
+          {standingOpen ? null : retainSearchField ? (
+            <CollectionFoldedSearchContext.Provider value={searchOpen ? null : foldedSearch}>
+              <View style={{ display: searchOpen ? 'contents' : 'none' }}>{searchField}</View>
             </CollectionFoldedSearchContext.Provider>
           ) : searchField}
           {props.conditions}
@@ -253,7 +263,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
           </View>
         </View>
       ) : null}
-      {retainSearchAction && !retainSearchField && !searchState.open ? (
+      {retainSearchAction && !retainSearchField && !searchOpen ? (
         <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
           style={styles.retainedSearchAction}>{search?.trailing}</View>
       ) : null}

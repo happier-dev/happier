@@ -385,8 +385,9 @@ export function StoreKindFrameBody(props: Readonly<{
   return (
     <ItemList pageColumn="wide" testID={`store.kind.${props.kind}`}>
       <PageContentColumn>
-        {/* The main-screen head every main page draws (ruling 11-13): its search behind the magnifier like any main
-            page, the funnel ending the field; what narrows the page (scope, catalog, conditions) sits in its band. */}
+        {/* The main-screen head every main page draws (ruling 11-13), its search open across the column as the Store's
+            pages are search-first (owner 12-19), the funnel ending the field; what narrows the page (scope, catalog,
+            conditions) sits in the band under it. */}
         <MainScreenHeader
           testID={`store.kind.${props.kind}.header`}
           title={props.title}
@@ -397,6 +398,7 @@ export function StoreKindFrameBody(props: Readonly<{
             onChangeText: props.onQueryChange,
             placeholder: props.search,
             testID: `store.kind.${props.kind}.search`,
+            open: true,
             ...(props.filter?.filterButton ? { trailing: props.filter.filterButton } : {}),
           }}
           band={!hasBand ? undefined : props.stacked ? <>
