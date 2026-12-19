@@ -733,11 +733,15 @@ export async function dispatchCurrentRunnerDaemonPluginService(
     && response.error.code
       !== NATIVE_AGENT_SESSION_EFFECT_OUTCOME_UNKNOWN_CODE
   ) {
+    const { cause, providerError } = response.error;
     throw new PluginError({
       code: response.error.code,
       message: response.error.message,
       ...(response.error.retryable === undefined ? {} : { retryable: response.error.retryable }),
-      ...(response.error.cause ? { details: { cause: response.error.cause } } : {}),
+      ...(cause || providerError ? { details: {
+        ...(cause ? { cause } : {}),
+        ...(providerError ? { providerError } : {}),
+      } } : {}),
       ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
     });
   }

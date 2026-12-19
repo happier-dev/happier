@@ -1433,7 +1433,12 @@ restores the incumbent intent if it still owns the selection. Pending can then
 deliver later input using the incumbent model when there is no newer selection.
 An unproven native outcome remains subject to reconciliation.
 Send asks that same owner to apply the selection; only a restart-required result enters the existing
-provider-binding restart, then sends through the ordinary path. A replacement
+provider-binding restart, then sends through the ordinary path. When an admitted
+message switches a retained native Session to an external Account Provider, its
+replacement opens with material prepared by the Machine daemon for that Session's
+Account and the exact selected model. The daemon owns the temporary material for
+the replacement lifetime. A refusal before the native turn leaves the input in
+Pending and preserves any typed Provider diagnostic from the failure. A replacement
 runner alone does not arm an unchanged model selection: the disposition owner
 compares intent with coherent applied history while the replacement's metadata
 catches up. That history does not authorize active-model or context claims;

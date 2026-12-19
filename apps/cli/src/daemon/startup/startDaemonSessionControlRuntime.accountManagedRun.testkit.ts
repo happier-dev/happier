@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { onTestFailed, vi } from 'vitest';
 import axios from 'axios';
+import type { SavedSecretResourceMaterialsResponseV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { ChangesResponseSchema, type ChangesResponse } from '@happier-dev/protocol/changes';
 import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
@@ -128,7 +129,9 @@ export type AttachedManagedRunFixture = Readonly<{
  * consumer delivery tests. No source projection, runtime owner or token is
  * fabricated by this fixture. */
 export async function createAttachedManagedRunFixture(input: Readonly<{ directory?: string; issuedRequester?: boolean; coldProviderCatalog?: boolean; includeBundledDeclarations?: boolean;
+  retainRetiringRunner?: boolean;
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
+  materializeInNativeHome?: true;
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
   onEnsureRequesterSettingsCurrent?(): void;
@@ -139,6 +142,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   /** The requester's current Role override row; absent, the prompt-library read refuses. */
   requesterReviewerRole?: () => Readonly<{ revision: number; instructions: string }>;
   requesterSettings?: Partial<ActiveAccountSettingsSnapshot['settings']>;
+  requesterSavedSecrets?: SavedSecretResourceMaterialsResponseV1;
   providerConnectionsCatalog?: (fixture: ManagedRunLaunchFixture) => NonNullable<ActiveAccountSettingsSnapshot['providerConnectionsCatalog']>;
   requesterInstallationId?: () => Promise<string>;
   browserStartup?: Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
@@ -155,6 +159,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   reloadConfiguration();
   const fixture = await createManagedRunLaunchFixture({ directory, controller: pluginReloadController, physicalGateway: true,
     ...(input.materializationFiles ? { materializationFiles: input.materializationFiles } : {}),
+    ...(input.materializeInNativeHome ? { materializeInNativeHome: true } : {}),
     ...(input.includeBundledDeclarations ? { includeBundledDeclarations: true } : {}),
     ...(input.sessionSkills ? { sessionSkills: input.sessionSkills } : {}) });
   preparationPhase = 'initial Provider authorization';
@@ -214,7 +219,15 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       spawnOptions: { directory: fixture.happyHomeDir, backendTarget: { kind: 'backend', backendId: fixture.agentId } },
       runnerAgentInvocationContext: { cwd: fixture.happyHomeDir, environment: {}, providerBindingActive: false },
       runnerAgentBootstrapIdentity: { agentId: fixture.agentId, backendId: fixture.agentId } };
-    const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
+    const trackedSessionsByKey = new Map<TrackedSession['trackingKey'], TrackedSession>();
+    if (input.retainRetiringRunner) {
+      const exitedPid = 2_147_483_647;
+      const trackingKey = legacyPidSessionTrackingKey(exitedPid);
+      trackedSessionsByKey.set(trackingKey, { trackingKey, pid: exitedPid, sessionRunnerPid: exitedPid,
+        startedBy: 'daemon', happySessionId: tracked.happySessionId,
+        reportMarkerCustody: { pending: new Promise(() => {}), retiring: true } });
+    }
+    trackedSessionsByKey.set(tracked.trackingKey, tracked);
     const spawnResourceCleanupByKey: SpawnResourceCleanupByKey = new Map();
     const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
     const daemonSkillStore = createSkillStore({ happyHomeDir: fixture.happyHomeDir });
@@ -289,6 +302,9 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         const { origin, pathname: path, searchParams } = new URL(url);
         if (origin !== 'https://home.test') throw new Error('Unexpected requester Home');
         if (config?.headers?.Authorization !== `Bearer ${issuedToken}`) throw new Error('Wrong requester credential');
+        if (path === '/v1/account/saved-secrets/resources/materials' && input.requesterSavedSecrets) {
+          return { status: 200, data: input.requesterSavedSecrets };
+        }
         if (path === '/v2/changes' && input.requesterChanges) return { status: 200,
           data: ChangesResponseSchema.parse(input.requesterChanges(Number(searchParams.get('after')))) };
         if (path === SESSION_FOLLOW_HTTP_PATHS_V1.preferences) return { status: 200,

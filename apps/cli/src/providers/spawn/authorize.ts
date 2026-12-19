@@ -156,7 +156,7 @@ export type ProviderSpawnAuthorizationAttempt =
       ProviderSpawnAuthorizationAttemptCommon<ExternalProviderSpawnAuthorization>
       & {
         deployment: ExternalProviderSpawnAuthorization['deployment'];
-        materializeAfterHooks: (sessionId?: string, isolatedNativeHomeSourceRoot?: string) => Promise<ProviderSpawnMaterializationResult>;
+        materializeAfterHooks: (sessionId?: string, isolatedNativeHomeSourceRoot?: string | null) => Promise<ProviderSpawnMaterializationResult>;
         backgroundTaskRequest?: BackgroundTaskBrokerRequest;
       }
     >
@@ -245,7 +245,7 @@ export function createProviderSpawnAuthorizationAttempt<
     binding: AgentProviderBindingResolvedFacts;
     credential: AgentProviderBindingCredential;
     sessionId?: string;
-    isolatedNativeHomeSourceRoot?: string;
+    isolatedNativeHomeSourceRoot?: string | null;
   }>): Promise<ProviderSpawnMaterializationResult> => {
     if (composed || redactionLease || cleaned || transferred) {
       throw new Error('Provider binding materialization attempt is single-use');
@@ -342,7 +342,7 @@ export function createProviderSpawnAuthorizationAttempt<
       deployment: authorization.deployment,
       authorization,
       ...(input.createBackgroundTaskRequest ? { backgroundTaskRequest: input.createBackgroundTaskRequest(authorization) } : {}),
-      materializeAfterHooks: async (sessionId?: string, isolatedNativeHomeSourceRoot?: string) => {
+      materializeAfterHooks: async (sessionId?: string, isolatedNativeHomeSourceRoot?: string | null) => {
       const current = await revalidate();
       if (!current.ok) return current;
       let resolvedCredential: ProviderCredentialPlaintextResultForSpawn;
@@ -450,6 +450,8 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   /** Explicit binding recovery admits against the catalog reviewed since the previous launch. */
   reobserveProviderCatalog?: boolean;
   backgroundTaskDirect?: true;
+  /** A retained native runner has no startup authority for a new managed gateway. */
+  externalDeploymentOnly?: true;
   localCandidateUrlsByConnectionId?: ResolveProviderSpawnAuthorizationInput['localCandidateUrlsByConnectionId'];
   runtimeModelDescriptor?:
     ResolveProviderSpawnAuthorizationInput['runtimeModelDescriptor'];
@@ -603,6 +605,11 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
         : {}),
     });
     if (connectionResolution.status === 'resolved') {
+      const { record } = connectionResolution;
+      if (input.externalDeploymentOnly && record.deployment.kind === 'managedLocal') {
+        return { ok: false, error: createProviderErrorV1(record.authorization.authorized
+          ? 'provider_switch_unsupported' : record.authorization.errorCode, { connectionId, machineId: input.machineId }) };
+      }
       const admitted = await admitRuntimeProviderSavedSecret({
         connection: connectionResolution.record,
         providerSettings,

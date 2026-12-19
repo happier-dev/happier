@@ -23,6 +23,7 @@ import { cleanupRetainedProviderNativeHome, retainProviderNativeHome } from './n
 
 import { AgentProviderBindingLaunchMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
 import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { AgentProviderBindingLaunchMaterializationV1, AgentProviderBindingMaterializationV1, SessionEnvOverlayV1 } from '@happier-dev/protocol';
 import type { ConnectedServiceStateSharingDescriptor } from '@/agent/catalog/types';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
@@ -130,7 +131,8 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
   materializationBaseDir: string;
   sessionId?: string;
   nativeHome?: ProviderBindingNativeHomeContext;
-  isolatedNativeHomeSourceRoot?: string;
+  /** Null represents withheld isolated custody. An omitted root permits the installed native home. */
+  isolatedNativeHomeSourceRoot?: string | null;
 }>): Promise<ComposedProviderBindingMaterialization> {
   const materialization = AgentProviderBindingMaterializationV1Schema.parse(input.materialization);
   const additionalRedactionValues = Object.freeze([...(materialization.additionalRedactionValues ?? [])]);
@@ -155,6 +157,10 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
       cleanup: null,
       takeCleanupOwnership: () => null,
     };
+  }
+
+  if (materialization.nativeHome && input.isolatedNativeHomeSourceRoot === null) {
+    throw createProviderErrorV1('provider_switch_unsupported');
   }
 
   mkdirSync(input.materializationBaseDir, { recursive: true, mode: 0o700 });

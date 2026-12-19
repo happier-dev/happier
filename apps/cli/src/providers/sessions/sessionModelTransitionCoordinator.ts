@@ -400,6 +400,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   readEffectiveModelSelection: () => SessionModelRef;
   isActivePromptModelSelection: (selection: SessionModelRef) => boolean;
   readReplacementTarget: () => AuthorizedSessionModelTransitionTarget;
+  readReplacementPersonalModelSelection: () => SessionModelSelection | undefined;
   /** Pending command or Team model intent that needs the next prompt's transition custody. */
   readArmedSelection: () => SessionModelRef | null;
   /** Restore applied intent through this same command queue; callers never guess the active route. */
@@ -435,7 +436,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     return activeTeam == null && activeTarget.connectedAccountSelection === undefined
       && activeTarget.providerBinding?.source?.kind !== 'connected_account';
   };
-  let runtimeReplacementTarget: AuthorizedSessionModelTransitionTarget | null = null;
+  let runtimeReplacement: {
+    target: AuthorizedSessionModelTransitionTarget;
+    personalSelection?: SessionModelSelection;
+  } | null = null;
   let observedAppliedTarget = params.initialActiveTargetConfirmed === false
     ? null : params.initialActiveTarget;
   let current: Proposal | null = null;
@@ -1438,10 +1442,16 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         ? { status: 'requires_restart' as const }
         : await safelyApply(target);
       if (applied.status === 'requires_restart' && restart) {
-        runtimeReplacementTarget = target;
+        runtimeReplacement = { target };
+        if (!connectedAccountSelection && !activeTeam && !requiresTeamReopen) {
+          runtimeReplacement.personalSelection = {
+            v: 1, ref: target.selection,
+            updatedAt: proposal.committedIntentUpdatedAt ?? retainedIntent?.updatedAt ?? 0,
+          };
+        }
         try {
           await restart.run();
-          target = runtimeReplacementTarget;
+          target = runtimeReplacement.target;
           applied = await safelyApply(target);
         } catch (error) {
           const lifetimeEnded = restart.getRuntimeLifetimeSignal?.()?.aborted === true;
@@ -1466,7 +1476,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
             }
           }
         } finally {
-          runtimeReplacementTarget = null;
+          runtimeReplacement = null;
         }
       }
       return applied;
@@ -2017,13 +2027,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   const admitReplacementTarget = async (
     target: AuthorizedSessionModelTransitionTarget,
   ): Promise<void> => {
-    if (runtimeReplacementTarget && accepting && isCurrent() && !reconciliationRequired && runtimeObservedDriftModelId === null) {
-      if (!sameSelection(runtimeReplacementTarget.selection, target.selection)) {
+    if (runtimeReplacement && accepting && isCurrent() && !reconciliationRequired && runtimeObservedDriftModelId === null) {
+      if (!sameSelection(runtimeReplacement.target.selection, target.selection)) {
         throw new Error('replacement_target_selection_mismatch');
       }
       // The current proposal already admitted this exact selection. Refresh
       // its opened binding facts here; publish once the runtime apply proves it.
-      runtimeReplacementTarget = target;
+      runtimeReplacement.target = target;
       return;
     }
     if (
@@ -2278,7 +2288,15 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     reconcileRuntimeModel,
     readEffectiveModelSelection: () => activeTarget.connectedAccountSelection ?? activeTarget.selection,
     isActivePromptModelSelection,
-    readReplacementTarget: () => runtimeReplacementTarget ?? activeTarget,
+    readReplacementTarget: () => runtimeReplacement?.target ?? activeTarget,
+    readReplacementPersonalModelSelection: (): SessionModelSelection | undefined => {
+      if (runtimeReplacement) return runtimeReplacement.personalSelection;
+      // Runtime recovery must re-open the active route when it has moved away
+      // from the original bootstrap selection.
+      if (activeTarget.connectedAccountSelection || readTeamRoute(activeTarget)
+        || sameSelection(activeTarget.selection, params.initialActiveTarget.selection)) return undefined;
+      return { v: 1, ref: activeTarget.selection, updatedAt: params.readModelSelectionIntent()?.updatedAt ?? 0 };
+    },
     readArmedSelection: () => {
       if (armedSelection) return armedSelection;
       const intent = params.readModelSelectionIntent();

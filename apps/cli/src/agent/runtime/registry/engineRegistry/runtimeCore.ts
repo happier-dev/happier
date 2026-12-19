@@ -136,6 +136,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
         sessionId: string;
         signal: AbortSignal;
     }>) => Promise<void>;
+    prepareNativeProviderBindingReplacement?: import('./types').RunnerAgentSessionRuntimeSource['prepareProviderBindingReplacement'];
     prepareNativeManagedProviderBinding?: NonNullable<
         import('./types').RunnerAgentSessionRuntimeSource[
             'prepareManagedProviderBinding'
@@ -329,6 +330,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 params.managedServicesCustodyPort,
                             resolveProviderCliAttachManagedServiceAccess:
                                 params.resolveProviderCliAttachManagedServiceAccess,
+                            prepareProviderBindingReplacement: params.prepareNativeProviderBindingReplacement,
                             ...(params.prepareNativeManagedProviderBinding
                                 ? {
                                     prepareManagedProviderBinding:

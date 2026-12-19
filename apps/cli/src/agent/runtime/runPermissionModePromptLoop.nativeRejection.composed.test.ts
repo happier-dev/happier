@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -22,6 +22,8 @@ import { SessionTurnPublicationRejectedError } from '@/api/session/client/transp
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { AgentProviderRequirementsV1Schema, type ProviderBoundModelRef } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { projectAgentSessionProviderBindingV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { createSessionModelTransitionAuthorizer } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
@@ -29,6 +31,37 @@ import { createSessionModelTransitionCoordinator, mapRuntimeConfigUpdateOutcomeT
     type AuthorizedSessionModelTransitionTarget } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import { createSessionProviderInputConsumer } from './session/input/sessionProviderInputConsumer';
 import { createSessionProviderInputConsumerSessionAdapter } from './waitForNextPermissionModeMessage';
+
+function createReplacementProviderHandoff(
+    selection: Readonly<{ agentTargetKey: string; providerConnectionId: string; modelId: string }>,
+    ownedEnvKeys: readonly string[],
+) {
+    return {
+        v: 1 as const,
+        materialization: { v: 1 as const, kind: 'spawnEnv' as const },
+        sessionBindingMetadata: SessionProviderBindingMetadataV1Schema.parse({
+            v: 1, connectionId: selection.providerConnectionId, connectionRevision: 1,
+            contributionKey: null, protocol: 'openai-responses', materialization: 'spawnEnv',
+            model: { id: selection.modelId, name: selection.modelId },
+            compatibilityFingerprint: 'fixture-compatibility', bindingSecurityFingerprint: 'fixture-security',
+            displaySnapshot: { providerName: 'Fixture Provider', connectionName: 'Fixture connection',
+                connectionRole: 'named', connectionDisplayNameMode: 'automatic' },
+            runtimeBindingBasis: {
+                v: 1, agentTargetKey: selection.agentTargetKey, connectionId: selection.providerConnectionId,
+                contributionKey: null, deployment: { kind: 'external' }, runtimeCredentialTransport: null,
+                adapterVersion: 1, prepared: { v: 1, materialization: 'spawnEnv' },
+                endpoint: { endpointTemplateId: 'responses', normalizedUrl: 'https://provider.example/v1',
+                    protocol: 'openai-responses', publicHeaders: {} },
+                credentialAuthorization: { connectionSecurityFingerprint: 'fixture-security', grantFingerprint: 'fixture-grant',
+                    selectedSecretBindingId: null, selectedSecretRecordFingerprint: null },
+                agentSupport: { acceptsProtocols: ['openai-responses'], required: {},
+                    credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+                    authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys },
+                    materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true },
+            },
+        }),
+    };
+}
 
 describe('native prompt loop non-admission recovery', () => {
     it.each(['typed_open', 'uncoded_open', 'dispose'] as const)('settles a failed native replacement and reopens only when the next input arrives (%s)', async failure => {
@@ -145,19 +178,29 @@ describe('native prompt loop non-admission recovery', () => {
         { selection: 'explicit', failure: 'open', proofPublication: 'available' },
         { selection: 'explicit', failure: 'dispose', proofPublication: 'available' },
         { selection: 'explicit', failure: 'open', proofPublication: 'unavailable' },
-    ] as const)('releases model admission after a closed replacement so later input can reopen ($selection, $failure, proof $proofPublication)', async scenario => {
+        { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'native' },
+        { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'provider A' },
+    ] as const)('releases model admission after a closed replacement so later input can reopen ($selection, $failure, proof $proofPublication, origin $origin)', async scenario => {
         const abort = new AbortController();
         const agentId = 'acme-model-replacement-recovery';
         const agentTargetKey = `backend:${agentId}`;
-        const oldSelection: ProviderBoundModelRef = { agentTargetKey, providerConnectionId: null, modelId: 'old' };
-        const nextSelection: ProviderBoundModelRef = { ...oldSelection, modelId: 'next' };
+        const oldConnectionId = 'origin' in scenario && scenario.origin === 'provider A' ? ProviderConnectionIdSchema.parse('pc_previous') : null;
+        const oldSelection: ProviderBoundModelRef = { agentTargetKey, providerConnectionId: oldConnectionId, modelId: 'old' };
+        const oldHandoff = oldConnectionId === null ? undefined : createReplacementProviderHandoff({
+            agentTargetKey, providerConnectionId: oldConnectionId, modelId: oldSelection.modelId,
+        }, ['FIXTURE_PROVIDER_A_KEY', 'FIXTURE_SHARED_PROVIDER_KEY']);
+        const nextSelection: ProviderBoundModelRef = { ...oldSelection, modelId: 'next',
+            ...(scenario.failure === 'provider' ? { providerConnectionId: ProviderConnectionIdSchema.parse('pc_replacement') } : {}),
+        };
         const scope = { serverId: 'home', accountId: 'account', sessionId: 'model-replacement-recovery' };
         const observeProviderInputSettlement = vi.fn(async () => true);
         const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
             mode => `${mode.permissionMode}:${mode.modelSelection?.modelId ?? ''}`, { batcher: combinePermissionModeQueuedPrompts });
         const session = createMutableApiSessionClientFixture({ sessionId: scope.sessionId,
             metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0,
-                modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: oldSelection } }), overrides: {
+                modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: oldSelection },
+                ...(oldHandoff ? { providerBindingV1: oldHandoff.sessionBindingMetadata } : {}),
+            }), overrides: {
                 // Home transport is the boundary; queue, metadata CAS, model
                 // authorization, coordinator and native replacement stay real.
                 observeProviderInputSettlement,
@@ -170,14 +213,42 @@ describe('native prompt loop non-admission recovery', () => {
         const failures: unknown[] = [];
         const publishedActive: string[] = [];
         const revokedActive: string[] = [];
+        let replacementCleanupCount = 0;
+        const replacementSelections: unknown[] = [];
+        const replacementRequests: AgentSessionOpenRequest[] = [];
+        const incumbentRequests: AgentSessionOpenRequest[] = [];
         let opens = 0;
         let disposeFailed = false;
         const plan = await createNativeAgentRuntimeSessionPlanFixture({
             backend: contributions.backend, agent: contributions.agent, lease: createLease(agentId),
             createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
-            runtime: { sessions: { open: async (_request, context) => {
-                if (++opens === 2 && scenario.failure === 'open') throw new Error('Native replacement open failed');
+            ...(scenario.failure === 'provider' ? {
+                // This boundary returns the daemon's exact temporary credential custody.
+                prepareProviderBindingReplacement: async ({ selection }) => {
+                    replacementSelections.push(selection);
+                    return {
+                        handoff: createReplacementProviderHandoff(selection, ['FIXTURE_PROVIDER_MARKER']),
+                        environmentOverlay: [
+                            { name: 'FIXTURE_PROVIDER_MARKER', value: 'exact-successor', source: 'provider' },
+                            { name: 'FIXTURE_SHARED_PROVIDER_KEY', value: 'fixture-successor-shared-secret', source: 'provider' },
+                        ],
+                        additionalRedactionValues: [],
+                        cleanup: async () => { replacementCleanupCount += 1; },
+                    };
+                },
+            } : {}),
+            runtime: { sessions: { open: async (request, context) => {
+                if (++opens === 1) incumbentRequests.push(request);
+                if (opens === 2 && scenario.failure === 'open') throw new Error('Native replacement open failed');
+                if (opens === 2 && scenario.failure === 'provider') {
+                    replacementRequests.push(request);
+                    // The external native Agent reports the typed refusal at open.
+                    throw new PluginError({ code: 'agent_startup_failed', retryable: false, details: { failureCause: {
+                        code: 'agent_startup_failed', phase: 'client_start',
+                        failureReason: 'authentication_required', httpStatus: 401, providerErrorCode: 'invalid_api_key',
+                    } } });
+                }
                 const modelBinding = context.session.services.models.bind({
                     read: () => ({ models: null, currentModelId: 'old' }),
                     subscribe: () => ({ dispose() {} }),
@@ -208,16 +279,33 @@ describe('native prompt loop non-admission recovery', () => {
             sessionInput: buildPluginSessionBindingInput({
                 credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
                 directory: '/tmp/model-replacement-recovery', backendTarget: { kind: 'backend', backendId: agentId },
+                ...(oldHandoff ? {
+                    modelSelection: { v: 1, updatedAt: 1, ref: oldSelection },
+                    environmentVariables: {
+                        Fixture_Provider_A_Key: 'fixture-previous-secret',
+                        FIXTURE_SHARED_PROVIDER_KEY: 'fixture-previous-shared-secret',
+                        FIXTURE_PROFILE_SETTING: 'fixture-profile-value',
+                    },
+                    unsetEnvironmentVariables: ['FIXTURE_BASE_UNSET', 'FIXTURE_PROVIDER_MARKER'],
+                } : {}),
             }),
         });
         if (!plan.config.createSessionRuntime) throw new Error('Missing factory');
-        const created = await plan.config.createSessionRuntime({ directory: '/tmp/model-replacement-recovery', metadata: {}, machineId: 'machine',
+        const created = await plan.config.createSessionRuntime({ directory: '/tmp/model-replacement-recovery',
+            metadata: session.getMetadataSnapshot() ?? {}, machineId: 'machine',
+            ...(oldHandoff ? { providerBindingLaunchHandoff: oldHandoff } : {}),
             session, transcriptSession: session, messageBuffer: {}, mcpServers: {}, permissionHandler, getPermissionMode: () => 'default',
             setThinking: () => undefined, memoryRecallGuidanceEnabled: false } as never);
         const inputConsumer = createSessionProviderInputConsumer({ messageQueue: queue,
             session: createSessionProviderInputConsumerSessionAdapter(session), reconcileWhenEmpty: 'skip', refreshBeforeQueuedBatch: false });
         const initialTarget: AuthorizedSessionModelTransitionTarget = { selection: oldSelection, policy: 'restart_session',
-            providerBinding: null, sessionBindingMetadata: null, runtimeBindingBasis: null, revalidateBeforeEffect: async () => true };
+            providerBinding: oldHandoff ? projectAgentSessionProviderBindingV1({
+                metadata: oldHandoff.sessionBindingMetadata, materialization: oldHandoff.materialization,
+            }) : null,
+            sessionBindingMetadata: oldHandoff?.sessionBindingMetadata ?? null,
+            runtimeBindingBasis: oldHandoff?.sessionBindingMetadata.runtimeBindingBasis ?? null,
+            revalidateBeforeEffect: async () => true,
+        };
         let readActiveTarget = () => initialTarget;
         const authorize = createSessionModelTransitionAuthorizer({ sessionId: scope.sessionId, machineId: 'machine', agentId,
             agentTargetKey, nativeModelApplyPolicy: 'restart_session', readActiveTarget: () => readActiveTarget() });
@@ -257,6 +345,14 @@ describe('native prompt loop non-admission recovery', () => {
             },
         });
         readActiveTarget = coordinator.readActiveTarget;
+        if (scenario.failure === 'provider') {
+            created.operations.setRuntimeReplacementLifecycle?.({
+                beforeReplacement: async () => undefined,
+                readPersonalModelSelection: coordinator.readReplacementPersonalModelSelection,
+                onSuccessorBound: () => undefined,
+                onSuccessorUsable: async () => undefined,
+            });
+        }
         let ready = 0;
         queue.push({ text: 'first', localId: 'first' }, { permissionMode: 'default' });
         try {
@@ -272,12 +368,39 @@ describe('native prompt loop non-admission recovery', () => {
                 messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
                 keepAlive() {}, setThinking() {}, async sendReady() {
                     if (++ready === 1) {
+                        expect(failures).toEqual([]);
+                        expect(completed).toEqual(['first']);
                         if (scenario.selection === 'armed') await coordinator.submit(nextSelection, { source: 'command', applyTiming: 'next_prompt' });
                         queue.push({ text: 'failed', localId: 'failed' }, { permissionMode: 'default',
                             ...(scenario.selection === 'explicit' ? { modelSelection: nextSelection } : {}) });
                     } else if (ready === 2) {
-                        expect(failures).toHaveLength(1);
-                        expect(opens).toBe(scenario.failure === 'open' ? 2 : 1);
+                        expect(failures).toEqual([expect.anything()]);
+                        if (scenario.failure === 'provider') {
+                            expect(replacementSelections).toEqual([nextSelection]);
+                            expect(replacementRequests).toMatchObject([{ kind: 'resume',
+                                providerBinding: { connectionId: nextSelection.providerConnectionId, model: { id: nextSelection.modelId } },
+                                launchEnvironment: { values: { FIXTURE_PROVIDER_MARKER: 'exact-successor' } },
+                            }]);
+                            if (oldHandoff) {
+                                expect(incumbentRequests).toMatchObject([{
+                                    providerBinding: { connectionId: oldConnectionId },
+                                    launchEnvironment: { values: { Fixture_Provider_A_Key: 'fixture-previous-secret' } },
+                                }]);
+                                const successor = replacementRequests[0]?.launchEnvironment;
+                                expect(successor).toMatchObject({ values: {
+                                    FIXTURE_PROFILE_SETTING: 'fixture-profile-value',
+                                    FIXTURE_PROVIDER_MARKER: 'exact-successor',
+                                    FIXTURE_SHARED_PROVIDER_KEY: 'fixture-successor-shared-secret',
+                                }, unset: ['FIXTURE_BASE_UNSET', 'FIXTURE_PROVIDER_A_KEY'] });
+                                expect(Object.keys(successor?.values ?? {}).map(key => key.toUpperCase()))
+                                    .not.toContain('FIXTURE_PROVIDER_A_KEY');
+                            }
+                            expect(failures[0]).toMatchObject({ name: 'PreTurnPromptFailure', diagnostic: {
+                                details: { failureCause: { phase: 'client_start', httpStatus: 401, providerErrorCode: 'invalid_api_key' } },
+                            } });
+                            expect(replacementCleanupCount).toBe(1);
+                        }
+                        expect(opens).toBe(scenario.failure === 'dispose' ? 1 : 2);
                         if (scenario.proofPublication === 'unavailable') {
                             expect(inputConsumer.readProviderInputAdmission()).toMatchObject({ kind: 'action_required', groupId: 'model-transition' });
                             expect(await coordinator.readAppliedTarget()).toEqual({ status: 'unavailable', reason: 'reconciliation_required' });
@@ -299,9 +422,11 @@ describe('native prompt loop non-admission recovery', () => {
                 onPromptFailure: async error => { failures.push(error); },
             });
             expect(completed).toEqual(scenario.proofPublication === 'unavailable' ? ['first'] : ['first', 'later']);
-            expect(opens).toBe(scenario.proofPublication === 'unavailable' ? 2 : scenario.failure === 'open' ? 3 : 2);
+            expect(opens).toBe(scenario.proofPublication === 'unavailable' || scenario.failure === 'dispose' ? 2 : 3);
             expect(failures).toEqual([expect.objectContaining({ name: 'PreTurnPromptFailure', diagnostic: expect.objectContaining({
-                details: expect.objectContaining({ failureCause: expect.objectContaining({ code: 'agent_startup_failed', phase: 'client_start' }) }),
+                details: expect.objectContaining({ failureCause: expect.objectContaining({ code: 'agent_startup_failed', phase: 'client_start',
+                    ...(scenario.failure === 'provider' ? { httpStatus: 401, providerErrorCode: 'invalid_api_key' } : {}),
+                }) }),
             }) })]);
             expect(publishedActive).not.toContain('next');
             expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({

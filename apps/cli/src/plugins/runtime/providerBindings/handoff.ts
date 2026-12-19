@@ -64,7 +64,7 @@ export function assertProviderBindingHandoffMatchesSelection(input: Readonly<{
     }
 }
 
-const ProviderBindingLaunchHandoffV1Schema: z.ZodMiniType<ProviderBindingLaunchHandoffV1> = z.union([
+export const ProviderBindingLaunchHandoffV1Schema: z.ZodMiniType<ProviderBindingLaunchHandoffV1> = z.union([
     z.strictObject({
         v: z.literal(1),
         materialization: AgentProviderBindingLaunchMaterializationV1Schema,

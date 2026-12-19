@@ -58,10 +58,12 @@ import type {
     RunnerDaemonPluginServiceOperationV1,
     RunnerDaemonPluginServiceResultV1,
     RunnerDaemonPluginServiceSubscriptionEventV1,
+    RunnerDaemonProviderTransitionPreparationV1,
 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import {
     RunnerDaemonManagedProviderBootstrapV1Schema,
     RunnerDaemonFetchConnectedAccountPurposeV1Schema,
+    RunnerDaemonProviderTransitionPreparationV1Schema,
     decodeRunnerDaemonPluginServiceWireValueV1,
     encodeRunnerDaemonPluginServiceWireValueV1,
     type RunnerDaemonPluginServiceWireInput,
@@ -94,6 +96,7 @@ import {
 import type {
     AgentRuntimeDaemonServiceAuthorityRunnerIdentity,
 } from './sessionBridgeAuthorization';
+import type { TrackedSession } from '@/daemon/types';
 import {
     RunnerDaemonPluginServicesPreparationCauseV1Schema,
     type RunnerDaemonPluginServicesPreparationCauseV1,
@@ -103,9 +106,13 @@ import {
 export function projectRunnerDaemonPluginServicesFailure(
     error: unknown,
     preparationStage?: RunnerDaemonPluginServicesPreparationCauseV1['stage'],
+    options?: Readonly<{ preserveProviderError?: boolean }>,
 ): Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error'] {
-    const candidateCode = isPluginError(error)
-        ? error.code
+    const pluginError = isPluginError(error) ? error : null;
+    const rawDetails = pluginError?.details;
+    const details = isRecord(rawDetails) ? rawDetails : null;
+    const candidateCode = pluginError
+        ? pluginError.code
         : error && typeof error === 'object'
             ? Reflect.get(error, 'code')
             : undefined;
@@ -113,9 +120,10 @@ export function projectRunnerDaemonPluginServicesFailure(
         && /^[a-z][a-z0-9_]{0,127}$/u.test(candidateCode)
         ? candidateCode
         : 'runner_plugin_services_unavailable';
-    const retainedCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(
-        isPluginError(error) && isRecord(error.details) ? error.details.cause : undefined,
-    );
+    const retainedCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(details?.cause);
+    const providerError = pluginError && !options?.preserveProviderError
+        ? undefined
+        : ProviderErrorV1Schema.safeParse(pluginError ? details?.providerError : error).data;
     const admissionReasonCode = readAccountConnectionProviderBrokerFailureDiagnostic(error)?.admissionReasonCode;
     // Provider materialization already projects its original exception at the
     // adapter boundary. Consume that sanitized owner result through wrappers.
@@ -132,28 +140,29 @@ export function projectRunnerDaemonPluginServicesFailure(
         ? retainedCause.data
         : { code: causeCode.success ? causeCode.data : code,
             stage: preparationStage ?? 'dispatch' };
-    const retryable = isPluginError(error)
-        ? error.retryable
-        : ProviderErrorV1Schema.safeParse(error).data?.retryable;
+    const retryable = pluginError?.retryable ?? providerError?.retryable;
     return {
         code,
         message: `Runner PluginServices ${preparationStage ? 'preparation' : 'operation'} failed (${cause.stage}: ${cause.code})`,
         cause,
         failureCause: actionCause,
         ...(retryable === undefined ? {} : { retryable }),
+        ...(options?.preserveProviderError && providerError ? { providerError } : {}),
     };
 }
 
 export function createRunnerDaemonPluginServicesPreparationError(
     error: unknown,
     stage: RunnerDaemonPluginServicesPreparationCauseV1['stage'],
+    options?: Readonly<{ preserveProviderError?: boolean }>,
 ): PluginError {
-    const failure = projectRunnerDaemonPluginServicesFailure(error, stage);
+    const failure = projectRunnerDaemonPluginServicesFailure(error, stage, options);
     return new PluginError({
         code: failure.code,
         message: failure.message,
         retryable: failure.retryable ?? true,
         details: { cause: { code: failure.cause?.code ?? failure.code, stage },
+            ...(failure.providerError ? { providerError: failure.providerError } : {}),
             ...readManagedProviderAuthorityRefusalSite(error) },
         failureCause: failure.failureCause,
     });
@@ -473,6 +482,7 @@ export type RunnerDaemonPluginServicesHost = Readonly<{
     }> | null>;
     dispatch(input: Readonly<{
         sessionId: string;
+        trackedSession?: TrackedSession;
         executionRunSnapshotId?: string;
         runnerRetainedAgent?: AgentSessionRunnerBindingV1;
         runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
@@ -510,6 +520,7 @@ export type RunnerDaemonCurrentGlobalExternalSessionsOwner = Pick<
 export function createRunnerDaemonPluginServicesHost(input: Readonly<{
     createInvocation(params: Readonly<{
         sessionId: string;
+        trackedSession?: TrackedSession;
         executionRunSnapshotId?: string;
         runnerRetainedAgent?: AgentSessionRunnerBindingV1;
         runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
@@ -519,6 +530,11 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         witness: AgentInvocationTurnAdmissionWitness | undefined;
         managedProviderRetention?:
             RunnerDaemonManagedProviderRetentionV1;
+        providerTransition?: Readonly<{
+            selection: NonNullable<Extract<RunnerDaemonPluginServiceOperationV1,
+                { kind: 'plugin_services.prepare_v1' }>['providerTransition']>;
+            signal: AbortSignal;
+        }>;
         signal: AbortSignal;
     }>): Promise<Readonly<{
         services: PluginServices;
@@ -528,6 +544,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         readMemberTranscriptFilesystem?: Invocation['readMemberTranscriptFilesystem'];
         agentIsolation?: HostAgentIsolationLaunchContext;
         managedProvider?: ManagedProviderInvocation | null;
+        providerTransition?: RunnerDaemonProviderTransitionPreparationV1;
         resourceDescriptors: Readonly<Record<
             string,
             ReturnType<PluginServices['resources']['describe']>
@@ -950,15 +967,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
     };
 
     const dispatchOperation = async (
-        dispatchInput: Readonly<{
-            sessionId: string;
-            executionRunSnapshotId?: string;
-            runnerRetainedAgent?: AgentSessionRunnerBindingV1;
-            runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
-            retainedAgent: AgentExecutionRunRunnerBindingV1;
-            operation: RunnerDaemonPluginServiceOperationV1;
-            signal?: AbortSignal;
-        }>,
+        dispatchInput: Parameters<RunnerDaemonPluginServicesHost['dispatch']>[0],
     ): Promise<RunnerDaemonPluginServiceResultV1> => {
         if (disposed) {
             return fail(
@@ -1021,6 +1030,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
             try {
                 created = await input.createInvocation({
                     sessionId,
+                    ...(dispatchInput.trackedSession ? { trackedSession: dispatchInput.trackedSession } : {}),
                     ...(dispatchInput.executionRunSnapshotId ? {
                       executionRunSnapshotId: dispatchInput.executionRunSnapshotId,
                       runnerRetainedAgent: dispatchInput.runnerRetainedAgent,
@@ -1036,6 +1046,10 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                                 operation.managedProviderRetention,
                         }
                         : {}),
+                    ...(operation.providerTransition ? { providerTransition: {
+                        selection: operation.providerTransition,
+                        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
+                    } } : {}),
                     signal: controller.signal,
                 });
             } catch (error) {
@@ -1067,7 +1081,12 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
             // authority here rather than comparing decoded values with the
             // producer's native in-memory representation.
             let managedProvider: ManagedProviderInvocation | null;
+            let providerTransition: RunnerDaemonProviderTransitionPreparationV1 | undefined;
             try {
+                if (operation.providerTransition) {
+                    signal?.throwIfAborted();
+                    providerTransition = RunnerDaemonProviderTransitionPreparationV1Schema.parse(created.providerTransition);
+                }
                 managedProvider = created.managedProvider ? {
                     ...created.managedProvider,
                     bootstrap: RunnerDaemonManagedProviderBootstrapV1Schema.parse(created.managedProvider.bootstrap),
@@ -1194,6 +1213,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     : [],
             });
             return result(operation, {
+                ...(providerTransition ? { providerTransition } : {}),
                 availability,
                 storageConsistency: {
                     ephemeral: storageAvailable

@@ -83,6 +83,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     launchProfileArtifacts?: ReadonlyMap<string, ArtifactSharingResourceV1>;
     /** The launch profile another person's start brought; no Account on this Machine holds it. */
     suppliedLaunchProfile?: AiLaunchProfile;
+    externalDeploymentOnly?: true;
     /** Null when no Account's Settings apply to this launch; omitted reads the installed Account. */
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
     readAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
@@ -229,6 +230,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         }) => {
             return createRuntimeProviderSpawnAuthorizationAttempt({
                 signal: input.signal,
+                externalDeploymentOnly: input.externalDeploymentOnly,
                 selection,
                 machineId,
                 agentTargetKey,

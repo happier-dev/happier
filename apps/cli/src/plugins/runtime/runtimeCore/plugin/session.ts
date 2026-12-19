@@ -148,6 +148,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     initialRuntime: NativeAgentSessionRuntimeCreation;
     recreateOperations?: (
         intent: RuntimeTurnSessionOpenIntent,
+        selection: HostSessionRuntimeFactoryParams['replacementPersonalModelSelection'],
     ) => Promise<NativeAgentSessionRuntimeCreation>;
 }>): PluginRuntimeHookOperations & Readonly<{
     setRuntimeReplacementLifecycle?: (lifecycle: HostRuntimeReplacementLifecycle) => void;
@@ -311,7 +312,9 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
 
     const recreateClosedRuntime = async (intent: RuntimeTurnSessionOpenIntent): Promise<boolean> => {
         if (!runtimeClosed) return false;
-        const nextRuntime = await params.recreateOperations?.(intent);
+        const nextRuntime = await params.recreateOperations?.(
+            intent, replacementLifecycle?.readPersonalModelSelection?.(),
+        );
         if (!nextRuntime) return false;
         const nextOperations = nextRuntime.operations;
         try {
@@ -1190,11 +1193,12 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                     );
                     const operations = bindReplaceableNativeAgentSessionOperations({
                         initialRuntime,
-                        recreateOperations: async (intent) => {
+                        recreateOperations: async (intent, replacementPersonalModelSelection) => {
                             return normalizeNativeAgentSessionRuntimeCreation(
                                 await params.createSessionRuntime(
                                     Object.freeze({ ...intent }),
-                                    { ...runtimeParams, metadata: runtimeParams.session.getMetadataSnapshot() ?? runtimeParams.metadata },
+                                    { ...runtimeParams, replacementPersonalModelSelection,
+                                        metadata: runtimeParams.session.getMetadataSnapshot() ?? runtimeParams.metadata },
                                 ),
                             );
                         },

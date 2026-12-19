@@ -1,0 +1,26 @@
+import type { SessionEnvOverlayV1 } from '@happier-dev/protocol';
+import type { ProviderBindingLaunchHandoffV1 } from '@/plugins/runtime/providerBindings/handoff';
+import type { PluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+import { projectProviderLaunchEnvironment } from '@/providers/lifecycle/projectLaunchEnvironment';
+import { normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
+
+export function projectNativeProviderReplacementEnvironment(
+    bootstrap: PluginSessionBindingInput['bootstrap'],
+    previousBinding: ProviderBindingLaunchHandoffV1 | undefined,
+    overlay: SessionEnvOverlayV1,
+): PluginSessionBindingInput['bootstrap'] {
+    const previousKeys = previousBinding?.sessionBindingMetadata?.runtimeBindingBasis?.agentSupport.authIsolation.ownedEnvKeys ?? [];
+    const next = projectProviderLaunchEnvironment(overlay);
+    const newKeys = Object.keys(next.environment);
+    const assigned = new Set(newKeys.map(name => name.toUpperCase()));
+    return {
+        ...bootstrap,
+        environmentVariables: {
+            ...stripUnsetEnvironmentVariables(bootstrap.environmentVariables ?? {}, [...previousKeys, ...next.unsetEnvKeys, ...newKeys]),
+            ...next.environment,
+        },
+        unsetEnvironmentVariables: normalizeUnsetEnvKeys([
+            ...(bootstrap.unsetEnvironmentVariables ?? []), ...previousKeys, ...next.unsetEnvKeys,
+        ].filter(name => !assigned.has(name.toUpperCase()))),
+    };
+}

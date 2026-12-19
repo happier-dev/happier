@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger';
 import type { RetainedAgentRuntimePreparation } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
 
-type HostServicePhase = 'external_sessions' | 'managed_provider_binding' | 'team_provider_binding';
+type HostServicePhase = 'external_sessions' | 'managed_provider_binding' | 'provider_binding_replacement' | 'team_provider_binding';
 type OpenPhaseDetail = Readonly<
     | { parentPhase: 'host_services'; status: 'started' | 'completed' | 'failed' }
     | { factoryInvokedAtMs: number; factoryInvocationMs: number; factoryPreparation?: RetainedAgentRuntimePreparation }

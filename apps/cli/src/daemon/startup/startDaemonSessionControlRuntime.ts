@@ -610,6 +610,8 @@ import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
 import { isScopedSessionLaunch, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
+import { prepareRunnerProviderTransition } from '../spawn/prepareRunnerProviderTransition';
+import { normalizeDaemonBackendTargetV2Input } from '../backendTargetRouting';
 import { createSpawnConcurrencyGate } from '../spawn/createSpawnConcurrencyGate';
 import { createForegroundAgentRuntimeAdmissionOwner } from '../agentRuntime/foregroundAdmission';
 import {
@@ -7567,10 +7569,73 @@ export async function startDaemonSessionControlRuntime(
     });
   };
   const runnerDaemonPluginServicesHost = createDaemonRunnerInvocationServices({
+    prepareProviderTransition: async ({ selection, requester, tracked, lease, agentId, launchResourceScope, sessionId, signal }) =>
+      await withSessionAccountHome(requester, async () => {
+        const options = tracked.spawnOptions;
+        const effectiveBackendTarget = normalizeDaemonBackendTargetV2Input(options?.backendTarget);
+        if (!options || !effectiveBackendTarget) throw createForegroundProviderError('provider_switch_unsupported');
+        const credentials = requester?.bootstrap.credentials ?? params.credentials;
+        const settingsScopeKey = resolveForegroundAccountSettingsScopeKey(credentials);
+        const settingsLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+        const readAccountSettingsSnapshot = () => {
+          if (requester) return requester.bootstrap.savedSecretOperationContext.readSnapshot();
+          const snapshot = getActiveAccountSettingsSnapshot();
+          return snapshot?.scopeKey === settingsScopeKey && settingsLifetime === getActiveAccountSettingsSnapshotLifetimeToken()
+            ? snapshot : null;
+        };
+        const serverUrl = requester?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
+        const projectProviderModels = params.projectProviderModels;
+        const agentCliLaunch = tracked.runnerAgentInvocationContext?.agentCliLaunch;
+        const catalogEntry = await lease.registry.acquireAgentCatalogEntry?.(agentId);
+        const registry = requester?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry;
+        const target = registry.getBySessionId(sessionId);
+        const memberLaunch = (target?.agentLaunchTarget?.memberIdentity ?? target?.agentLaunchMaterials?.memberIdentity) !== undefined;
+        // An isolated requester's native home is selected by its Connected Account
+        // owner at Start; this transition has no admitted source, so staging is refused.
+        const isolatedNativeHomeSourceRoot = requester && !requester.bootstrap.allowNativeAccountCredentials ? null : undefined;
+        return await prepareRunnerProviderTransition({
+          admittedAgentCliLaunch: { ok: true, ...(agentCliLaunch ? { launchSpec: agentCliLaunch.spec } : {}) },
+          options: { ...options, machineId: params.machineId },
+          agentIsolation: params.agentIsolation,
+          effectiveBackendTarget, catalogAgentId: agentId,
+          modelSelection: { v: 1, updatedAt: Date.now(), ref: selection },
+          profileEnvironmentVariables: options.environmentVariables ?? {},
+          daemonSpawnHooks: await catalogEntry?.getDaemonSpawnHooks?.() ?? null,
+          persistedProviderBinding: options.providerBindingMetadataV1 ?? null,
+          normalizedExistingSessionId: sessionId,
+          pluginRuntimeLease: {
+            currentRegistry: lease.registry,
+            projectRefusals: undefined,
+            acquire: async () => lease,
+            async release() {},
+          },
+          launchResourceScope, signal, memberLaunch, isolatedNativeHomeSourceRoot,
+          processEnv: params.processEnv ?? process.env,
+          readAccountSettingsSnapshot,
+          ...(requester ? { providerRuntimeHomeDir: requester.activeServerDir,
+            savedSecretOperationContext: requester.bootstrap.savedSecretOperationContext } : {}),
+          resolveProvidersFeatureEnabled: () => resolveDaemonProvidersFeatureEnabled({
+            api: requester?.api ?? params.api,
+            env: params.processEnv,
+            resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
+          }),
+          readModelProjection: requester ? createRequesterLaunchModelProjectionReader(requester)
+            : createAccountScopedProviderModelProjectionReader({
+              serverUrl,
+              readCredentials: async () => readAccountSettingsSnapshot() ? credentials : null,
+              readAccountSettingsSnapshot: async () => readAccountSettingsSnapshot(),
+              isCurrent: async () => Boolean(readAccountSettingsSnapshot()),
+              ...(projectProviderModels ? { localAdmittedProjection: {
+                machineId: params.machineId,
+                read: (projection, projectionSignal) => projectProviderModels(projection, projectionSignal),
+              } } : {}),
+            }),
+        });
+      }),
     managedProviderAccountAuthorityFor,
     createRequesterLaunchModelProjectionReader,
     readSessionMetadata: readPersistedConnectedServiceSwitchSessionMetadata,
-    params, findTrackedSessionByHappySessionId, runnerExecutionRunSnapshots, acquireDaemonPluginRuntimeRegistryLease, createSessionManagedProviderCustodyDispatch, createSessionManagedProviderCustodyClient, resolveSessionAccountContext, withSessionAccountHome, shutdownCancellationDomains, releaseSessionAccountContext, connectedServiceRuntimeRegistry,
+    params, runnerExecutionRunSnapshots, acquireDaemonPluginRuntimeRegistryLease, createSessionManagedProviderCustodyDispatch, createSessionManagedProviderCustodyClient, resolveSessionAccountContext, withSessionAccountHome, shutdownCancellationDomains, releaseSessionAccountContext, connectedServiceRuntimeRegistry,
   });
   const withRetainedRunnerAgentServiceBinding = async <T>(
     binding: AgentExecutionRunRunnerBindingV1,
@@ -14790,6 +14855,7 @@ export async function startDaemonSessionControlRuntime(
                 ok: true as const,
                 result: await runnerDaemonPluginServicesHost.dispatch({
                   sessionId,
+                  ...(trackedSession ? { trackedSession } : {}),
                   runner,
                   retainedAgent,
                   ...(executionRunSnapshotId ? { executionRunSnapshotId, runnerRetainedAgent: context.retainedAgent } : {}),
@@ -14802,8 +14868,11 @@ export async function startDaemonSessionControlRuntime(
                 }),
               };
             } catch (error) {
+              const operation = pluginServiceOperation.data;
               const failure = projectRunnerDaemonPluginServicesFailure(error,
-                pluginServiceOperation.data.kind === 'plugin_services.prepare_v1' ? 'dispatch' : undefined);
+                operation.kind === 'plugin_services.prepare_v1' ? 'dispatch' : undefined,
+                operation.kind === 'plugin_services.prepare_v1' && operation.providerTransition
+                  ? { preserveProviderError: true } : undefined);
               if (failure.cause) {
                 logger.warnLocalFile(JSON.stringify({
                   kind: pluginServiceOperation.data.kind === 'plugin_services.prepare_v1'

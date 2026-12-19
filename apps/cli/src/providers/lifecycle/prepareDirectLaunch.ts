@@ -11,13 +11,12 @@ import {
 import type { ProviderSpawnAuthorizationAttempt } from '../spawn/authorize';
 import type { ComposedProviderBindingMaterialization } from '../spawn/compose';
 import type { ProviderSpawnAuthorization } from '../spawn/resolve';
-import { isSessionControlEnvKey } from '@/session/runtime/control/sessionControlEnvironment';
+import { projectProviderLaunchEnvironment } from './projectLaunchEnvironment';
 import { logProviderUnexpectedFailure, traceRunPreparationPhase } from '@/providers/diagnostics';
 import { ProviderOperationAbandonedError } from '../operationLifetime';
 import { createProviderRedactionLease } from '../spawn/redaction';
 import type { ManagedPurposeLaunchContext } from './managedPurposeLaunch';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { SessionEnvOverlayV1 } from '@happier-dev/protocol';
 import type { ConnectedAccountSessionModelRefV2 } from '@happier-dev/protocol/providers/selection/v2';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskGeneration, type BackgroundTaskBrokerRequest, type GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
@@ -61,25 +60,6 @@ export type DirectManagedProviderEndpointPreparer = (input: Readonly<{
   revalidateBeforeCommit(signal?: AbortSignal): Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>>;
   cleanup: ProviderLaunchCleanup;
 }>>;
-
-function projectLaunchEnvironment(overlay: SessionEnvOverlayV1) {
-    const environment: Record<string, string> = Object.create(null);
-    const unsetEnvKeysByIdentity = new Map<string, string>();
-    for (const entry of overlay) {
-      if (isSessionControlEnvKey(entry.name)) continue;
-      const identity = entry.name.toLowerCase();
-      for (const existingName of Object.keys(environment)) {
-        if (existingName.toLowerCase() === identity) delete environment[existingName];
-      }
-      if (entry.value === null) unsetEnvKeysByIdentity.set(identity, entry.name);
-      else {
-        unsetEnvKeysByIdentity.delete(identity);
-        environment[entry.name] = entry.value;
-      }
-    }
-
-    return { environment: Object.freeze(environment), unsetEnvKeys: Object.freeze([...unsetEnvKeysByIdentity.values()]) };
-}
 
 type DirectBackgroundTaskProvider = Readonly<{
   ok: true;
@@ -261,7 +241,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
       return { ok: true, kind: 'managedPurpose', agentTargetKey: prepared.agentTargetKey,
         selection: prepared.selection, connectedAccountBinding: prepared.connectedAccountBinding,
         connectedServices: prepared.agentConnectedServices,
-        ...projectLaunchEnvironment(materialized.environmentOverlay), providerBinding: materialized.providerBinding,
+        ...projectProviderLaunchEnvironment(materialized.environmentOverlay), providerBinding: materialized.providerBinding,
         launchMaterialization: materialized.providerBinding.materialization,
         memberNativeConfig: materialized.memberNativeConfig,
         sanitizeDiagnosticText: redaction.redact, additionalRedactionValues: redaction.values(),
@@ -350,7 +330,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
     }
     scope.register(attempt.takeCleanupOnExit());
 
-    const { environment, unsetEnvKeys } = projectLaunchEnvironment(materialized.materialization.providerEnvironmentOverlay);
+    const { environment, unsetEnvKeys } = projectProviderLaunchEnvironment(materialized.materialization.providerEnvironmentOverlay);
 
     const cleanupOnExit = scope.transfer();
     let launchMaterializationCleanupTransferred = false;

@@ -3763,6 +3763,47 @@ describe('WorkflowRunContent', () => {
     await rendered.unmount();
   });
 
+  it.each([
+    { actionStatus: 401, expectedStatuses: [401] },
+    { actionStatus: 503, expectedStatuses: [401, 503] },
+  ])('shows each recorded HTTP status once in a failed step (Action $actionStatus)', async ({ actionStatus, expectedStatuses }) => {
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'failed' });
+    const code = 'managed_provider_start_failed';
+    const providerErrorCode = 'provider_endpoint_auth_required';
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1',
+      invocationPath: { blockId: 'analyze', scope: [] },
+      blockKind: 'step',
+      attempt: '0',
+      logicalInvocationRecordId: invocation.id,
+      reason: {
+        code,
+        failureCause: { phase: 'providers.authenticate', errorClass: 'Error', errorCode: providerErrorCode, httpStatus: actionStatus },
+        runtimeIssueV1: {
+          v: 1, scope: 'primary_session', status: 'failed', source: 'unknown', code, occurredAt: 100,
+          failureCause: { phase: 'client_start', failureReason: 'unknown', providerErrorCode, httpStatus: 401 },
+        },
+      },
+    });
+    const rendered = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+      invocations: [invocation],
+      selectedInvocationId: invocation.id,
+      selectedInvocationProgress: progress,
+      invocationProgressById: new Map([[invocation.id, progress]]),
+      firstFailedInvocationId: invocation.id,
+      firstFailedInvocationResolution: 'resolved',
+    });
+    try {
+      await rendered.pressByTestIdAsync('workflow-run-invocation-technical.header');
+      const statuses = Array.from(rendered.getTextContent().matchAll(/approvals\.failureTechnicalLabels\.httpStatus (\d{3})\b/g),
+        ([, status]) => Number(status));
+      expect(statuses.sort()).toEqual(expectedStatuses);
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
   it.each([1440, 390])('gives a private Workflow content failure a readable reason at width %i', async (width) => {
     viewport.window = { width, height: 900 };
     const invocation = createWorkflowInvocationIndexFixture({ id: 'failed', lifecycle: 'failed' });

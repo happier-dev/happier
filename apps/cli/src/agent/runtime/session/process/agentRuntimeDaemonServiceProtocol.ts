@@ -16,6 +16,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ManagedExecutableRefSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
 import { AgentSessionTeamProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
+import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverlay';
 import { SessionInputEnqueueResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
@@ -745,6 +746,7 @@ function createFailureResponseSchema() {
       cause: z.optional(RunnerDaemonPluginServicesPreparationCauseV1Schema),
       retryable: z.optional(z.boolean()),
       failureCause: z.optional(asHostProtocolZod(ActionFailureCauseV1Schema)),
+      providerError: z.optional(asHostProtocolZod(ProviderErrorV1Schema)),
     }),
   });
 }

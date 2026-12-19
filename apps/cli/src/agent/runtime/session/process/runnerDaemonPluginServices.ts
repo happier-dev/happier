@@ -5,6 +5,9 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { readSessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { LINUX_USER_SESSION_ENV_KEYS } from '@/utils/processEnv/environmentKeys';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
+import { logger as hostLogger } from '@/ui/logger';
+import { providerBindingLaunchFailure } from '@/plugins/runtime/providerBindings/handoff';
+import type { RunnerAgentSessionRuntimeSource } from '@/agent/runtime/registry/engineRegistry/types';
 import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { createManagedProviderAuthorityError } from '@/daemon/agentRuntime/managedProviderAuthorityError';
 import type { ScmCommandRunner } from '@/scm/runtime';
@@ -90,6 +93,7 @@ import {
     RunnerDaemonExternalSessionsTakeoverResultV1Schema,
     RunnerDaemonExternalSessionsTranscriptResultV1Schema,
     RunnerDaemonManagedProviderBootstrapV1Schema,
+    RunnerDaemonProviderTransitionPreparationV1Schema,
     RunnerDaemonPluginHttpStreamMetadataV1Schema,
     RunnerDaemonSharedGatewayHttpBindingV1Schema,
     type RunnerDaemonSharedGatewayHttpBindingV1,
@@ -381,6 +385,37 @@ function parsePreparedSnapshot(
                 ? null
                 : managedProvider.data,
     });
+}
+
+type PrepareProviderReplacement = NonNullable<RunnerAgentSessionRuntimeSource['prepareProviderBindingReplacement']>;
+
+export async function prepareRunnerProviderBindingReplacement(
+    input: Parameters<PrepareProviderReplacement>[0] & { dispatch: RunnerDaemonPluginServicesDispatchV1 },
+): ReturnType<PrepareProviderReplacement> {
+    const invocationId = randomUUID();
+    const cleanup = async () => {
+        try {
+            await input.dispatch({ kind: 'plugin_services.close_v1', requestId: randomUUID(), invocationId });
+        } catch {
+            hostLogger.infoFile('[RunnerDaemonPluginServices] Provider replacement cleanup unavailable');
+        }
+    };
+    try {
+        const value = await input.dispatch({
+            kind: 'plugin_services.prepare_v1', requestId: randomUUID(), invocationId,
+            providerTransition: input.selection,
+        }, { signal: input.signal });
+        const preparation = RunnerDaemonProviderTransitionPreparationV1Schema.safeParse(
+            isRecord(value) ? value.providerTransition : undefined,
+        );
+        if (!preparation.success) {
+            throw providerBindingLaunchFailure('provider_materialization_failed', 'Daemon Provider replacement materialization is unavailable');
+        }
+        return { ...preparation.data, cleanup };
+    } catch (error) {
+        await cleanup();
+        throw error;
+    }
 }
 
 function decodeRunnerDaemonPluginServiceJsonValueV1<

@@ -571,6 +571,23 @@ describe('provider binding host materialization', () => {
       },
     })).toBeNull();
   });
+
+  it('refuses to stage native home configuration when isolation custody is unavailable', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-provider-withheld-home-'));
+    const materializationBaseDir = join(root, 'materialized');
+    try {
+      await mkdir(join(root, 'native'));
+      await expect(composeProviderBindingMaterialization({
+        materialization: { v: 1, kind: 'configFile', nativeHome: true, env: [],
+          files: [{ relativePath: '.fx/settings.json', utf8: '{}' }] },
+        materializationBaseDir,
+        nativeHome: { descriptor: { providerId: 'fx', ...FX_STATE_SHARING },
+          sourceEnvironment: { HOME: join(root, 'native') }, homeDir: root },
+        isolatedNativeHomeSourceRoot: null,
+      })).rejects.toMatchObject({ code: 'provider_switch_unsupported' });
+      await expect(stat(materializationBaseDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 });
 
 
