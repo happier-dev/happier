@@ -442,7 +442,11 @@ export function createCliMachineActionTransport(
       && localRootCustody?.machineId === input.machineId
       && localRootCustody.serverIdentityId === params.serverIdentityId
       && localRootCustody.installationId === params.externalActionMachineInstallationId;
-    const needsOwnAccountAdmission = direct?.machineId === input.machineId && !externalRequest
+    const canInvokeDirect = !requiresScmSessionIngress && !requiresWorkflowStopIngress
+      && direct?.machineId === input.machineId && (!externalRequest || retainedLocalRequester || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction)
+      && (!authenticatedMachineIngressMethods.has(input.method) || admittedProcessRead || admittedLocalCommand
+        || admittedLocalDirectoryPreflight || admittedLocalAction);
+    const needsOwnAccountAdmission = canInvokeDirect && !externalRequest
       && (ownAccountAutomation || signedCustodianPreview)
       && resolveMachineRpcRoutePolicy(input.method).requesterExecutionIsolationRequired === true
       && !input.context?.machineAdmission && !retainedLocalRequester && !admittedLocalAction
@@ -451,11 +455,9 @@ export function createCliMachineActionTransport(
     const requiresOwnAccountIngress = runtimeAccountId !== null
       && (ownAccountAutomation || localRootCustody?.accountId === runtimeAccountId)
       && await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseLocalRuntimeAccount(input.context,
-        runtimeAccountId, input.serverId ?? input.context?.serverId ?? undefined);
-    if (!requiresScmSessionIngress && !requiresWorkflowStopIngress && !requiresOwnAccountIngress
-      && direct?.machineId === input.machineId && (!externalRequest || retainedLocalRequester || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction)
-      && (!authenticatedMachineIngressMethods.has(input.method) || admittedProcessRead || admittedLocalCommand
-        || admittedLocalDirectoryPreflight || admittedLocalAction)) {
+        runtimeAccountId, input.serverId ?? input.context?.serverId ?? undefined,
+        { requireOriginatingAttribution: caller === 'plugin' });
+    if (canInvokeDirect && !requiresOwnAccountIngress) {
       const localExecutionAuthorization = retainedLocalRequester
         ? retainedRequester?.authorization
         : input.context?.externalActionExecutionAuthorization;

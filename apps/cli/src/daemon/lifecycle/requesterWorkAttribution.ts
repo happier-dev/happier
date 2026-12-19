@@ -123,6 +123,7 @@ export async function canUseLocalRuntimeAccount(
   context: (ActionExecutorContext & Pick<RpcHandlerContext, 'callerInputAuthorization' | 'requesterSessionBootstrap'>) | undefined,
   localAccountId: string | null,
   serverId?: string,
+  options?: Readonly<{ requireOriginatingAttribution?: boolean }>,
 ): Promise<boolean> {
   if (localAccountId === null) return false;
   const bootstrap = context?.requesterSessionBootstrap;
@@ -136,7 +137,8 @@ export async function canUseLocalRuntimeAccount(
     ? (({ requesterSessionBootstrap: _admittedWorkflowRequester, ...rest }) => rest)(context)
     : context;
   return hasOriginalRuntimeAccountAuthorities(authorityContext, localAccountId)
-    && await canUseAttributedRuntimeAccount(authorityContext, localAccountId, serverId);
+    && await canUseAttributedRuntimeAccount(authorityContext, localAccountId, serverId, 'machine',
+      options?.requireOriginatingAttribution);
 }
 
 export function hasOriginalRuntimeAccountAuthorities(
@@ -212,9 +214,11 @@ export async function canUseLocalRuntimeReviewAccount(
 async function canUseAttributedRuntimeAccount(
   context: Parameters<typeof canUseLocalRuntimeAccount>[0], localAccountId: string, serverId?: string,
   custody: 'machine' | 'accountOwner' = 'machine',
+  requireOriginatingAttribution = false,
 ): Promise<boolean> {
-  const attributedAccountId = projectRpcRequesterWorkAttribution(context, context?.serverId ?? serverId)?.accountId
-    ?? context?.runtimeAccountId;
+  const attribution = projectRpcRequesterWorkAttribution(context, context?.serverId ?? serverId);
+  if (requireOriginatingAttribution && !attribution) return false;
+  const attributedAccountId = attribution?.accountId ?? context?.runtimeAccountId;
   return (attributedAccountId === undefined || attributedAccountId === localAccountId)
     && (custody === 'accountOwner' || hasInstalledRuntimeAccountCustody(context?.machineAdmission,
       context?.externalActionExecutionAuthorization, context?.callerInputAuthorization))
