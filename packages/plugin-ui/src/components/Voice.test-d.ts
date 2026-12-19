@@ -4,7 +4,7 @@ import type { VoicePresenceProps, VoiceMarkProps, VoiceStatusLineProps, VoiceTra
 
 const mark: VoiceMarkArtProps = { pose: 'ready', size: 24, theme: 'dark', light: [1, 0, 1], still: true };
 const cell: StatusCellProps = { kind: 'thinking', label: 'Reviewing the draft', still: true };
-const steps: SetupStepsProps = { steps: [{ key: 'one', title: 'Choose a service', state: 'current' }] };
+const steps: SetupStepsProps = { align: 'centre', steps: [{ key: 'one', title: 'Choose a service', state: 'current' }] };
 const grid: SetupBlockGridProps = { testID: 'setup', items: [{ id: 'service', renderTile: () => null }] };
 const dictation: DictationButtonProps = { onTranscription: (text) => text, presented: true };
 const field: TextFieldProps = { label: 'Draft', value: '', onChange() {}, dictation };

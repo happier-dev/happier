@@ -137,6 +137,8 @@ Setup tiles use the existing host paper and action controls. The grid owns
 in-place opening/closing and mounts its panel only for that lifecycle.
 `SetupSteps` is the ordered composition of the shared `HappierStep` marker;
 authors supply each step's title, detail, body and current/done/upcoming state.
+In 0.3 development source, use `align="centre"` to centre numbered steps in
+a question flow.
 `variant="compact"` paints one quiet line per step with an optional `meta` fact
 for a popover. In 0.3 development source, reported run progress uses
 `PlanChecklistCard`: pass the owning operation's items, selected IDs and execution
