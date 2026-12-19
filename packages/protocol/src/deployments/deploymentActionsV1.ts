@@ -9,6 +9,7 @@ import {
   DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_PREPARE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1,
+  DEPLOYMENT_CANCEL_ACTION_ID_V1,
   DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1,
   DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_RESTART_ACTION_ID_V1,
   DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
@@ -1423,17 +1424,21 @@ export function readDeploymentExecutionMachineOperandV1(actionId: string, input:
   return undefined;
 }
 
-/** Places a validated Action operand. Home still authorizes the selected receiver. */
-export async function resolveDeploymentEnvironmentExecutionMachineIdV1(
-  actionId: string,
-  input: unknown,
-  options: Readonly<{
+type DeploymentEnvironmentPlacementOptionsV1 = Readonly<{
     readEnvironmentController(input: Readonly<{ serverId: string; environmentId: string }>):
       Promise<Readonly<{ ok: true; machineId: string | null }> | ActionExecuteFailure>;
     explicitMachineId?: string;
     knownControllerMachineId?: string;
-  }>,
-): Promise<Readonly<{ ok: true; machineId: string }> | ActionExecuteFailure> {
+}>;
+
+export type DeploymentEnvironmentHomeStopPlacementV1 = Readonly<{ ok: true; machineId: null; environmentId: string }>;
+
+/** Places a validated Action operand. Home still authorizes the selected receiver. */
+export async function resolveDeploymentEnvironmentExecutionPlacementV1(
+  actionId: string,
+  input: unknown,
+  options: DeploymentEnvironmentPlacementOptionsV1,
+): Promise<Readonly<{ ok: true; machineId: string }> | DeploymentEnvironmentHomeStopPlacementV1 | ActionExecuteFailure> {
   if (options.explicitMachineId) return { ok: true, machineId: options.explicitMachineId };
   if (!input || typeof input !== 'object') return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
   if (options.knownControllerMachineId) return { ok: true, machineId: options.knownControllerMachineId };
@@ -1449,9 +1454,24 @@ export async function resolveDeploymentEnvironmentExecutionMachineIdV1(
   if (!controller.ok) return controller;
   // An admitted native read addresses an installed member or its captured builder.
   if (authoredMachineId && isDeploymentNativeReadActionIdV1(actionId)) return { ok: true, machineId: authoredMachineId };
+  if (controller.machineId === null && actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1) {
+    return { ok: true, machineId: null, environmentId: input.environmentId };
+  }
   if (controller.machineId === null) return actionId === DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1
     ? deploymentControllerMissingFailureV1() : { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
   return { ok: true, machineId: authoredMachineId ?? controller.machineId };
+}
+
+/** For native admission and dispatch receivers that require a Machine. */
+export async function resolveDeploymentEnvironmentExecutionMachineIdV1(
+  actionId: string,
+  input: unknown,
+  options: DeploymentEnvironmentPlacementOptionsV1,
+): Promise<Readonly<{ ok: true; machineId: string }> | ActionExecuteFailure> {
+  const placement = await resolveDeploymentEnvironmentExecutionPlacementV1(actionId, input, options);
+  if (!placement.ok) return placement;
+  if (placement.machineId === null) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+  return placement;
 }
 
 export type DeploymentReceiptListInputV1 = z.infer<typeof DeploymentReceiptListInputV1Schema>;

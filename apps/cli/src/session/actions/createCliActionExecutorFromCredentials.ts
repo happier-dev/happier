@@ -22,7 +22,7 @@ import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
 import { hasRetainedPlatformDeploymentObservationForInput } from '@/deployments/pendingDeploy';
-import { resolveRequesterDeploymentMachine } from '@/deployments/resolveRequesterDeploymentMachine';
+import { requesterDeploymentHomeStop, resolveRequesterDeploymentPlacement, type RequesterDeploymentPlacementContext } from '@/deployments/resolveRequesterDeploymentMachine';
 import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentPreviewExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readApiTokenDeploymentController } from '@/deployments/readApiTokenDeploymentController';
@@ -1876,10 +1876,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         ? resolveSelectedExternalActionMachineTarget({ actionId: spec.id, rawInput: admittedInput,
           target: context.externalActionTarget ?? controlControllerTarget ?? undefined, fallbackMachineId: selectedMachineHint, context }) : null;
       if (environmentPlacement && !selectedOriginalMachine) {
-        const selected = await resolveRequesterDeploymentMachine({ actionId, input: admittedInput, credentials,
+        const selected = await resolveRequesterDeploymentPlacement({ actionId, input: admittedInput, credentials,
           serverApiUrl: resolveActionServerApiUrl(), serverId: approvalServerId,
           context: { ...context, signal: combineInvocationSignals(invocationSignal, context.signal) } });
         if (!selected.ok) return { context, invocation: createOneShotPatInvocation(async () => selected) };
+        if (selected.machineId === null) {
+          const homeContext: RequesterDeploymentPlacementContext = { ...context, [requesterDeploymentHomeStop]: selected };
+          return { context: homeContext };
+        }
         selectedOriginalMachine = { kind: 'ready', machineId: selected.machineId };
       }
       if (selectedOriginalMachine && (selectedOriginalMachine.kind === 'rejected'

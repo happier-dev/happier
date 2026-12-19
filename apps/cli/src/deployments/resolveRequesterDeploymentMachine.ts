@@ -1,6 +1,6 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentEnvironmentGetResultV1Schema, resolveDeploymentEnvironmentExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentGetResultV1Schema, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentEnvironmentExecutionPlacementV1, type DeploymentEnvironmentHomeStopPlacementV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { StoredCredentials } from '@/persistence';
@@ -8,15 +8,25 @@ import { createCliDeploymentActionDeps } from './createCliDeploymentActionDeps';
 
 const actionFailure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
 
-export function resolveRequesterDeploymentMachine(params: Readonly<{
+type RequesterDeploymentPlacementParams = Readonly<{
   actionId: string;
   input: unknown;
   credentials: StoredCredentials;
   serverApiUrl: string;
   serverId: string;
   context: ActionExecutorContext;
-}>) {
-  return resolveDeploymentEnvironmentExecutionMachineIdV1(params.actionId, params.input, {
+}>;
+
+export const requesterDeploymentHomeStop = Symbol('requesterDeploymentHomeStop');
+
+// The original CLI keeps this placement in process; public invocations cannot supply it.
+export type RequesterDeploymentPlacementContext = ActionExecutorContext & Readonly<{
+  [requesterDeploymentHomeStop]?: DeploymentEnvironmentHomeStopPlacementV1;
+}>;
+
+function requesterDeploymentPlacementOptions(params: RequesterDeploymentPlacementParams):
+  Parameters<typeof resolveDeploymentEnvironmentExecutionPlacementV1>[2] {
+  return {
     readEnvironmentController: async request => {
       const { deploymentAction } = createCliDeploymentActionDeps({
         serverHttpBaseUrl: params.serverApiUrl,
@@ -31,5 +41,13 @@ export function resolveRequesterDeploymentMachine(params: Readonly<{
       const result = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
       return result.ok ? { ok: true, machineId: result.environment.controllerMachineId } : actionFailure(result.error);
     },
-  });
+  };
+}
+
+export function resolveRequesterDeploymentMachine(params: RequesterDeploymentPlacementParams) {
+  return resolveDeploymentEnvironmentExecutionMachineIdV1(params.actionId, params.input, requesterDeploymentPlacementOptions(params));
+}
+
+export function resolveRequesterDeploymentPlacement(params: RequesterDeploymentPlacementParams) {
+  return resolveDeploymentEnvironmentExecutionPlacementV1(params.actionId, params.input, requesterDeploymentPlacementOptions(params));
 }

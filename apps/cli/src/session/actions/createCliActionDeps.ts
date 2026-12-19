@@ -138,7 +138,8 @@ import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResul
 import { createCliProjectSourceActionDeps } from './projectSourceActionDeps';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
 import { readDeploymentHealthCurrentPlacementFailure } from '@/deployments/healthChecks/currentHealthPlacement';
-import { canRecordDeploymentStopWithoutControllerV1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { canRecordDeploymentStopWithoutControllerV1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentEnvironmentExecutionPlacementV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { requesterDeploymentHomeStop, type RequesterDeploymentPlacementContext } from '@/deployments/resolveRequesterDeploymentMachine';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, isDeploymentObservationReadActionIdV1, isDeploymentTargetLinkActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentTelemetrySetSuccessV1Schema, withDeploymentHostedEventsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { DeploymentBackupActionResultSchemasV1, type DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -1881,8 +1882,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
       if (!isDeploymentEnvironmentPlacementActionV1(actionId, input, placement, { canPrepareAccountBindings: true })) {
         return deploymentStorage(actionId, input, context);
       }
+      const requesterPlacement: RequesterDeploymentPlacementContext = context;
+      if (actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 && 'environmentId' in input
+        && requesterPlacement[requesterDeploymentHomeStop]?.environmentId === input.environmentId) {
+        return deploymentStorage(actionId, input, context);
+      }
       let opened: ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse> | undefined;
-      const selected = await resolveDeploymentEnvironmentExecutionMachineIdV1(actionId, input, {
+      const selected = await resolveDeploymentEnvironmentExecutionPlacementV1(actionId, input, {
         // An installed Workflow root carries its Run workspace here. The
         // deployment Action's own input names the receiver when it is explicit.
         ...(context.actionCaller?.kind !== 'workflowRun' && context.externalActionTarget?.kind === 'machine'
@@ -1898,6 +1904,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         },
       });
       if (!selected.ok) return selected;
+      if (selected.machineId === null) return deploymentStorage(actionId, input, context);
       // The same original-root owner retains requester review for every controller dispatch.
       if (actionId === DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1) {
         if (!opened?.ok) return executionRunActionFailure('invalid_action_output');
@@ -1907,8 +1914,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
         const placement = readDeploymentHealthCurrentPlacementFailure(health.data, opened.environment, opened.targetLinks);
         if (placement) return placement;
       }
-      const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, async () => ({ ok: true,
-        machineId: selected.machineId }));
+      const machineId = selected.machineId;
+      const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, async () => ({ ok: true, machineId }));
       if (!execution.ok) {
         if (actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 && canRecordDeploymentStopWithoutControllerV1(execution))
           return deploymentStorage(actionId, input, context);
