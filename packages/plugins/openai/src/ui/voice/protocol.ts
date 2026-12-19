@@ -42,7 +42,8 @@ type OpenAiDecodedMediaEvent =
   | Readonly<{ type: 'conversation.item.input_audio_transcription.delta'; item_id: string; delta?: string }>
   | Readonly<{ type: 'conversation.item.input_audio_transcription.completed'; item_id: string; transcript: string }>
   | Readonly<{ type: 'response.output_audio_transcript.delta'; response_id?: string; item_id: string; delta: string }>
-  | Readonly<{ type: 'response.output_audio_transcript.done'; response_id?: string; item_id: string; transcript: string }>;
+  | Readonly<{ type: 'response.output_audio_transcript.done'; response_id?: string; item_id: string; transcript: string }>
+  | Readonly<{ type: 'response.output_text.delta' | 'response.output_text.done'; item_id: string; text: string }>;
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
@@ -79,6 +80,12 @@ function decodeOpenAiMediaEvent(
       const transcript = candidate.transcript;
       if (!nonEmptyString(itemId) || typeof transcript !== 'string') return null;
       return { type, item_id: itemId, transcript };
+    }
+    case 'response.output_text.delta':
+    case 'response.output_text.done': {
+      const itemId = candidate.item_id;
+      const value = type === 'response.output_text.delta' ? candidate.delta : candidate.text;
+      return nonEmptyString(itemId) && typeof value === 'string' ? { type, item_id: itemId, text: value } : null;
     }
     case 'response.output_audio_transcript.delta': {
       const itemId = candidate.item_id;
@@ -335,7 +342,25 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
       const eventId = candidate?.event_id;
       if (!candidate || typeof candidate.type !== 'string' || typeof eventId !== 'string' || !eventId) return [];
       const turnEvents = turn.decodeControl(candidate, eventId);
-      if (turnEvents) return Object.freeze(turnEvents);
+      if (turnEvents) {
+        if (candidate.type !== 'response.done' || !turnEvents.some(event => event.type === 'response_finished')) {
+          return Object.freeze(turnEvents);
+        }
+        const response = record(candidate.response);
+        if (response?.status !== 'completed' || !Array.isArray(response.output)) return Object.freeze(turnEvents);
+        const finals = response.output.flatMap((value, index) => {
+          const item = record(value);
+          if (item?.type !== 'message' || item.role !== 'assistant' || !nonEmptyString(item.id) || !Array.isArray(item.content)) return [];
+          const incoming = item.content.map(part => {
+            const content = record(part);
+            return content?.type === 'output_text' && typeof content.text === 'string' ? content.text : '';
+          }).join('');
+          if (!incoming.trim()) return [];
+          const mapped = transcriptEvent({ itemId: item.id, eventId: `${eventId}:${index}`, role: 'assistant', incoming, mode: 'final' });
+          return mapped ? [mapped] : [];
+        });
+        return Object.freeze([...finals, ...turnEvents]);
+      }
       const event = decodeOpenAiMediaEvent(candidate, candidate.type);
       if (!event) return [];
       const result: VoiceRealtimeCanonicalEvent[] = [];
@@ -381,6 +406,11 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
           }
           result.push(mapped);
         }
+      } else if (event.type === 'response.output_text.delta' || event.type === 'response.output_text.done') {
+        const mode = event.type === 'response.output_text.delta' ? 'delta' : 'final';
+        const mapped = transcriptEvent({ itemId: event.item_id, eventId, role: 'assistant',
+          incoming: mode === 'delta' ? event.text : text(event.text), mode });
+        if (mapped) result.push(mapped);
       } else if (event.type === 'response.output_audio_transcript.delta') {
         const mapped = transcriptEvent({ itemId: event.item_id, eventId, role: 'assistant', incoming: event.delta, mode: 'delta' });
         if (mapped) {

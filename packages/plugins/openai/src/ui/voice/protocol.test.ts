@@ -166,6 +166,45 @@ describe('OpenAI Realtime protocol adapter', () => {
     })).toEqual([]);
   });
 
+  it.each([
+    { type: 'function_call', call_id: 'broken', name: 'two', arguments: '{' },
+    { type: 'function_call', call_id: 'valid', name: 'two', arguments: '{}' },
+    { type: 'function_call', call_id: 'partial', name: 'two', arguments: '{}', status: 'incomplete' },
+  ])('does not publish a completed tool group with a malformed or duplicate call ($call_id)', (sibling) => {
+    const adapter = createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    const events = adapter.decodeControl({
+      type: 'response.done', event_id: 'completed-group', response: {
+        id: 'group', status: 'completed', output: [
+          { type: 'function_call', call_id: 'valid', name: 'one', arguments: '{}' },
+          sibling,
+        ],
+      },
+    });
+    expect(events).not.toContainEqual(expect.objectContaining({ type: 'tool_calls' }));
+  });
+
+  it.each([true, false])('settles text-only Realtime output once without playback with text.done=%s', (hasTextDone) => {
+    const adapter = createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    const fields = { response_id: 'text-response', item_id: 'text-message', output_index: 0, content_index: 0 };
+    const delta = adapter.decodeControl({ ...fields, type: 'response.output_text.delta', event_id: 'text-delta', delta: 'Settings' });
+    expect(delta).toEqual([
+      expect.objectContaining({ type: 'transcript', event: expect.objectContaining({
+        type: 'voice.transcript.delta', itemId: 'text-message', text: 'Settings',
+      }) }),
+    ]);
+    const events = [
+      ...(hasTextDone ? adapter.decodeControl({ ...fields, type: 'response.output_text.done', event_id: 'text-done', text: 'Settings are open.' }) : []),
+      ...adapter.decodeControl({ type: 'response.done', event_id: 'text-response-done', response: {
+        id: 'text-response', status: 'completed', output: [{ type: 'message', id: 'text-message', role: 'assistant',
+          content: [{ type: 'output_text', text: 'Settings are open.' }] }],
+      } }),
+    ];
+    expect(events.filter(event => event.type === 'transcript' && event.event.type === 'voice.transcript.final')).toEqual([
+      expect.objectContaining({ event: expect.objectContaining({ itemId: 'text-message', role: 'assistant', text: 'Settings are open.' }) }),
+    ]);
+    expect(events).not.toContainEqual(expect.objectContaining({ type: 'assistant_output_started' }));
+  });
+
   it('advertises the canonical Voice hot path and discovery in the documented Realtime session tool shape', () => {
     const actionSpecs = listVoicePromptHotPathSpecs();
     const update = createOpenAiToolSessionUpdate(actionSpecs.map((spec) => ({

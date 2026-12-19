@@ -1,5 +1,6 @@
 import { VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeJsonValue, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import { decodeVoiceToolInput } from './voiceActionExecution';
+import { executeVoiceToolSequence } from './executeVoiceToolSequence';
 import { resolveVoiceToolExecutionFailure } from './voiceToolExecutionFailure';
 import type { SpokenActionTurnOrigin } from './executeSpokenAction';
 
@@ -247,11 +248,11 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     }
   };
 
-  const executeOne = async (
-    call: VoiceRealtimeToolCallV1,
-    responseSignal: AbortSignal,
-    turnOrigin: SpokenActionTurnOrigin,
-  ): Promise<RetainedToolResult> => {
+  const cancelUnstarted = (call: VoiceRealtimeToolCallV1) => terminalResult(call, 'cancelled', 'tool_cancelled');
+
+  const prepareCall = (call: VoiceRealtimeToolCallV1):
+    | { admittedCall: VoiceRealtimeToolCallV1; effectClass: RealtimeToolEffectClass }
+    | { refusal: RetainedToolResult } => {
     const validation = deps.validateCall?.(call) ?? (() => {
       const input = decodeVoiceToolInput(call.toolName, call.arguments);
       return input.ok ? { status: 'allowed' as const, call: { ...call, toolName: input.toolName, arguments: input.arguments } }
@@ -259,15 +260,30 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     })();
     if (validation.status === 'rejected') {
       const errorCode = validation.code ?? 'invalid_tool_call';
-      return validation.failure ? redactFailure(call, 'error', { ...validation.failure, errorCode })
-        : terminalResult(call, 'error', errorCode);
+      return { refusal: validation.failure ? redactFailure(call, 'error', { ...validation.failure, errorCode })
+        : terminalResult(call, 'error', errorCode) };
     }
-    const admittedCall = validation.call ?? call;
+    try {
+      const admittedCall = validation.call ?? call;
+      return { admittedCall, effectClass: deps.classifyCall?.(admittedCall) ?? 'read_only' };
+    } catch (error) {
+      return { refusal: error instanceof RealtimeToolExecutionError
+        ? terminalResult(call, error.resultStatus, error.safeCode)
+        : terminalResult(call, 'error', 'tool_failed') };
+    }
+  };
+
+  const executeOne = async (
+    call: VoiceRealtimeToolCallV1,
+    admittedCall: VoiceRealtimeToolCallV1,
+    effectClass: RealtimeToolEffectClass,
+    responseSignal: AbortSignal,
+    turnOrigin: SpokenActionTurnOrigin,
+  ): Promise<RetainedToolResult> => {
     const controller = new AbortController();
     const abort = () => controller.abort();
     responseSignal.addEventListener('abort', abort, { once: true });
     try {
-      const effectClass = deps.classifyCall?.(admittedCall) ?? 'read_only';
       const executeAndRedact = async (): Promise<RetainedToolResult> => {
         try {
           const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin);
@@ -350,23 +366,33 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     record: ResponseRecord,
   ): Promise<RetainedBarrierResult> => {
     const controller = record.controller;
-    const retainedEffectResults = (): readonly RetainedToolResult[] => Object.freeze(
-      calls.flatMap((call) => {
+    const cancelledResults = (): readonly RetainedToolResult[] => Object.freeze(
+      calls.map((call) => {
         const outcome = effectOutcomes.get(call.callId);
-        if (!outcome || outcome.fingerprint !== effectFingerprint(call) || !outcome.result) return [];
-        return [projectResultToCall(outcome.result, call)];
+        if (!outcome?.result || outcome.fingerprint !== effectFingerprint(call)) return cancelUnstarted(call);
+        return projectResultToCall(outcome.result, call);
       }),
     );
     if (controller.signal.aborted) {
-      return Object.freeze({ status: 'cancelled', results: Object.freeze([]) });
+      return Object.freeze({ status: 'cancelled', results: Object.freeze(calls.map(cancelUnstarted)) });
     }
-    const completedResults = await Promise.all(calls.map(async (call) => await executeOne(call, controller.signal, record.turnOrigin)));
+    const completedResults = await executeVoiceToolSequence(calls, call => {
+      const prepared = prepareCall(call);
+      if ('refusal' in prepared) return prepared;
+      return {
+        readOnly: prepared.effectClass === 'read_only',
+        run: async () => {
+          const result = await executeOne(call, prepared.admittedCall, prepared.effectClass, controller.signal, record.turnOrigin);
+          return { result, permitsNextEffect: result.result.status === 'success' };
+        },
+      };
+    }, controller.signal, cancelUnstarted);
     if (controller.signal.aborted) {
-      return Object.freeze({ status: 'cancelled', results: retainedEffectResults() });
+      return Object.freeze({ status: 'cancelled', results: cancelledResults() });
     }
     const submission = await submitCompletedResults(responseId, completedResults, record);
     if (submission.status === 'cancelled') {
-      return Object.freeze({ status: 'cancelled', results: retainedEffectResults() });
+      return Object.freeze({ status: 'cancelled', results: cancelledResults() });
     }
     return submission;
   };
