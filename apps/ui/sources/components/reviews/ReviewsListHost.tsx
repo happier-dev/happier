@@ -28,7 +28,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useArtifact } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
 import { ReviewReadFailure } from '@/components/reviews/ReviewReadFailure';
 import { useProjectSourceNames } from '@/components/projects/sources/useProjectSources';
@@ -235,7 +235,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     </CoreCollectionScope>;
     // The latest of the column's current rows: a Review its view or search leaves out never stays open here.
     const latest = besideColumn ? latestOpenReview(items) : null;
-    if (latest) return <ReviewsLatestOpen reviewId={latest.reviewId} />;
+    if (latest) return <ReviewDetailHost key={latest.reviewId} reviewId={latest.reviewId} />;
     // Until the first answer, the page beside the loading column stays empty rather than drawing a header it then drops.
     if (besideColumn && list.items === null && list.error === null) return <View style={styles.grow} />;
     return <ReviewsCollectionPage view={view} failure={failure} homeNotice={homeNotice} controls={!besideColumn}
@@ -258,12 +258,6 @@ function ReviewsNoneOpen({ hasReviews, startReview }: Readonly<{ hasReviews: boo
             {...(startReview ? { primaryAction: { label: t('reviewWalkthrough.detail.startReview'), onPress: startReview,
                 testID: 'reviews:start' } } : {})} />
     </View>;
-}
-
-/** `/reviews` beside its column with Reviews: the latest opens in place, as the Boards index opens its first board. */
-function ReviewsLatestOpen({ reviewId }: Readonly<{ reviewId: string }>): React.ReactElement {
-    const artifact = useArtifact(reviewId);
-    return <ReviewDetailHost key={reviewId} reviewId={reviewId} artifact={artifact} />;
 }
 
 /**
