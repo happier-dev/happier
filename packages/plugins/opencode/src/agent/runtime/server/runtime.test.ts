@@ -2233,6 +2233,41 @@ describe('createOpenCodeServerRuntime', () => {
     });
   });
 
+  it('releases first input after managed health recovers from an unavailable event subscription', async () => {
+    const { ctx, harness } = createContextFixture();
+    const client = createClientFixture();
+    let snapshot = managedServiceSnapshot();
+    let reportUnavailable: (() => void) | undefined;
+    vi.mocked(client.subscribeGlobalEvents).mockImplementation(async ({ onUnavailable, signal }) => {
+      reportUnavailable = () => onUnavailable?.(new Error('SSE transport unavailable'));
+      if (signal.aborted) return;
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness, readManagedServiceSnapshot: () => snapshot });
+    beginTestHostTurn(runtime);
+    const dispatch = runtime.sendTurnPrompt('first prompt after the managed service reports healthy');
+    const pending = observePromisePending(dispatch);
+    try {
+      snapshot = managedServiceSnapshot({ state: 'unhealthy' });
+      await runtime.observeManagedServiceSnapshot({ snapshot });
+      expect(reportUnavailable).toBeTypeOf('function');
+      reportUnavailable?.();
+      await flushMicrotasks();
+      expect(pending.isPending()).toBe(true);
+      expect(client.sessionPromptAsync).not.toHaveBeenCalled();
+
+      snapshot = managedServiceSnapshot();
+      await runtime.observeManagedServiceSnapshot({ snapshot });
+
+      await expect.poll(pending.isPending).toBe(false);
+      await expect(dispatch).resolves.toMatchObject({ providerUserMessageId: expect.any(String) });
+      expect(client.sessionPromptAsync).toHaveBeenCalledOnce();
+    } finally {
+      if (pending.isPending()) await runtime.cancelTurn();
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
   it('keeps retrying the provider event subscription after an authentication rejection', async () => {
     vi.useFakeTimers();
     const { ctx } = createContextFixture();

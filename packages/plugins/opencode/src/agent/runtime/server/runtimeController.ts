@@ -239,13 +239,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   const markServerReadinessUnavailableFallback = (error: unknown): void => {
-    const snapshot = params.readManagedServiceSnapshot?.();
-    if (!snapshot || snapshot.state !== 'healthy') return;
+    if (!params.readManagedServiceSnapshot) return;
     params.ctx.logger.debug('[OpenCodeServer] provider event subscription unavailable before server.connected; falling back to managed-server health readiness', {
       error,
     });
-    serverConnected = true;
-    wakeServerConnectedWaiters();
+    // Preserve the subscription outcome even if managed health has yet to recover.
+    markServerConnected();
   };
 
   const waitForServerConnectedBeforePrompt = async (turnId: string): Promise<boolean> => {
