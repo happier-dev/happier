@@ -18,6 +18,11 @@ import {
     readDeploymentReceiptArtifactV1 as canonicalReadReceipt,
 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { readDeploymentTargetLinkArtifactV1 as canonicalReadTargetLink } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
+import {
+    classifyAcceptedDeploymentObservationFailureV1 as canonicalClassifyAcceptedDeploymentObservationFailure,
+    type AcceptedDeploymentObservationFailureDispositionV1,
+    type AcceptedDeploymentObservationFailureInputV1,
+} from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 
 import { projectProtocolValue } from './projectProtocolValue.js';
 import { readDeploymentDomainServingUrlV1 as canonicalReadDomainServingUrl,
@@ -77,6 +82,9 @@ export const ProtocolDeploymentSecretBindingSourceV1Schema: ProtocolComposableSc
 export const areDeploymentSourceLabelsEqualV1: typeof canonicalCompareSourceLabels = projectProtocolValue(canonicalCompareSourceLabels);
 export const deploymentRevisionShortLabelV1: typeof canonicalRevisionLabel = projectProtocolValue(canonicalRevisionLabel);
 export const readDeploymentFailureRecoveryV1: typeof canonicalReadFailureRecovery = projectProtocolValue(canonicalReadFailureRecovery);
+export const classifyAcceptedDeploymentObservationFailureV1: typeof canonicalClassifyAcceptedDeploymentObservationFailure =
+    projectProtocolValue(canonicalClassifyAcceptedDeploymentObservationFailure);
+export type { AcceptedDeploymentObservationFailureDispositionV1, AcceptedDeploymentObservationFailureInputV1 };
 
 /** Formats the shared opaque resource reference; it never accesses the secret itself. */
 export const formatSharedSavedSecretRefV1: typeof canonicalFormatSavedSecretRef = projectProtocolValue(canonicalFormatSavedSecretRef);

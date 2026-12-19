@@ -1,4 +1,6 @@
 export { AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1 } from './conversationDelivery.js';
+export type { AcceptedDeploymentObservationFailureDispositionV1 } from './deployment.js';
+export type { AcceptedDeploymentObservationFailureInputV1 } from './deployment.js';
 export type { AccountNoticeActivityV1 } from './reviews.js';
 export { AccountNoticeActivityV1ProtocolSchema } from './reviews.js';
 export type { ActionOperationGetV1Response } from './projectExecution.js';
@@ -255,6 +257,7 @@ export { applyDeploymentPreviewHeadV1 } from './deployment.js';
 export { areDeploymentSourceLabelsEqualV1 } from './deployment.js';
 export { buildDeploymentPreviewEnvironmentQueryV1 } from './deployment.js';
 export { buildTranscriptAnnotationPresentationV1 } from './transcriptAnnotation.js';
+export { classifyAcceptedDeploymentObservationFailureV1 } from './deployment.js';
 export { createPortablePathCollisionRegistry } from './portablePaths.js';
 export { createProtocolStoredReadSchema } from './protocolFacade.js';
 export { decodeBase64 } from './encoding.js';

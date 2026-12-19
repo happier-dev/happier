@@ -1,4 +1,3 @@
-import { classifyAcceptedDeploymentObservationFailureV1, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/deployments/platform';
 import { isPluginError, isPluginErrorData, PluginError, readUnexpectedActionErrorDiagnosticV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { arePluginMachineMaterializationRefsEqual, computeCanonicalDomainSeparatedDigest, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, readDeploymentAccountChangeV1,
@@ -12,7 +11,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLO
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceAdapterV1, type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { projectDeploymentPreviewPublicationStatusV1 } from '@happier-dev/plugin-sdk/protocol';
+import { classifyAcceptedDeploymentObservationFailureV1, projectDeploymentPreviewPublicationStatusV1, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/plugin-sdk/protocol';
 import { admitNativeActionCompletionObservation } from './eventCompletion.js';
 
 const pluginId = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId;

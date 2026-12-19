@@ -48,7 +48,6 @@
     "test:local": "vitest run"
   },
   "dependencies": {
-    "@happier-dev/deployments": "0.0.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0"
   },
