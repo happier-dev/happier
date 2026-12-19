@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { configuration } from '@/configuration';
 
 import { prepareHappierMcpToolInventory, registerHappierMcpBuiltInTools, formatHappierMcpToolFailure } from './registerHappierMcpBuiltInTools';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionJsonSchemaProjectionError, zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { projectExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
@@ -297,7 +298,7 @@ describe('registerHappierMcpBuiltInTools', () => {
     } finally { await client.close(); await server.close(); }
   });
 
-  it('keeps a thrown tool error message out of the Agent transcript', async () => {
+  it('preserves a thrown Action refusal and keeps unexpected tool exceptions private', async () => {
     const tool = { name: 'change_title', title: 'Change title', description: 'Change title',
       inputSchema: z.strictObject({ title: z.string() }), outputSchema: z.strictObject({ success: z.boolean() }) };
     const server = new McpServer({ name: 'thrown-error-test', version: '1.0.0' });
@@ -305,12 +306,19 @@ describe('registerHappierMcpBuiltInTools', () => {
       executor: createActionExecutor(createUnavailableActionTransportDeps()) });
     const privatePath = '/home/alice/.happier/private-profile/access.key';
     const tokenShaped = 'hsk_live_0123456789abcdefABCDEF';
+    const refusal = {
+      errorCode: 'target_unavailable', error: 'The Session target is unavailable.', requestId: 'owner-request',
+      failureCause: { phase: 'session.title.set', errorClass: 'Error' as const, errorCode: 'target_unavailable', httpStatus: 403 },
+    };
     registerHappierMcpBuiltInTools(server, {
       sessionId: 'sess-1', surface: 'mcp',
       toolInventory: prepareHappierMcpToolInventory({ sessionId: 'sess-1',
         inventory: { tools: [tool], actionToolNameToId: new Map() } }),
       // Rename is a server write boundary; a vendor failure there carries arbitrary text.
-      deps: { ...bridge, changeTitle: async () => { throw new Error(`open ${privatePath} failed with ${tokenShaped}`); },
+      deps: { ...bridge, changeTitle: async (_sessionId, title) => {
+        if (title === 'Refused') throw createActionExecuteFailureError({ ok: false, ...refusal });
+        throw Object.assign(new TypeError(`open ${privatePath} failed with ${tokenShaped}`), { code: 'private-error-code' });
+      },
         resolveActionOptions: args => bridge.resolveActionOptions(args, 'sess-1') },
     });
     const client = new Client({ name: 'thrown-error-client', version: '1.0.0' });
@@ -318,10 +326,16 @@ describe('registerHappierMcpBuiltInTools', () => {
     try {
       await server.connect(serverTransport);
       await client.connect(clientTransport);
+      const refused = await client.callTool({ name: 'change_title', arguments: { title: 'Refused' } });
       const failed = await client.callTool({ name: 'change_title', arguments: { title: 'Any' } });
+      expect(refused).toMatchObject({ isError: true, content: [{ type: 'text' }] });
+      expect(JSON.parse((refused.content as Array<{ text: string }>)[0]!.text)).toEqual(refusal);
       expect(failed).toMatchObject({ isError: true, content: [{ type: 'text' }] });
       const text = JSON.stringify(failed);
-      expect(JSON.parse((failed.content as Array<{ text: string }>)[0]!.text)).toEqual({ errorCode: 'tool_failed', error: 'tool_failed' });
+      expect(JSON.parse((failed.content as Array<{ text: string }>)[0]!.text)).toEqual({
+        errorCode: 'tool_failed', error: 'tool_failed', requestId: expect.any(String),
+        failureCause: { phase: 'dispatch', errorClass: 'TypeError', errorCode: null, httpStatus: null },
+      });
       expect(text).not.toContain(privatePath);
       expect(text).not.toContain(tokenShaped);
     } finally { await client.close(); await server.close(); }

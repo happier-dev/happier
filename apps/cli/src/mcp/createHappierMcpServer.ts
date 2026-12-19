@@ -1180,6 +1180,7 @@ export function createHappierMcpServer(
       }
       const args = parsedArgs.data;
       const stopProgressKeepalive = startFastToolProgressKeepalive(extra);
+      let actionRequestId: string | undefined;
       try {
         const metadata = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta;
         const nativeId = readSessionMcpToolCallId(metadata, opts.mcpToolCallIdMetaKey);
@@ -1208,7 +1209,7 @@ export function createHappierMcpServer(
             error: 'Invalid Action request id.',
           });
         }
-        const actionRequestId = parsedActionRequestId?.success ? parsedActionRequestId.data : randomUUID();
+        actionRequestId = parsedActionRequestId?.success ? parsedActionRequestId.data : randomUUID();
         const extraSignal = (extra as { signal?: AbortSignal } | undefined)?.signal;
         const signals = [toolExecutionSignal, extraSignal].filter((s): s is AbortSignal => Boolean(s));
         const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
@@ -1287,7 +1288,7 @@ export function createHappierMcpServer(
         }
         return formatHappierMcpToolFailure(result, toolSurface === 'voice' ? { actionId: requestedActionId } : undefined);
       } catch (error) {
-        return formatHappierMcpThrownToolFailure(error);
+        return formatHappierMcpThrownToolFailure(error, actionRequestId);
       } finally {
         stopProgressKeepalive();
       }

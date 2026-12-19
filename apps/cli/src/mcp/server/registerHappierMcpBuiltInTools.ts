@@ -14,7 +14,7 @@ import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/b
 import { SessionImageMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
-import { projectActionExecuteFailure, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, projectActionExecuteFailure, projectActionFailureCauseV1, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { z } from 'zod/mini';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
@@ -183,14 +183,21 @@ export function formatHappierMcpToolFailure(result: Extract<HappierBuiltInToolDi
 }
 
 /** Keep closed host refusal codes and leave arbitrary thrown text private. */
-export function formatHappierMcpThrownToolFailure(error: unknown): CallToolResult {
+export function formatHappierMcpThrownToolFailure(error: unknown, requestId?: string): CallToolResult {
+    try {
+        const refusal = parseActionExecuteFailure(error);
+        if (refusal) return formatHappierMcpToolFailure(projectActionExecuteFailure(refusal, requestId));
+    } catch { /* Exception diagnostics must not replace the original failure. */ }
     const ownCode = inspectOwnErrorCodeDataProperty(error);
     const nativeCode = ownCode.kind === 'string' && (
         ownCode.value === 'native_agent_privileged_effect_authority_unavailable'
         || ownCode.value === 'native_agent_privileged_effect_outcome_unknown'
     ) ? ownCode.value : null;
-    const errorCode = nativeCode ?? (error instanceof SessionMediaUnavailableError ? error.code : 'tool_failed');
-    return formatHappierMcpToolFailure({ ok: false, errorCode, error: errorCode });
+    const failureCause = projectActionFailureCauseV1(error);
+    const errorCode = nativeCode ?? (error instanceof SessionMediaUnavailableError ? error.code : failureCause.errorCode ?? 'tool_failed');
+    return formatHappierMcpToolFailure({ ok: false, errorCode, error: errorCode, failureCause,
+        ...(requestId ? { requestId } : {}),
+    });
 }
 
 function readBrowserResultMedia(value: unknown): readonly BrowserScreenshotMediaReferenceV1[] {
@@ -352,6 +359,7 @@ export function registerHappierMcpBuiltInTools(
                         progress.send({ 'happier.dev/approval': { kind, artifactId, actionId } });
                     },
                 } : undefined;
+                let actionRequestId: string | undefined;
                 try {
                     const sessionId = params.resolveSessionId ? params.resolveSessionId(args) : params.sessionId;
                     const metadata = (extra as { _meta?: Record<string, unknown> } | undefined)?._meta;
@@ -373,7 +381,7 @@ export function registerHappierMcpBuiltInTools(
                         return formatHappierMcpToolFailure({ ok: false, errorCode: 'invalid_parameters',
                             error: 'Invalid Action request id.' });
                     }
-                    const actionRequestId = parsedActionRequestId?.success ? parsedActionRequestId.data : randomUUID();
+                    actionRequestId = parsedActionRequestId?.success ? parsedActionRequestId.data : randomUUID();
                     const currentActionsSettings = readActionsSettings();
                     const currentSessionWorkspace = readSessionWorkspace();
                     const result = await dispatchBuiltInHappierTool({
@@ -454,7 +462,7 @@ export function registerHappierMcpBuiltInTools(
 
                     return formatHappierMcpToolFailure(result, params.surface === 'voice' ? { actionId: requestedActionId } : undefined);
                 } catch (error) {
-                    return formatHappierMcpThrownToolFailure(error);
+                    return formatHappierMcpThrownToolFailure(error, actionRequestId);
                 } finally {
                     progress?.stop();
                 }
