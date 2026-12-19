@@ -346,7 +346,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
     });
 
-    it('notifies about the open web session only while its tab is not actively viewed', async () => {
+    it('notifies about the open web session while actively viewed according to in-app notification settings', async () => {
         reactNativeRuntime.platformOs = 'web';
         const browser = installBrowserNotificationApiStub('granted');
         const hostDocument = { visibilityState: 'visible', hasFocus: () => true };
@@ -358,15 +358,134 @@ describe('ActivityLocalNotificationRuntime', () => {
         const { tree } = await renderScreen(<ActivityLocalNotificationRuntime />);
 
         await act(async () => {
-            notifyActivityReady('session-1', []);
+            notifyActivityReady('session-1', [], 1);
         });
-        expect(browser.shown).toHaveLength(0);
+        expect(browser.shown).toHaveLength(1);
+        expect(browser.shown[0].options?.silent).toBeUndefined();
+
+        storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'silent' });
+        await act(async () => {
+            notifyActivityReady('session-1', [], 2);
+        });
+        expect(browser.shown).toHaveLength(2);
+        expect(browser.shown[1].options?.silent).toBe(true);
+
+        storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'off' });
+        await act(async () => {
+            notifyActivityReady('session-1', [], 3);
+        });
+        expect(browser.shown).toHaveLength(2);
 
         hostDocument.hasFocus = () => false;
         await act(async () => {
-            notifyActivityReady('session-1', []);
+            notifyActivityReady('session-1', [], 4);
         });
+        expect(browser.shown).toHaveLength(3);
+        expect(browser.shown[2].options?.silent).toBeUndefined();
+
+        await act(async () => {
+            tree.unmount();
+        });
+    });
+
+    it('still suppresses same-session Tauri notifications while the desktop window is actively viewed', async () => {
+        const hostDocument = { visibilityState: 'visible', hasFocus: () => true };
+        vi.stubGlobal('document', hostDocument);
+        reactNativeRuntime.platformOs = 'web';
+        reactNativeRuntime.isTauri = true;
+        invokeTauri.mockImplementation(async (command) => command === 'desktop_show_clickable_notification');
+        setActiveViewingSessionId('session-1');
+
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const { tree } = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        await act(async () => {
+            notifyActivityReady('session-1', [], 1);
+        });
+        expect(invokeTauri).not.toHaveBeenCalledWith('desktop_show_clickable_notification', expect.anything());
+
+        hostDocument.hasFocus = () => false;
+        await act(async () => {
+            notifyActivityReady('session-1', [], 2);
+        });
+        expect(invokeTauri).toHaveBeenCalledWith('desktop_show_clickable_notification', expect.objectContaining({
+            data: expect.objectContaining({ sessionId: 'session-1' }),
+        }));
+
+        await act(async () => {
+            tree.unmount();
+        });
+    });
+
+    it('uses a peer preview opt-out before the browser delivers its storage event', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        vi.stubGlobal('window', new EventTarget());
+        vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'hidden' }));
+        const browser = installBrowserNotificationApiStub('granted');
+        const { loadLocalSettings, saveLocalSettings } = await import('@/sync/domains/state/persistence');
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        try {
+            await saveLocalSettings({ ...loadLocalSettings(), localNotificationsShowReadyMessageText: false });
+            expect(storage.getState().localSettings.localNotificationsShowReadyMessageText).toBe(true);
+
+            await act(async () => {
+                notifyActivityReady('session-1', [{
+                    kind: 'agent-text', id: 'live-reply', localId: null, createdAt: 1, text: 'Private assistant response.',
+                }], 19);
+            });
+
+            expect(browser.shown).toHaveLength(1);
+            expect(browser.shown[0].options?.body).toBe('Turn finished. Open the session to continue.');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('uses sessionListRenderables metadata title for cache-only background sessions', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+        storage.setState({
+            sessionListRenderables: {
+                ...storage.getState().sessionListRenderables,
+                'session-bg': {
+                    id: 'session-bg',
+                    seq: 7,
+                    createdAt: 1,
+                    updatedAt: 2,
+                    active: true,
+                    activeAt: 2,
+                    metadataVersion: 1,
+                    agentStateVersion: 1,
+                    metadata: {
+                        summaryText: 'Background Build',
+                        path: '/tmp/bg',
+                    },
+                    thinking: false,
+                    thinkingAt: 0,
+                    presence: 'online',
+                },
+            },
+        });
+
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const { tree } = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        await act(async () => {
+            notifyActivityReady('session-bg', [], 7);
+        });
+
         expect(browser.shown).toHaveLength(1);
+        expect(browser.shown[0]).toMatchObject({
+            title: 'Background Build',
+            options: expect.objectContaining({
+                body: 'Turn finished. Open the session to continue.',
+            }),
+        });
 
         await act(async () => {
             tree.unmount();
@@ -398,6 +517,30 @@ describe('ActivityLocalNotificationRuntime', () => {
             firstTab.tree.unmount();
             secondTab.tree.unmount();
         });
+    });
+
+    it('keeps notifications for the same shared session distinct across Home Accounts', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const { tree } = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        try {
+            await act(async () => {
+                notifyActivityReady('session-1', [], 42);
+                storage.setState({ profileScope: { serverId: profiles.getActiveServerId(), accountId: 'account-2' } });
+                notifyActivityReady('session-1', [], 42);
+            });
+
+            expect(browser.shown).toHaveLength(2);
+            const tags = browser.shown.map(({ options }) => options?.tag);
+            expect(tags.every(Boolean)).toBe(true);
+            expect(new Set(tags).size).toBe(2);
+        } finally {
+            await act(async () => { tree.unmount(); });
+        }
     });
 
     it('applies the in-app notification choice while the web window is in use', async () => {
@@ -434,6 +577,107 @@ describe('ActivityLocalNotificationRuntime', () => {
 
         await act(async () => {
             tree.unmount();
+        });
+    });
+
+    it('uses device preferences in hidden tabs when a peer in the same server and account is focused', async () => {
+        const memoryStorage = new Map<string, string>();
+        vi.stubGlobal('localStorage', {
+            get length() {
+                return memoryStorage.size;
+            },
+            key: (index: number) => Array.from(memoryStorage.keys())[index] ?? null,
+            getItem: (key: string) => memoryStorage.get(key) ?? null,
+            setItem: (key: string, value: string) => {
+                memoryStorage.set(key, value);
+            },
+            removeItem: (key: string) => {
+                memoryStorage.delete(key);
+            },
+        });
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+        const hostDocument = {
+            visibilityState: 'visible',
+            hasFocus: () => true,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        };
+        vi.stubGlobal('document', hostDocument);
+
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityAgentRequest, notifyActivityReady } = await import('./activityLocalNotificationBus');
+
+        // A focused tab publishes presence for this Home Account.
+        const originalScope = storage.getState().profileScope!;
+        const tabA = await renderScreen(<ActivityLocalNotificationRuntime />);
+        const [focusKey, focusRecord] = Array.from(memoryStorage.entries())[0]!;
+        expect(focusRecord).toBeTruthy();
+
+        await act(async () => {
+            storage.setState({ profileScope: null });
+        });
+        expect(memoryStorage.has(focusKey)).toBe(false);
+        await act(async () => {
+            storage.setState({ profileScope: originalScope });
+        });
+        expect(memoryStorage.has(focusKey)).toBe(true);
+
+        await act(async () => {
+            tabA.tree.unmount();
+        });
+        storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'off' });
+        memoryStorage.set(focusKey, focusRecord);
+        hostDocument.visibilityState = 'hidden';
+        hostDocument.hasFocus = () => false;
+
+        const tabB = await renderScreen(<ActivityLocalNotificationRuntime />);
+        await act(async () => {
+            notifyActivityReady('session-2', [], 10);
+        });
+        expect(browser.shown).toHaveLength(0);
+
+        await act(async () => {
+            storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'silent' });
+            notifyActivityReady('session-2', [], 11);
+        });
+        expect(browser.shown).toHaveLength(1);
+        expect(browser.shown[0].options?.silent).toBe(true);
+
+        // Once no Happier tab is focused, hidden Tab B returns to full notifications.
+        memoryStorage.delete(focusKey);
+        await act(async () => {
+            notifyActivityReady('session-2', [], 12);
+        });
+        expect(browser.shown).toHaveLength(2);
+        expect(browser.shown[1].options?.silent).toBeUndefined();
+
+        // A focused tab must not suppress alerts in another account on its server.
+        memoryStorage.set(focusKey, focusRecord);
+        await act(async () => {
+            storage.setState({ profileScope: { ...originalScope, accountId: 'account-2' } });
+            notifyActivityReady('session-2', [], 13);
+        });
+        expect(browser.shown).toHaveLength(3);
+        expect(browser.shown[2].options?.silent).toBeUndefined();
+
+        const otherServer = profiles.upsertServerProfile({ serverUrl: 'https://other.example.test', name: 'Other' });
+        await act(async () => {
+            profiles.setActiveServerId(otherServer.id, { scope: 'device' });
+            storage.setState({ profileScope: { serverId: otherServer.id, accountId: originalScope.accountId } });
+            notifyActivityAgentRequest({
+                sessionId: 'session-2',
+                requestId: 'permission-1',
+                requestKind: 'permission',
+                toolName: 'Bash',
+                toolArgs: {},
+            });
+        });
+        expect(browser.shown).toHaveLength(4);
+        expect(browser.shown[3].options?.silent).toBeUndefined();
+
+        await act(async () => {
+            tabB.tree.unmount();
         });
     });
 

@@ -2,6 +2,7 @@ import Constants from 'expo-constants';
 import { parsePermissionIntentAlias, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { ensureSessionRuntimeForPendingInput } from '@/sync/ops';
+import { isThemeProfileCleanupCheckpoint } from '@/theme/profiles/themeProfileMigrationEdits';
 import { shouldDelegatePendingActivationToDaemon } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import { type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -31,6 +32,7 @@ import {
 } from '@/sync/domains/session/activeViewingSession';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { storage } from './domains/state/storage';
+import { whenStorageStateSubscriberRegistered } from './domains/state/storageStateReaderBridge';
 import { ApiMessage } from './api/types/apiTypes';
 import type { ApiEphemeralActivityUpdate } from './api/types/apiTypes';
 import { Session, Machine, MetadataSchema, type Metadata } from './domains/state/storageTypes';
@@ -117,6 +119,8 @@ import {
 } from './domains/settings/clientEncryptionRequirement';
 import { Profile, profileDefaults } from './domains/profiles/profile';
 import {
+    isBrowserLocalSettingsRuntime,
+    loadLocalSettings,
     loadSessionMaterializedMaxSeqById,
     saveSessionMaterializedMaxSeqById,
     loadChangesCursor,
@@ -129,6 +133,7 @@ import {
 import {
     loadPendingAccountSettings,
     savePendingAccountSettings,
+    savePendingAccountSettingsPreservingTheme,
 } from './domains/state/accountSettingsPersistence';
 import {
     assertSafePendingIdPathSegment,
@@ -227,6 +232,7 @@ import { initializeTracking, trackLogout } from '@/track';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isTauriDesktop } from '@/utils/platform/tauri';
+import { isWebMobileHost } from '@/utils/platform/webMobileHeuristics';
 import { RevenueCat } from './domains/purchases';
 import { getActiveServerSnapshot } from './domains/server/serverRuntime';
 import {
@@ -248,6 +254,10 @@ import { ingestWorkspaceMutationMessages } from '@/scm/refresh/workspaceMutation
 import { projectManager } from './runtime/orchestration/projectManager';
 import { clearMountedSessionRealtimeScmConsumerScopes } from './runtime/sessionRealtimeScmConsumers';
 import { voiceHooks } from '@/voice/context/voiceHooks';
+import {
+    readBrowserNotificationPermission,
+    subscribeBrowserNotificationPermissionChange,
+} from '@/activity/notifications/channels/sendWebLocalNotification';
 import { notifyActivityReady } from '@/activity/notifications/runtime/activityLocalNotificationBus';
 import { Message } from './domains/messages/messageTypes';
 import { EncryptionCache } from './encryption/encryptionCache';
@@ -610,8 +620,10 @@ export type SyncMessageTransport = Readonly<{
 }>;
 
 type ReadyNotificationProgress = Readonly<{
+    // Transcript materialization can move ahead of delivery of the live socket occurrence.
     seq: number;
     transcriptNotified: boolean;
+    activity: Readonly<{ seq: number; pending: boolean }> | null;
 }>;
 
 function createDefaultMessageTransport(): SyncMessageTransport {
@@ -1116,8 +1128,6 @@ class Sync {
         private safeCursorLagState: SafeCursorLagTripwireState | null = null;
         private webSyncClientIdentity: WebSyncClientIdentity | null = null;
         private webSyncClientIdentityHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
-        private webLifecycleHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
-        private webLifecycleHeartbeatLastNowMs: number | null = null;
         private userRequestLeases = new Set<symbol>();
         private deferredWebVisibilityTeardown: (() => void) | null = null;
 		      private lastSocketDisconnectedAtMs: number | null = null;
@@ -1249,6 +1259,15 @@ class Sync {
         dbgSettings('Sync.constructor: loaded pendingSettings', {
             pendingKeys: Object.keys(this.pendingSettings).sort(),
         });
+        const browserDocument = Platform.OS === 'web' && !this.usesPersistentDesktopSync
+            && typeof document !== 'undefined' && typeof document.addEventListener === 'function'
+            ? document
+            : null;
+        const supportsBackgroundNotifications = browserDocument !== null && !isWebMobileHost();
+        if (browserDocument) {
+            this.isForeground = browserDocument.visibilityState === 'visible'
+                || this.shouldKeepWebBackgroundSyncConnected(supportsBackgroundNotifications);
+        }
         applyInitialAppStateConnectivityGate({
             isForeground: this.isForeground,
             pauseController: this.pauseController,
@@ -1380,170 +1399,163 @@ class Sync {
             );
             this.machineActivityAccumulator = new MachineActivityAccumulator(this.flushMachineActivityUpdates.bind(this), 300);
 
-          // Listen for app state changes to pause sync + run a single centralized resume pipeline.
-          AppState.addEventListener('change', (nextAppState) => {
-              if (this.usesPersistentDesktopSync && nextAppState !== 'active') {
-                  this.clearNativeInactiveCheckpointTimer();
-                  this.isForeground = true;
-                  setServerReachabilityNetworkAllowed(true);
-                  this.pauseController.resume();
-                  return;
-              }
-              if (nextAppState === 'active') {
-                  this.clearNativeInactiveCheckpointTimer();
-                  this.isForeground = true;
-                  this.resumeNativeCryptoWorkerDispatchAfterForeground('Sync.nativeCryptoWorkerQueue.active.appState');
-                  setServerReachabilityNetworkAllowed(true);
-                  log.log('📱 App became active');
-                  this.pauseController.resume();
-                  fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: 'Sync.invalidateAllServerReachabilitySupervisors' });
-                  this.resumeAfterForegroundTransition('Sync.resumeSync.app-foreground');
-              } else {
-                  this.isForeground = false;
-                  this.markNativeCryptoWorkerBackgroundQuiescent();
-                  setServerReachabilityNetworkAllowed(false);
-                  log.log(`📱 App state changed to: ${nextAppState}`);
-                  this.pauseController.pause();
-                  try {
-                      this.disconnectSocketIntentionally();
-                  } catch {
-                      // ignore
-                  }
-                  fireAndForget(stopServerReachabilitySupervisors(), { tag: 'Sync.stopServerReachabilitySupervisors' });
-                  if (nextAppState === 'inactive') {
-                      this.scheduleNativeInactiveCheckpoint();
-                  } else {
+          // React Native Web AppState reports the same visibility event as the document.
+          if (browserDocument) {
+              this.bindBrowserLifecycle(browserDocument, supportsBackgroundNotifications);
+          } else {
+              AppState.addEventListener('change', (nextAppState) => {
+                  if (nextAppState !== 'active' && this.usesPersistentDesktopSync) {
                       this.clearNativeInactiveCheckpointTimer();
-                      this.flushBackgroundSyncCheckpointsNow();
+                      this.isForeground = true;
+                      setServerReachabilityNetworkAllowed(true);
+                      this.pauseController.resume();
+                      return;
                   }
-              }
-          });
-
-          // Web: AppState events are not always reliable when tabs are backgrounded. Mirror the
-          // pause/resume behavior using document visibility.
-          if (Platform.OS === 'web' && !this.usesPersistentDesktopSync) {
-              const doc = (globalThis as unknown as { document?: any }).document;
-              if (doc && typeof doc.addEventListener === 'function' && typeof doc.removeEventListener === 'function') {
-                  const pauseForWebBackground = (tag: string, hardBoundary = false) => {
-                      if (hardBoundary) {
-                          this.userRequestLeases.clear();
-                          this.deferredWebVisibilityTeardown = null;
-                      } else if (this.userRequestLeases.size > 0) {
-                          this.deferredWebVisibilityTeardown = () => pauseForWebBackground(tag);
-                          return;
-                      }
+                  if (nextAppState === 'active') {
+                      this.clearNativeInactiveCheckpointTimer();
+                      this.isForeground = true;
+                      this.resumeNativeCryptoWorkerDispatchAfterForeground('Sync.nativeCryptoWorkerQueue.active.appState');
+                      setServerReachabilityNetworkAllowed(true);
+                      log.log('📱 App became active');
+                      this.pauseController.resume();
+                      fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: 'Sync.invalidateAllServerReachabilitySupervisors' });
+                      this.resumeAfterForegroundTransition('Sync.resumeSync.app-foreground');
+                  } else {
                       this.isForeground = false;
                       this.markNativeCryptoWorkerBackgroundQuiescent();
                       setServerReachabilityNetworkAllowed(false);
+                      log.log(`📱 App state changed to: ${nextAppState}`);
                       this.pauseController.pause();
                       try {
                           this.disconnectSocketIntentionally();
                       } catch {
                           // ignore
                       }
-                      fireAndForget(stopServerReachabilitySupervisors(), { tag });
-                      this.flushBackgroundSyncCheckpointsNow();
-                  };
-                  const resumeForWebForeground = (tag: string) => {
-                      this.deferredWebVisibilityTeardown = null;
-                      this.isForeground = true;
-                      this.resumeNativeCryptoWorkerDispatchAfterForeground(`${tag}.nativeCryptoWorkerQueue`);
-                      setServerReachabilityNetworkAllowed(true);
-                      this.pauseController.resume();
-                      fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: `${tag}.reachability` });
-                      this.resumeAfterForegroundTransition(tag);
-                  };
-                  const onVisibilityChange = () => {
-                      const state = String(doc.visibilityState ?? '').trim().toLowerCase();
-                      if (state === 'visible') {
-                          this.deferredWebVisibilityTeardown = null;
-                      }
-                      if (state === 'hidden' || state === 'visible') {
-                          const nextIsForeground = state === 'visible';
-                          if (this.isForeground === nextIsForeground) {
-                              return;
-                          }
-                      }
-                      if (state === 'hidden') {
-                          pauseForWebBackground('Sync.stopServerReachabilitySupervisors.visibility');
-                          return;
-                      }
-                      if (state === 'visible') {
-                          resumeForWebForeground('Sync.resumeSync.visibility');
-                      }
-                  };
-                  const onPageHide = () => {
-                      pauseForWebBackground('Sync.stopServerReachabilitySupervisors.pagehide', true);
-                  };
-                  const onPageShow = (event?: { persisted?: boolean }) => {
-                      const state = String(doc.visibilityState ?? '').trim().toLowerCase();
-                      if (event?.persisted === true || state === 'visible') {
-                          resumeForWebForeground('Sync.resumeSync.pageshow');
-                      }
-                  };
-                  const onFreeze = () => {
-                      pauseForWebBackground('Sync.stopServerReachabilitySupervisors.freeze', true);
-                  };
-                  const onResume = () => {
-                      resumeForWebForeground('Sync.resumeSync.page-lifecycle-resume');
-                  };
-                  const startWebLifecycleHeartbeat = () => {
-                      if (this.webLifecycleHeartbeatTimer) return;
-                      this.webLifecycleHeartbeatLastNowMs = Date.now();
-                      this.webLifecycleHeartbeatTimer = setInterval(() => {
-                          const previous = this.webLifecycleHeartbeatLastNowMs ?? Date.now();
-                          const now = Date.now();
-                          this.webLifecycleHeartbeatLastNowMs = now;
-                          this.evaluateSafeCursorLagTripwireNow(now);
-                          const elapsedMs = now - previous;
-                          if (elapsedMs < this.syncTuning.webLifecycleHeartbeatDriftMs) {
-                              return;
-                          }
-                          const state = String(doc.visibilityState ?? '').trim().toLowerCase();
-                          if (state === 'visible') {
-                              resumeForWebForeground('Sync.resumeSync.lifecycle-heartbeat');
-                          }
-                      }, this.syncTuning.webLifecycleHeartbeatTickMs);
-                      try {
-                          (this.webLifecycleHeartbeatTimer as unknown as { unref?: () => void }).unref?.();
-                      } catch {
-                          // ignore
-                      }
-                  };
-                  try {
-                      doc.addEventListener('visibilitychange', onVisibilityChange);
-                  } catch {
-                      // ignore
-                  }
-                  const eventTarget = globalThis as unknown as {
-                      addEventListener?: (event: string, listener: (event?: { persisted?: boolean }) => void) => void;
-                  };
-                  try {
-                      eventTarget.addEventListener?.('pagehide', onPageHide);
-                      eventTarget.addEventListener?.('pageshow', onPageShow);
-                      eventTarget.addEventListener?.('freeze', onFreeze);
-                      eventTarget.addEventListener?.('resume', onResume);
-                  } catch {
-                      // ignore
-                  }
-                  startWebLifecycleHeartbeat();
-                  if (doc.wasDiscarded === true) {
-                      syncReliabilityTelemetry.recordCritical('sync.webPage.wasDiscarded', {
-                          visibilityState: String(doc.visibilityState ?? ''),
-                      });
-                      const state = String(doc.visibilityState ?? '').trim().toLowerCase();
-                      if (state !== 'hidden') {
-                          resumeForWebForeground('Sync.resumeSync.document-was-discarded');
+                      fireAndForget(stopServerReachabilitySupervisors(), { tag: 'Sync.stopServerReachabilitySupervisors' });
+                      if (nextAppState === 'inactive') {
+                          this.scheduleNativeInactiveCheckpoint();
+                      } else {
+                          this.clearNativeInactiveCheckpointTimer();
+                          this.flushBackgroundSyncCheckpointsNow();
                       }
                   }
-                  // Seed initial visibility state so a tab that starts hidden is treated as backgrounded immediately.
-                  try {
-                      onVisibilityChange();
-                  } catch {
-                      // ignore
-                  }
-              }
+              });
           }
+      }
+
+      private bindBrowserLifecycle(doc: Document, supportsBackgroundNotifications: boolean): void {
+          let phase: 'visible' | 'hidden-connected' | 'paused' | null = null;
+          let suspended = false;
+          const isHidden = () => doc.visibilityState !== 'visible';
+
+          const reconcile = (reason: string, recoverVisible = false) => {
+              const hidden = isHidden();
+              if (suspended || (hidden && !this.shouldKeepWebBackgroundSyncConnected(supportsBackgroundNotifications))) {
+                  if (!suspended && this.userRequestLeases.size > 0) {
+                      this.deferredWebVisibilityTeardown = () => reconcile(reason);
+                      return;
+                  }
+                  this.deferredWebVisibilityTeardown = null;
+                  if (phase === 'paused') return;
+                  phase = 'paused';
+                  this.isForeground = false;
+                  this.markNativeCryptoWorkerBackgroundQuiescent();
+                  setServerReachabilityNetworkAllowed(false);
+                  this.pauseController.pause();
+                  try {
+                      this.disconnectSocketIntentionally();
+                  } catch (error) {
+                      log.log(`Web lifecycle could not disconnect the sync socket: ${error instanceof Error ? error.message : String(error)}`);
+                  }
+                  fireAndForget(stopServerReachabilitySupervisors(), { tag: `Sync.stopServerReachabilitySupervisors.${reason}` });
+                  this.flushBackgroundSyncCheckpointsNow();
+                  return;
+              }
+
+              this.deferredWebVisibilityTeardown = null;
+              const previous = phase;
+              phase = hidden ? 'hidden-connected' : 'visible';
+              if (previous === phase && !recoverVisible) return;
+
+              const tag = `Sync.resumeSync.${reason}`;
+              if (previous === 'paused' || recoverVisible) {
+                  this.isForeground = true;
+                  this.resumeNativeCryptoWorkerDispatchAfterForeground(`${tag}.nativeCryptoWorkerQueue`);
+                  setServerReachabilityNetworkAllowed(true);
+                  this.pauseController.resume();
+              }
+              if (hidden) {
+                  this.flushBackgroundSyncCheckpointsNow();
+                  if (previous === 'paused') {
+                      try {
+                          // Use the normal post-subscription catch-up without starting a foreground refresh.
+                          this.connectSocketWithPostSubscriptionCatchUp();
+                      } catch (error) {
+                          log.log(`Web lifecycle could not reconnect the notification socket: ${error instanceof Error ? error.message : String(error)}`);
+                      }
+                  }
+              } else if (previous !== null || recoverVisible) {
+                  fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: `${tag}.reachability` });
+                  this.resumeAfterForegroundTransition(tag);
+              }
+          };
+
+          const suspend = (reason: string) => {
+              if (suspended) return;
+              suspended = true;
+              this.userRequestLeases.clear();
+              if (phase === 'paused') this.flushBackgroundSyncCheckpointsNow();
+              reconcile(reason);
+          };
+          const restore = (reason: string) => {
+              suspended = false;
+              reconcile(reason);
+          };
+
+          doc.addEventListener('visibilitychange', () => reconcile('visibility'));
+          doc.addEventListener('freeze', () => suspend('freeze'));
+          doc.addEventListener('resume', () => restore('page-lifecycle-resume'));
+          globalThis.addEventListener?.('pagehide', () => suspend('pagehide'));
+          globalThis.addEventListener?.('pageshow', () => restore('pageshow'));
+
+          let observingPermissionChanges = false;
+          if (supportsBackgroundNotifications) {
+              subscribeBrowserNotificationPermissionChange(
+                  () => { if (isHidden()) reconcile('notification-permission'); },
+                  { onWatchingChanges: () => { observingPermissionChanges = true; } },
+              );
+              whenStorageStateSubscriberRegistered((subscribe) => {
+                  subscribe((state, previous) => {
+                      if (state.localSettings.localNotificationsEnabled !== previous.localSettings.localNotificationsEnabled && isHidden()) {
+                          reconcile('notification-settings');
+                      }
+                  });
+                  if (isHidden()) reconcile('notification-settings');
+              });
+          }
+
+          let previousHeartbeatAt = Date.now();
+          const timer = setInterval(() => {
+              const now = Date.now();
+              const elapsedMs = now - previousHeartbeatAt;
+              previousHeartbeatAt = now;
+              this.evaluateSafeCursorLagTripwireNow(now);
+              if (suspended) return;
+              if (isHidden()) {
+                  if (supportsBackgroundNotifications && !observingPermissionChanges && this.readLocalNotificationsEnabled()) {
+                      reconcile('notification-permission-heartbeat');
+                  }
+              } else if (elapsedMs >= this.syncTuning.webLifecycleHeartbeatDriftMs) {
+                  reconcile('lifecycle-heartbeat', true);
+              }
+          }, this.syncTuning.webLifecycleHeartbeatTickMs);
+          (timer as unknown as { unref?: () => void }).unref?.();
+
+          const wasDiscarded = 'wasDiscarded' in doc && doc.wasDiscarded === true;
+          if (wasDiscarded) {
+              syncReliabilityTelemetry.recordCritical('sync.webPage.wasDiscarded', { visibilityState: doc.visibilityState });
+          }
+          reconcile(wasDiscarded ? 'document-was-discarded' : 'visibility', wasDiscarded && !isHidden());
       }
 
       public getSyncTuning(): SyncTuning {
@@ -1900,12 +1912,12 @@ class Sync {
         storage.getState().resetAccountSettingsSyncStatus();
     }
 
-    private activateAccountSettingsScope(accountId: string): AccountSettingsScope | null {
+    private activateAccountSettingsScope(accountId: string): void | Promise<void> {
         const serverId = String(getActiveServerSnapshot().serverId ?? '').trim();
         const scope = createAccountSettingsScope(serverId, accountId);
         if (!scope) {
             this.clearActiveAccountSettingsScope();
-            return null;
+            return;
         }
 
         if (!areAccountSettingsScopesEqual(this.pendingSettingsScope, scope)) {
@@ -1922,7 +1934,7 @@ class Sync {
         migratePendingNotificationActionScopes(scope, legacyScopes);
         migratePendingNotificationNavScopes(scope, legacyScopes);
         actionOperationStore.activateScope(scope);
-        storage.getState().activateSettingsScope(scope, legacyScopes);
+        const activation = storage.getState().activateSettingsScope(scope, legacyScopes);
         storage.getState().activateProfileScope(scope, legacyScopes);
         storage.getState().activatePetsScope(scope, legacyScopes);
         storage.getState().activateSessionLocalStateScope(scope, legacyScopes);
@@ -1937,7 +1949,7 @@ class Sync {
             scope,
             pendingKeys: Object.keys(this.pendingSettings).sort(),
         });
-        return scope;
+        return activation;
     }
 
     private parseAccountIdForSettingsScope(
@@ -1956,11 +1968,6 @@ class Sync {
         }
     }
 
-    private activateAccountSettingsScopeForCredentials(credentials: AuthCredentials): AccountSettingsScope | null {
-        const accountId = this.parseAccountIdForSettingsScope(credentials, 'activate');
-        return accountId ? this.activateAccountSettingsScope(accountId) : null;
-    }
-
     private flushPendingSettingsForCurrentScopeNow(): void {
         if (this.pendingSettingsFlushTimer) {
             clearTimeout(this.pendingSettingsFlushTimer);
@@ -1968,7 +1975,7 @@ class Sync {
         }
         this.pendingSettingsDirty = false;
         if (!this.pendingSettingsScope) return;
-        savePendingAccountSettings(this.pendingSettingsScope, this.pendingSettings);
+        savePendingAccountSettingsPreservingTheme(this.pendingSettingsScope, this.pendingSettings);
     }
 
     private schedulePendingSettingsFlush = () => {
@@ -1990,7 +1997,7 @@ class Sync {
             flush: () => {
                 // Persist pending settings for crash/restart safety.
                 if (this.pendingSettingsScope) {
-                    savePendingAccountSettings(this.pendingSettingsScope, this.pendingSettings);
+                    savePendingAccountSettingsPreservingTheme(this.pendingSettingsScope, this.pendingSettings);
                 }
                 // Trigger server sync (can be retried later).
                 this.settingsSync.invalidate();
@@ -2009,7 +2016,8 @@ class Sync {
         this.serverID = accountId;
         this.admitAccountToActiveHome(accountId);
         setWarmCacheAccountScope(this.serverID);
-        this.activateAccountSettingsScope(accountId);
+        const activation = this.activateAccountSettingsScope(accountId);
+        if (activation) await activation;
         this.changesCursor = loadChangesCursor(this.getChangesCursorScope());
         // Derive a stable per-account key for field-level secret settings.
         // This is separate from the outer settings blob encryption.
@@ -2037,7 +2045,6 @@ class Sync {
     async restore(credentials: AuthCredentials, encryption: Encryption) {
         const accountId = this.parseAccountIdForSettingsScope(credentials, 'restore');
         if (!accountId) throw new Error('Invalid auth token');
-        // NOTE: No awaiting anything here, we're restoring from a disk (ie app restarted)
         this.configureEncryptionRuntime(encryption, accountId);
         this.credentials = credentials;
         this.encryption = encryption;
@@ -2045,7 +2052,8 @@ class Sync {
         this.serverID = accountId;
         this.admitAccountToActiveHome(accountId);
         setWarmCacheAccountScope(this.serverID);
-        this.activateAccountSettingsScope(accountId);
+        const activation = this.activateAccountSettingsScope(accountId);
+        if (activation) await activation;
         this.changesCursor = loadChangesCursor(this.getChangesCursorScope());
         try {
             const keySet = deriveSettingsSecretsKeySet(resolveAccountScopedCryptoMaterialFromCredentials(credentials));
@@ -5658,15 +5666,14 @@ class Sync {
                 ? this.pendingSettings : null,
             settingsSecretsKey: this.settingsSecretsKey,
             settingsSecretsReadKeys: this.settingsSecretsReadKeys,
-            clearPendingSettings: (nextPendingSettings) => {
-                if (settingsScope) {
-                    savePendingAccountSettings(settingsScope, nextPendingSettings);
-                    if (areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)) {
-                        this.pendingSettings = nextPendingSettings;
-                    }
-                    return;
-                }
-                this.pendingSettings = nextPendingSettings;
+            clearPendingSettings: (nextPendingSettings, themeIntent) => {
+                if (settingsScope) savePendingAccountSettings(settingsScope, nextPendingSettings, themeIntent);
+                if (this.pendingSettingsScope !== settingsScope
+                    && !areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)) return;
+                // The durable checkpoint can outlive this run or be retired by another tab.
+                const { themeProfiles: _themeProfiles, ...ordinaryPending } = nextPendingSettings;
+                this.pendingSettings = isThemeProfileCleanupCheckpoint(themeIntent)
+                    ? ordinaryPending : nextPendingSettings;
             },
             onLegacySessionOrganizationImported: ({ pinnedSessionIds }) => {
                 this.handleLegacySessionOrganizationImported({
@@ -5719,9 +5726,10 @@ class Sync {
 
     public prepareAccountSettingsForDaemonSpawn = async (): Promise<PreparedAccountSettingsForDaemonSpawn> => {
         this.flushPendingSettingsForCurrentScopeNow();
+        const capturedScope = this.pendingSettingsScope;
         return await prepareAccountSettingsForDaemonSpawnEngine({
-            settingsScope: this.pendingSettingsScope,
-            pendingSettings: { ...this.pendingSettings },
+            settingsScope: capturedScope,
+            pendingSettings: capturedScope ? loadPendingAccountSettings(capturedScope) : { ...this.pendingSettings },
             getActiveSettingsScope: () => storage.getState().settingsScope,
             getCurrentSettingsVersion: () => storage.getState().settingsVersion,
             flushPendingServerSettings: async () => {
@@ -5731,7 +5739,7 @@ class Sync {
                 const settingsScope = this.pendingSettingsScope;
                 const nextPendingSettings = removeCommittedPendingSettings(this.pendingSettings, submittedPendingSettings);
                 if (settingsScope) {
-                    savePendingAccountSettings(settingsScope, nextPendingSettings);
+                    savePendingAccountSettingsPreservingTheme(settingsScope, nextPendingSettings);
                 }
                 this.pendingSettings = nextPendingSettings;
             },
@@ -6040,7 +6048,7 @@ class Sync {
                           this.resetSessionTranscriptState(sid);
                           this.sessionReceivedMessages.set(sid, receivedMessages.get(sid) ?? new Map());
                       }
-                      this.applyMessages(sid, messages);
+                      this.applyMessages(sid, messages, { notifyActivity: false });
                   },
                   onTaskLifecycleEvent: (event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
                   markMessagesLoaded: (sid) => {
@@ -6124,7 +6132,7 @@ class Sync {
                       isSessionKnown: (id) => this.isSessionKnownOnResolvedOwnerServer(id),
                       request: requestMessages,
                       sessionReceivedMessages: this.sessionReceivedMessages,
-                      applyMessages: (sid, messages) => this.applyMessages(sid, messages),
+                      applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyActivity: false }),
                       onNormalizedMessages: (messages) => ingestWorkspaceMutationMessages(sessionId, messages),
                       onTaskLifecycleEvent: (event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
                       onMessagesPage: (page) => {
@@ -6161,7 +6169,7 @@ class Sync {
                       isSessionKnown: (id) => this.isSessionKnownOnResolvedOwnerServer(id),
                       request: requestMessages,
                       sessionReceivedMessages: this.sessionReceivedMessages,
-                      applyMessages: (sid, messages) => this.applyMessages(sid, messages),
+                      applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyActivity: false }),
                       onTaskLifecycleEvent: (event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
                       markMessagesLoaded: (sid) => {
                           this.publishSessionMessagesHistoryStartCoverage(sid);
@@ -6689,7 +6697,8 @@ class Sync {
           const normalizedMessages = normalizeDirectTranscriptMessages(items);
           if (normalizedMessages.length > 0) {
               const applied = this.applyMessages(sessionId, normalizedMessages, { notifyVoice: false, notifyActivity: true });
-              if (!applied.hasReadyEvent) {
+              // Keep the legacy Direct text fallback for the native and desktop apps.
+              if (!applied.hasReadyEvent && (Platform.OS !== 'web' || this.usesPersistentDesktopSync)) {
                   const sessionMessages = storage.getState().sessionMessages[sessionId];
                   const changedMessages = applied.changed
                       .map((messageId) => sessionMessages?.messagesMap[messageId] ?? null)
@@ -8462,7 +8471,9 @@ class Sync {
               markSessionTranscriptDeferred: (sessionId, marker) => this.markSessionTranscriptDeferred(sessionId, marker),
               markSessionTranscriptStale: (sessionId, marker) => this.markSessionTranscriptStale(sessionId, marker),
               markSessionStateHydrationDeferred: (sessionId) => this.markSessionStateHydrationDeferred(sessionId),
-              onReadyProjectionAdvance: (sessionId, seq) => this.notifyReadyProjectionAdvance(sessionId, seq),
+              onReadyProjection: (sessionId, { seq, advancesUnreadProjection }) => {
+                  this.notifyReadyFromSocketProjection(sessionId, seq, advancesUnreadProjection, sourceServerId);
+              },
               assumeUsers: (userIds) => this.assumeUsers(userIds),
               applyTodoSocketUpdates: (changes) => this.applyTodoSocketUpdates(changes),
               invalidateMachines: () => this.machinesSync.invalidate(),
@@ -8577,53 +8588,134 @@ class Sync {
         );
     }
 
-    private shouldNotifyReadyProjectionSeq(sessionId: string, seq: number | null): boolean {
-        if (seq === null) return true;
-        if (!Number.isFinite(seq)) return true;
-        const normalizedSeq = Math.trunc(seq);
-        const previous = this.readyNotificationProgressBySessionId[sessionId];
-        if (previous && previous.seq >= normalizedSeq) return false;
+    private readLocalNotificationsEnabled(): boolean {
+        if (isBrowserLocalSettingsRuntime()) return loadLocalSettings().localNotificationsEnabled !== false;
+        try {
+            if (typeof storage !== 'undefined' && typeof storage.getState === 'function') {
+                return storage.getState().localSettings.localNotificationsEnabled !== false;
+            }
+        } catch {
+            // `storage` can still be in module initialization when `new Sync()` runs via a cycle.
+        }
+        return loadLocalSettings().localNotificationsEnabled !== false;
+    }
+
+    private shouldKeepWebBackgroundSyncConnected(supportsBackgroundNotifications: boolean): boolean {
+        return supportsBackgroundNotifications
+            && this.readLocalNotificationsEnabled()
+            && readBrowserNotificationPermission() === 'granted';
+    }
+
+    private canApplyLiveTranscriptReadyForSession(
+        sessionId: string,
+        sourceServerId?: string | null,
+        readySeq?: number | null,
+    ): boolean {
+        const session = storage.getState().sessions[sessionId];
+        if (!session) return false;
+        const canDecrypt = session.encryptionMode === 'plain'
+            || Boolean(this.encryption?.getSessionEncryption(sessionId));
+        if (!canDecrypt) return false;
+        const deferredSeq = readDeferredTranscriptDurableSeq(this.deferredTranscriptState, sessionId);
+        if (typeof readySeq === 'number' && Number.isFinite(readySeq) && deferredSeq !== null && deferredSeq >= Math.trunc(readySeq)) {
+            return false;
+        }
+        if (this.syncTuning.sessionRealtimeProjectionMode !== 'enabled') {
+            return true;
+        }
+        const consumption = resolveSessionLiveConsumption(sessionId, sourceServerId);
+        return consumption.isVisible || consumption.isFullContentConsumer;
+    }
+
+    private setReadyNotificationProgress(sessionId: string, progress: ReadyNotificationProgress): void {
+        const previousActivity = this.readyNotificationProgressBySessionId[sessionId]?.activity;
         this.readyNotificationProgressBySessionId = {
             ...this.readyNotificationProgressBySessionId,
-            [sessionId]: {
-                seq: normalizedSeq,
-                transcriptNotified: false,
-            },
+            [sessionId]: progress,
         };
-        return true;
+        // A newer occurrence can replace a pending one before its transcript arrives.
+        if (previousActivity?.pending && progress.activity && progress.activity.seq > previousActivity.seq) {
+            notifyActivityReady(sessionId, [], previousActivity.seq);
+        }
     }
 
-    private shouldNotifyReadyFromMessages(sessionId: string, seq: number | null): boolean {
-        if (seq === null) return true;
-        if (!Number.isFinite(seq)) return true;
+    private advanceReadyProjectionProgress(
+        sessionId: string,
+        seq: number | null,
+        wantActivity: boolean,
+    ): Readonly<{ notifyVoice: boolean; notifyActivity: boolean }> {
+        if (seq === null || !Number.isFinite(seq)) {
+            return { notifyVoice: true, notifyActivity: wantActivity };
+        }
         const normalizedSeq = Math.trunc(seq);
         const previous = this.readyNotificationProgressBySessionId[sessionId];
-        if (!previous || previous.seq < normalizedSeq) {
-            this.readyNotificationProgressBySessionId = {
-                ...this.readyNotificationProgressBySessionId,
-                [sessionId]: {
-                    seq: normalizedSeq,
-                    transcriptNotified: true,
-                },
-            };
-            return true;
+        const notifyVoice = !previous || normalizedSeq > previous.seq;
+        const activity = previous?.activity;
+        const hasNewActivity = !activity || normalizedSeq > activity.seq;
+        const hasPendingActivity = activity?.seq === normalizedSeq && activity.pending;
+        const notifyActivity = hasNewActivity ? wantActivity || !notifyVoice : wantActivity && hasPendingActivity;
+        if (!notifyVoice && !hasNewActivity && !notifyActivity) {
+            return { notifyVoice: false, notifyActivity: false };
         }
-        if (previous.seq === normalizedSeq && previous.transcriptNotified === false) {
-            this.readyNotificationProgressBySessionId = {
-                ...this.readyNotificationProgressBySessionId,
-                [sessionId]: {
-                    seq: normalizedSeq,
-                    transcriptNotified: true,
-                },
-            };
-            return true;
-        }
-        return false;
+        this.setReadyNotificationProgress(sessionId, {
+            seq: Math.max(normalizedSeq, previous?.seq ?? normalizedSeq),
+            transcriptNotified: !notifyVoice && previous?.transcriptNotified === true,
+            activity: hasNewActivity || notifyActivity ? { seq: normalizedSeq, pending: !notifyActivity } : activity ?? null,
+        });
+        return { notifyVoice, notifyActivity };
     }
 
-    private notifyReadyProjectionAdvance(sessionId: string, seq: number): void {
-        if (!this.shouldNotifyReadyProjectionSeq(sessionId, seq)) return;
-        voiceHooks.onReady(sessionId, []);
+    private advanceReadyFromMessagesProgress(
+        sessionId: string,
+        seq: number | null,
+        options: Readonly<{ notifyVoice: boolean; notifyActivity: boolean }>,
+    ): Readonly<{ notifyVoice: boolean; notifyActivity: boolean }> {
+        if (seq === null || !Number.isFinite(seq)) {
+            return {
+                notifyVoice: options.notifyVoice,
+                notifyActivity: options.notifyActivity,
+            };
+        }
+        const normalizedSeq = Math.trunc(seq);
+        const previous = this.readyNotificationProgressBySessionId[sessionId];
+        const advancesTranscript = !previous || previous.seq < normalizedSeq;
+        const matchesTranscript = previous?.seq === normalizedSeq;
+        const shouldNotifyVoice = options.notifyVoice
+            && (advancesTranscript || (matchesTranscript && !previous?.transcriptNotified));
+        const previousActivity = previous?.activity ?? null;
+        const shouldNotifyActivity = previousActivity?.seq === normalizedSeq
+            ? previousActivity.pending
+            : options.notifyActivity && advancesTranscript && (!previousActivity || normalizedSeq > previousActivity.seq);
+        if (
+            advancesTranscript || shouldNotifyVoice || shouldNotifyActivity
+        ) {
+            this.setReadyNotificationProgress(sessionId, {
+                seq: Math.max(normalizedSeq, previous?.seq ?? normalizedSeq),
+                transcriptNotified: shouldNotifyVoice || (!advancesTranscript && previous?.transcriptNotified === true),
+                activity: shouldNotifyActivity ? { seq: normalizedSeq, pending: false } : previousActivity,
+            });
+        }
+        return {
+            notifyVoice: shouldNotifyVoice,
+            notifyActivity: shouldNotifyActivity,
+        };
+    }
+
+    private notifyReadyFromSocketProjection(
+        sessionId: string,
+        seq: number,
+        advancesUnreadProjection: boolean,
+        sourceServerId?: string | null,
+    ): void {
+        if (!advancesUnreadProjection && (Platform.OS !== 'web' || this.usesPersistentDesktopSync)) return;
+        const wantActivity = !this.canApplyLiveTranscriptReadyForSession(sessionId, sourceServerId, seq);
+        const decision = this.advanceReadyProjectionProgress(sessionId, seq, wantActivity);
+        if (advancesUnreadProjection && decision.notifyVoice) {
+            voiceHooks.onReady(sessionId, []);
+        }
+        if (decision.notifyActivity) {
+            notifyActivityReady(sessionId, [], seq);
+        }
     }
 
     private applyMessages = (
@@ -8666,7 +8758,26 @@ class Sync {
         }
         const notifyVoice = options?.notifyVoice !== false;
         const notifyActivity = options?.notifyActivity ?? notifyVoice;
-        if (notifyVoice || notifyActivity) {
+        const pending = this.readyNotificationProgressBySessionId[sessionId]?.activity;
+        const completedPendingSeq = pending?.pending
+            && pending.seq !== result.latestReadyEventSeq
+            && result.readyEventSeqs?.includes(pending.seq)
+            && this.advanceReadyFromMessagesProgress(sessionId, pending.seq, {
+                notifyVoice: false,
+                notifyActivity: false,
+            }).notifyActivity
+            ? pending.seq : null;
+        const readyDecision = result.hasReadyEvent
+            ? this.advanceReadyFromMessagesProgress(sessionId, result.latestReadyEventSeq, {
+                notifyVoice,
+                notifyActivity,
+            })
+            : { notifyVoice: false, notifyActivity: false };
+        if (completedPendingSeq !== null) {
+            // This page also contains a later Ready, so its message preview can belong to a newer turn.
+            notifyActivityReady(sessionId, [], completedPendingSeq);
+        }
+        if (notifyVoice || notifyActivity || readyDecision.notifyActivity) {
             let m: Message[] = [];
             for (let messageId of result.changed) {
                 const message = storage.getState().sessionMessages[sessionId].messagesMap[messageId];
@@ -8680,13 +8791,11 @@ class Sync {
             if (notifyVoice && liveEffectMessages.length > 0) {
                 voiceHooks.onMessages(sessionId, liveEffectMessages);
             }
-            if (result.hasReadyEvent && this.shouldNotifyReadyFromMessages(sessionId, result.latestReadyEventSeq)) {
-                if (notifyVoice) {
-                    voiceHooks.onReady(sessionId, liveEffectMessages);
-                }
-                if (notifyActivity) {
-                    notifyActivityReady(sessionId, liveEffectMessages, result.latestReadyEventSeq);
-                }
+            if (readyDecision.notifyVoice) {
+                voiceHooks.onReady(sessionId, liveEffectMessages);
+            }
+            if (readyDecision.notifyActivity) {
+                notifyActivityReady(sessionId, liveEffectMessages, result.latestReadyEventSeq);
             }
         }
         return result;

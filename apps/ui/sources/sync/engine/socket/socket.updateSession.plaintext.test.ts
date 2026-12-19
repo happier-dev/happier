@@ -1282,7 +1282,7 @@ describe('socket update handling: plaintext update-session', () => {
         }));
     });
 
-    it('reports ready cursor projection advances once for update-session payloads', async () => {
+    it('reports explicit socket Ready projections and flags only an unread advance', async () => {
         vi.useFakeTimers();
         storage.getState().applySessions([{
             ...buildSession('s1'),
@@ -1290,7 +1290,7 @@ describe('socket update handling: plaintext update-session', () => {
             latestReadyEventSeq: 3,
         }]);
         markSessionVisible('s1');
-        const onReadyProjectionAdvance = vi.fn();
+        const onReadyProjection = vi.fn();
         const applySessions = vi.fn<HandleUpdateContainerBaseParams['applySessions']>((sessions) => {
             storage.getState().applySessions(sessions.map((session) => ({
                 ...session,
@@ -1298,7 +1298,7 @@ describe('socket update handling: plaintext update-session', () => {
             })) as Session[]);
         });
         const params = buildBaseParams({
-            onReadyProjectionAdvance,
+            onReadyProjection,
             applySessions,
         });
 
@@ -1318,8 +1318,10 @@ describe('socket update handling: plaintext update-session', () => {
         await handleUpdateContainer({ ...params, updateData: { ...updateData, id: 'u_ready_projection_replay', seq: 13 } });
         await vi.runAllTimersAsync();
 
-        expect(onReadyProjectionAdvance).toHaveBeenCalledTimes(1);
-        expect(onReadyProjectionAdvance).toHaveBeenCalledWith('s1', 4);
+        expect(onReadyProjection.mock.calls).toEqual([
+            ['s1', { seq: 4, advancesUnreadProjection: true }],
+            ['s1', { seq: 4, advancesUnreadProjection: false }],
+        ]);
     });
 
     it('applies the first durable session update immediately and coalesces trailing updates without dropping queued fields', async () => {
