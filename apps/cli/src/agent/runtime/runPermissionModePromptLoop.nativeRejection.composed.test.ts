@@ -64,6 +64,97 @@ function createReplacementProviderHandoff(
 }
 
 describe('native prompt loop non-admission recovery', () => {
+    it('dispatches the first admitted input to the live launch-only conversation when its permission already matches', async () => {
+        const abort = new AbortController();
+        const agentId = 'acme-launch-only';
+        const sessionId = 'launch-only-first-input';
+        const providerSessionId = 'new-native-conversation';
+        const directory = '/tmp/launch-only-first-input';
+        const contributions = createExternalContributionFixtures(agentId);
+        const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+            mode => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
+        const metadata = createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 });
+        const session = createMutableApiSessionClientFixture({ sessionId, metadata, overrides: {
+            // Session persistence re-admits the exact original input before native dispatch.
+            reconcileSessionInputForProviderDispatch: async ({ localId }) => localId === 'first-input' ? 'admitted' : 'withdrawn',
+            enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }),
+            enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: false }),
+        } });
+        const permissionHandler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[LaunchOnly]' });
+        permissionHandler.setPermissionMode('default');
+        const deliveries: string[] = [];
+        const causalPermissionAuthority = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } as const;
+        const plan = await createNativeAgentRuntimeSessionPlanFixture({
+            backend: contributions.backend, agent: contributions.agent, lease: createLease(agentId),
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+            runtime: { sessions: { async open(request) {
+                // Native boundary: an empty conversation is live but cannot be loaded
+                // from the provider's history until it has accepted its first input.
+                if (request.kind !== 'create') throw new Error('Empty native conversation not found');
+                if (request.configuration?.permissionIntent.value !== 'default') throw new Error('Unexpected launch permission');
+                let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+                let sequence = 0;
+                const emit = (event: Record<string, unknown>) => listener?.({
+                    sessionId, sequence: ++sequence, emittedAtMs: sequence, ...event,
+                } as AgentSessionRuntimeEvent);
+                return {
+                    async send(input) {
+                        deliveries.push(...input.inputIds);
+                        emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                        emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                        emit({ kind: 'turn-complete', turnId: input.delivery.turnId });
+                        return { status: 'admitted' };
+                    },
+                    watch(next) {
+                        listener = next;
+                        emit({ kind: 'provider-session-id', providerSessionId });
+                        return { dispose() { listener = undefined; } };
+                    },
+                    dispose() {},
+                };
+            } } },
+            sessionInput: buildPluginSessionBindingInput({
+                credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+                directory,
+            }),
+        });
+        const created = await plan.config.createSessionRuntime({
+            directory, metadata, machineId: 'machine', session, transcriptSession: session,
+            messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler,
+            getPermissionMode: () => permissionHandler.getPermissionMode(),
+            setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        } as Parameters<typeof plan.config.createSessionRuntime>[0]);
+        const runtime = created.operations;
+        queue.push({ text: 'first signed input', localId: 'first-input', userMessageSeq: 1, causalPermissionAuthority },
+            { permissionMode: 'default', causalPermissionAuthority });
+        try {
+            await expect(runPermissionModePromptLoop({
+                providerName: 'Launch-only Agent', agentMessageType: 'copilot', explicitPermissionMode: undefined,
+                session, messageQueue: queue, permissionHandler, runtime, startRuntimeBeforeFirstPrompt: true,
+                createOverrideSynchronizer: isStarted => createRuntimeOverrideSynchronizers({
+                    agentTargetKey: `agent:test/${agentId}`, session, isStarted,
+                    runtime: createRuntimeOverrideTarget({
+                        runtime,
+                        transitionModelSelection: async () => { throw new Error('Unexpected model transition'); },
+                    }),
+                }),
+                messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
+                keepAlive() {}, setThinking() {}, sendReady() { abort.abort(); },
+                currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+                formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
+                onPromptFailure: error => { throw error; },
+            })).resolves.toBeUndefined();
+            expect(deliveries).toEqual(['first-input']);
+            expect(runtime.readSessionIdentity().sessionId).toBe(providerSessionId);
+            await expect(runtime.updateSessionRuntimeConfig({ permissionMode: 'read-only' }))
+                .resolves.toMatchObject({ status: 'unsupported' });
+        } finally {
+            abort.abort();
+            await runtime.resetOrDisposeRuntime();
+        }
+    });
+
     it.each(['typed_open', 'uncoded_open', 'dispose'] as const)('settles a failed native replacement and reopens only when the next input arrives (%s)', async failure => {
         const abort = new AbortController();
         const agentId = 'acme-replacement-recovery';

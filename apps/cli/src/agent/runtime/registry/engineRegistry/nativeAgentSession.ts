@@ -4422,6 +4422,14 @@ export function createNativeAgentSessionOperations(
                 }, NATIVE_AGENT_RUNTIME_ENDED_CODE);
             }
             if (directFacets.configuration.declared === false || !configuration) {
+                const { permissionMode, ...otherUpdates } = update;
+                const permissionIntent = parsePermissionIntentAlias(permissionMode);
+                // The successful native open already received this permission intent.
+                if (configuration && permissionIntent !== null && configuration.permissionIntent.value === permissionIntent
+                    && Object.keys(otherUpdates).length === 0 && !directFacets.resolveMcpToolPolicy
+                    && (!directFacets.getWorkspaceWrites || directFacets.getWorkspaceWrites() === configuration.workspaceWrites)) {
+                    return reportOutcome({ status: 'applied', timing: 'current_window' });
+                }
                 return reportOutcome({
                     status: 'unsupported',
                     timing: 'not_applicable',
