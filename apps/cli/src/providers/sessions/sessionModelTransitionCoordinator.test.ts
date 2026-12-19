@@ -3522,6 +3522,66 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.publishActive).not.toHaveBeenCalled();
   });
 
+  it.each(['confirmed', 'publisher withdrawn'] as const)(
+    'refreshes restart-only Provider catalog facts without restarting its first Turn: %s',
+    async (readback) => {
+      const connectionId = ProviderConnectionIdSchema.parse('pc_restart_only');
+      const selection = { ...provider(connectionId, 'current-model'), providerConnectionId: connectionId };
+      const basis = runtimeBindingBasis(connectionId, 'https://provider.example/v1', 'restart_session');
+      const metadata = { ...providerBindingMetadata(connectionId, selection.modelId), runtimeBindingBasis: basis };
+      const initialTarget = {
+        ...authorized(selection, 'restart_session'),
+        providerBinding: runtimeBinding(connectionId, selection.modelId, basis),
+        sessionBindingMetadata: metadata,
+        runtimeBindingBasis: basis,
+      } satisfies AuthorizedSessionModelTransitionTarget;
+      const refreshedModel = { ...metadata.model, name: 'Updated model name' };
+      const refreshedMetadata = { ...metadata, model: refreshedModel };
+      let publisherCurrent = true;
+      const harness = createHarness({
+        initialTarget, initialActiveTargetConfirmed: false,
+        checkCurrentPublisherAuthority: async () => publisherCurrent,
+        readRuntimeModelId: () => {
+          if (readback === 'confirmed') return selection.modelId;
+          publisherCurrent = false;
+          return null;
+        },
+      });
+      const authorize = createSessionModelTransitionAuthorizer({
+        sessionId: 'session-restart-only', machineId: 'machine-a', agentId: 'claude',
+        agentTargetKey: selection.agentTargetKey, nativeModelApplyPolicy: 'restart_session',
+        readActiveTarget: harness.coordinator.readActiveTarget,
+        authorizeProviderTarget: async () => ({ selection, policy: 'restart_session', model: refreshedModel,
+          sessionBindingMetadata: refreshedMetadata, runtimeBindingBasis: basis }),
+      });
+      harness.authorize.mockImplementation(authorize);
+      // ACP accepts the binding at launch and refuses to apply a binding through configuration updates.
+      harness.applyRuntime.mockResolvedValue({ status: 'failed', reason: 'acp_provider_binding_update_unsupported' });
+      const reopen = vi.fn(async () => {});
+      const dispatch = vi.fn(async () => {});
+      try {
+        const result = await harness.coordinator.submit(selection, {
+          source: 'prompt',
+          restartRuntime: { run: reopen },
+          runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch }); },
+        });
+        if (readback === 'confirmed') {
+          expect(result).toMatchObject({ ok: true, activeSelection: selection });
+          expect(dispatch).toHaveBeenCalledTimes(1);
+          expect(harness.publishActive).toHaveBeenCalledWith(
+            expect.objectContaining({ sessionBindingMetadata: refreshedMetadata }), 'runtime_readback',
+          );
+        } else {
+          expect(result).toMatchObject({ ok: false, status: 'owner_unavailable' });
+          expect(dispatch).not.toHaveBeenCalled();
+          expect(harness.publishActive).not.toHaveBeenCalled();
+        }
+        expect(reopen).not.toHaveBeenCalled();
+        expect(harness.applyRuntime).not.toHaveBeenCalled();
+      } finally { await harness.coordinator.dispose(); }
+    },
+  );
+
   it('preserves each active raw managed basis projection when restart-only reauthorization is canonically equal', async () => {
     const active = provider('pc_managed', 'old');
     const connectionId =

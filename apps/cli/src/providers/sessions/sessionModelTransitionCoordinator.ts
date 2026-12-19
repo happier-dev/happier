@@ -1312,11 +1312,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return;
     }
 
+    const retainsOpenedTarget = !requiresConnectedAccountRestart
+      && !requiresTeamReopen
+      && sameAuthorizedTarget(activeTarget, target);
     if (
       proposal.restartRuntime?.required !== true
-      && !requiresConnectedAccountRestart
-      && !requiresTeamReopen
-      && sameAuthorizedTarget(activeTarget, target)
+      && retainsOpenedTarget
       && samePublishedActiveFacts(activeTarget, target)
     ) {
       armedSelection = null;
@@ -1428,16 +1429,27 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
 
     if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
+    const restart = proposal.restartRuntime;
+    const refresh = target.policy === 'restart_session' && restart?.required !== true && retainsOpenedTarget
+      ? await runWithCurrentPublisherPermit(async () => {
+        // Refresh catalog facts using proof from the already-open binding.
+        proposal.effectStarted = true;
+        return await recoverAppliedTargetFromRuntimeReadback(proposal, target);
+      })
+      : null;
+    if (refresh?.status === 'completed' && refresh.value.recovered) return;
+
     let forwardEffectObservationRevision = runtimeObservationRevision;
     let replacementLifetimeEnded = false;
-    const permittedApply = await runWithCurrentPublisherPermit(async () => {
+    // Unproven readback can fall back to a restart. Admit that runtime effect
+    // under the current publisher because the readback has awaited its owner.
+    const permittedApply = refresh?.status === 'blocked' ? refresh : await runWithCurrentPublisherPermit(async () => {
       // This immediate invocation is the runtime-effect boundary. From this
       // synchronous point onward, the operation must reconcile the effect it
       // may have caused.
       proposal.effectStarted = true;
       forwardEffectObservationRevision = runtimeObservationRevision;
       expectedRuntimeEffectModelId = target.selection.modelId;
-      const restart = proposal.restartRuntime;
       let applied: SessionModelTransitionApplyResult = target.policy === 'restart_session' || restart?.required === true
         ? { status: 'requires_restart' as const }
         : await safelyApply(target);
