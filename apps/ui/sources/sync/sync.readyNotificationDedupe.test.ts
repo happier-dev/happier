@@ -568,7 +568,9 @@ describe('Sync ready notification dedupe', () => {
             expect(observedActivityReady).not.toHaveBeenCalled();
 
             if (source === 'mixed history page') {
-                syncForTest.applyMessages(sessionId, [readyMessage(4), readyMessage(8)], {
+                syncForTest.applyMessages(sessionId, [
+                    readyMessage(4), assistantTextMessage(7, 'Later turn output'), readyMessage(8),
+                ], {
                     notifyVoice: false, notifyActivity: false,
                 });
             } else {
@@ -590,6 +592,33 @@ describe('Sync ready notification dedupe', () => {
             expect(storage.getState().sessions[sessionId]?.latestReadyEventSeq).toBe(8);
         },
     );
+
+    it.each(['projection', 'transcript'] as const)('delivers both live Ready alerts when a newer %s arrives before the older transcript', async (source) => {
+        const { sync } = await import('./sync');
+        const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
+        const sessionId = 's-overlapping-ready';
+        storage.getState().applySessions([createSession(sessionId, { seq: 8 })]);
+        syncForTest.credentials = { token: 'test-token', secret: 'test-secret' };
+        syncForTest.encryption = { getSessionEncryption: () => null };
+        markSessionVisible(sessionId);
+
+        const first = readyProjectionUpdate(sessionId, 4);
+        const second = readyProjectionUpdate(sessionId, 8);
+        await syncForTest.handleUpdate(first);
+        if (source === 'projection') {
+            await syncForTest.handleUpdate(second);
+        } else {
+            syncForTest.applyMessages(sessionId, [readyMessage(8)]);
+        }
+        syncForTest.applyMessages(sessionId, [readyMessage(4), readyMessage(8)], {
+            notifyVoice: false, notifyActivity: false,
+        });
+        await syncForTest.handleUpdate(first);
+        await syncForTest.handleUpdate(second);
+
+        expect(observedActivityReady).toHaveBeenNthCalledWith(1, sessionId, [], 4);
+        expect(observedActivityReady.mock.calls.map(([, , seq]) => seq)).toEqual([4, 8]);
+    });
 
     it('notifies immediately when a deferred hidden ready message is followed by opening the session before update-session arrives', async () => {
         const { sync } = await import('./sync');

@@ -8627,6 +8627,18 @@ class Sync {
         return consumption.isVisible || consumption.isFullContentConsumer;
     }
 
+    private setReadyNotificationProgress(sessionId: string, progress: ReadyNotificationProgress): void {
+        const previousActivity = this.readyNotificationProgressBySessionId[sessionId]?.activity;
+        this.readyNotificationProgressBySessionId = {
+            ...this.readyNotificationProgressBySessionId,
+            [sessionId]: progress,
+        };
+        // A newer occurrence can replace a pending one before its transcript arrives.
+        if (previousActivity?.pending && progress.activity && progress.activity.seq > previousActivity.seq) {
+            notifyActivityReady(sessionId, [], previousActivity.seq);
+        }
+    }
+
     private advanceReadyProjectionProgress(
         sessionId: string,
         seq: number | null,
@@ -8645,14 +8657,11 @@ class Sync {
         if (!notifyVoice && !hasNewActivity && !notifyActivity) {
             return { notifyVoice: false, notifyActivity: false };
         }
-        this.readyNotificationProgressBySessionId = {
-            ...this.readyNotificationProgressBySessionId,
-            [sessionId]: {
-                seq: Math.max(normalizedSeq, previous?.seq ?? normalizedSeq),
-                transcriptNotified: !notifyVoice && previous?.transcriptNotified === true,
-                activity: hasNewActivity || notifyActivity ? { seq: normalizedSeq, pending: !notifyActivity } : activity ?? null,
-            },
-        };
+        this.setReadyNotificationProgress(sessionId, {
+            seq: Math.max(normalizedSeq, previous?.seq ?? normalizedSeq),
+            transcriptNotified: !notifyVoice && previous?.transcriptNotified === true,
+            activity: hasNewActivity || notifyActivity ? { seq: normalizedSeq, pending: !notifyActivity } : activity ?? null,
+        });
         return { notifyVoice, notifyActivity };
     }
 
@@ -8680,14 +8689,11 @@ class Sync {
         if (
             advancesTranscript || shouldNotifyVoice || shouldNotifyActivity
         ) {
-            this.readyNotificationProgressBySessionId = {
-                ...this.readyNotificationProgressBySessionId,
-                [sessionId]: {
-                    seq: Math.max(normalizedSeq, previous?.seq ?? normalizedSeq),
-                    transcriptNotified: shouldNotifyVoice || (!advancesTranscript && previous?.transcriptNotified === true),
-                    activity: shouldNotifyActivity ? { seq: normalizedSeq, pending: false } : previousActivity,
-                },
-            };
+            this.setReadyNotificationProgress(sessionId, {
+                seq: Math.max(normalizedSeq, previous?.seq ?? normalizedSeq),
+                transcriptNotified: shouldNotifyVoice || (!advancesTranscript && previous?.transcriptNotified === true),
+                activity: shouldNotifyActivity ? { seq: normalizedSeq, pending: false } : previousActivity,
+            });
         }
         return {
             notifyVoice: shouldNotifyVoice,
@@ -8767,7 +8773,11 @@ class Sync {
                 notifyActivity,
             })
             : { notifyVoice: false, notifyActivity: false };
-        if (notifyVoice || notifyActivity || readyDecision.notifyActivity || completedPendingSeq !== null) {
+        if (completedPendingSeq !== null) {
+            // This page also contains a later Ready, so its message preview can belong to a newer turn.
+            notifyActivityReady(sessionId, [], completedPendingSeq);
+        }
+        if (notifyVoice || notifyActivity || readyDecision.notifyActivity) {
             let m: Message[] = [];
             for (let messageId of result.changed) {
                 const message = storage.getState().sessionMessages[sessionId].messagesMap[messageId];
@@ -8783,9 +8793,6 @@ class Sync {
             }
             if (readyDecision.notifyVoice) {
                 voiceHooks.onReady(sessionId, liveEffectMessages);
-            }
-            if (completedPendingSeq !== null) {
-                notifyActivityReady(sessionId, liveEffectMessages, completedPendingSeq);
             }
             if (readyDecision.notifyActivity) {
                 notifyActivityReady(sessionId, liveEffectMessages, result.latestReadyEventSeq);
