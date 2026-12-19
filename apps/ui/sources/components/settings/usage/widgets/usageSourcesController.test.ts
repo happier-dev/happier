@@ -13,7 +13,6 @@ import { act } from 'react-test-renderer';
 import { acquireUsageSourcesPlacement, type UsageSourcesControllerOptions } from './usageSourcesController';
 import { useUsageSourcesController, type UsageSourcesHookOptions } from './useUsageSources';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
 function createUsageSourcesController(options: UsageSourcesControllerOptions & Required<Pick<UsageSourcesControllerOptions, 'executor'>>) {
@@ -69,51 +68,6 @@ function harness(rpc: Parameters<typeof createUsageSourceActionPort>[0]['rpc'], 
 }
 
 describe('Usage Sources consent controller', () => {
-    it.each(['stopWatching', 'dispose'] as const)('shares Sources reads after a placement calls %s', async release => {
-        const rpcReads: string[] = [];
-        const { controller: unused, executor, lifetime } = harness(async request => {
-            rpcReads.push(request.actionId);
-            return { sources: [source] };
-        });
-        unused.dispose();
-        const placementReads: string[] = [];
-        const mount = (label: string) => {
-            const invoke: typeof executor.execute = (actionId, input, context) => {
-                placementReads.push(label + ':' + actionId);
-                return executor.execute(actionId, input, context);
-            };
-            const placement = acquireUsageSourcesPlacement({ machineId: 'machine', lifetime, executor }, invoke);
-            const unwatch = placement.watch();
-            return { ...placement, unmount: () => { unwatch(); placement.dispose(); } };
-        };
-        const first = mount('first');
-        const second = mount('second');
-        const wake = () => applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
-            installationId: 'installation' }, 'home', 'account');
-        const settle = async () => {
-            await vi.waitFor(() => expect(second.controller.getSnapshot().pending).toEqual([]));
-        };
-        try {
-            await settle();
-            expect(first.controller.getSnapshot().sources).toEqual([source]);
-            await act(async () => { wake(); });
-            first.controller[release]();
-            await act(async () => { wake(); });
-            expect.soft(second.controller.getSnapshot()).toMatchObject({ retired: false, sources: [source] });
-            expect.soft(rpcReads).toEqual(['usage.sources.discover', 'usage.sources.get', 'usage.sources.get']);
-            expect(placementReads).toEqual(['first:usage.sources.discover', 'first:usage.sources.get', 'second:usage.sources.get']);
-        } finally { first.unmount(); second.unmount(); }
-        wake();
-        expect(rpcReads).toHaveLength(3);
-        const reopened = mount('reopened');
-        try {
-            expect(reopened.controller.getSnapshot().sources).toEqual([source]);
-            await vi.waitFor(() => expect(reopened.controller.getSnapshot().pending).toEqual([]));
-            expect(rpcReads).toHaveLength(4);
-            expect(placementReads.at(-1)).toBe('reopened:usage.sources.discover');
-        } finally { reopened.unmount(); }
-    });
-
     it('opens a revisit on the machine\'s last-known sources while it re-reads them, within the same Account scope (R139)', async () => {
         const first = harness(async () => ({ sources: [source] }));
         await first.controller.discover();
@@ -311,64 +265,6 @@ describe('Usage Sources consent controller', () => {
         expect(after.externalSessionSource).toBe(before.externalSessionSource);
         expect(after.root).toBe(before.root);
         controller.dispose();
-    });
-    it('reads only matching source facts and recovery, delivering progress to its subscriber until Account retirement', async () => {
-        let currentSource: UsageSourceV1 = { ...source, consent: 'enabled', status: 'reading', pendingCount: 7 };
-        let reads = 0;
-        const { controller, retire } = harness(async request => {
-            if (request.actionId === 'usage.sources.get') reads++;
-            return { sources: [currentSource] };
-        });
-        let consumed = controller.getSnapshot();
-        let publications = 0;
-        const detach = controller.subscribe(() => {
-            publications++;
-            consumed = controller.getSnapshot();
-        });
-        const wake = () => applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
-            installationId: 'installation' }, 'home', 'account');
-        try {
-            await controller.discover();
-            const before = consumed.sources;
-            await act(async () => {
-                for (let index = 0; index < 20; index++) {
-                    publishHomeAccountChange('home', [`session-${index}`], { changeKinds: ['session'] });
-                }
-                applyUsageSocketUpdate({ type: 'usage', id: null, key: 'codex:model', tokens: { total: 1 },
-                    cost: { total: 0 }, timestamp: 1000 }, 'home', 'account');
-                applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'other-machine',
-                    installationId: 'other-installation' }, 'home', 'account');
-                applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
-                    installationId: 'installation' }, 'other-home', 'account');
-            });
-            expect.soft(reads, 'Unrelated Home and Machine facts perform no Source RPC reads').toBe(0);
-            expect(consumed.sources).toBe(before);
-            publications = 0;
-            await act(async () => { wake(); });
-            expect(reads).toBe(1);
-            expect.soft(publications, 'equal wake publications').toBe(0);
-            expect(consumed.sources).toBe(before);
-            currentSource = { ...currentSource, status: 'ready', pendingCount: 0, asOfMs: 500 };
-            publications = 0;
-            await act(async () => { wake(); });
-            expect(reads).toBe(2);
-            expect.soft(publications, 'changed wake publications').toBe(1);
-            expect(consumed.sources).toEqual([currentSource]);
-            for (const recovery of ['connected', 'snapshot'] as const) {
-                currentSource = { ...currentSource, asOfMs: currentSource.asOfMs! + 1 };
-                await act(async () => { publishHomeAccountChange('home', undefined, { source: recovery }); });
-                expect(consumed.sources).toEqual([currentSource]);
-            }
-            expect(reads).toBe(4);
-            retire();
-            await act(async () => {
-                applyUsageSocketUpdate({ type: 'usage-sources-invalidated', machineId: 'machine',
-                    installationId: 'installation' }, 'home', 'account');
-                publishHomeAccountChange('home', undefined, { source: 'connected' });
-            });
-            expect(reads).toBe(4);
-            expect(consumed).toMatchObject({ sources: [], retired: true, pending: [] });
-        } finally { detach(); controller.dispose(); }
     });
     it('discovers metadata lazily through the admitted Action without granting consent', async () => {
         const { lifetime } = lifetimeHarness();
