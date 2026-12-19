@@ -120,7 +120,11 @@ import { readProviderConnectionSourceCatalog, projectProviderConnectionSourceCat
 import type { ProviderSourceModelCatalogRequest, ProviderSourceModelCatalogResult } from './sourceCatalog';
 import { createProviderSourceCatalogRevision, projectCurrentProviderSourceModelCatalogs } from './sourceCatalog';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { createAccountScopedProviderModelProjectionReader, type AccountScopedProviderReadInput } from './remoteProjection';
+import {
+  createAccountScopedProviderModelProjectionReader,
+  withLocalAdmittedProviderModelProjection,
+  type AccountScopedProviderReadInput,
+} from './remoteProjection';
 import { createConnectedAccountModelObserver, projectManagedConnectedAccountModelCatalogs, readManagedObservedCatalogPurposes, type InvokeConnectedAccountNativeModels, type ObserveConnectedAccountSourceModels } from './connectedAccountModelObservation';
 import { createTeamCredentialNativeSourceServices, type TeamCredentialNativeSourceContext } from './nativeProviderSource';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -1538,6 +1542,13 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     return projectAdmittedModels(request, ...args);
   };
 
+  const readBindingModelProjection = input.readModelProjection
+    ? withLocalAdmittedProviderModelProjection(input.readModelProjection, {
+        machineId: input.machineId,
+        read: (request, signal) => projectAdmittedModels(request, undefined, signal),
+      })
+    : undefined;
+
   const resolveTeamCredentialRequestPolicySupport: RuntimeProviderModelManagementServices['resolveTeamCredentialRequestPolicySupport'] = async (request, signal) => {
     try {
       const source = await readSourceModelCatalogs({ machineId: request.machineId, source: request.source,
@@ -1977,7 +1988,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                       localAdmittedProjection: { machineId: input.machineId, read: (projection, signal) =>
                         projectModelsForAccount(projection, { ...accountContext, signal }) },
                     }) }
-                  : !accountContext && input.readModelProjection ? { readModelProjection: input.readModelProjection } : {}),
+                  : !accountContext && readBindingModelProjection ? { readModelProjection: readBindingModelProjection } : {}),
                 signal,
                 ...(resolveBindingIntent
                   ? { resolveManagedPurposeBindingIntent: resolveBindingIntent }

@@ -216,6 +216,61 @@ it('reads the CLI-refreshed Provider catalog through all three Machine-selected 
   }
 });
 
+it('reconciles an admitted binding for a credentialless external connection on this Machine', async () => {
+  const fixture = await createManagedRunLaunchFixture({
+    externalProvider: true, credentiallessProvider: true, probeCatalog: true,
+  });
+  try {
+    const { machineId, agentId, agentTargetKey, record, lease } = fixture;
+    const { connectionId } = record;
+    const modelId = 'local-model';
+    const providerSettings = setProviderConnectionGrant({
+      settings: fixture.providerSettings, connectionId, machineId, scope: 'account', enabled: true,
+      connectionSecurityFingerprint: record.connectionSecurityFingerprint,
+      endpointSetFingerprint: record.endpointSetFingerprint, now: 1,
+    });
+    const { catalog } = splitProviderSettingsV1(providerSettings);
+    const snapshot: ActiveAccountSettingsSnapshot = {
+      ...fixture.snapshot, providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
+    };
+    const resolveAddresses = async () => ['93.184.216.34'];
+    const services: ReturnType<typeof createRuntimeProviderModelManagementServices> = createRuntimeProviderModelManagementServices({
+      machineId, happyHomeDir: fixture.happyHomeDir, registry: fixture.contributes,
+      featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => snapshot,
+      acquireRuntimeLease: async () => ({ ...lease, release: async () => undefined }),
+      modelSettingsMutation: async () => { throw new Error('Binding status is read-only'); },
+      client: createProviderProbeHttpClient({ resolveAddresses, transport: async () => ({
+        status: 200, headers: { 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify({ object: 'list',
+          data: [{ id: modelId, object: 'model', created: 1, owned_by: 'fixture' }],
+        })),
+      }) }),
+      resolveAddresses,
+      // The loopback Machine RPC dispatches to the same daemon's real projector.
+      readModelProjection: (request, signal) => services.projectModels(request, signal),
+    });
+    const probe = await services.probe({ machineId, connectionId });
+    if (probe.status !== 'success') throw new Error(`Fixture catalog probe refused: ${probe.error.code}`);
+    expect(probe.models).toMatchObject([{ id: modelId }]);
+    const registry = providerContributions.resolveProviderContributionRegistryView(
+      lease.registry.contributes, lease.registry.generation, lease.registry.readPluginOccurrenceId,
+    );
+    const selection = { v: 1 as const, updatedAt: 1,
+      ref: { agentTargetKey, providerConnectionId: connectionId, modelId } };
+    const authorization = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
+      selection, machineId, agentTargetKey, agentId, lease, registry,
+      accountSettings: snapshot.settings, savedSecretResources: snapshot.savedSecretResources,
+      providerSettings,
+      dnsEvidenceByEndpointUrl: new Map([['https://example.test/v1', ['93.184.216.34']]]),
+      runtimeModelDescriptor: { id: modelId, name: modelId },
+    }));
+    if (!authorization.ok) throw new Error(authorization.error.code);
+    await expect(services.resolveBindingStatus({ machineId, agentTargetKey, selection,
+      launchBinding: authorization.authorization.sessionBindingMetadata,
+    })).resolves.toEqual({ status: 'current' });
+  } finally { await fixture.cleanup(); }
+});
+
 it('retains a remote model projection transport cause during binding reconciliation', async () => {
   const fixture = await createManagedRunLaunchFixture({ remote: true, probeCatalog: true });
   const failureCause = { phase: 'provider.model_projection', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
