@@ -134,7 +134,7 @@ describe('Usage Sources consent controller', () => {
         expect(reread.getSnapshot()).toMatchObject({ loaded: true, sources: [source], error: null });
         await pending;
         expect(reread.getSnapshot().sources).toEqual([source]);
-        expect(reread.getSnapshot().error).toMatchObject({ errorCode: 'usage_source_unavailable' });
+        expect(reread.getSnapshot().machineReadError).toMatchObject({ errorCode: 'usage_source_unavailable' });
         reread.dispose();
         // A source last known failed keeps that status while a machine read reports it only as re-checking ('reading'),
         // until its own answer arrives (R141: the Machine clears the error on rediscovery, then fails it again).
@@ -218,7 +218,7 @@ describe('Usage Sources consent controller', () => {
             error = new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN);
             await controller.refresh();
             expect(controller.getSnapshot()).toMatchObject({ sources: [], loaded: false, pending: [],
-                error: { errorCode: RPC_ERROR_CODES.FORBIDDEN } });
+                machineReadError: { errorCode: RPC_ERROR_CODES.FORBIDDEN } });
             expect(reads).toBe(3);
             await Promise.resolve();
             expect(reads).toBe(3);
@@ -228,6 +228,41 @@ describe('Usage Sources consent controller', () => {
             error = undefined;
             await controller.refresh();
             expect(controller.getSnapshot()).toMatchObject({ sources: [source], error: null });
+        } finally { controller.dispose(); }
+    });
+    it('settles a machine warning and an exact refusal independently', async () => {
+        let machineOffline = false;
+        let exactForbidden = false;
+        const neighbor = { ...source, sourceId: 'neighbor' };
+        const { controller } = harness(async request => {
+            if ('sourceId' in request.input && request.input.sourceId !== undefined) {
+                if (exactForbidden) throw new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN);
+                return { sources: [source] };
+            }
+            if (machineOffline) throw new RpcError('Transport unavailable', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
+            return { sources: [source, neighbor] };
+        });
+        try {
+            await controller.discover();
+            expect(controller.getSnapshot().sources).toEqual([source, neighbor]);
+            machineOffline = true;
+            await controller.refresh();
+            expect(controller.getSnapshot()).toMatchObject({ machineReadError: { errorCode: 'usage_source_unavailable' } });
+            exactForbidden = true;
+            await controller.refresh(source.sourceId);
+            expect.soft(controller.getSnapshot()).toMatchObject({ machineReadError: { errorCode: 'usage_source_unavailable' },
+                error: { errorCode: RPC_ERROR_CODES.FORBIDDEN }, sources: [neighbor] });
+
+            exactForbidden = false;
+            await controller.refresh(source.sourceId);
+            expect.soft(controller.getSnapshot()).toMatchObject({ machineReadError: { errorCode: 'usage_source_unavailable' }, error: null });
+
+            exactForbidden = true;
+            await controller.refresh(source.sourceId);
+            machineOffline = false;
+            await controller.refresh();
+            expect.soft(controller.getSnapshot()).toMatchObject({ machineReadError: null,
+                error: { errorCode: RPC_ERROR_CODES.FORBIDDEN } });
         } finally { controller.dispose(); }
     });
     it('marks retained metadata unreadable after terminal HTTP failure and clears it on denial', async () => {
@@ -249,15 +284,15 @@ describe('Usage Sources consent controller', () => {
                 await controller.refresh();
                 // A failed whole-machine read keeps each source's last-known status; the machine carries the one error (R140).
                 expect.soft(controller.getSnapshot()).toMatchObject({ sources: [reading],
-                    pending: [], error: { errorCode: 'usage_source_unavailable' } });
+                    pending: [], machineReadError: { errorCode: 'usage_source_unavailable' } });
                 expect(controller.getSnapshot().sources[0]?.root).toBe(admitted.root);
             }
             status = 200;
             await controller.refresh();
-            expect(controller.getSnapshot()).toMatchObject({ sources: [reading], pending: [], error: null });
+            expect(controller.getSnapshot()).toMatchObject({ sources: [reading], pending: [], machineReadError: null });
             status = 403;
             await controller.refresh();
-            expect.soft(controller.getSnapshot()).toMatchObject({ sources: [], loaded: false, pending: [], error: { errorCode: 'forbidden' } });
+            expect.soft(controller.getSnapshot()).toMatchObject({ sources: [], loaded: false, pending: [], machineReadError: { errorCode: 'forbidden' } });
             status = 503;
             await controller.refresh();
             expect.soft(controller.getSnapshot().sources).toEqual([]);
@@ -420,13 +455,13 @@ describe('Usage Sources consent controller', () => {
         expect(controller.getSnapshot().sources).toBe(rows);
         offline = true;
         await controller.refresh();
-        expect(controller.getSnapshot()).toMatchObject({ loaded: true, error: { errorCode: 'usage_source_unavailable' }, pending: [] });
+        expect(controller.getSnapshot()).toMatchObject({ loaded: true, machineReadError: { errorCode: 'usage_source_unavailable' }, pending: [] });
         // The rows keep their own statuses (and identities); the failure is the machine's, said once (R140).
         expect(controller.getSnapshot().sources).toBe(rows);
         expect(controller.getSnapshot().sources[0]?.root).toBe(rows[0]?.root);
         offline = false;
         await controller.refresh();
-        expect(controller.getSnapshot()).toMatchObject({ error: null, sources: [source] });
+        expect(controller.getSnapshot()).toMatchObject({ machineReadError: null, sources: [source] });
         controller.dispose();
     });
 

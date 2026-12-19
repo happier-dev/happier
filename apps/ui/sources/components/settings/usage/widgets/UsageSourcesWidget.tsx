@@ -489,8 +489,9 @@ const MachineSources = React.memo(function MachineSources(
   // nothing to show joins its group's single line instead of drawing a header of its own.
   const state: UsageSourcesMachineState = snapshot.approval
     || (snapshot.loaded && scoped.length + dismissedSources.length > 0)
-    || (quotaAutomation && (snapshot.loaded || snapshot.error)) ? 'content'
-    : snapshot.error && !snapshot.loaded ? 'unreadable'
+    || snapshot.error
+    || (quotaAutomation && (snapshot.loaded || snapshot.machineReadError)) ? 'content'
+    : snapshot.machineReadError && !snapshot.loaded ? 'unreadable'
       : snapshot.loaded ? 'none' : 'looking';
   // Consent is asked where a source can be added or resumed (or is counted and can be stopped).
   const consentable = state === 'content' && [...tracked, ...found].some(row => row.status.kind !== 'unsupported' && row.status.kind !== 'failed'
@@ -515,8 +516,7 @@ const MachineSources = React.memo(function MachineSources(
     </View>
   );
   if (state !== 'content') return null;
-  const readFailed = snapshot.machineReadFailed || (snapshot.error !== null && !snapshot.loaded);
-  const actionFailure = snapshot.error && !readFailed && snapshot.error !== partialDelete?.error
+  const actionFailure = snapshot.error && snapshot.error !== partialDelete?.error
     ? presentActionExecutionFailure(snapshot.error, undefined, { closedCodesOnly: true }) : null;
   const rowProps = (source: UsageSourceV1) => ({
     source, snapshot, machineName: props.machineName,
@@ -534,7 +534,7 @@ const MachineSources = React.memo(function MachineSources(
       </View>
       {quotaAutomationWarning}
       {/* A failed re-read is the machine's, said once here; each source below keeps its own last-known status (R140). */}
-      {readFailed ? (
+      {snapshot.machineReadError ? (
         <SurfaceFreshnessLine testID={`${props.testID}.readFailed`} tone="warning" reason={t('usage.board.sources.machineReadFailed')}
           action={{ label: t('common.retry'), onPress: () => { void retry?.(); }, testID: `${props.testID}.readFailed.retry` }} />
       ) : null}

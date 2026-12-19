@@ -17,7 +17,7 @@ export type UsageSourcesHookOptions = Omit<UsageSourcesControllerOptions, 'lifet
 
 const unavailable: UsageSourcesSnapshot = {
     sources: [], dismissedSources: [], loaded: false, retired: true, pending: [], error: null, approval: null,
-    historyDeletion: null, machineReadFailed: false,
+    historyDeletion: null, machineReadError: null,
 };
 const readUnavailable = () => unavailable;
 const subscribeUnavailable = () => () => {};
