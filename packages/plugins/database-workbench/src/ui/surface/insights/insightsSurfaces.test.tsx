@@ -1625,7 +1625,12 @@ describe('Database Insights surfaces', () => {
     }
   });
 
-  it.each(['deployment_service', 'managed_deployment', 'connection'] as const)('refreshes the mounted %s once after statistics are enabled', async kind => {
+  it.each([
+    { kind: 'deployment_service', outcome: 'enabled' },
+    { kind: 'managed_deployment', outcome: 'enabled' },
+    { kind: 'connection', outcome: 'enabled' },
+    { kind: 'deployment_service', outcome: 'restart_required' },
+  ] as const)('handles mounted $kind statistics setup returning $outcome', async ({ kind, outcome }) => {
     const environment = { serverId: 'home', environmentId: 'prod', projectSourceId: 'billing' };
     const selected: DatabaseDescriptorV1 = {
       ...descriptor,
@@ -1641,9 +1646,10 @@ describe('Database Insights surfaces', () => {
     let installed = false;
     const executeAction = daemon(() => installed ? statements() : extensionMissing);
     const enable = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => {
-      installed = true;
-      return { ok: true as const, result: { ok: true, operation: 'stats.enable', status: 'enabled' } };
+      installed = outcome === 'enabled';
+      return { ok: true as const, result: { ok: true, operation: 'stats.enable', status: outcome } };
     });
+    const openDeployment = vi.fn(async () => {});
     const actionControl = createPluginUiActionControlTestHost(enable);
     const resource = resourceHandlers(selected);
     const content = async () => {
@@ -1678,7 +1684,7 @@ describe('Database Insights surfaces', () => {
       subPath: 'insights',
       surfaceContext: pageContext(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...resource, readResource: content, watchResource, executeAction, actionControl: actionControl.handler },
+      handlers: { ...resource, readResource: content, watchResource, executeAction, actionControl: actionControl.handler, openDeployment },
     });
     const statementsReads = () => executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1));
     try {
@@ -1695,11 +1701,24 @@ describe('Database Insights surfaces', () => {
       await act(async () => {
         if (kind === 'connection') await enable({ ...enableInput, input: projectNativeJsonValueForTransport(enableInput.input), signal: new AbortController().signal });
         else await actionControl.press('Enable statistics');
-        page.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, (await content()).digest);
+        if (installed) page.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, (await content()).digest);
       });
       await settle();
       expect(enable).toHaveBeenCalledOnce();
       expect(enable).toHaveBeenCalledWith(expect.objectContaining(enableInput));
+      if (outcome === 'restart_required') {
+        expect(openDeployment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ request: {
+          environmentId: environment.environmentId,
+          serverId: environment.serverId,
+          proposedServiceEdit: {
+            edit: { service: 'db', change: { kind: 'postgresSharedPreloadLibraries', add: ['pg_stat_statements'] } },
+            redeploy: true,
+          },
+        } }));
+        expect(statementsReads()).toHaveLength(1);
+        return;
+      }
+      expect(openDeployment).not.toHaveBeenCalled();
       expect(await page.getByText(SLOW)).toBeTruthy();
       expect(statementsReads()).toHaveLength(2);
       expect(watchResource).toHaveBeenCalledTimes(2);

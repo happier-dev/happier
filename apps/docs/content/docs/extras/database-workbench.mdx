@@ -159,6 +159,14 @@ the numbers you were viewing alongside the latest available detail. The draft
 uses your saved Investigate action. If the finding has expired, select a current
 finding in Insights.
 
+For PostgreSQL on your own server with Compose stored in Happier, a manager of
+the database Machine can choose **Enable statistics** in **Insights** even
+when database editing is off. If PostgreSQL needs to load `pg_stat_statements`
+at startup, Workbench opens the Environment review with the change for the
+selected service. Review the change and choose **Deploy**. After the redeploy,
+return to **Insights** and choose **Enable statistics** to add the extension
+to the selected database.
+
 On PostgreSQL, **Activity** shows sessions waiting on locks and the sessions
 blocking them, even when another Workbench read is stuck behind the lock.
 MySQL **Activity** shows InnoDB row-lock and table metadata-lock waits, including
