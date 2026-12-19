@@ -6,11 +6,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { buildAccountTextPrefixFilter } from '@/app/account/accountTextPrefixFilter';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
+import { resolveSessionAccessPrincipalsInTx } from '@/app/session/access/sessionAccessPrincipalResolution';
 import * as shareEligibility from '@/app/teams/shareEligibility';
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { AccountStatus } from '@/storage/prisma';
+import { AccountStatus, TeamMembershipStatus } from '@/storage/prisma';
 import type { DriverStatement } from '@/storage/prismaDriverAdapters';
 import { SqliteDriverAdapterFactory } from '@/storage/sqliteDriverAdapter';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -41,6 +42,47 @@ function isTopLevelSelectFrom(sql: string, tableName: string): boolean {
         `^\\s*SELECT\\b(?:(?!\\bFROM\\b)[\\s\\S])*\\bFROM\\s+(?:[\`"]?(?:main|public)[\`"]?\\.)?[\`"]?${tableName}[\`"]?(?=[\\s,;.)]|$)`,
         'i',
     ).test(sql);
+}
+
+/**
+ * Test-local specification oracle for share eligibility: active non-self
+ * Accounts that have an accepted friendship or share an active membership in a
+ * non-archived Team with `actorAccountId`. Production derives every surface
+ * from the single indexed owner `readShareEligibleAccountIdsInTx`.
+ */
+function buildTestOracleShareEligibleAccountWhere(actorAccountId: string): Prisma.AccountWhereInput {
+    return {
+        id: { not: actorAccountId },
+        status: AccountStatus.active,
+        OR: [
+            {
+                RelationshipsFrom: {
+                    some: { toUserId: actorAccountId, status: 'friend' },
+                },
+            },
+            {
+                RelationshipsTo: {
+                    some: { fromUserId: actorAccountId, status: 'friend' },
+                },
+            },
+            {
+                teamMemberships: {
+                    some: {
+                        status: TeamMembershipStatus.active,
+                        team: {
+                            archivedAt: null,
+                            memberships: {
+                                some: {
+                                    accountId: actorAccountId,
+                                    status: TeamMembershipStatus.active,
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        ],
+    };
 }
 
 describe('Collaboration user search index plans and canonical eligibility parity (SQLite)', () => {
@@ -98,7 +140,7 @@ describe('Collaboration user search index plans and canonical eligibility parity
         }
     });
 
-    it('eliminates full Account table scans on SQLite and matches canonical buildShareEligibleAccountWhere across all eligibility, status, relationship, cross-account, query, and revocation edge cases', async () => {
+    it('eliminates full Account table scans on SQLite and enforces single-owner eligibility parity across all 4 surfaces and edge cases', async () => {
         const app = createTestApp();
         await userRoutes(app as any);
         await app.ready();
@@ -302,24 +344,8 @@ describe('Collaboration user search index plans and canonical eligibility parity
             return ids;
         };
 
-        const assertIndexedPlan = async (phase: string) => {
-            captured.length = 0;
-            captureActive = true;
-            try {
-                const firstPage = await app.inject({
-                    method: 'GET',
-                    url: `/v1/user/search?query=${encodeURIComponent(prefix)}&purpose=collaboration`,
-                    headers: { 'x-test-user-id': actor.id },
-                });
-                expect(firstPage.statusCode, `${phase}: status (${firstPage.body})`).toBe(200);
-                const body = firstPage.json() as { users: Array<{ id: string }>; nextCursor: string | null };
-                expect(body.users.length, `${phase}: first page length`).toBe(10);
-                expect(body.nextCursor, `${phase}: nextCursor`).toBeTruthy();
-            } finally {
-                captureActive = false;
-            }
-
-            const relevant = captured.filter((stmt) =>
+        const assertCapturedQueriesIndexed = async (phase: string, statements: readonly DriverStatement[]) => {
+            const relevant = statements.filter((stmt) =>
                 /^\s*SELECT\b/i.test(stmt.query)
                 && /[`"]?(?:Account|UserRelationship|TeamMembership)[`"]?(?=[\s,;.)]|$)/.test(stmt.query),
             );
@@ -341,6 +367,26 @@ describe('Collaboration user search index plans and canonical eligibility parity
                 });
                 expect(badScans, `${phase}: unexpected SCAN:\nSQL: ${stmt.query}\nPLAN:\n${details.join('\n')}`).toEqual([]);
             }
+        };
+
+        const assertIndexedPlan = async (phase: string) => {
+            captured.length = 0;
+            captureActive = true;
+            try {
+                const firstPage = await app.inject({
+                    method: 'GET',
+                    url: `/v1/user/search?query=${encodeURIComponent(prefix)}&purpose=collaboration`,
+                    headers: { 'x-test-user-id': actor.id },
+                });
+                expect(firstPage.statusCode, `${phase}: status (${firstPage.body})`).toBe(200);
+                const body = firstPage.json() as { users: Array<{ id: string }>; nextCursor: string | null };
+                expect(body.users.length, `${phase}: first page length`).toBe(10);
+                expect(body.nextCursor, `${phase}: nextCursor`).toBeTruthy();
+            } finally {
+                captureActive = false;
+            }
+
+            await assertCapturedQueriesIndexed(phase, captured);
 
             // Isolated actor with 0 friends and 0 Teams executes 0 Account SELECT statements.
             captured.length = 0;
@@ -360,6 +406,30 @@ describe('Collaboration user search index plans and canonical eligibility parity
             expect(accountReadsForIsolated, `${phase}: isolated actor should execute 0 Account reads`).toEqual([]);
         };
 
+        const allFixtureCandidateIds = [
+            actor.id,
+            isolatedActor.id,
+            suspendedSelfActor.id,
+            outsiderAccount.id,
+            outsiderFriend.id,
+            outsiderTeammate.id,
+            incomingFriend.id,
+            outgoingFriend.id,
+            pendingUser.id,
+            requestedUser.id,
+            rejectedUser.id,
+            noneRelUser.id,
+            activeTeammate.id,
+            suspendedTeammate.id,
+            archivedTeamColleague.id,
+            colleagueInSuspendedSelfTeam.id,
+            inactiveFriend.id,
+            disabledFriend.id,
+            ...pagedColleagues,
+            `${prefix}-missing-account`,
+        ] as const;
+        const existingFixtureAccountIds = new Set(allFixtureCandidateIds.slice(0, -1));
+
         const parityActors = [
             actor.id,
             isolatedActor.id,
@@ -377,20 +447,229 @@ describe('Collaboration user search index plans and canonical eligibility parity
             `zzz_no_match_${prefix}`,
         ] as const;
 
+        type ReadEligibleFn = (
+            tx: Tx,
+            actorAccountId: string,
+            options?: Readonly<{ candidateAccountIds?: readonly string[] }>,
+        ) => Promise<readonly string[]>;
+
+        const assertSingleOwnerSqlContracts = async (phase: string) => {
+            expect(
+                'buildShareEligibleAccountWhere' in shareEligibility,
+                `${phase}: duplicate buildShareEligibleAccountWhere must be deleted from shareEligibility`,
+            ).toBe(false);
+
+            const readEligibleIds = (
+                shareEligibility as Partial<{ readShareEligibleAccountIdsInTx: ReadEligibleFn }>
+            ).readShareEligibleAccountIdsInTx;
+            expect(typeof readEligibleIds, `${phase}: expected readShareEligibleAccountIdsInTx export`).toBe('function');
+            if (!readEligibleIds) return;
+
+            // Empty and self-only candidate lists execute 0 SQL queries.
+            captured.length = 0;
+            captureActive = true;
+            try {
+                const [emptyResult, selfOnlyResult] = await db.$transaction(async (tx) => [
+                    await readEligibleIds(tx, actor.id, { candidateAccountIds: [] }),
+                    await readEligibleIds(tx, actor.id, { candidateAccountIds: [actor.id, actor.id] }),
+                ]);
+                expect(emptyResult, `${phase}: empty candidates`).toEqual([]);
+                expect(selfOnlyResult, `${phase}: self-only candidates`).toEqual([]);
+            } finally {
+                captureActive = false;
+            }
+            expect(
+                captured.filter((stmt) => /^\s*SELECT\b/i.test(stmt.query)),
+                `${phase}: empty/self-only candidates should execute 0 SELECTs`,
+            ).toEqual([]);
+
+            // Friend fast-path: when all candidates are already friends, skip the co-member TeamMembership read.
+            captured.length = 0;
+            captureActive = true;
+            try {
+                const friendOnly = await db.$transaction((tx) =>
+                    readEligibleIds(tx, actor.id, { candidateAccountIds: [incomingFriend.id, outgoingFriend.id] }),
+                );
+                expect([...friendOnly].sort(), `${phase}: friend-only candidates`).toEqual(
+                    [incomingFriend.id, outgoingFriend.id].sort(),
+                );
+            } finally {
+                captureActive = false;
+            }
+            expect(
+                captured.filter((stmt) => isTopLevelSelectFrom(stmt.query, 'TeamMembership')).length,
+                `${phase}: friend fast-path must skip co-member TeamMembership query (only actor memberships read)`,
+            ).toBe(1);
+            expect(
+                captured.filter((stmt) => isTopLevelSelectFrom(stmt.query, 'Account')).length,
+                `${phase}: readShareEligibleAccountIdsInTx must execute 0 Account reads`,
+            ).toBe(0);
+            await assertCapturedQueriesIndexed(`${phase}:friend-fast-path`, captured);
+
+            // Co-member path runs indexed TeamMembership lookup when non-friend candidates remain.
+            captured.length = 0;
+            captureActive = true;
+            try {
+                const teammateOnly = await db.$transaction((tx) =>
+                    readEligibleIds(tx, actor.id, { candidateAccountIds: [activeTeammate.id] }),
+                );
+                expect(teammateOnly, `${phase}: teammate candidate`).toEqual([activeTeammate.id]);
+            } finally {
+                captureActive = false;
+            }
+            expect(
+                captured.filter((stmt) => isTopLevelSelectFrom(stmt.query, 'TeamMembership')).length,
+                `${phase}: non-friend candidate should read actor memberships + co-members`,
+            ).toBe(2);
+            await assertCapturedQueriesIndexed(`${phase}:teammate-path`, captured);
+
+            // resolveShareAccountSubjectsInTx executes only 1 Account SELECT (zero secondary Account eligibility scan).
+            captured.length = 0;
+            captureActive = true;
+            try {
+                const subjectResolutions = await db.$transaction((tx) =>
+                    shareEligibility.resolveShareAccountSubjectsInTx(tx, {
+                        actorAccountId: actor.id,
+                        resourceOwnerAccountId: actor.id,
+                        subjectAccountIds: [incomingFriend.id, activeTeammate.id, pendingUser.id, inactiveFriend.id],
+                        hasExistingGrant: false,
+                    }),
+                );
+                expect(subjectResolutions, `${phase}: resolveShareAccountSubjectsInTx`).toEqual([
+                    { ok: true, subject: { kind: 'account', accountId: incomingFriend.id } },
+                    { ok: true, subject: { kind: 'account', accountId: activeTeammate.id } },
+                    { ok: false, error: 'subject_ineligible' },
+                    { ok: false, error: 'subject_ineligible' },
+                ]);
+            } finally {
+                captureActive = false;
+            }
+            expect(
+                captured.filter((stmt) => isTopLevelSelectFrom(stmt.query, 'Account')).length,
+                `${phase}: resolveShareAccountSubjectsInTx must execute 1 Account SELECT (zero secondary Account query)`,
+            ).toBe(1);
+            await assertCapturedQueriesIndexed(`${phase}:resolveShareAccountSubjectsInTx`, captured);
+
+            // resolveShareSubjectWithDetailsInTx executes only 1 Account SELECT (zero secondary Account eligibility scan).
+            captured.length = 0;
+            captureActive = true;
+            try {
+                const detailed = await db.$transaction((tx) =>
+                    shareEligibility.resolveShareSubjectWithDetailsInTx(tx, {
+                        actorAccountId: actor.id,
+                        resourceOwnerAccountId: actor.id,
+                        subject: { kind: 'account', accountId: activeTeammate.id },
+                        hasExistingGrant: false,
+                    }),
+                );
+                expect(detailed.ok, `${phase}: resolveShareSubjectWithDetailsInTx ok`).toBe(true);
+                if (detailed.ok) {
+                    expect(detailed.details.kind).toBe('account');
+                }
+            } finally {
+                captureActive = false;
+            }
+            expect(
+                captured.filter((stmt) => isTopLevelSelectFrom(stmt.query, 'Account')).length,
+                `${phase}: resolveShareSubjectWithDetailsInTx must execute 1 Account SELECT (zero secondary Account query)`,
+            ).toBe(1);
+            await assertCapturedQueriesIndexed(`${phase}:resolveShareSubjectWithDetailsInTx`, captured);
+
+            // resolveSessionAccessPrincipalsInTx uses indexed eligibility reads with zero correlated EXISTS on Account.
+            captured.length = 0;
+            captureActive = true;
+            try {
+                const principals = await db.$transaction((tx) =>
+                    resolveSessionAccessPrincipalsInTx({
+                        tx,
+                        actorAccountId: actor.id,
+                        subjects: [
+                            { kind: 'account', accountId: incomingFriend.id },
+                            { kind: 'account', accountId: activeTeammate.id },
+                            { kind: 'account', accountId: pendingUser.id },
+                            { kind: 'account', accountId: inactiveFriend.id },
+                            { kind: 'account', accountId: actor.id },
+                        ],
+                    }),
+                );
+                expect(
+                    principals.principals.map((p) => (p.kind === 'account' ? p.accountId : null)),
+                    `${phase}: resolveSessionAccessPrincipalsInTx accounts`,
+                ).toEqual([incomingFriend.id, activeTeammate.id]);
+            } finally {
+                captureActive = false;
+            }
+            const principalAccountSelects = captured.filter((stmt) => isTopLevelSelectFrom(stmt.query, 'Account'));
+            expect(principalAccountSelects.length, `${phase}: expected 1 Account display-profile SELECT`).toBe(1);
+            for (const stmt of principalAccountSelects) {
+                expect(
+                    /\bEXISTS\b/i.test(stmt.query),
+                    `${phase}: resolveSessionAccessPrincipalsInTx Account SELECT must not contain correlated EXISTS:\n${stmt.query}`,
+                ).toBe(false);
+            }
+            await assertCapturedQueriesIndexed(`${phase}:resolveSessionAccessPrincipalsInTx`, captured);
+
+            // When no requested account candidates are eligible, resolveSessionAccessPrincipalsInTx executes 0 Account SELECTs.
+            captured.length = 0;
+            captureActive = true;
+            try {
+                const ineligibleOnly = await db.$transaction((tx) =>
+                    resolveSessionAccessPrincipalsInTx({
+                        tx,
+                        actorAccountId: actor.id,
+                        subjects: [
+                            { kind: 'account', accountId: pendingUser.id },
+                            { kind: 'account', accountId: outsiderAccount.id },
+                        ],
+                    }),
+                );
+                expect(ineligibleOnly.principals, `${phase}: ineligible-only principals`).toEqual([]);
+            } finally {
+                captureActive = false;
+            }
+            expect(
+                captured.filter((stmt) => isTopLevelSelectFrom(stmt.query, 'Account')),
+                `${phase}: ineligible-only resolveSessionAccessPrincipalsInTx must execute 0 Account SELECTs`,
+            ).toEqual([]);
+        };
+
         const assertCanonicalEligibilityParity = async (label: string) => {
             const readEligibleIds = (
-                shareEligibility as Partial<{
-                    readShareEligibleAccountIdsInTx: (
-                        tx: Tx,
-                        actorAccountId: string,
-                    ) => Promise<readonly string[]>;
-                }>
+                shareEligibility as Partial<{ readShareEligibleAccountIdsInTx: ReadEligibleFn }>
             ).readShareEligibleAccountIdsInTx;
             expect(typeof readEligibleIds, `${label}: expected readShareEligibleAccountIdsInTx export`).toBe('function');
             if (!readEligibleIds) return;
 
             for (const actorId of parityActors) {
-                const { candidateIds, newShapeIds, canonicalIds } = await db.$transaction(async (tx) => {
+                const subsetCandidateIds = [
+                    actorId,
+                    incomingFriend.id,
+                    outgoingFriend.id,
+                    activeTeammate.id,
+                    suspendedTeammate.id,
+                    archivedTeamColleague.id,
+                    colleagueInSuspendedSelfTeam.id,
+                    inactiveFriend.id,
+                    disabledFriend.id,
+                    pendingUser.id,
+                    outsiderAccount.id,
+                    `${prefix}-missing-account`,
+                ];
+                const subsetSet = new Set<string>(subsetCandidateIds);
+                const allCandidateSet = new Set<string>(allFixtureCandidateIds);
+                const ownerId = incomingFriend.id;
+
+                const {
+                    candidateIds,
+                    newShapeIds,
+                    scopedRawIds,
+                    scopedActiveIds,
+                    canonicalIds,
+                    batchAsSelfOwner,
+                    batchAsDistinctOwner,
+                    detailedVerdicts,
+                    resolvedPrincipalIds,
+                } = await db.$transaction(async (tx) => {
                     const resolvedCandidates = await readEligibleIds(tx, actorId);
                     const viaNewShape = resolvedCandidates.length === 0
                         ? []
@@ -399,37 +678,128 @@ describe('Collaboration user search index plans and canonical eligibility parity
                             select: { id: true },
                             orderBy: [{ id: 'asc' }],
                         });
+                    const viaScopedRaw = await readEligibleIds(tx, actorId, { candidateAccountIds: subsetCandidateIds });
+                    const viaScopedActive = viaScopedRaw.length === 0
+                        ? []
+                        : await tx.account.findMany({
+                            where: { id: { in: [...viaScopedRaw] }, status: AccountStatus.active },
+                            select: { id: true },
+                            orderBy: [{ id: 'asc' }],
+                        });
                     const viaCanonical = await tx.account.findMany({
-                        where: shareEligibility.buildShareEligibleAccountWhere(actorId),
+                        where: buildTestOracleShareEligibleAccountWhere(actorId),
                         select: { id: true },
                         orderBy: [{ id: 'asc' }],
+                    });
+                    const asSelfOwner = await shareEligibility.resolveShareAccountSubjectsInTx(tx, {
+                        actorAccountId: actorId,
+                        resourceOwnerAccountId: actorId,
+                        subjectAccountIds: allFixtureCandidateIds,
+                        hasExistingGrant: false,
+                    });
+                    const asDistinctOwner = await shareEligibility.resolveShareAccountSubjectsInTx(tx, {
+                        actorAccountId: actorId,
+                        resourceOwnerAccountId: ownerId,
+                        subjectAccountIds: allFixtureCandidateIds,
+                        hasExistingGrant: false,
+                    });
+                    const detailed = await Promise.all(
+                        subsetCandidateIds.map((accountId) =>
+                            shareEligibility.resolveShareSubjectWithDetailsInTx(tx, {
+                                actorAccountId: actorId,
+                                resourceOwnerAccountId: ownerId,
+                                subject: { kind: 'account', accountId },
+                                hasExistingGrant: false,
+                            }),
+                        ),
+                    );
+                    const principals = await resolveSessionAccessPrincipalsInTx({
+                        tx,
+                        actorAccountId: actorId,
+                        subjects: allFixtureCandidateIds.map((accountId) => ({ kind: 'account' as const, accountId })),
                     });
                     return {
                         candidateIds: resolvedCandidates,
                         newShapeIds: viaNewShape.map((row) => row.id),
+                        scopedRawIds: viaScopedRaw,
+                        scopedActiveIds: viaScopedActive.map((row) => row.id),
                         canonicalIds: viaCanonical.map((row) => row.id),
+                        batchAsSelfOwner: asSelfOwner,
+                        batchAsDistinctOwner: asDistinctOwner,
+                        detailedVerdicts: detailed,
+                        resolvedPrincipalIds: principals.principals
+                            .flatMap((principal) => (principal.kind === 'account' ? [principal.accountId] : []))
+                            .sort(),
                     };
                 });
 
+                const canonicalSet = new Set(canonicalIds);
                 expect(
                     newShapeIds,
-                    `${label}: readShareEligibleAccountIdsInTx + AccountStatus.active must match buildShareEligibleAccountWhere for actor=${actorId}`,
+                    `${label}: readShareEligibleAccountIdsInTx (unscoped) + AccountStatus.active must match oracle for actor=${actorId}`,
                 ).toEqual(canonicalIds);
                 expect(candidateIds, `${label}: actor must never self-discover`).not.toContain(actorId);
+
+                expect(
+                    scopedRawIds.every((id) => subsetSet.has(id) && id !== actorId),
+                    `${label}: scoped readShareEligibleAccountIdsInTx must return only non-self candidates from input subset`,
+                ).toBe(true);
+                expect(
+                    scopedActiveIds,
+                    `${label}: readShareEligibleAccountIdsInTx (scoped) + AccountStatus.active must match oracle for actor=${actorId}`,
+                ).toEqual(canonicalIds.filter((id) => subsetSet.has(id)));
+
+                const expectedBatch = (resourceOwnerId: string) =>
+                    allFixtureCandidateIds.map((accountId) => {
+                        if (accountId === resourceOwnerId) return { ok: false, error: 'owner_grant_invalid' };
+                        if (accountId === actorId) return { ok: false, error: 'self_grant_invalid' };
+                        if (!existingFixtureAccountIds.has(accountId)) return { ok: false, error: 'subject_not_found' };
+                        if (canonicalSet.has(accountId)) return { ok: true, subject: { kind: 'account', accountId } };
+                        return { ok: false, error: 'subject_ineligible' };
+                    });
+                expect(
+                    batchAsSelfOwner,
+                    `${label}: resolveShareAccountSubjectsInTx (self owner) must match oracle for actor=${actorId}`,
+                ).toEqual(expectedBatch(actorId));
+                expect(
+                    batchAsDistinctOwner,
+                    `${label}: resolveShareAccountSubjectsInTx (distinct owner) must match oracle for actor=${actorId}`,
+                ).toEqual(expectedBatch(ownerId));
+
+                const expectedDetailed = subsetCandidateIds.map((accountId) => {
+                    if (accountId === ownerId) return { ok: false, error: 'owner_grant_invalid' };
+                    if (accountId === actorId) return { ok: false, error: 'self_grant_invalid' };
+                    if (!existingFixtureAccountIds.has(accountId)) return { ok: false, error: 'subject_not_found' };
+                    if (canonicalSet.has(accountId)) return { ok: true, accountId };
+                    return { ok: false, error: 'subject_ineligible' };
+                });
+                expect(
+                    detailedVerdicts.map((verdict) =>
+                        verdict.ok
+                            ? { ok: true, accountId: verdict.subject.kind === 'account' ? verdict.subject.accountId : null }
+                            : { ok: false, error: verdict.error },
+                    ),
+                    `${label}: resolveShareSubjectWithDetailsInTx must match oracle for actor=${actorId}`,
+                ).toEqual(expectedDetailed);
+
+                expect(
+                    resolvedPrincipalIds,
+                    `${label}: resolveSessionAccessPrincipalsInTx must match oracle for actor=${actorId}`,
+                ).toEqual(canonicalIds.filter((id) => allCandidateSet.has(id)));
 
                 for (const query of parityQueries) {
                     const textPrefix = buildAccountTextPrefixFilter(query, 'sqlite');
                     const canonicalRows = await db.account.findMany({
                         where: {
                             OR: [{ name: textPrefix }, { username: textPrefix }],
-                            AND: [shareEligibility.buildShareEligibleAccountWhere(actorId)],
+                            AND: [buildTestOracleShareEligibleAccountWhere(actorId)],
                         },
                         select: { id: true },
                         orderBy: [{ id: 'asc' }],
                     });
                     expect(
                         await searchAllPages(actorId, query),
-                        `${label}: /v1/user/search?purpose=collaboration must match buildShareEligibleAccountWhere for actor=${actorId} query=${JSON.stringify(query)}`,
+                        `${label}: /v1/user/search?purpose=collaboration must match oracle for actor=${actorId} query=${JSON.stringify(query)}`,
                     ).toEqual(canonicalRows.map((row) => row.id));
                 }
             }
@@ -438,6 +808,7 @@ describe('Collaboration user search index plans and canonical eligibility parity
         await assertIndexedPlan('sqlite-before-analyze');
         await db.$executeRawUnsafe('ANALYZE');
         await assertIndexedPlan('sqlite-after-analyze');
+        await assertSingleOwnerSqlContracts('sqlite-after-analyze');
 
         // Full keyset pagination + canonical eligibility parity across every actor and query edge case.
         expect(await searchAllPages(actor.id, prefix)).toEqual(expectedAllIds);

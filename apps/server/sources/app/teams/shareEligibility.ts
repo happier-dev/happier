@@ -1,5 +1,4 @@
 import type { Tx } from '@/storage/inTx';
-import type { Prisma } from '@prisma/client';
 import { AccountStatus, RelationshipStatus, TeamMembershipStatus } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveGrantableTeamsForActorInTx } from '@/app/teams/queries';
@@ -108,27 +107,9 @@ export async function resolveShareAccountSubjectsInTx(
     activeCandidateIds.length === 0
       ? new Set(activeCandidateIds)
       : new Set(
-          (
-            await Promise.all(
-              portableQueryChunks({
-                values: activeCandidateIds,
-                bindingsPerValue: 1,
-                fixedBindings: 10,
-              }).map((ids) =>
-                tx.account.findMany({
-                  where: {
-                    AND: [
-                      { id: { in: [...ids] } },
-                      buildShareEligibleAccountWhere(params.actorAccountId),
-                    ],
-                  },
-                  select: { id: true },
-                }),
-              ),
-            )
-          )
-            .flat()
-            .map((account) => account.id),
+          await readShareEligibleAccountIdsInTx(tx, params.actorAccountId, {
+            candidateAccountIds: activeCandidateIds,
+          }),
         );
 
   return params.subjectAccountIds.map((accountId): ShareSubjectResolution => {
@@ -149,31 +130,89 @@ export async function resolveShareAccountSubjectsInTx(
 }
 
 /**
- * Resolve the exact Account ids eligible for collaboration discovery via indexed
- * UserRelationship and TeamMembership reads (zero Account table scans).
- * Keeps the identical friendship + active non-archived co-Team rule as
- * `buildShareEligibleAccountWhere`.
+ * Resolve the exact Account ids eligible for new shares and collaboration
+ * discovery via indexed UserRelationship and TeamMembership reads (zero
+ * Account table scans).
+ *
+ * This is the single canonical owner of the friendship + active non-archived
+ * co-Team eligibility rule; callers enforce `AccountStatus.active` at their
+ * own Account read boundary. When `candidateAccountIds` is provided, reads are
+ * scoped to those candidates and co-member lookups are skipped once every
+ * candidate is already satisfied by friendship.
  */
 export async function readShareEligibleAccountIdsInTx(
   tx: Tx,
   actorAccountId: string,
+  options?: Readonly<{ candidateAccountIds?: readonly string[] }>,
 ): Promise<readonly string[]> {
-  const incomingFriends = await tx.userRelationship.findMany({
-    where: { toUserId: actorAccountId, status: RelationshipStatus.friend },
-    select: { fromUserId: true },
-  });
-  const outgoingFriends = await tx.userRelationship.findMany({
-    where: { fromUserId: actorAccountId, status: RelationshipStatus.friend },
-    select: { toUserId: true },
-  });
-  const actorMemberships = await tx.teamMembership.findMany({
-    where: {
-      accountId: actorAccountId,
-      status: TeamMembershipStatus.active,
-      team: { archivedAt: null },
-    },
-    select: { teamId: true },
-  });
+  const candidateIds =
+    options?.candidateAccountIds === undefined
+      ? undefined
+      : [
+          ...new Set(
+            options.candidateAccountIds.filter((id) => id !== actorAccountId),
+          ),
+        ];
+  if (candidateIds !== undefined && candidateIds.length === 0) {
+    return [];
+  }
+
+  const candidateChunks =
+    candidateIds === undefined
+      ? undefined
+      : portableQueryChunks({
+          values: candidateIds,
+          bindingsPerValue: 1,
+          fixedBindings: 2,
+        });
+
+  const [incomingFriends, outgoingFriends, actorMemberships] = await Promise.all([
+    candidateChunks === undefined
+      ? tx.userRelationship.findMany({
+          where: { toUserId: actorAccountId, status: RelationshipStatus.friend },
+          select: { fromUserId: true },
+        })
+      : Promise.all(
+          candidateChunks.map((chunk) =>
+            tx.userRelationship.findMany({
+              where: {
+                fromUserId: { in: [...chunk] },
+                toUserId: actorAccountId,
+                status: RelationshipStatus.friend,
+              },
+              select: { fromUserId: true },
+            }),
+          ),
+        ).then((chunks) => chunks.flat()),
+    candidateChunks === undefined
+      ? tx.userRelationship.findMany({
+          where: {
+            fromUserId: actorAccountId,
+            status: RelationshipStatus.friend,
+          },
+          select: { toUserId: true },
+        })
+      : Promise.all(
+          candidateChunks.map((chunk) =>
+            tx.userRelationship.findMany({
+              where: {
+                fromUserId: actorAccountId,
+                toUserId: { in: [...chunk] },
+                status: RelationshipStatus.friend,
+              },
+              select: { toUserId: true },
+            }),
+          ),
+        ).then((chunks) => chunks.flat()),
+    tx.teamMembership.findMany({
+      where: {
+        accountId: actorAccountId,
+        status: TeamMembershipStatus.active,
+        team: { archivedAt: null },
+      },
+      select: { teamId: true },
+    }),
+  ]);
 
   const eligible = new Set<string>();
   for (const row of incomingFriends) {
@@ -184,68 +223,61 @@ export async function readShareEligibleAccountIdsInTx(
   }
 
   const teamIds = [...new Set(actorMemberships.map((row) => row.teamId))];
-  for (const chunk of portableQueryChunks({
+  if (teamIds.length === 0) {
+    return [...eligible];
+  }
+
+  if (candidateIds === undefined) {
+    for (const chunk of portableQueryChunks({
+      values: teamIds,
+      bindingsPerValue: 1,
+      fixedBindings: 2,
+    })) {
+      const coMembers = await tx.teamMembership.findMany({
+        where: {
+          teamId: { in: [...chunk] },
+          status: TeamMembershipStatus.active,
+          accountId: { not: actorAccountId },
+        },
+        select: { accountId: true },
+      });
+      for (const row of coMembers) {
+        if (row.accountId !== actorAccountId) eligible.add(row.accountId);
+      }
+    }
+    return [...eligible];
+  }
+
+  const remainingCandidates = candidateIds.filter((id) => !eligible.has(id));
+  if (remainingCandidates.length === 0) {
+    return [...eligible];
+  }
+
+  for (const teamChunk of portableQueryChunks({
     values: teamIds,
-    bindingsPerValue: 1,
+    bindingsPerValue: 2,
     fixedBindings: 2,
   })) {
-    const coMembers = await tx.teamMembership.findMany({
-      where: {
-        teamId: { in: [...chunk] },
-        status: TeamMembershipStatus.active,
-        accountId: { not: actorAccountId },
-      },
-      select: { accountId: true },
-    });
-    for (const row of coMembers) {
-      if (row.accountId !== actorAccountId) eligible.add(row.accountId);
+    for (const candidateChunk of portableQueryChunks({
+      values: remainingCandidates,
+      bindingsPerValue: 1,
+      fixedBindings: 2 + teamChunk.length,
+    })) {
+      const coMembers = await tx.teamMembership.findMany({
+        where: {
+          teamId: { in: [...teamChunk] },
+          accountId: { in: [...candidateChunk] },
+          status: TeamMembershipStatus.active,
+        },
+        select: { accountId: true },
+      });
+      for (const row of coMembers) {
+        if (row.accountId !== actorAccountId) eligible.add(row.accountId);
+      }
     }
   }
 
   return [...eligible];
-}
-
-/**
- * Accounts the actor may newly share with: accepted friends (the released source)
- * and active co-members of a current Team, because colleagues on the same Home
- * Team are exactly as legitimate. The collaboration directory projects the same
- * predicate so people pickers offer only these Accounts.
- */
-export function buildShareEligibleAccountWhere(
-  actorAccountId: string,
-): Prisma.AccountWhereInput {
-  return {
-    id: { not: actorAccountId },
-    status: AccountStatus.active,
-    OR: [
-      {
-        RelationshipsFrom: {
-          some: { toUserId: actorAccountId, status: 'friend' },
-        },
-      },
-      {
-        RelationshipsTo: {
-          some: { fromUserId: actorAccountId, status: 'friend' },
-        },
-      },
-      {
-        teamMemberships: {
-          some: {
-            status: TeamMembershipStatus.active,
-            team: {
-              archivedAt: null,
-              memberships: {
-                some: {
-                  accountId: actorAccountId,
-                  status: TeamMembershipStatus.active,
-                },
-              },
-            },
-          },
-        },
-      },
-    ],
-  };
 }
 
 /**
@@ -308,16 +340,14 @@ export async function resolveShareSubjectWithDetailsInTx(
       return { ok: false, error: 'subject_ineligible' };
     }
     if (!params.hasExistingGrant) {
-      const eligible = await tx.account.findFirst({
-        where: {
-          AND: [
-            { id: subject.accountId },
-            buildShareEligibleAccountWhere(params.actorAccountId),
-          ],
-        },
-        select: { id: true },
-      });
-      if (!eligible) return { ok: false, error: 'subject_ineligible' };
+      const eligibleIds = await readShareEligibleAccountIdsInTx(
+        tx,
+        params.actorAccountId,
+        { candidateAccountIds: [subject.accountId] },
+      );
+      if (!eligibleIds.includes(subject.accountId)) {
+        return { ok: false, error: 'subject_ineligible' };
+      }
     }
     return { ok: true, subject, details: { kind: 'account', account } };
   }

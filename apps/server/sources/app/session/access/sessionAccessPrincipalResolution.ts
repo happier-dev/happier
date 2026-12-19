@@ -1,6 +1,7 @@
 import type { ResolveSessionAccessPrincipalsResponseV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { projectAccountDisplayProfileV1, ACCOUNT_DISPLAY_PROFILE_SELECT } from "@/app/account/profile/accountDisplayProfile";
-import { buildShareEligibleAccountWhere } from "@/app/teams/shareEligibility";
+import { readShareEligibleAccountIdsInTx } from "@/app/teams/shareEligibility";
+import { AccountStatus } from "@/storage/prisma";
 import { resolveGrantableTeamsForActorInTx } from "@/app/teams/queries";
 import { resolveGrantableTeamGroupsForActorInTx } from "@/app/teams/groups/grantableGroups";
 import { projectTeamGroupNameForRecipient } from "@/app/teams/groups/privateLabels";
@@ -58,11 +59,15 @@ export async function resolveSessionAccessPrincipalsInTx(input: Readonly<{
     const subjects = [...new Map(input.subjects.map((subject) => [principalKey(subject), subject])).values()];
     const accountIds = subjects.filter((subject): subject is Extract<PrincipalRefV1, { kind: "account" }> => subject.kind === "account")
         .map((subject) => subject.accountId);
-    // Nine collaboration bindings plus Prisma's unbounded-findMany OFFSET binding.
-    const accounts = (await Promise.all(portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 10 }).map(ids => input.tx.account.findMany({
-        where: { AND: [{ id: { in: [...ids] } }, buildShareEligibleAccountWhere(input.actorAccountId)] },
-        select: ACCOUNT_DISPLAY_PROFILE_SELECT,
-    })))).flat();
+    const eligibleAccountIds = await readShareEligibleAccountIdsInTx(input.tx, input.actorAccountId, {
+        candidateAccountIds: accountIds,
+    });
+    const accounts = eligibleAccountIds.length === 0
+        ? []
+        : (await Promise.all(portableQueryChunks({ values: eligibleAccountIds, bindingsPerValue: 1, fixedBindings: 2 }).map(ids => input.tx.account.findMany({
+            where: { id: { in: [...ids] }, status: AccountStatus.active },
+            select: ACCOUNT_DISPLAY_PROFILE_SELECT,
+        })))).flat();
     const accountsById = new Map(accounts.map((account) => [account.id, account]));
 
     const teamSubjects = subjects.filter((subject): subject is Extract<PrincipalRefV1, { kind: "team" }> => subject.kind === "team");
