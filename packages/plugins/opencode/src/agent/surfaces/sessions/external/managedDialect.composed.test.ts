@@ -241,9 +241,57 @@ describe('managed External Sessions dialect', () => {
     expect(requests[3]).toBe('/api/session?limit=1&cursor=vendor-next');
   });
 
-  it('pages a transcript over the V2 session and message routes', async () => {
+  it('continues V2 Browse from a smaller vendor page when session metadata exceeds the byte budget', async () => {
+    const { exec } = createExec(STABLE_EXECUTABLE);
+    const secondSession = { ...V2_SESSION, id: 'ses_second' };
+    const heavySession = { ...V2_SESSION, summary: 'x'.repeat(650) };
+    const { read, requests } = createManagedEndpointRead((pathAndQuery) => {
+      const request = new URL(pathAndQuery, 'http://fixture.invalid');
+      if (request.pathname !== '/api/session') return v2Response(pathAndQuery);
+      if (request.searchParams.get('cursor') === 'native-continuation') {
+        return { data: [secondSession], cursor: {} };
+      }
+      return request.searchParams.get('limit') === '1'
+        ? { data: [heavySession], cursor: { next: 'native-continuation' } }
+        : { data: [heavySession, { ...heavySession, id: secondSession.id }], cursor: {} };
+    });
+    const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
+    const input = { ...invocation(read, exec), source: MANAGED_SOURCE, maxItems: 2, maxSerializedBytes: 1_000 };
+
+    const first = await contribution.listCandidates(input);
+    expect(first).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: V2_SESSION.id }], nextCursor: expect.any(String) } });
+    if (!first.ok || !first.value.nextCursor) throw new Error('The smaller source page must retain its continuation');
+
+    const next = await contribution.listCandidates({ ...input, cursor: first.value.nextCursor });
+    expect(next).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: secondSession.id }], nextCursor: null } });
+    expect(requests.filter(path => path.startsWith('/api/session?'))).toEqual([
+      '/api/session?directory=%2Ftmp%2Fproject&limit=2',
+      '/api/session?directory=%2Ftmp%2Fproject&limit=1',
+      '/api/session?limit=2&cursor=native-continuation',
+    ]);
+  });
+
+  it('pages a completed V2 transcript without treating the idle record as truncation', async () => {
     const { exec } = createExec(V2_EXECUTABLE);
-    const { read, requests } = createManagedEndpointRead(v2Response);
+    const { read, requests } = createManagedEndpointRead((pathAndQuery) => {
+      if (!pathAndQuery.startsWith(`/api/session/${V2_SESSION.id}/message?`)) {
+        return v2Response(pathAndQuery);
+      }
+      return {
+        data: [{
+          id: 'msg_idle',
+          type: 'idle',
+          outcome: 'succeeded',
+          time: { created: 1_700_000_070_000 },
+        }, {
+          id: 'msg_reply',
+          type: 'assistant',
+          content: [{ type: 'text', text: 'Completed reply' }],
+          time: { created: 1_700_000_060_000 },
+        }, V2_MESSAGE],
+        cursor: {},
+      };
+    });
     const contribution = createOpenCodeExternalSessionsContribution({ env: {} });
 
     const page = await contribution.pageTranscript({
@@ -255,7 +303,8 @@ describe('managed External Sessions dialect', () => {
     });
 
     expect(page.ok).toBe(true);
-    expect(page.ok && page.value.items.map((item) => item.messageRole)).toEqual(['user']);
+    expect(page.ok && page.value.truncated === true).toBe(false);
+    expect(page.ok && page.value.items.map((item) => item.messageRole)).toEqual(['user', 'agent']);
     expect(requests).toEqual([
       '/api/info',
       `/api/session/${V2_SESSION.id}`,

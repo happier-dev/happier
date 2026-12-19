@@ -64,6 +64,11 @@ export function classifyOpenCodeMessageForProjection(messageOrInfo: unknown): Op
   const messageId = readNonBlankOpaqueIdentifier(info?.id) ?? '';
   const createdAtMs = readCreatedAtMs(info);
 
+  // OpenCode V2 persists a role-less idle record to settle a turn.
+  if (info?.type === 'idle' && role === null) {
+    return { kind: 'ignored_internal', role, messageId, createdAtMs, info };
+  }
+
   if (!info || !role) {
     return { kind: 'unknown', role: null, messageId, createdAtMs, info };
   }
