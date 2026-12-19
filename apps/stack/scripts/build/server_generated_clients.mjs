@@ -3,8 +3,10 @@ import { constants, existsSync, lstatSync } from 'node:fs';
 import { cp, readFile, rename } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, relative } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { resolveServerPrismaInstallLayout } from '../../../server/scripts/prismaInstallLayout.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
+import { runCommand } from '../utils/proc/proc.mjs';
 
 /** The server's Prisma generator (apps/server/scripts/generateClients.ts) writes
  * each client from one schema and stamps it with the sha256 of that schema. */
@@ -26,6 +28,18 @@ export const SERVER_GENERATED_CLIENT_INPUTS = [
   'apps/server/scripts/prismaInstallLayout.mjs', 'apps/server/prisma.config.ts',
   'apps/server/scripts/runCommand.ts', 'apps/server/package.json',
 ];
+
+export async function prepareRunLocalServerClients({ dir, env, signal }) {
+  // The judged checkout uses its authored generator and borrows only the installation.
+  const preparer = pathToFileURL(join(dir, 'apps/stack/scripts/utils/proc/pm.mjs')).href;
+  const result = await runCommand(process.execPath, ['--conditions=happier-source', '--input-type=module', '--eval', `
+    const [preparer, dir, serverDir] = process.argv.slice(1);
+    const { ensureServerGeneratedProviderOutputs } = await import(preparer);
+    await ensureServerGeneratedProviderOutputs(serverDir, dir, { runLocalOnly: true });
+  `, '--', preparer, dir, join(dir, 'apps/server')], { cwd: dir, env, signal, stdio: 'inherit', ownedProcessGroup: true });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`Exact Server provider preparation exited with ${result.signal ?? result.status}`);
+}
 
 /** Entry loads and exact validation both seed a clean tree before its own generator checks freshness. */
 export async function serverGeneratedClientPaths({ dir, installIdentity, root }) {

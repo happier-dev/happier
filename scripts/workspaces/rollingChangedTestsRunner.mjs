@@ -2,14 +2,18 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { prepareRunLocalServerClients } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { nativeTestPreparationDeclaration } from '../../apps/stack/scripts/utils/fs/nativeTestInputs.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { SOURCE_UI_ASSET_RECORD_FILENAME } from '../../apps/ui/scripts/sourceUiAssetPaths.mjs';
 import { readWorkspacePackages } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { installTestHomeEnvironment, resolveTestRustEnvironment } from '../testing/testHomeEnvironment.mjs';
 import { mountCapturedWorkspaceDependencies } from './buildInputConvergence.mjs';
+
+const require = createRequire(import.meta.url);
+const { extractModuleSpecifiers } = require('../../packages/cli-common/cliDistBuildManifest.cjs');
 
 const NODE_TEST_IMPORT = /(?:\bimport\s*(?:[^;]*?\sfrom\s*)?|\brequire\(\s*)['"]node:test['"]/u;
 const JOURNEY_LANES = new Set(['test:e2e:core:fast', 'test:e2e:core:slow', 'test:e2e:ui', 'test:agents']);
@@ -42,6 +46,28 @@ function integrationConfigs(workspace, script) {
 }
 
 const diagnostic = error => redactFailureDiagnostic(error?.message ?? String(error)).replace(/\s+/gu, ' ');
+
+async function usesServerSources({ worktree, file, source, serverRoot, visited = new Set() }) {
+  for (const specifier of extractModuleSpecifiers(source)) {
+    if (specifier === '@happier-dev/server' || specifier.startsWith('@happier-dev/server/')) return true;
+    if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue;
+    const target = resolve(worktree, dirname(file), specifier);
+    if (target.startsWith(join(serverRoot, 'sources') + sep)) return true;
+    // Composed suites also import shared testkits that own their Server setup.
+    if (!/\.testkit(?:\.[cm]?[jt]sx?)?$/u.test(specifier) || !target.startsWith(worktree + sep)) continue;
+    for (const path of [target, `${target}.ts`]) {
+      if (visited.has(path)) continue;
+      visited.add(path);
+      const contents = await readFile(path, 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      if (contents !== null && await usesServerSources({ worktree, file: relative(worktree, path),
+        source: contents, serverRoot, visited })) return true;
+    }
+  }
+  return false;
+}
 
 function addVitestResult(results, file, row) {
   const previous = results.get(file);
@@ -164,7 +190,11 @@ export async function runChangedTests({ worktree, installDir, tree, files }) {
   worktree = await realpath(worktree);
   const packages = await readWorkspacePackages(worktree);
   const dirs = [...packages.values()].map(workspace => relative(worktree, workspace.root)).filter(Boolean);
-  await mountCapturedWorkspaceDependencies({ sourceDir: installDir, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true });
+  // Server generation takes mutation custody of this capture. Its package
+  // leaves can be borrowed, but pnpm's writable scope directories must be local.
+  await mountCapturedWorkspaceDependencies({
+    sourceDir: installDir, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true, ownRootScopes: true,
+  });
   process.chdir(worktree);
   const rustEnv = resolveTestRustEnvironment();
   const home = installTestHomeEnvironment();
@@ -182,13 +212,25 @@ async function runFiles(worktree, dirs, files, tree, packages, rustEnv) {
   const load = path => import(pathToFileURL(join(worktree, 'scripts/testing', path)).href);
   const rows = [];
   const vitestBatches = new Map();
+  const serverRoot = packages.get('@happier-dev/server')?.root;
   let lanes;
   let uiPreparation;
+  let serverPreparation;
   const unitPreparation = new Map();
   for (const file of files) {
     process.stderr.write(`[rolling-changed-tests] ${tree} ${file}\n`);
     const source = await readFile(join(worktree, file), 'utf8');
     const ownerDir = dirs.filter(dir => file.startsWith(`${dir}/`)).sort((left, right) => right.length - left.length)[0] ?? '';
+    try {
+      if (serverRoot && (join(worktree, ownerDir) === serverRoot
+        || await usesServerSources({ worktree, file, source, serverRoot }))) {
+        serverPreparation ??= prepareRunLocalServerClients({ dir: worktree, env: process.env });
+        await serverPreparation;
+      }
+    } catch (error) {
+      rows.push({ file, status: 'unavailable', detail: diagnostic(error) });
+      continue;
+    }
     if (NODE_TEST_IMPORT.test(source) && !file.includes('.real.integration.')) {
       const cwd = join(worktree, ownerDir);
       // The packed author suite and its plain Node children read installed exports.

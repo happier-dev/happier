@@ -235,7 +235,7 @@ export async function unmountInstalledNodeModules({ sourceModules, targetModules
   }));
 }
 
-export async function mountInstalledNodeModules({ sourceModules, targetModules, excludedNames = [] }) {
+export async function mountInstalledNodeModules({ sourceModules, targetModules, excludedNames = [], ownScopeDirectories = false }) {
   await mkdir(targetModules, { recursive: true });
   // A capture may replace a source workspace alias with its captured sources.
   // Keep dependency links bound to the installed tree, not that movable alias.
@@ -274,7 +274,9 @@ export async function mountInstalledNodeModules({ sourceModules, targetModules, 
       }
       return;
     }
-    if (info.isDirectory()) {
+    if (info.isDirectory() && ownScopeDirectories && entry.name.startsWith('@')) {
+      await mountInstalledNodeModules({ sourceModules: source, targetModules: target });
+    } else if (info.isDirectory()) {
       await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir');
     } else if (entry.isSymbolicLink() && basename(targetModules) === '.bin') {
       // The executable can import relative to its installed package. A copy
@@ -291,9 +293,9 @@ export async function mountInstalledNodeModules({ sourceModules, targetModules, 
  * Reuse installed tools, resolving captured first-party packages inside the
  * capture and tooling-only workspaces through their existing source owners.
  * Publishers must never write through a link into live node_modules.
- * @param {{ sourceDir: string, captureDir: string, workspaceDirs: string[], capturedFiles?: string[], capturedOnly?: boolean, modulesViewDir?: string }} input
+ * @param {{ sourceDir: string, captureDir: string, workspaceDirs: string[], capturedFiles?: string[], capturedOnly?: boolean, modulesViewDir?: string, ownRootScopes?: boolean }} input
  */
-export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, capturedFiles = [], capturedOnly = false, modulesViewDir = captureDir }) {
+export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir, workspaceDirs, capturedFiles = [], capturedOnly = false, modulesViewDir = captureDir, ownRootScopes = false }) {
   const workspaces = new Map();
   const capturedMetadata = await Promise.all(workspaceDirs.map(async dir => {
     const capturedDir = join(captureDir, dir);
@@ -347,7 +349,7 @@ export async function mountCapturedWorkspaceDependencies({ sourceDir, captureDir
     const modules = join(modulesViewDir, dir, 'node_modules');
     // Compiler and runner caches are writes owned by the capture.
     const excludedNames = capturedOnly ? ['@happier-dev', '.cache', '.vite', '.vite-temp'] : ['@happier-dev'];
-    await mountInstalledNodeModules({ sourceModules, targetModules: modules, excludedNames });
+    await mountInstalledNodeModules({ sourceModules, targetModules: modules, excludedNames, ownScopeDirectories: ownRootScopes && dir === '' });
     await mkdir(join(modules, '@happier-dev'), { recursive: true });
     const installedWorkspaces = capturedOnly ? [] : await readdir(join(sourceModules, '@happier-dev')).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     await Promise.all([

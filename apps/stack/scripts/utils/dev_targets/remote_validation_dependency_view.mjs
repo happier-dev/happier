@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { mountRevisionWorkspaceDependencies, REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision_install.mjs';
-import { prepareExactServerClients } from '../../build/server_generated_clients.mjs';
+import { prepareExactServerClients, prepareRunLocalServerClients } from '../../build/server_generated_clients.mjs';
 import { withBasisDependencyInstall } from './basis_dependency_install.mjs';
 import { admitWorkerDiskBudget } from './worker_disk_budget.mjs';
 import {
@@ -131,18 +131,9 @@ export async function withRemoteValidationDependencies({
         } else {
           // Exact runs borrow dependencies into a clean source tree whose
           // workspace packages have no built outputs yet.
-          const preparer = pathToFileURL(join(repoDir, 'apps/stack/scripts/utils/proc/pm.mjs')).href;
           await prepareExactServerClients({
             dir: repoDir, installIdentity, root: commandTemp, retain: retainGeneratedClients,
-          }, async () => {
-            const result = await runCommand(process.execPath, ['--conditions=happier-source', '--input-type=module', '--eval', `
-              const [preparer, componentDir, repoDir] = process.argv.slice(1);
-              const { ensureServerGeneratedProviderOutputs } = await import(preparer);
-              await ensureServerGeneratedProviderOutputs(componentDir, repoDir, { runLocalOnly: true });
-            `, '--', preparer, componentDir, repoDir], { cwd: repoDir, env: packetEnv, signal, stdio: 'inherit', ownedProcessGroup: true });
-            if (result.error) throw result.error;
-            if (result.status !== 0) throw new Error(`Exact Server provider preparation exited with ${result.signal ?? result.status}`);
-          });
+          }, () => prepareRunLocalServerClients({ dir: repoDir, env: packetEnv, signal }));
         }
       }
       if (checkPackages) await assertValidationPackagesAvailable({ repoDir, componentRelativeDir, packages });
