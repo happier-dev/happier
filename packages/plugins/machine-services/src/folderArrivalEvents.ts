@@ -514,6 +514,7 @@ export function createFolderArrivalEventSourceAdapter(
                 }
             }
             const observations: PluginEventObservationV1[] = [];
+            let subjectContexts: PluginEventObservationV1['subjectContexts'];
             const committedSettled = newlyAttached ? [] : Array.from(state.settledQueue.entries());
             for (const [relativePath, settled] of committedSettled) {
                 const previous = Object.hasOwn(stored.files, relativePath) ? stored.files[relativePath] : undefined;
@@ -531,6 +532,14 @@ export function createFolderArrivalEventSourceAdapter(
                 // Older checkpoints and filesystems without a file ID retain the existing name-based baseline.
                 if (previous && (!previous.fileIdentity || !file.fileIdentity || previous.fileIdentity === file.fileIdentity)) {
                     continue;
+                }
+                if (subjectContexts === undefined) {
+                    const routing = await context.services.actions.getCurrentExecutionRouting?.({ signal: context.signal });
+                    context.signal.throwIfAborted();
+                    if (!routing) throw new PluginError({ code: 'target_unavailable', message: 'The Folder Watch Machine is unavailable.' });
+                    subjectContexts = [{ role: 'context', subject: {
+                        kind: 'machine', serverId: routing.serverIdentityId, machineId: routing.machineId,
+                    } }];
                 }
                 const occurrenceId = computeCanonicalDomainSeparatedDigest('happier.machine.folder.file_arrived.v1', [
                     definition.sourceInstanceId,
@@ -550,6 +559,7 @@ export function createFolderArrivalEventSourceAdapter(
                     occurredAt: settled.arrivedAt,
                     observationReceivedAt: settled.arrivedAt,
                     observedDelta,
+                    subjectContexts,
                     payload: {
                         relativePath,
                         sizeBytes: file.sizeBytes,

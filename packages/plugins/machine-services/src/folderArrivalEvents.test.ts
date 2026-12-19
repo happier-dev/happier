@@ -36,10 +36,13 @@ afterEach(async () => {
 
 function createMemoryStorageContext() {
     const store = new Map<string, { version: number; value: unknown }>();
+    const routing = { serverIdentityId: 'srv_folder_home', machineId: 'machine-1', pluginId };
+    const readExecutionRouting = vi.fn<() => Promise<typeof routing | null>>().mockResolvedValue(routing);
     const context = {
         signal: new AbortController().signal,
         materialization: { pluginId, machineId: 'machine-1', materializationId: 'installed' },
         services: {
+            actions: { getCurrentExecutionRouting: readExecutionRouting },
             storage: {
                 account: {
                     kv: {
@@ -63,7 +66,7 @@ function createMemoryStorageContext() {
             },
         },
     } as unknown as BackgroundServiceContext;
-    return { context, store };
+    return { context, store, readExecutionRouting };
 }
 
 function makeDefinition(directoryPath: string, settleMs = 60): PluginCheckpointedEventSourceDefinitionV1 {
@@ -159,25 +162,31 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('emits one settled named arrival without enumerating the directory again', async () => {
+    it('emits the executing Home and Machine for each settled arrival in one batch without rescanning', async () => {
         vi.mocked(readdir).mockClear();
         const dir = await makeTempWatchDir();
-        const { context } = createMemoryStorageContext();
-        const def = makeDefinition(dir, 60);
+        const staging = await makeTempWatchDir();
+        await writeFile(join(dir, 'already-present.pdf'), 'baseline');
+        await writeFile(join(staging, 'receipt.pdf'), 'pdf-bytes-12345');
+        await writeFile(join(staging, 'invoice.pdf'), 'invoice-bytes');
+        const { context, readExecutionRouting } = createMemoryStorageContext();
+        const def: PluginCheckpointedEventSourceDefinitionV1 = {
+            ...makeDefinition(dir, 60),
+            subject: { kind: 'machine', serverId: 'srv_other_home', machineId: 'machine-other' },
+        };
         const adapter = createFolderArrivalEventSourceAdapter();
         const decoded = adapter.decode(def)!;
 
-        let resolveWake!: () => void;
-        const woke = new Promise<void>((resolve) => {
-            resolveWake = resolve;
+        let wakeCount = 0;
+        let resolveTwoWakes!: () => void;
+        const twoWakes = new Promise<void>((resolve) => {
+            resolveTwoWakes = resolve;
         });
-        const wakeSpy = vi.fn(async () => {
-            resolveWake();
+        const sub = adapter.subscribeWake!(async () => {
+            wakeCount += 1;
+            if (wakeCount === 2) resolveTwoWakes();
         });
-
-        const sub = adapter.subscribeWake!(wakeSpy);
         try {
-            await writeFile(join(dir, 'already-present.pdf'), 'baseline');
             const baseline = await adapter.observe({
                 context,
                 definition: def,
@@ -196,14 +205,13 @@ describe('settled machine-local folder file-arrival observer', () => {
             });
 
             expect(readdir).toHaveBeenCalledTimes(1);
+            expect(readExecutionRouting).not.toHaveBeenCalled();
 
-            // Drop a new file into the watched folder
-            await writeFile(join(dir, 'receipt.pdf'), 'pdf-bytes-12345');
-
-            // Wait for fs.watch + settle timer to wake the observer
+            await rename(join(staging, 'receipt.pdf'), join(dir, 'receipt.pdf'));
+            await rename(join(staging, 'invoice.pdf'), join(dir, 'invoice.pdf'));
             await Promise.race([
-                woke,
-                new Promise<never>((_, reject) => setTimeout(() => reject(new Error('folder watch did not wake')), 2000)),
+                twoWakes,
+                new Promise<never>((_, reject) => setTimeout(() => reject(new Error('expected both settled arrivals to wake')), 2000)),
             ]);
 
             const arrival = await adapter.observe({
@@ -213,17 +221,23 @@ describe('settled machine-local folder file-arrival observer', () => {
                 source: decoded,
                 isCurrent: async () => true,
             });
-            expect(arrival.observations).toHaveLength(1);
-            expect(arrival.observations[0]?.eventRef).toEqual({ pluginId, localId: FOLDER_FILE_ARRIVED_EVENT });
-            expect(arrival.observations[0]?.observationReceivedAt).toBe(arrival.observations[0]?.occurredAt);
-            expect(arrival.observations[0]?.observedDelta).toBe(1);
-            expect(arrival.observations[0]?.payload).toMatchObject({
-                relativePath: 'receipt.pdf',
-                sizeBytes: Buffer.byteLength('pdf-bytes-12345'),
-                sourceInstanceId: def.sourceInstanceId,
-            });
+            expect(arrival.observations).toHaveLength(2);
+            expect(arrival.observations.map(observation => observation.payload)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ relativePath: 'receipt.pdf', sizeBytes: Buffer.byteLength('pdf-bytes-12345') }),
+                expect.objectContaining({ relativePath: 'invoice.pdf', sizeBytes: Buffer.byteLength('invoice-bytes') }),
+            ]));
+            for (const observation of arrival.observations) {
+                expect(observation.eventRef).toEqual({ pluginId, localId: FOLDER_FILE_ARRIVED_EVENT });
+                expect(observation.observationReceivedAt).toBe(observation.occurredAt);
+                expect(observation.observedDelta).toBe(1);
+                expect(observation.subjectContexts).toEqual([
+                    { role: 'context', subject: { kind: 'machine', serverId: 'srv_folder_home', machineId: 'machine-1' } },
+                ]);
+                expect(observation.payload).toMatchObject({ sourceInstanceId: def.sourceInstanceId });
+            }
             expect(arrival.nextEligibleAt).toBeNull();
             expect(readdir).toHaveBeenCalledTimes(1);
+            expect(readExecutionRouting).toHaveBeenCalledTimes(1);
         } finally {
             sub.dispose();
         }
@@ -514,9 +528,9 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('does not drop settled arrivals when save() fails', async () => {
+    it('retains a settled arrival across unavailable routing and a failed checkpoint save', async () => {
         const dir = await makeTempWatchDir();
-        const { context, store } = createMemoryStorageContext();
+        const { context, store, readExecutionRouting } = createMemoryStorageContext();
         const def = makeDefinition(dir, 50);
         const adapter = createFolderArrivalEventSourceAdapter();
         const decoded = adapter.decode(def)!;
@@ -551,13 +565,17 @@ describe('settled machine-local folder file-arrival observer', () => {
                 new Promise<never>((_, reject) => setTimeout(() => reject(new Error('folder watch did not wake')), 2000)),
             ]);
 
-            const firstAttempt = await adapter.observe({
+            const observation = {
                 context,
                 definition: def,
                 definitions: [def],
                 source: decoded,
                 isCurrent: async () => true,
-            });
+            };
+            readExecutionRouting.mockResolvedValueOnce(null);
+            await expect(adapter.observe(observation)).rejects.toMatchObject({ code: 'target_unavailable' });
+
+            const firstAttempt = await adapter.observe(observation);
             expect(firstAttempt.observations).toHaveLength(1);
             expect(firstAttempt.observations[0]?.observedDelta).toBe(1);
             expect(firstAttempt.observations[0]?.observationReceivedAt).toBe(firstAttempt.observations[0]?.occurredAt);
