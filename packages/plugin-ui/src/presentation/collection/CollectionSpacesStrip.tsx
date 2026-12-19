@@ -1,20 +1,42 @@
 import { memo, useCallback, useEffect, useMemo, useRef, type ReactElement, type ReactNode } from 'react';
 import { ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type StyleProp, type ViewStyle } from 'react-native';
 
-/** One saved space on a strip; the list's title names the selected one, so a tab's words are its glyph's name. */
+import type { HappierTabLabels } from '../navigation/Tabs.js';
+
+/** One saved space on a strip; the list's title names the selected one, so a glyph tab's words are its hover name. */
 export type HappierCollectionSpacesStripItem = Readonly<{
   id: string;
-  /** The tab's name for hover and assistive technology (with its shortcut, when one is bound). */
+  /** The tab's name: its words on a named strip, its hover and assistive name on a glyph strip. */
   label: string;
   /** Absent on any item, every tab shows its words: a half-iconic strip reads as broken. */
   icon?: ReactNode;
+  /** Which glyph `icon` draws (its icon name). Two tabs naming the same glyph show their words on every tab. */
+  glyph?: string;
+  /** The key that chooses this tab ("⌃2"), announced and shown on hover with a glyph tab's name. */
+  shortcut?: string;
   disabled?: boolean;
 }>;
+
+/**
+ * A strip is glyphs alone only when the glyphs tell its tabs apart: every tab draws one, and no two draw the same.
+ * Two Spaces that wear one glyph show their names, however they came to share it.
+ */
+function resolveStripLabels(items: readonly HappierCollectionSpacesStripItem[]): HappierTabLabels {
+  const glyphs = new Set<string>();
+  for (const item of items) {
+    if (item.icon == null || (item.glyph !== undefined && glyphs.has(item.glyph))) return 'all';
+    if (item.glyph !== undefined) glyphs.add(item.glyph);
+  }
+  return 'none';
+}
 
 /** The tab bar a strip draws: the host's sliding bar, or the public `Tabs` page strip. */
 export type HappierCollectionSpacesStripTabsInput = Readonly<{
   testIDPrefix: string;
   accessibilityLabel: string;
+  /** `'none'`: each tab is its glyph alone, its `label` (with its shortcut) the hover and assistive name. */
+  labels: HappierTabLabels;
+  /** Each tab's `label` is the name it draws or announces in this strip's `labels`. */
   items: readonly HappierCollectionSpacesStripItem[];
   selectedId: string;
   onSelect: (id: string) => void;
@@ -157,16 +179,22 @@ export const HappierCollectionSpacesStrip = memo(function HappierCollectionSpace
     if (id === selectedIdRef.current) revealSelected();
   }, [revealSelected]);
   const { renderTabs, testIDPrefix, accessibilityLabel, items, onSelect, wrapTab } = props;
+  const labels = resolveStripLabels(items);
+  // A named tab draws its name; a glyph tab is named on hover and to assistive technology with its shortcut too.
+  const tabItems = useMemo(() => labels === 'all' ? items : items.map((item) => item.shortcut
+    ? { ...item, label: `${item.label} · ${item.shortcut}` }
+    : item), [items, labels]);
   // An element kept across fade and viewport changes: only a change of the tabs themselves redraws the bar.
   const tabs = useMemo(() => renderTabs({
     testIDPrefix,
     accessibilityLabel,
-    items,
+    labels,
+    items: tabItems,
     selectedId,
     onSelect,
     onTabLayout: handleTabLayout,
     ...(wrapTab === undefined ? {} : { wrapTab }),
-  }), [accessibilityLabel, handleTabLayout, items, onSelect, renderTabs, selectedId, testIDPrefix, wrapTab]);
+  }), [accessibilityLabel, handleTabLayout, labels, onSelect, renderTabs, selectedId, tabItems, testIDPrefix, wrapTab]);
   // The title already names the sole view; creation remains available in its title menu.
   if (!hasHappierCollectionSpacesStrip(items.length)) return null;
   return (

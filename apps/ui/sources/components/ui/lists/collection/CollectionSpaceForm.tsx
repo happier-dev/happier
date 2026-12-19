@@ -14,7 +14,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
-import { COLLECTION_SPACE_GLYPHS } from './collectionSpaceGlyphs';
+import { COLLECTION_SPACE_GLYPHS, collectionSpaceIconKey } from './collectionSpaceGlyphs';
 import { CollectionSpaceIcon } from './CollectionSpaceIcon';
 
 /** Glyphs a space can wear, from the shared icon vocabulary (lab `clfilter:save`). */
@@ -139,12 +139,6 @@ const stylesheet = StyleSheet.create((theme) => ({
   },
 }));
 
-function iconKey(icon: CollectionSpaceIconV1): string {
-  return icon.kind === 'icon'
-    ? `icon:${icon.name}`
-    : `project:${icon.project.serverId}:${icon.project.projectKey}`;
-}
-
 /**
  * Save as space / Edit space (lab `clfilter:save`): the prefilled name, an icon, what the space keeps,
  * and whether its Needs you includes requests from everywhere. Add space puts it at the end of the
@@ -171,7 +165,7 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
         name,
       })),
     ].filter((candidate) => {
-      const key = iconKey(candidate);
+      const key = collectionSpaceIconKey(candidate);
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -188,7 +182,7 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
       ...(membershipMode ? { membershipMode } : {}),
     });
   }, [blocked, everywhere, icon, membershipMode, props, trimmed]);
-  const selectedKey = iconKey(icon);
+  const selectedKey = collectionSpaceIconKey(icon);
   return (
     <View testID={`${props.testIDPrefix}-form`} style={styles.root}>
       <View style={styles.nameRow}>
@@ -217,7 +211,7 @@ export const CollectionSpaceForm = React.memo(function CollectionSpaceForm(
         accessibilityLabel={t('sessionsList.spacesIcon')}
       >
         {icons.map((candidate) => {
-          const key = iconKey(candidate);
+          const key = collectionSpaceIconKey(candidate);
           const selected = key === selectedKey;
           return (
             <HappierPressable

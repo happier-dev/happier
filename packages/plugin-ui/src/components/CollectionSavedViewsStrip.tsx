@@ -13,7 +13,7 @@ import { useCollectionSavedViewsSelection, type CollectionSavedViewItem, type Co
 import { Icon, type IconName } from './Icon.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 
-/** A saved view on the strip; give every view an `icon` for the glyph strip, or none for labelled tabs. */
+/** A saved view on the strip; give every view its own `icon` for the glyph strip, or none for labelled tabs. */
 export type CollectionSavedViewStripItem = CollectionSavedViewItem & Readonly<{ icon?: IconName }>;
 
 export type CollectionSavedViewsStripProps<T extends CollectionSavedViewStripItem> = Omit<CollectionSavedViewsSelectionProps<T>, 'labels'> & Readonly<{
@@ -36,7 +36,7 @@ function renderPublicTabs(input: HappierCollectionSpacesStripTabsInput, theme: R
       theme={theme}
       testID={input.testIDPrefix}
       strip="page"
-      labels="none"
+      labels={input.labels}
       sharedPanel={null}
       ariaLabel={input.accessibilityLabel}
       value={input.selectedId}
@@ -56,7 +56,7 @@ function HappierTabsTrigger(_props: Readonly<{ value: string; title: string; ico
 
 /**
  * The spaces strip for a saved-view collection, as Happier's own lists draw it: one tab per view (its glyph when
- * every view has one), the add control, drag to reorder with a pointer, digit shortcuts, and a swipe between views on
+ * every view has one of its own), the add control, drag to reorder with a pointer, digit shortcuts, and a swipe between views on
  * a phone. Same-realm surfaces get the host's own tab bar and gestures; a hosted-web surface draws the public page
  * tabs and keeps selection, keys and add (its realm has no host drag, swipe or shortcut owner to reach).
  * Selection, catalog and persistence stay with the caller, exactly as for the `useCollectionSavedViews*` hooks.
@@ -76,8 +76,9 @@ export function CollectionSavedViewsStrip<T extends CollectionSavedViewStripItem
     const shortcut = index < 9 ? shortcutLabel?.(index + 1) : undefined;
     return {
       id: menuItem.id,
-      label: shortcut ? `${menuItem.label} · ${shortcut}` : menuItem.label,
-      ...(view?.icon === undefined ? {} : { icon: <Icon name={view.icon} size="small" tone="secondary" /> }),
+      label: menuItem.label,
+      ...(shortcut ? { shortcut } : {}),
+      ...(view?.icon === undefined ? {} : { icon: <Icon name={view.icon} size="small" tone="secondary" />, glyph: view.icon }),
       ...(menuItem.disabled ? { disabled: true } : {}),
     };
   }), [items, selection.items, shortcutLabel, viewOffset]);

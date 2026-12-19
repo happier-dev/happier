@@ -26,6 +26,13 @@ export const COLLECTION_SPACE_GLYPHS: readonly PluginUiIconTokenV1[] = [
   ]),
 ];
 
+/** Which mark a space wears: two spaces with the same key draw the same glyph or the same Project favicon. */
+export function collectionSpaceIconKey(icon: CollectionSpaceIconV1): string {
+  return icon.kind === 'icon'
+    ? `icon:${icon.name}`
+    : `project:${icon.project.serverId}:${icon.project.projectKey}`;
+}
+
 /**
  * A new space's glyph: the suggested one, unless a space of the same list already wears it (the default space
  * usually does), then the first space glyph nobody wears, so two tabs never look alike (U8 NS2). Needs you's hand

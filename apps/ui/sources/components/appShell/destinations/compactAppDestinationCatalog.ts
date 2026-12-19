@@ -327,7 +327,8 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
         currentRoutePatterns: ['/session/[...rest]'], suggested: true,
     },
     {
-        id: SESSIONS_LIBRARY_DESTINATION_ID, titleKey: 'tabs.sessions', icon: 'files',
+        // Layers: every Session, kept and filed. Artifacts keep the document stack; My work's chats are the present.
+        id: SESSIONS_LIBRARY_DESTINATION_ID, titleKey: 'tabs.sessions', icon: 'stack',
         placement: { kind: 'rail', region: 'app' }, band: 'library', activation: 'navigate', routePath: '/sessions',
     },
     {

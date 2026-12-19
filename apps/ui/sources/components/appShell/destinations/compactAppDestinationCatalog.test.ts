@@ -500,6 +500,16 @@ function pageWith(localId: string, extra: Partial<PluginPage> = {}): PluginPage 
 const ids = (destinations: readonly { id: string }[]) => destinations.map((destination) => destination.id);
 
 describe('resolveCompactAppDestinations', () => {
+    // Row 83 (VISUAL-CHECK 12-18 13:53): More and the pinned phone bar drew Artifacts and Sessions with one mark.
+    // Contextual pages (the Bots store in the Plugins column) wait in Customize, outside More, and are not judged here.
+    it('gives every destination More lists its own mark', () => {
+        const destinations = resolveCompactAppDestinations({ builtins: { ...ALL_BUILTINS, friends: true, discussions: true }, pages: [] })
+            .filter(destination => isCompactAppDestinationVisible(destination) && destination.contextual !== true);
+        const byIcon = new Map<string, string[]>();
+        for (const destination of destinations) byIcon.set(destination.icon, [...(byIcon.get(destination.icon) ?? []), destination.id]);
+        expect([...byIcon.values()].filter((shared) => shared.length > 1)).toEqual([]);
+    });
+
     it('gives every destination a bindable command and preserves existing Search and Settings equivalents', () => {
         const destinations = resolveCompactAppDestinations({ builtins: { ...ALL_BUILTINS, friends: true, discussions: true }, pages: [pageWith('notes', { requestedPlacement: { kind: 'rail' } })] });
         expect(destinations.find(destination => destination.id === 'sessions')?.shortcut).toBe('app.destination:sessions');
