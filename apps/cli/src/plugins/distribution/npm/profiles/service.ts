@@ -456,6 +456,15 @@ export function createNpmRegistryProfileService(params: Readonly<{
         browserLogins.get(request.profileId)?.controller.abort();
         browserLogins.delete(request.profileId);
       }
+      if (result.status === 'success' && request.action === 'add' && params.probe) {
+        // A saved profile is usable only once its check has recorded availability. The add owner settles it with `test`'s own
+        // check, outside the authority lock like `test`. A refused or unreachable registry is recorded, never an add failure.
+        await mutateParsed({
+          action: 'test', machineId: request.machineId, profileId: request.profileId,
+          expectedRevision: result.snapshot.revision, mutationId: `registry-test-${randomUUID()}`,
+        });
+        return { status: 'success', snapshot: await project(await store.read()) };
+      }
       return result;
     }
 

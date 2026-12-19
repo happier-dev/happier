@@ -309,32 +309,6 @@ export function NpmRegistryProfilesSection({
                     const profile = result.snapshot.profiles.find((profile) => profile.profileId === request.profileId);
                     if (profile?.availability === 'available') onProfileResult?.({ kind: 'connected', profile });
                 }
-                // A profile is usable only once its owner's check has recorded
-                // availability. Signing in runs that check inside the daemon's
-                // own sign-in; a newly added profile is checked here at once
-                // instead of staying "unknown" until a separate Test. A refused
-                // or unreachable registry is recorded by the owner.
-                if (request.action === 'add') {
-                    const checkMutationId = `registry-test-${randomUUID()}`;
-                    mutationDeliveryRef.current = { requestId, mutationId: checkMutationId,
-                        selectionKey: requestedSelection, executionTarget, credential: null };
-                    const checkedExecution = await actions.execute('plugins.npm_registry_profiles.test', {
-                        target: executionTarget.target,
-                        profileId: request.profileId,
-                        expectedRevision: result.snapshot.revision,
-                        mutationId: checkMutationId,
-                    });
-                    const checked = checkedExecution.ok
-                        ? NpmRegistryProfileActionOutputSchemasV1['plugins.npm_registry_profiles.test'].parse(checkedExecution.result) : null;
-                    if (
-                        requestId === mutationRequestIdRef.current
-                        && daemonOperationsAvailableRef.current
-                        && isExecutionTargetCurrent(requestedSelection, executionTarget)
-                        && checked?.status === 'success'
-                    ) {
-                        setLoaded({ selectionKey: requestedSelection, snapshot: checked.snapshot });
-                    }
-                }
                 return true;
             }
             if (result.status === 'outcomeUnknown') {
