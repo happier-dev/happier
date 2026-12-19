@@ -24030,6 +24030,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
     },
 
     run: {
+        attentionSourceRecovery: "Obre la sessió d’origen per comprovar si aquesta sol·licitud encara necessita la teva resposta.",
         title: 'Execució',
         frozenVersion: "Aquesta execució utilitza la versió amb què va començar. Els canvis només afecten execucions futures.",
         selectOccurrence: 'Tria un pas',
@@ -24119,7 +24120,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             noValues: "Cap pas anterior ni activador dona un valor a aquest pas.",
             noMatch: "Cap valor coincideix.",
             noRunValue: "Encara no hi ha cap execució",
-            triggerNoPayload: "Aquest activador inicia el flux sense passar valors.",
+            triggerNoPayload: "Aquest activador no té cap càrrega d’esdeveniment per explorar. Les entrades declarades del flux estan disponibles per als seus passos.",
             result: "Resultat",
             lastRun: "Última execució",
             earlierRun: ({ number }: { number: number }) => `Execució ${number} a l’historial`,
@@ -24253,6 +24254,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         didNotFinish: 'Aquest pas no ha acabat',
         causeNotRecorded: 'No s’ha registrat la causa de l’error',
         usageLimitWait: 'Espera que es restableixi el límit d’ús del proveïdor i torna-ho a provar.',
+        stepTimedOut: 'Aquest pas ha superat el temps límit.',
         agentTimedOut: 'No s’ha pogut contactar amb l’Agent a temps',
         replySecretMasked: 'La resposta de l’agent coincidia amb un dels teus secrets desats, així que Happier l’ha amagada i no n’ha pogut llegir el resultat. Canvia les opcions de resposta d’aquest pas o fes servir un altre valor per a aquest secret.',
         agentUnreachable: 'No s’ha pogut contactar amb l’Agent',

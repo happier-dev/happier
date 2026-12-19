@@ -9,8 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows';
+import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, WorkflowProgressEnvelopeV1Schema, WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -265,15 +265,19 @@ async function open(row: AutomationV3RunListItem | null = run()) {
     const { WorkflowRunScreen } = await import('../screens/WorkflowRunScreen');
     const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
     const { ModalProvider } = await import('@/modal');
-    return renderScreen(<AppPaneProvider><ModalProvider><WorkflowRunScreen /></ModalProvider></AppPaneProvider>);
+    const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
+    return renderScreen(<AppPaneProvider><ModalProvider><AccountNoticeInvestigationBoundary>
+        <WorkflowRunScreen />
+    </AccountNoticeInvestigationBoundary></ModalProvider></AppPaneProvider>);
 }
-async function seedWorkflowSummary(row: AutomationV3RunListItem & Required<Pick<AutomationV3RunListItem, 'workflowRunState'>>) {
+async function seedWorkflowSummary(row: AutomationV3RunListItem & Required<Pick<AutomationV3RunListItem, 'workflowRunState'>>, revision = 1) {
     const run = createWorkflowRunSummaryFixture({ id: row.id, ownerAccountId: 'account-a', machineId: 'machine-a',
         origin: { kind: 'automation', automationId: row.automationId }, state: row.workflowRunState, errorCode: row.errorCode,
-        workflowCustodyState: 'settled' });
+        workflowCustodyState: 'settled', revision });
     const { storage } = await import('@/sync/domains/state/storage');
     const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
     await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)], storage.getState().profileScope));
+    return run;
 }
 async function respond(row: AutomationV3RunListItem, overrides: Partial<AutomationV3RunDetail> = {}) {
     harness.answer(serverId, DETAIL_PATH, { body: detail(row, overrides) });
@@ -1877,6 +1881,116 @@ describe('canonical Run page occurrence target', () => {
         expect(visible).not.toContain('source_unavailable');
         expect(visible).not.toContain('workflows.run.occurrenceTechnical.lease');
         expect(visible).not.toContain('Updated:');
+    });
+
+    it.each(['occurrence', 'managed'] as const)('offers conditional attention-source recovery from the canonical interrupted Run (%s)', async target => {
+        const state = 'interrupted' as const;
+        const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/run-cause');
+        const triggerId = AutomationTriggerIdSchema.parse('attention-trigger');
+        const occurredAt = 10;
+        const requestEvidence = { event: 'userActionRequired' as const, sourceSessionId: 'session-source', sourceTurnId: 'turn-source',
+            requestId: 'request-source', requestKind: 'user_action' as const };
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1,
+            triggerKind: 'sessionLifecycle', occurredAt,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'sessionLifecycle', occurredAt, ...requestEvidence } }),
+            evidence: { ...requestEvidence, attentionKind: 'decision', policy: { kind: 'everyMatch' } } });
+        // The occurrence projection is deliberately older than the managed Run: only the managed
+        // summary owns the outcome. The immutable cause says nothing about a later human answer.
+        const row = { ...run({ state: 'running', cause, triggerId, errorCode: null }), workflowRunState: 'running' as const };
+        const workflowRun = await seedWorkflowSummary({ ...row, workflowRunState: state, errorCode: 'workflow_step_timeout' }, 2);
+        const definition = createWorkflowDefinitionFixture({ defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+        }, blocks: [{ kind: 'step', id: 'classify-attention',
+            document: { text: 'Classify this attention request.', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
+        const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+            effects: { resolveTargetAvailability: async () => true },
+            context: { source: { kind: 'automation', automationId: row.automationId }, inputs: {}, machineId: workflowRun.machineId,
+                executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId: workflowRun.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+                actionCaller: { kind: 'automationRun', runId: row.id, automationId: row.automationId, cause },
+                authorization: { principal: { kind: 'host' } } },
+        });
+        if (!materialized.ok) throw new Error(`Workflow fixture admission refused: ${materialized.error.code}`);
+        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: workflowRun.ownerAccountId, runId: row.id },
+            acceptedSnapshot: materialized.snapshot,
+        }));
+        const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: row.id, ownerAccountId: workflowRun.ownerAccountId,
+            access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null,
+            recipients: [], visibleTeamId: null,
+            ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        });
+        const root = createWorkflowInvocationIndexFixture({ id: 'attention-root', runId: row.id, lifecycle: 'needs_attention' });
+        const leaf = createWorkflowInvocationIndexFixture({ id: 'attention-agent', runId: row.id, parentRecordId: root.id,
+            sequence: '1', lifecycle: 'needs_attention' });
+        const invocationRows = [root, leaf].map(index => {
+            const isRoot = index.id === root.id;
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+                invocationPath: { blockId: isRoot ? '$root' : 'classify-attention', scope: [] }, blockKind: isRoot ? 'root' : 'step',
+                attempt: index.attempt, logicalInvocationRecordId: index.id, reason: { code: 'workflow_step_timeout' } });
+            const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'invocation_progress', accountId: workflowRun.ownerAccountId, runId: row.id,
+                    recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+                    memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress }));
+            return { index, contentEnvelope, parentRevision: workflowRun.revision };
+        });
+        // The real storage adapter opens the canonical sealed snapshot and child progress.
+        harness.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { select: input => {
+            if (input === null || typeof input !== 'object' || !('operation' in input)) return { status: 400, body: { error: 'invalid_operation' } };
+            if (input.operation === 'get') return { body: { run: workflowRun, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus } };
+            if (input.operation === 'run-key.census') return { body: keyCensus };
+            if (input.operation === 'invocations.list') {
+                const listed = invocationRows.filter(value =>
+                    (!('invocationId' in input) || value.index.id === input.invocationId)
+                    && (!('parentRecordId' in input) || value.index.parentRecordId === input.parentRecordId)
+                    && (!('memberOrdinal' in input) || value.index.memberOrdinal === input.memberOrdinal)
+                    && (!('lifecycles' in input) || !Array.isArray(input.lifecycles) || input.lifecycles.includes(value.index.lifecycle)));
+                return { body: { invocations: listed.map(value => value.index), parentRevision: workflowRun.revision,
+                    ...('progressEnvelopes' in input && input.progressEnvelopes === true ? {
+                        keyCensus, progressEnvelopesByInvocationId: Object.fromEntries(listed.map(value => [value.index.id, value.contentEnvelope])),
+                    } : {}) } };
+            }
+            if (input.operation === 'invocations.get') return { body: { invocation: invocationRows.find(value => 'invocationId' in input && value.index.id === input.invocationId) } };
+            return { status: 400, body: { error: 'unexpected_storage_operation' } };
+        } });
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row, {
+            workflowRun: { recipeKind: 'workflow-v2', workflowRunId: row.id },
+        }) });
+        routeParamsState.target = target;
+        const screen = await open(row);
+        // The canonical Run opens the failed attempt; its recovery card owns the cause while open.
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.recovery.stepTimedOut'));
+        const { WorkflowInvocationDetail } = await import('./WorkflowInvocationDetail');
+        const selected = screen.findByType(WorkflowInvocationDetail);
+        expect(selected.props.lifecycle).toBe('needs_attention');
+        expect(selected.props.progress).toMatchObject({ reason: { code: 'workflow_step_timeout' } });
+        const selectedProgress = WorkflowProgressEnvelopeV1Schema.parse(selected.props.progress);
+        expect(selectedProgress.invocationPath.blockId).toBe(
+            selectedProgress.logicalInvocationRecordId === root.id ? '$root' : 'classify-attention');
+        expect([root.id, leaf.id]).toContain(selectedProgress.logicalInvocationRecordId);
+        expect(selected.props.recovery.failureCause).toMatchObject({ kind: 'reported_failure',
+            code: 'workflow_step_timeout', message: null, headline: 'workflows.recovery.stepTimedOut' });
+        expect(screen.findByTestId('workflow-run-attention-source-recovery')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(`workflows.runState.${state}`);
+        expect(screen.getTextContent()).toContain('workflows.run.attentionSourceRecovery');
+        await screen.pressByTestIdAsync('workflow-run-attention-source-recovery');
+        const { buildScopedSessionRouteHref } = await import('@/hooks/session/sessionRouteServerScope');
+        expect(routerPushSpy).toHaveBeenCalledWith(buildScopedSessionRouteHref({ sessionId: 'session-source', serverId: RUN_HOME_IDENTITY }));
+        expect(harness.requests.filter(request => request.path.includes('/sessions/session-source'))).toHaveLength(0);
+        await seedWorkflowSummary({ ...row, workflowRunState: 'succeeded', errorCode: null }, 3);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-attention-source-recovery')).toBeNull());
+        await screen.unmount();
+    });
+
+    it('keeps ordinary managed failures free of attention-source recovery', async () => {
+        const row = { ...run({ state: 'failed', errorCode: 'workflow_step_timeout' }), workflowRunState: 'interrupted' as const };
+        await seedWorkflowSummary(row);
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row) });
+        const screen = await open(row);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Cause'));
+        expect(screen.getTextContent()).toContain('workflows.runState.interrupted');
+        expect(screen.findByTestId('workflow-run-attention-source-recovery')).toBeNull();
+        await screen.unmount();
     });
 
     it('acquires occurrence details only while the managed Run is presented', async () => {

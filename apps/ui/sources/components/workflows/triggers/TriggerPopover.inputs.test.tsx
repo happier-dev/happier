@@ -1,5 +1,6 @@
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import * as React from 'react';
+import type { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
@@ -120,6 +121,106 @@ const DAILY_TRIGGER = { kind: 'schedule' as const, enabled: true,
     schedule: { kind: 'cron' as const, scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'Europe/Zurich' } };
 
 describe('Run a workflow trigger inputs', () => {
+    it.each(['decision', 'approval', 'blocked', 'decision-or-blocked'] as const)('reopens the Session attachment attention filter (%s), then removes it with Any', async (attentionKind) => {
+        const { AccountTriggerEditorPopover } = await import('./AccountTriggersSection');
+        const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { createWorkflowAutomationHttpBoundary, createWorkflowAutomationDetailFixture,
+            createWorkflowAutomationTriggerDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const automations = createWorkflowAutomationHttpBoundary();
+        const restoredFilter = attentionKind === 'decision-or-blocked' ? {
+            v: 1 as const, all: [{ field: '/attentionKind', op: 'in' as const, values: ['decision', 'blocked'] }],
+        } : undefined;
+        const automationId = `session-attention-${attentionKind}`;
+        const triggerId = AutomationTriggerIdSchema.parse(`attention-${attentionKind}`);
+        const subject = { kind: 'session' as const, serverId, sessionId: 'original-source-session' };
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        }, blocks: [{
+            kind: 'step', id: 'review', document: { text: 'Review the request', references: [], attachments: [] },
+            input: [], result: { kind: 'text' },
+        }] });
+        automations.rows.set(automationId, {
+            ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, definition }),
+            triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, {
+                kind: 'new', triggerId, trigger: { kind: 'sessionLifecycle', enabled: true, subject,
+                    events: ['userActionRequired'], policy: { kind: 'everyMatch' },
+                    ...(restoredFilter === undefined ? {} : { filter: restoredFilter }) },
+            })],
+        });
+        // Requester custody reads the actual assigned Machine's explicit Full access class.
+        const machineId = automations.rows.get(automationId)!.assignments[0]!.machineId;
+        const machine = createPlainMachineRowFixture({ id: machineId, accountId: 'account-a',
+            machine: createMachineFixture({ id: machineId, accessClass: 'full' }) });
+        const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        home.answer(serverId, `/v1/machines/${machineId}`, { body: { machine } });
+        home.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({
+            body: await createMachineReadBatchResponseFixture(input, id => id === machineId ? machine : null).json(),
+        }) });
+        // Persisted HTTP rows are the boundary; the editor, Action writer and content codecs stay real.
+        setRuntimeFetch(async (url, init) => await automations.handle(new URL(String(url)), init) ?? await home.request(url, init));
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (lifetime === null) throw new Error('Expected the Session attachment Account lifetime');
+        const readSaved = async () => {
+            const sets = await listWorkflowTriggerSets({ automationId }, { accountLifetime: lifetime });
+            const saved = sets.find(set => set.automationId === automationId);
+            if (!saved) throw new Error('Expected the persisted Session attachment');
+            return saved;
+        };
+        type SavedSet = Awaited<ReturnType<typeof readSaved>>;
+        function SavedEditor({ saved }: { saved: SavedSet }) {
+            const anchor = React.useRef<View>(null);
+            const [open, setOpen] = React.useState<React.ComponentProps<typeof AccountTriggerEditorPopover>['open'] | null>(
+                { set: saved, triggerId, anchor });
+            return open === null ? null : <AccountTriggerEditorPopover open={open} setOpen={setOpen}
+                sets={[saved]} workflowOptions={[]} accountLifetime={lifetime} refresh={() => {}}
+                toggle={async () => { throw new Error('Unexpected trigger toggle'); }}
+                openTriggerAsWorkflow={() => { throw new Error('Unexpected workflow conversion'); }} />;
+        }
+        const mount = async () => renderScreen(<ModalProvider><SavedEditor saved={await readSaved()} /></ModalProvider>);
+        let screen = await mount();
+        if (restoredFilter === undefined) {
+            await screen.pressByTestIdAsync('session-lifecycle-attention-kind-' + attentionKind);
+            await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+            await waitForHomeGovernance(() => expect(automations.reconciles, screen.getTextContent()).toHaveLength(1));
+            const saved = await readSaved();
+            expect(saved.triggers[0]).toMatchObject({ kind: 'sessionLifecycle', subject, events: ['userActionRequired'],
+                filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: attentionKind }] } });
+            await screen.unmount();
+            screen = await mount();
+        } else {
+            const saved = await readSaved();
+            expect(saved.triggers[0]).toMatchObject({ kind: 'sessionLifecycle', subject, events: ['userActionRequired'],
+                filter: restoredFilter });
+        }
+        // The saved kind is selected by the same When control as the two available alternatives.
+        for (const [kind, checked] of [['needsYou', true], ['schedule', false], ['pluginEvent', false]] as const) {
+            expect(screen.findHostByTestId('workflows-column-trigger-popover-when:' + kind)?.props['aria-checked']).toBe(checked);
+        }
+        for (const kind of (restoredFilter === undefined ? [attentionKind] : ['decision', 'blocked'])) {
+            expect(screen.findHostByTestId('session-lifecycle-attention-kind-' + kind)?.props['aria-pressed']).toBe(true);
+        }
+        expect(screen.findByTestId('automation-event-filter-add-clause')).not.toBeNull();
+        expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')).toBeNull();
+        if (attentionKind === 'decision') {
+            await screen.pressByTestIdAsync('workflows-column-trigger-popover-when:schedule');
+            expect(screen.findHostByTestId('workflows-column-trigger-popover-when:schedule')?.props['aria-checked']).toBe(true);
+            await screen.pressByTestIdAsync('workflows-column-trigger-popover-when:needsYou');
+            expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(true);
+        }
+        await screen.pressByTestIdAsync('session-lifecycle-attention-kind-any');
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+        await waitForHomeGovernance(() => expect(automations.reconciles).toHaveLength(restoredFilter === undefined ? 2 : 1));
+        const saved = await readSaved();
+        expect(saved.triggers[0]).toMatchObject({ kind: 'sessionLifecycle', subject, events: ['userActionRequired'] });
+        expect(saved.triggers[0] && 'filter' in saved.triggers[0] ? saved.triggers[0].filter : undefined).toBeUndefined();
+        await screen.unmount();
+        screen = await mount();
+        expect(screen.findHostByTestId('session-lifecycle-attention-kind-any')?.props['aria-pressed']).toBe(true);
+        await screen.unmount();
+    });
+
     it('shows the saved exact-turn policy in the Session attachment editor and preserves it on save', async () => {
         const { readTriggerWhen } = await import('./sessionTriggerForm');
         const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');

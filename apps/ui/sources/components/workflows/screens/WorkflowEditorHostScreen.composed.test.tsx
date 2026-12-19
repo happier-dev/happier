@@ -300,6 +300,8 @@ async function renderScreen(element: React.ReactElement, {
         createNodeMock: options.createNodeMock ?? ((node) => ({
             focus: () => focusPromptSpy(node.props), blur: () => {}, setNativeProps: () => {}, scrollTo: () => {},
             getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
+            // The test renderer has no DOM descendants for the vendor recycler to query.
+            querySelector: () => null,
             ownerDocument: new EventTarget(),
             addEventListener: () => {}, removeEventListener: () => {},
             setAttribute: () => {},
@@ -324,6 +326,8 @@ function renderRunEditor(element: React.ReactElement, presentation?: ReturnType<
             // Web content measurement recognizes a DOM node through its contains API.
             contains: () => false,
             getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
+            // The test renderer has no DOM descendants for the vendor recycler to query.
+            querySelector: () => null,
             ownerDocument: new EventTarget(),
             addEventListener: () => {}, removeEventListener: () => {},
             setAttribute: () => {},
@@ -7442,6 +7446,65 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
 });
 
 describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
+    it.each(['plain', 'e2ee'] as const)('persists question attention on Save and removes it when Any is saved across reopening (%s)', async mode => {
+        const boundary = await serveMountedDraftActionHome(undefined, undefined, undefined, undefined, mode);
+        const project = { machineId: 'machine-a', directory: '/repo/attention' };
+        setEditorMachines([createMachineFixture({ id: project.machineId, activeAt: Date.now() })]);
+        const source = { kind: 'saved' as const, definitionId: SAVED_TRIGGER_WORKFLOW_ID };
+        let screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+        await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+        await act(async () => {
+            readBodyProps()!.onChangeProjectTarget!(project);
+        });
+        await act(async () => {
+            await readBodyProps()!.onAddTriggerWhen!({ kind: 'needsYou' });
+        });
+        const showAttention = async () => {
+            await act(async () => readBodyProps()!.onChangeView('steps'));
+            if (screen.findByTestId('session-lifecycle-attention-kind-any') === null) {
+                await screen.pressByTestIdAsync('workflow-editor-when-toggle');
+            }
+            await waitForHomeGovernance(() => expect(screen.findByTestId('session-lifecycle-attention-kind-any')).not.toBeNull());
+        };
+        const save = async () => {
+            let result: unknown;
+            await act(async () => {
+                result = await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {});
+            });
+            expect(result, JSON.stringify({ result, saveStatus: readBodyProps()?.saveStatus,
+                requests: boundary.requests.map(({ method, path }) => ({ method, path })) })).toMatchObject({ status: 'applied' });
+            await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+        };
+        const readSaved = async () => {
+            const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const sets = await listWorkflowTriggerSets({ workflow: SAVED_TRIGGER_WORKFLOW_ID });
+            expect(sets, JSON.stringify({ creates: boundary.automationCreates, workflow: readBodyProps()?.currentWorkflowRef, requests: boundary.requests.filter(request => request.path.startsWith('/v3/automations')).map(({ method, path, body }) => ({ method, path, body })) })).toHaveLength(1);
+            const trigger = sets[0]!.triggers[0];
+            if (trigger?.kind !== 'sessionLifecycle') throw new Error('Expected the persisted Session attention trigger');
+            expect(trigger.events).toEqual(['userActionRequired']);
+            return trigger;
+        };
+        const reopen = async () => {
+            await screen.unmount();
+            screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+            await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+            await showAttention();
+        };
+        await showAttention();
+        await screen.pressByTestIdAsync('session-lifecycle-attention-kind-decision');
+        await save();
+        expect(boundary.automationCreates).toHaveLength(1);
+        expect((await readSaved()).filter).toEqual({ v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }] });
+        await reopen();
+        expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(true);
+        await screen.pressByTestIdAsync('session-lifecycle-attention-kind-any');
+        await save();
+        expect((await readSaved()).filter).toBeUndefined();
+        await reopen();
+        expect(screen.findHostByTestId('session-lifecycle-attention-kind-any')?.props['aria-pressed']).toBe(true);
+        expect(screen.findHostByTestId('session-lifecycle-attention-kind-decision')?.props['aria-pressed']).toBe(false);
+        await screen.unmount();
+    });
     it('keeps explicit Cron mode across the real editor Steps and Sentence presentations', async () => {
         await serveMountedDraftActionHome();
         const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Weekly Cron draft',

@@ -7,6 +7,7 @@ import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AutomationRunCause, AutomationV3RunDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readHomeMonitorRemediationV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
 import { Modal } from '@/modal';
@@ -516,7 +517,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>;
     serverId: string | null;
     active: boolean;
-    renderManagedRun: (input: Readonly<{ runId: string; occurrenceDetails: React.ReactNode }>) => React.ReactElement;
+    renderManagedRun: (input: Readonly<{ runId: string; occurrenceDetails: (state: WorkflowRunSummaryV1['state']) => React.ReactNode }>) => React.ReactElement;
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -554,7 +555,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const managedRunId = currentDetail?.detail.workflowRun?.workflowRunId
         ?? (run?.workflowRunState === undefined ? undefined : run.id);
     if (managedRunId !== undefined) return props.renderManagedRun({
-        runId: managedRunId, occurrenceDetails: <WorkflowOccurrenceRunFacts detail={detail} active={props.active} />,
+        runId: managedRunId, occurrenceDetails: state => <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={state} />,
     });
 
     return (
@@ -966,8 +967,19 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
 }
 
 /** Delivery recovery and immutable provenance supplement the canonical managed Run body. */
-function WorkflowOccurrenceRunFacts({ detail, active }: Readonly<{ detail: OccurrenceDetail; active: boolean }>): React.ReactElement {
-    const { run, currentDetail, loading, loadFailed, refresh } = detail;
+function WorkflowOccurrenceRunFacts({ detail, active, managedRunState }: Readonly<{
+    detail: OccurrenceDetail;
+    active: boolean;
+    managedRunState?: WorkflowRunSummaryV1['state'];
+}>): React.ReactElement {
+    const { run, currentDetail, loading, loadFailed, refresh, accountLifetime } = detail;
+    const router = useRouter();
+    // The managed Run owns its outcome. The immutable cause identifies the source request,
+    // but cannot establish whether a person has answered it since this Run started.
+    const attentionSourceSessionId = (managedRunState === 'failed' || managedRunState === 'interrupted')
+        && run?.cause.kind === 'trigger' && run.cause.triggerKind === 'sessionLifecycle'
+        && run.cause.evidence.event === 'userActionRequired'
+        ? run.cause.evidence.sourceSessionId : null;
     return <>
         {loadFailed ? <AttentionBanner testID="automation-run-detail-stale-refresh-error"
             title={t('runs.runDetails.failedToLoad')} announce="alert" accessibilityLiveRegion="assertive"
@@ -975,6 +987,16 @@ function WorkflowOccurrenceRunFacts({ detail, active }: Readonly<{ detail: Occur
         {/* Sections of the Run's page: title and description above their rows, as every page section reads. The Run
             body hosts them in its page column and decides their insets there (WorkflowRunContent). */}
         {run === null ? loading ? <ActivitySpinner size="small" /> : null : <>
+            {attentionSourceSessionId !== null && accountLifetime ? <Item
+                testID="workflow-run-attention-source-recovery"
+                icon={<Icon name="chat-circle-dots" />}
+                title={t('runs.openSession')}
+                subtitle={t('workflows.run.attentionSourceRecovery')}
+                subtitleLines={0}
+                onPress={() => navigateWithBlurOnWeb(() => router.push(buildScopedSessionRouteHref({
+                    sessionId: attentionSourceSessionId, serverId: accountLifetime.scope.serverId,
+                }) as never))}
+            /> : null}
             {run.replyHandoffState === 'none' ? null : <ItemGroup title={t('automations.detail.runMeta.replyHandoffTitle')}>
                 <WorkflowOccurrenceDeliveryItems detail={detail} />
             </ItemGroup>}
@@ -993,7 +1015,8 @@ export function WorkflowOccurrenceRunDetails(props: Readonly<{
     target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>;
     serverId: string | null;
     active: boolean;
+    managedRunState?: WorkflowRunSummaryV1['state'];
 }>): React.ReactElement {
     const detail = useWorkflowOccurrenceRunDetail(props);
-    return <WorkflowOccurrenceRunFacts detail={detail} active={props.active} />;
+    return <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={props.managedRunState} />;
 }

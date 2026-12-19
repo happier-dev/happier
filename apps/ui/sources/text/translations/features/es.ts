@@ -23952,6 +23952,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
     },
 
     run: {
+        attentionSourceRecovery: "Abre la sesión de origen para comprobar si esta solicitud aún necesita tu respuesta.",
         title: 'Ejecución',
         frozenVersion: "Esta ejecución usa la versión con la que empezó. Los cambios solo afectan a futuras ejecuciones.",
         selectOccurrence: 'Elige un paso',
@@ -24041,7 +24042,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
             noValues: "Ningún paso anterior ni disparador da un valor a este paso.",
             noMatch: "Ningún valor coincide.",
             noRunValue: "Aún no hay ejecuciones",
-            triggerNoPayload: "Este disparador inicia el flujo sin pasar valores.",
+            triggerNoPayload: "Este disparador no tiene datos de evento que explorar. Las entradas declaradas del flujo están disponibles para sus pasos.",
             result: "Resultado",
             lastRun: "Última ejecución",
             earlierRun: ({ number }) => `Ejecución ${number} del historial`,
@@ -24175,6 +24176,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         didNotFinish: 'Este paso no terminó',
         causeNotRecorded: 'No se registró la causa del fallo',
         usageLimitWait: 'Espera a que se restablezca el límite de uso del proveedor y vuelve a intentarlo.',
+        stepTimedOut: 'Este paso superó el tiempo límite.',
         agentTimedOut: 'No se pudo contactar con el Agente a tiempo',
         replySecretMasked: 'La respuesta del agente coincidía con uno de tus secretos guardados, así que Happier la ocultó y no pudo leer el resultado. Cambia las opciones de respuesta de este paso o usa otro valor para ese secreto.',
         agentUnreachable: 'No se pudo contactar con el Agente',

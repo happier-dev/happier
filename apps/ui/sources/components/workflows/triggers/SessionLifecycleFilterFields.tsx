@@ -18,7 +18,7 @@ import {
     type SessionNumericThresholdField,
 } from './sessionTriggerForm';
 
-import { formatSessionAttentionKindLabel } from './formatTriggerSummary';
+import { formatSessionAttentionKindLabel, SESSION_ATTENTION_KIND_FILTER_POINTER } from './formatTriggerSummary';
 
 type ThresholdPreset = Readonly<{
     field: SessionNumericThresholdField;
@@ -76,8 +76,12 @@ export function SessionLifecycleFilterFields(props: Readonly<{
 }>) {
     const edited = React.useRef(false);
     const onEdit = React.useCallback(() => { edited.current = true; }, []);
-    const model = useAutomationEventFilterDraft({ payloadSchema: AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1,
-        initialFilter: props.when.filter, onEdit });
+    const model = useAutomationEventFilterDraft({
+        payloadSchema: AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1,
+        initialFilter: props.when.filter,
+        reservedField: props.when.kind === 'needsYou' ? SESSION_ATTENTION_KIND_FILTER_POINTER : undefined,
+        onEdit,
+    });
     const reportedFilter = React.useRef({ value: props.when.filter, invalid: props.when.filterInvalid });
     // Undo and restored Sentence snapshots replace the editable clauses. Our own published edit
     // already has those clauses, so it must preserve the person's operand text and focus.
@@ -90,16 +94,22 @@ export function SessionLifecycleFilterFields(props: Readonly<{
         if (!edited.current) return;
         edited.current = false;
         const { filter: _filter, filterInvalid: _invalid, ...when } = props.when;
-        reportedFilter.current = { value: model.filter.valid ? model.filter.value ?? undefined : undefined,
-            invalid: model.filter.valid ? undefined : true };
-        props.onChange({ ...when, ...(model.filter.valid
-            ? model.filter.value === null ? {} : { filter: model.filter.value }
-            : { filterInvalid: true }) });
+        // An invalid generic operand does not erase the existing selection under the attention chips.
+        const filter = model.filter.valid ? model.filter.value ?? undefined
+            : when.kind === 'needsYou' ? props.when.filter : undefined;
+        const invalid = model.filter.valid ? undefined : true;
+        reportedFilter.current = { value: filter, invalid };
+        props.onChange({ ...when, ...(filter === undefined ? {} : { filter }),
+            ...(invalid === undefined ? {} : { filterInvalid: invalid }) });
     }, [model.filter, props.when, props.onChange]);
 
     const selectedAttentionKind = props.when.kind === 'needsYou'
         ? readSessionAttentionKindFilter(props.when.filter)
         : null;
+    // Custom attention expressions have no chip representation and keep their original clause editor.
+    const filterClauses = selectedAttentionKind?.kind === 'kinds'
+        ? model.filterClauses.filter(clause => clause.field !== SESSION_ATTENTION_KIND_FILTER_POINTER)
+        : model.filterClauses;
     const attentionOptions = props.when.kind === 'needsYou' ? readSessionAttentionFilterOptions() : null;
     const thresholdPreset = THRESHOLD_PRESETS_BY_KIND[props.when.kind] ?? null;
     const selectedThreshold = thresholdPreset !== null
@@ -205,7 +215,7 @@ export function SessionLifecycleFilterFields(props: Readonly<{
                     })}
                 </View>
             ) : null}
-            <AutomationEventFilterFields model={model} labelledBy="host" />
+            <AutomationEventFilterFields model={{ ...model, filterClauses }} labelledBy="host" />
         </>
     );
 }

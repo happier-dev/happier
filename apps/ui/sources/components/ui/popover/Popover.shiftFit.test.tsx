@@ -39,8 +39,16 @@ afterEach(() => {
  * 800-high window: neither side holds it.
  */
 async function renderPanel(
-  fit: 'shrink' | 'shift' | undefined,
-  over: Readonly<{ placement?: 'top' | 'bottom' | 'auto-vertical'; anchorTop?: number; flip?: boolean; contentHeight?: number; cap?: number | 'default'; minSpace?: number }> = {},
+  fit: React.ComponentProps<typeof import('./Popover').Popover>['fit'],
+  over: Readonly<{
+    placement?: 'top' | 'bottom' | 'auto-vertical';
+    anchorTop?: number;
+    flip?: boolean;
+    contentHeight?: number;
+    cap?: number | 'default';
+    minSpace?: number;
+    boundary?: Readonly<{ x: number; y: number; width: number; height: number }>;
+  }> = {},
 ) {
   const { Popover } = await import('./Popover');
   const { OverlayPortalProvider, OverlayPortalHost } =
@@ -55,13 +63,21 @@ async function renderPanel(
     rootRef: { current: portalRootNode },
     layout: { width: 1000, height: 800 },
   } as const;
-  const seen: number[] = [];
+  const { boundary } = over;
+  const boundaryRef = boundary === undefined ? undefined : {
+    current: {
+      measureLayout: (_relativeTo: unknown, callback: (x: number, y: number, width: number, height: number) => void) =>
+        callback(boundary.x, boundary.y, boundary.width, boundary.height),
+    },
+  };
+  const seen: { maxHeight: number; maxWidth: number }[] = [];
   const screen = await renderScreen(
     <PopoverPortalTargetContextProvider value={portalTarget}>
       <OverlayPortalProvider>
         <Popover
           open
           backdrop={false}
+          boundaryRef={boundaryRef}
           anchor={{
             kind: 'rect',
             rect: { left: 700, top: over.anchorTop ?? 400, width: 100, height: 32 },
@@ -75,8 +91,8 @@ async function renderPanel(
           {...(fit ? { fit } : {})}
           {...(over.minSpace === undefined ? {} : { placementMinSpace: over.minSpace })}
         >
-          {({ maxHeight }) => {
-            seen.push(maxHeight);
+          {({ maxHeight, maxWidth }) => {
+            seen.push({ maxHeight, maxWidth });
             return React.createElement('AddPanel');
           }}
         </Popover>
@@ -94,7 +110,7 @@ async function renderPanel(
   const outset = Number(flattenStyle(contentView?.props?.style).paddingTop ?? 0);
   await act(async () => {
     contentView?.props?.onLayout?.({
-      nativeEvent: { layout: { x: 0, y: 0, width: 900, height: (over.contentHeight ?? seen.at(-1) ?? 600) + outset * 2 } },
+      nativeEvent: { layout: { x: 0, y: 0, width: seen.at(-1)?.maxWidth ?? 900, height: (over.contentHeight ?? seen.at(-1)?.maxHeight ?? 600) + outset * 2 } },
     });
     await flushHookEffects({ cycles: 1, turns: 6, frames: 1 });
   });
@@ -106,7 +122,7 @@ async function renderPanel(
   const panelTop = style.top !== undefined
     ? Number(style.top) + Number(style.paddingTop ?? 0)
     : 800 - Number(style.bottom) - Number(style.paddingBottom ?? 0) - (over.contentHeight ?? 600);
-  return { maxHeight: seen.at(-1), style, panelTop, direction: motion[0]?.props?.direction as string | undefined };
+  return { ...seen.at(-1), style, panelTop, direction: motion[0]?.props?.direction as string | undefined };
 }
 
 describe('Popover: a designed panel keeps its size when neither side of its trigger holds it', { timeout: 180_000 }, () => {
@@ -131,6 +147,21 @@ describe('Popover: a designed panel keeps its size when neither side of its trig
     const { panelTop, direction } = await renderPanel('shift', { anchorTop: 100, contentHeight: 400 });
     expect(panelTop).toBe(100 + 32 + 8);
     expect(direction).toBe('bottom');
+  });
+
+  it('keeps a panel within a rail and starts it at the rail top only if it cannot fit below', async () => {
+    const boundary = { x: 620, y: 120, width: 300, height: 560 };
+    const anchorTop = 320;
+    const short = await renderPanel('shift-to-top', { boundary, anchorTop, contentHeight: 180 });
+    expect(short.panelTop).toBe(anchorTop + 32 + 8);
+
+    const tall = await renderPanel('shift-to-top', { boundary, anchorTop, contentHeight: 440 });
+    expect(tall.panelTop).toBe(boundary.y);
+    expect(tall.maxHeight).toBe(boundary.height);
+    expect(tall.maxWidth).toBe(boundary.width);
+    const left = Number(tall.style.left) + Number(tall.style.paddingLeft ?? 0);
+    expect(left).toBe(boundary.x);
+    expect(left + Number(tall.maxWidth)).toBe(boundary.x + boundary.width);
   });
 
   it('never lets a panel hung above its trigger start above the window while its size is out of date', async () => {

@@ -908,6 +908,7 @@ export const en = {
     },
 
     run: {
+        attentionSourceRecovery: "Open the source Session to check whether this request still needs your response.",
         title: 'Run',
         frozenVersion: "This run uses the version it started with. Edits change future runs only.",
         selectOccurrence: 'Choose a step',
@@ -998,7 +999,7 @@ export const en = {
             noValues: "No earlier step or trigger gives this step a value.",
             noMatch: "No values match.",
             noRunValue: "No run yet",
-            triggerNoPayload: "This trigger starts the workflow without passing values.",
+            triggerNoPayload: "This trigger has no event payload to browse. Declared Workflow inputs are available to its steps.",
             result: "Result",
             lastRun: "Last run",
             earlierRun: ({ number }: { number: number }) => `Run ${number} in history`,
@@ -1134,6 +1135,7 @@ export const en = {
         didNotFinish: 'This step did not finish',
         causeNotRecorded: 'The failure cause was not recorded',
         usageLimitWait: 'Wait for the provider’s usage limit to reset, then try again.',
+        stepTimedOut: 'This step exceeded its time limit.',
         agentTimedOut: 'Couldn’t reach the Agent in time',
         replySecretMasked: 'The agent’s answer matched one of your saved secrets, so Happier hid it and couldn’t read the result. Change this step’s answer choices, or use a different value for that secret.',
         agentUnreachable: 'Couldn’t reach the Agent',

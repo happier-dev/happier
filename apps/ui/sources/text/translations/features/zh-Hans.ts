@@ -23888,6 +23888,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
     },
 
     run: {
+        attentionSourceRecovery: "打开来源会话，检查此请求是否仍需要你的回复。",
         title: '运行',
         frozenVersion: "此运行使用开始时的版本。编辑仅影响未来的运行。",
         selectOccurrence: '选择步骤',
@@ -23977,7 +23978,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             noValues: "前面没有步骤或触发器为此步骤提供值。",
             noMatch: "没有匹配的值。",
             noRunValue: "尚未运行",
-            triggerNoPayload: "此触发器启动工作流时不传递任何值。",
+            triggerNoPayload: "此触发器没有可浏览的事件数据。已声明的工作流输入可供其步骤使用。",
             result: "结果",
             lastRun: "上次运行",
             earlierRun: ({ number }) => `历史中的第 ${number} 次运行`,
@@ -24111,6 +24112,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         didNotFinish: '此步骤未完成',
         causeNotRecorded: '未记录失败原因',
         usageLimitWait: '等待提供商的使用限额重置后再试。',
+        stepTimedOut: '此步骤已超时。',
         agentTimedOut: '未能及时连接到智能体',
         replySecretMasked: '代理的回答与你保存的某个密钥相符，因此 Happier 将其隐藏，无法读取结果。请更改此步骤的回答选项，或为该密钥使用其他值。',
         agentUnreachable: '无法连接到智能体',

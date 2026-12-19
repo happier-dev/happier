@@ -23514,6 +23514,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
     },
 
     run: {
+        attentionSourceRecovery: "Öffne die ursprüngliche Sitzung, um zu prüfen, ob diese Anfrage noch deine Antwort benötigt.",
         title: 'Lauf',
         frozenVersion: "Dieser Lauf nutzt die Version, mit der er gestartet wurde. Änderungen gelten nur für zukünftige Läufe.",
         selectOccurrence: 'Schritt auswählen',
@@ -23603,7 +23604,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
             noValues: "Kein früherer Schritt und kein Auslöser gibt diesem Schritt einen Wert.",
             noMatch: "Keine Werte gefunden.",
             noRunValue: "Noch kein Lauf",
-            triggerNoPayload: "Dieser Auslöser startet den Workflow ohne Werte.",
+            triggerNoPayload: "Dieser Auslöser hat keine durchsuchbaren Ereignisdaten. Deklarierte Workflow-Eingaben stehen seinen Schritten zur Verfügung.",
             result: "Ergebnis",
             lastRun: "Letzter Lauf",
             earlierRun: ({ number }: { number: number }) => `Lauf ${number} im Verlauf`,
@@ -23737,6 +23738,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         didNotFinish: 'Dieser Schritt wurde nicht beendet',
         causeNotRecorded: 'Die Fehlerursache wurde nicht aufgezeichnet',
         usageLimitWait: 'Warte, bis das Nutzungslimit des Anbieters zurückgesetzt wird, und versuche es dann erneut.',
+        stepTimedOut: 'Dieser Schritt hat das Zeitlimit überschritten.',
         agentTimedOut: 'Der Agent war nicht rechtzeitig erreichbar',
         replySecretMasked: 'Die Antwort des Agenten entsprach einem deiner gespeicherten Secrets, daher hat Happier sie verborgen und konnte das Ergebnis nicht lesen. Ändere die Antwortoptionen dieses Schritts oder verwende einen anderen Wert für dieses Secret.',
         agentUnreachable: 'Der Agent war nicht erreichbar',

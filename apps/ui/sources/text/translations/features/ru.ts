@@ -24051,6 +24051,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
     },
 
     run: {
+        attentionSourceRecovery: "Откройте исходную сессию, чтобы проверить, нужен ли ещё ваш ответ на этот запрос.",
         title: 'Запуск',
         frozenVersion: "Этот запуск использует версию, с которой начался. Изменения влияют только на будущие запуски.",
         selectOccurrence: 'Выберите шаг',
@@ -24140,7 +24141,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             noValues: "Ни один предыдущий шаг или триггер не передаёт значение этому шагу.",
             noMatch: "Нет подходящих значений.",
             noRunValue: "Запусков ещё не было",
-            triggerNoPayload: "Этот триггер запускает процесс без передачи значений.",
+            triggerNoPayload: "У этого триггера нет данных события для просмотра. Объявленные входные данные процесса доступны его шагам.",
             result: "Результат",
             lastRun: "Последний запуск",
             earlierRun: ({ number }: { number: number }) => `Запуск ${number} в истории`,
@@ -24274,6 +24275,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         didNotFinish: 'Этот шаг не завершился',
         causeNotRecorded: 'Причина сбоя не записана',
         usageLimitWait: 'Дождитесь сброса лимита использования провайдера и повторите попытку.',
+        stepTimedOut: 'Время выполнения этого шага истекло.',
         agentTimedOut: 'Не удалось вовремя связаться с агентом',
         replySecretMasked: 'Ответ агента совпал с одним из ваших сохранённых секретов, поэтому Happier скрыл его и не смог прочитать результат. Измените варианты ответа в этом шаге или используйте другое значение для этого секрета.',
         agentUnreachable: 'Не удалось связаться с агентом',

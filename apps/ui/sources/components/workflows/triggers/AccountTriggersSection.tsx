@@ -36,6 +36,7 @@ import { formatWorkflowProblemMessage } from '@/components/workflows/presentatio
 import { useAutomationRunNowController } from '@/components/automations/list/useAutomationRunNowController';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { usePopoverBoundaryRef } from '@/components/ui/popover/PopoverBoundary';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import {
     addWorkflowTrigger,
@@ -62,7 +63,7 @@ import { buildDeploymentPushFilter, readDeploymentPushManagedRepositoryId } from
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedDataViewPicker';
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
-import { buildTriggerExecutionTarget, readWorkflowTriggerSetForm, type TriggerWhenValue } from './sessionTriggerForm';
+import { buildTriggerExecutionTarget, isSessionLifecycleWhen, readWorkflowTriggerSetForm, type SessionTriggerWhenKind, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
@@ -331,6 +332,7 @@ function AccountTriggerPopover(props: Readonly<{
     const runNow = useAutomationRunNowController(props.accountLifetime);
     const form = readWorkflowTriggerSetForm(props.set, props.triggerId);
     const { set } = props;
+    const boundaryRef = usePopoverBoundaryRef();
     const project = set.deploymentEnvironment ? set.project ?? null : draftProject;
     const refusedWebhookWrite = React.useRef<WorkflowTriggerWriteResult | null>(null);
     const needsReview = set.legacy?.lockedReason === 'review_required';
@@ -339,12 +341,16 @@ function AccountTriggerPopover(props: Readonly<{
     const placementMachineNames = useMachineDisplayNamesById(placementMachineIds, { serverId: props.accountLifetime?.scope.serverId });
     const triggerId = props.triggerId;
     const savedTrigger = set.triggers.find(trigger => trigger.id === triggerId);
+    const accountReviewHabit = triggerId !== null && findAccountReviewHabit([set], triggerId) !== null;
+    const whenKinds: readonly SessionTriggerWhenKind[] = accountReviewHabit ? ['turnEnds']
+        : set.observationOnly ? ['pluginEvent']
+        : form !== null && isSessionLifecycleWhen(form.when) ? [form.when.kind, 'schedule', 'pluginEvent']
+        : ['schedule', 'pluginEvent'];
     const controllerField = set.deploymentEnvironment
         && !(set.observationOnly && savedTrigger?.kind === 'pluginEvent' && isHealthCheckEventSourceV1(savedTrigger))
         ? <EnvironmentTriggerController testID="workflows-column-trigger-runs-on"
             environment={set.deploymentEnvironment}
             label={set.observationOnly ? t('projects.deployments.sectionController') : undefined} /> : null;
-    const accountReviewHabit = triggerId !== null && findAccountReviewHabit([set], triggerId) !== null;
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
     const searchConsole = set.cloudGscSchedule;
     const searchConsoleScheduleActive = set.enabled && savedTrigger?.enabled;
@@ -416,11 +422,12 @@ function AccountTriggerPopover(props: Readonly<{
         <TriggerPopover
             testID="workflows-column-trigger-popover"
             anchorRef={props.anchorRef}
+            boundaryRef={set.scopeSessionId ? boundaryRef ?? undefined : undefined}
             onRequestClose={props.onRequestClose}
             onHistory={props.onHistory}
             pushedPage={props.pushedPage}
             triggerSet={set.context}
-            whenKinds={accountReviewHabit ? ['turnEnds'] : set.observationOnly ? ['pluginEvent'] : ['schedule', 'pluginEvent']}
+            whenKinds={whenKinds}
             sessionId={null}
             serverId={props.accountLifetime?.scope.serverId}
             accountLifetime={props.accountLifetime}

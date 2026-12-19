@@ -23998,6 +23998,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
     },
 
     run: {
+        attentionSourceRecovery: "Abra a sessão de origem para verificar se este pedido ainda precisa da sua resposta.",
         title: 'Execução',
         frozenVersion: "Esta execução usa a versão com que começou. As alterações afetam apenas execuções futuras.",
         selectOccurrence: 'Escolher um passo',
@@ -24087,7 +24088,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
             noValues: "Nenhuma etapa anterior nem gatilho fornece um valor a esta etapa.",
             noMatch: "Nenhum valor corresponde.",
             noRunValue: "Ainda sem execução",
-            triggerNoPayload: "Este gatilho inicia o fluxo sem passar valores.",
+            triggerNoPayload: "Este gatilho não tem dados de evento para explorar. As entradas declaradas do fluxo estão disponíveis para os seus passos.",
             result: "Resultado",
             lastRun: "Última execução",
             earlierRun: ({ number }) => `Execução ${number} no histórico`,
@@ -24221,6 +24222,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         didNotFinish: 'Esta etapa não terminou',
         causeNotRecorded: 'A causa da falha não foi registrada',
         usageLimitWait: 'Aguarde a redefinição do limite de uso do provedor e tente novamente.',
+        stepTimedOut: 'Este passo excedeu o tempo limite.',
         agentTimedOut: 'Não foi possível contactar o Agente a tempo',
         replySecretMasked: 'A resposta do agente correspondia a um dos seus segredos guardados, por isso o Happier ocultou-a e não conseguiu ler o resultado. Altere as opções de resposta deste passo ou use outro valor para esse segredo.',
         agentUnreachable: 'Não foi possível contactar o Agente',

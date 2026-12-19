@@ -30,7 +30,8 @@ export function createWorkflowAutomationTriggerDetailFixture(automationId: strin
             : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding: {
                 v: 1, automationId, triggerId: row.triggerId, triggerRevision: revision ?? 0, triggerKind: 'sessionLifecycle',
             }, definition: { kind: trigger.kind, ...(trigger.subject === undefined ? {} : { subject: trigger.subject }),
-                events: trigger.events, policy: trigger.policy } });
+                events: trigger.events, policy: trigger.policy,
+                ...(trigger.filter === undefined ? {} : { filter: trigger.filter }) } });
         const structural = 'triggerDefinitionEnvelope' in trigger ? trigger : projectAutomationSessionLifecycleStructuralTrigger(trigger);
         return AutomationTriggerDetailSchema.parse({ ...structural, enabled: trigger.enabled, id: row.triggerId,
             revision: revision ?? 0, createdAt: 1, updatedAt: 1,
@@ -222,7 +223,7 @@ export function createWorkflowAutomationHttpBoundary(): {
                         const saved = current.triggers.find(trigger => trigger.id === row.triggerId);
                         if (row.kind === 'new') return createWorkflowAutomationTriggerDetailFixture(id, row);
                         if (!saved) throw new Error('Automation fixture missing retained trigger');
-                        if (row.trigger?.kind === 'pluginEvent') return createWorkflowAutomationTriggerDetailFixture(id, {
+                        if (row.trigger?.kind === 'pluginEvent' || row.trigger?.kind === 'sessionLifecycle') return createWorkflowAutomationTriggerDetailFixture(id, {
                             kind: 'new', triggerId: row.triggerId, trigger: { ...row.trigger, enabled: row.enabled ?? saved.enabled },
                         }, saved.revision + 1);
                         if (saved.kind === 'pluginEvent' && row.trigger === undefined

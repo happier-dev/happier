@@ -116,6 +116,17 @@ describe('managed workflow Run presentation', () => {
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, headline: runProblem?.message });
     });
 
+    it('explains the recorded step deadline without requiring an invented failure message', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: 'workflow_step_timeout' });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'needs_attention' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'step', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'analyze', scope: [] }, reason: { code: 'workflow_step_timeout' } });
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code: 'workflow_step_timeout',
+            message: null, headline: t('workflows.recovery.stepTimedOut') });
+    });
+
     it('names the refused Compose mount and the recovery in the failed Move step', () => {
         const code = 'deployment_move_has_local_data';
         const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });

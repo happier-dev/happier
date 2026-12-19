@@ -24012,6 +24012,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
     },
 
     run: {
+        attentionSourceRecovery: "Apri la sessione di origine per verificare se questa richiesta attende ancora la tua risposta.",
         title: 'Esecuzione',
         frozenVersion: "Questa esecuzione usa la versione con cui è iniziata. Le modifiche valgono solo per le esecuzioni future.",
         selectOccurrence: 'Scegli un passaggio',
@@ -24101,7 +24102,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
             noValues: "Nessun passaggio precedente o attivatore fornisce un valore a questo passaggio.",
             noMatch: "Nessun valore corrisponde.",
             noRunValue: "Nessuna esecuzione",
-            triggerNoPayload: "Questo attivatore avvia il workflow senza passare valori.",
+            triggerNoPayload: "Questo attivatore non ha dati evento da esplorare. Gli input dichiarati del workflow sono disponibili per i suoi passaggi.",
             result: "Risultato",
             lastRun: "Ultima esecuzione",
             earlierRun: ({ number }: { number: number }) => `Esecuzione ${number} nella cronologia`,
@@ -24235,6 +24236,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         didNotFinish: 'Questo passaggio non è terminato',
         causeNotRecorded: 'La causa dell’errore non è stata registrata',
         usageLimitWait: 'Attendi che il limite di utilizzo del fornitore si reimposti, poi riprova.',
+        stepTimedOut: 'Questo passaggio ha superato il tempo limite.',
         agentTimedOut: 'Impossibile raggiungere l’Agente in tempo',
         replySecretMasked: 'La risposta dell’agente corrispondeva a uno dei tuoi segreti salvati, quindi Happier l’ha nascosta e non ha potuto leggerne il risultato. Cambia le opzioni di risposta di questo passaggio o usa un altro valore per quel segreto.',
         agentUnreachable: 'Impossibile raggiungere l’Agente',

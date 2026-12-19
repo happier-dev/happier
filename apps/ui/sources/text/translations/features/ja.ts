@@ -23948,6 +23948,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
     },
 
     run: {
+        attentionSourceRecovery: "元のセッションを開いて、このリクエストにまだ応答が必要か確認してください。",
         title: '実行',
         frozenVersion: "この実行は開始時のバージョンを使用します。編集は今後の実行にのみ適用されます。",
         selectOccurrence: 'ステップを選択',
@@ -24037,7 +24038,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             noValues: "このステップに値を渡す前のステップやトリガーはありません。",
             noMatch: "一致する値はありません。",
             noRunValue: "まだ実行はありません",
-            triggerNoPayload: "このトリガーは値を渡さずにワークフローを開始します。",
+            triggerNoPayload: "このトリガーには参照できるイベントデータがありません。宣言されたワークフロー入力は各ステップで使用できます。",
             result: "結果",
             lastRun: "前回の実行",
             earlierRun: ({ number }: { number: number }) => `履歴の実行 ${number}`,
@@ -24171,6 +24172,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         didNotFinish: 'このステップは完了しませんでした',
         causeNotRecorded: '失敗の原因は記録されていません',
         usageLimitWait: 'プロバイダーの使用制限がリセットされてから、もう一度試してください。',
+        stepTimedOut: 'このステップは制限時間を超えました。',
         agentTimedOut: '時間内にエージェントに接続できませんでした',
         replySecretMasked: 'エージェントの回答が保存済みシークレットのいずれかと一致したため、Happier はそれを非表示にし、結果を読み取れませんでした。このステップの回答の選択肢を変更するか、そのシークレットに別の値を使ってください。',
         agentUnreachable: 'エージェントに接続できませんでした',

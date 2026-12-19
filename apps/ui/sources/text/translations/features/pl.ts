@@ -24040,6 +24040,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
     },
 
     run: {
+        attentionSourceRecovery: "Otwórz sesję źródłową, aby sprawdzić, czy ta prośba nadal wymaga Twojej odpowiedzi.",
         title: 'Uruchomienie',
         frozenVersion: "To uruchomienie używa wersji, z którą się rozpoczęło. Zmiany dotyczą tylko przyszłych uruchomień.",
         selectOccurrence: 'Wybierz krok',
@@ -24129,7 +24130,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             noValues: "Żaden wcześniejszy krok ani wyzwalacz nie przekazuje wartości temu krokowi.",
             noMatch: "Brak pasujących wartości.",
             noRunValue: "Jeszcze bez uruchomienia",
-            triggerNoPayload: "Ten wyzwalacz uruchamia przepływ bez przekazywania wartości.",
+            triggerNoPayload: "Ten wyzwalacz nie ma danych zdarzenia do przeglądania. Zadeklarowane dane wejściowe przepływu są dostępne dla jego kroków.",
             result: "Wynik",
             lastRun: "Ostatnie uruchomienie",
             earlierRun: ({ number }) => `Uruchomienie ${number} w historii`,
@@ -24263,6 +24264,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         didNotFinish: 'Ten krok się nie zakończył',
         causeNotRecorded: 'Przyczyna niepowodzenia nie została zapisana',
         usageLimitWait: 'Poczekaj na zresetowanie limitu użycia dostawcy, a następnie spróbuj ponownie.',
+        stepTimedOut: 'Ten krok przekroczył limit czasu.',
         agentTimedOut: 'Nie udało się połączyć z agentem na czas',
         replySecretMasked: 'Odpowiedź agenta pasowała do jednego z Twoich zapisanych sekretów, więc Happier ją ukrył i nie mógł odczytać wyniku. Zmień opcje odpowiedzi w tym kroku lub użyj innej wartości tego sekretu.',
         agentUnreachable: 'Nie udało się połączyć z agentem',

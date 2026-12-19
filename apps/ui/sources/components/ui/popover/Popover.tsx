@@ -294,8 +294,10 @@ type PopoverCommonProps = Readonly<{
      * `shrink` (default, menus and pickers) takes the larger side and scrolls inside it. `shift` keeps
      * a designed panel at its full size (up to the boundary) and slides it inside the boundary, over its
      * trigger if it must, so a surface opened mid-page is never cramped into the leftover room.
+     * With a bottom placement, 'shift-to-top' places the panel at the top of its boundary when
+     * the space below its anchor cannot hold it.
      */
-    fit?: 'shrink' | 'shift';
+    fit?: 'shrink' | 'shift' | 'shift-to-top';
     portal?: PopoverPortalOptions;
     /**
      * Adds padding around the popover content inside the anchored container.
@@ -1651,8 +1653,9 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                 && !spansPhone
                 && (resolvedPlacement === 'top' || resolvedPlacement === 'bottom')
                 && Math.max(availableTop, availableBottom) < preferredRoom;
-            const placementUsed = shiftsToFit ? 'bottom' : resolvedPlacement;
-            const maxHeightAvailable = shiftsToFit
+            const pinsToBoundaryTop = props.fit === 'shift-to-top' && placement === 'bottom' && !spansPhone;
+            const placementUsed = shiftsToFit || pinsToBoundaryTop ? 'bottom' : resolvedPlacement;
+            const maxHeightAvailable = shiftsToFit || pinsToBoundaryTop
                 ? effectiveBoundaryRect.height
                 : resolvedPlacement === 'bottom'
                     ? availableBottom
@@ -1676,8 +1679,8 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
                             // Shifted panels use the room inside the boundary's edge padding. Their vertical
                             // anchor gap must not shrink that width: a shell switching to boundary layout
                             // when cramped would otherwise gain width, switch back, and repeat forever.
-                            (topBottomLayoutOnPortal === 'boundary' || sizesToAnchorExplicitly || props.fit === 'shift')
-                            && (resolvedPlacement === 'top' || resolvedPlacement === 'bottom')
+                            (topBottomLayoutOnPortal === 'boundary' || sizesToAnchorExplicitly || props.fit === 'shift' || pinsToBoundaryTop)
+                            && (placementUsed === 'top' || placementUsed === 'bottom')
                                 ? effectiveBoundaryRect.width
                                 : effectiveBoundaryRect.width - gap * 2
                         );
@@ -2049,9 +2052,15 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
 
                 // top/bottom
                 const contentHeight = measuredSurfaceHeight ?? computed.maxHeight;
+                const anchorBottom = anchorRectState.y + anchorRectState.height + gap;
+                if (props.fit === 'shift-to-top' && placement === 'bottom' && !spansPhone) {
+                    return anchorBottom + contentHeight <= boundaryRect.y + boundaryRect.height
+                        ? Math.max(boundaryRect.y, anchorBottom)
+                        : boundaryRect.y;
+                }
                 const topForBottom = Math.min(
                     boundaryRect.y + boundaryRect.height - (props.fit === 'shift' ? contentHeight : belowSurfaceHeight ?? computed.maxHeight),
-                    Math.max(boundaryRect.y, anchorRectState.y + anchorRectState.height + gap),
+                    Math.max(boundaryRect.y, anchorBottom),
                 );
                 const topForTop = Math.max(
                     boundaryRect.y,

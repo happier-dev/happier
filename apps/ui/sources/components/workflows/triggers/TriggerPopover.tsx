@@ -57,6 +57,7 @@ const LazyWorkflowRunInputs = retryableLazy(async () => ({
     default: (await import('@/components/workflows/run/WorkflowRunComposer')).WorkflowRunInputs,
 }));
 
+import { SessionLifecycleFilterFields } from './SessionLifecycleFilterFields';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import { formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs, formatTriggerSummary, weekdayName } from './formatTriggerSummary';
 import {
@@ -108,6 +109,8 @@ type TriggerPopoverBaseProps = Readonly<{
     anchorRef: React.RefObject<View | null>;
     onRequestClose: () => void;
     testID: string;
+    /** A rail editor stays within its scroll viewport. */
+    boundaryRef?: React.ComponentProps<typeof Popover>['boundaryRef'];
     /** The kinds **When** offers, in order; an entry in `unavailableKinds` is listed with its reason. */
     whenKinds: readonly SessionTriggerWhenKind[];
     unavailableKinds?: TriggerKindAvailability;
@@ -199,6 +202,7 @@ type TriggerPopoverBaseProps = Readonly<{
 
 export type TriggerPopoverShellProps = Readonly<{
     anchorRef: React.RefObject<View | null>;
+    boundaryRef?: React.ComponentProps<typeof Popover>['boundaryRef'];
     onRequestClose: () => void;
     open: true;
     autoFocusOnOpen: true;
@@ -224,13 +228,12 @@ export function TriggerAnchoredPopoverShell(props: TriggerPopoverShellProps): Re
             // Keep both steps on the launching row's edge. Side-auto placement put the event
             // step over the document when the settings pane had no room to its right.
             portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false, anchorAlign: 'end' }}
-            // T1 is a designed panel wider than the column or pane it is opened from: it floats over the
-            // page at its own width (hanging from the row's start edge when its end edge leaves no room)
-            // rather than being squeezed into the scope's width, which clipped "Runs on" and the Session.
-            boundaryRef={null}
+            // The Rail bounds its editor. Other T1 editors keep their designed width over the page.
+            boundaryRef={props.boundaryRef ?? null}
+            flip={props.boundaryRef ? false : undefined}
             // A designed panel keeps its size and stays inside the window (the shared `shift` fit): hung
             // above its row it never starts above the window's top, so its title and Done stay reachable (R13).
-            fit="shift"
+            fit={props.boundaryRef ? 'shift-to-top' : 'shift'}
         >
             {({ maxHeight, placement, presentation }) => props.children({
                 maxHeight,
@@ -431,7 +434,9 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             const startId = readWorkflowTriggerStartId(next);
             setWhen(startId === null ? next : createWorkflowTriggerStartWhen(startId, when) ?? next);
         } else {
-            const seeded = seedContextualWhen(next);
+            const seeded = savedWhen?.kind === kind && isSessionLifecycleWhen(savedWhen)
+                ? savedWhen
+                : seedContextualWhen(next);
             if (seeded !== null) setWhen(seeded);
         }
     }
@@ -594,7 +599,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     });
     const whenOptions = props.whenKinds.map((kind) => {
         const reason = props.unavailableKinds?.[kind];
-        return { id: kind, label: t(`workflows.triggers.kind.${kind}`), ...(reason === undefined ? {} : { unavailableReason: reason }) };
+        const label = kind === 'needsYou' ? t('workflows.filters.needsYou') : t(`workflows.triggers.kind.${kind}`);
+        return { id: kind, label, ...(reason === undefined ? {} : { unavailableReason: reason }) };
     });
     const thenItems: DropdownMenuItem[] = [...TRIGGER_THEN_KINDS.map((kind) => ({
         id: kind,
@@ -615,6 +621,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             sheetSubtitle={eventEditing || props.pushedPage ? undefined : unavailableWhen ?? subtitle}
             accessibilityLabel={props.pushedPage?.title ?? (eventEditing ? t('workflows.triggers.popover.configureEvent') : title)}
             anchorRef={props.anchorRef}
+            boundaryRef={props.boundaryRef}
             maxWidthCap={TRIGGER_POPOVER_WIDTH}
             maxHeightCap={640}
             autoFocusOnOpen
@@ -742,6 +749,9 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                 currentUiContextCommandScope={commandScope} when={displayedWhen}
                                 onChange={next => setWhen(next.kind === 'schedule' && next.once === undefined && when.kind === 'schedule'
                                     && props.recurringScheduleTimezone ? { ...next, timezone: when.timezone } : next)} /> : null}
+                            {!props.manual && isSessionLifecycleWhen(when) ? <Item
+                                title={t('automations.form.trigger.eventFilter')} accessoryLayout="stacked" showChevron={false}
+                                rightElement={<SessionLifecycleFilterFields when={when} onChange={setWhen} />} /> : null}
                             {!props.manual && when.kind === 'pluginEvent' ? <TriggerPluginEventRows
                                 testID={props.testID} when={when} onChange={setWhen} machineId={props.machineId ?? null}
                                 serverId={props.serverId ?? null} eventEdit={props.eventEdit} activityEvent={props.activityEvent} initialEventSeed={props.initialEventSeed}

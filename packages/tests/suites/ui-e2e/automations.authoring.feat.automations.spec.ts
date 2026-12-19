@@ -1541,10 +1541,7 @@ test.describe('ui e2e: automations authoring', () => {
         const pending = page.locator('[data-testid^="workflow-editor-trigger:new:"][data-testid$="-toggle"]');
         const attention = (option: 'decision' | 'blocked' | 'any') => page.getByTestId(`session-lifecycle-attention-kind-${option}`);
         await attention('decision').click();
-        const clause = 'automation-event-filter-clause-persisted-0';
-        await page.getByTestId(`${clause}-operator-picker`).click();
-        await page.getByTestId(`${clause}-operator-option-in`).click();
-        await page.getByTestId(`${clause}-value`).fill('["decision","blocked"]');
+        await expect(page.getByTestId('automation-event-filter-clause-persisted-0')).toHaveCount(0);
         await expect(pending).toBeChecked();
         await pending.click();
         await expect(pending).not.toBeChecked();
@@ -1556,11 +1553,22 @@ test.describe('ui e2e: automations authoring', () => {
             expect(response.ok, JSON.stringify(response)).toBe(true);
             return WorkflowTriggerListResultV1Schema.parse(response.data).sets
                 .filter(set => set.automationId === automationId)
-                .flatMap(set => set.triggers.filter(trigger => trigger.kind === 'sessionLifecycle'))
-                .map(trigger => ({ id: trigger.id, enabled: trigger.enabled, revision: trigger.revision, filter: trigger.filter }));
+                .flatMap(set => set.triggers.filter(trigger => trigger.kind === 'sessionLifecycle')
+                    .map(trigger => ({ id: trigger.id, enabled: trigger.enabled, revision: trigger.revision, filter: trigger.filter,
+                        subject: trigger.subject, events: trigger.events, policy: trigger.policy, setRevision: set.revision })));
         };
         await expect.poll(readAttention, { message: 'Save the disabled attention trigger on the original placement', timeout: 60_000 })
-            .toMatchObject([{ enabled: false, filter: { v: 1, all: [{ field: '/attentionKind', op: 'in', values: ['decision', 'blocked'] }] } }]);
+            .toMatchObject([{ enabled: false, filter: { v: 1, all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }] } }]);
+        const [created] = await readAttention();
+        if (!created) throw new Error('The saved attention trigger is missing on the next read');
+        // An imported multi-kind filter opens with both matching chips selected.
+        const filter = { v: 1, all: [{ field: '/attentionKind', op: 'in', values: ['decision', 'blocked'] }] };
+        const imported = await invokeP04Action(context, 'attention-import', 'workflow.trigger.update', {
+            automationId, triggerId: created.id, expectedRevision: created.setRevision,
+            patch: { trigger: { kind: 'sessionLifecycle', subject: created.subject, events: created.events, policy: created.policy, filter } },
+        });
+        expect(imported.ok, JSON.stringify(imported.error ?? null)).toBe(true);
+        await expect.poll(readAttention, { timeout: 60_000 }).toMatchObject([{ id: created.id, enabled: false, filter }]);
         const [saved] = await readAttention();
         if (!saved) throw new Error('The saved attention trigger is missing on the next read');
 

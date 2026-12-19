@@ -23908,6 +23908,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
     },
 
     run: {
+        attentionSourceRecovery: "開啟來源工作階段，確認此要求是否仍需要你的回覆。",
         title: '執行',
         frozenVersion: "此執行使用開始時的版本。編輯僅影響未來的執行。",
         selectOccurrence: '選擇步驟',
@@ -23997,7 +23998,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             noValues: "前面沒有步驟或觸發器為此步驟提供值。",
             noMatch: "沒有相符的值。",
             noRunValue: "尚未執行",
-            triggerNoPayload: "此觸發器啟動工作流程時不傳遞任何值。",
+            triggerNoPayload: "此觸發器沒有可瀏覽的事件資料。已宣告的工作流程輸入可供其步驟使用。",
             result: "結果",
             lastRun: "上次執行",
             earlierRun: ({ number }: { number: number }) => `歷史中的第 ${number} 次執行`,
@@ -24131,6 +24132,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         didNotFinish: '此步驟未完成',
         causeNotRecorded: '未記錄失敗原因',
         usageLimitWait: '等待供應商的使用額度重設後再試。',
+        stepTimedOut: '此步驟已逾時。',
         agentTimedOut: '未能及時連線到智慧代理',
         replySecretMasked: '代理的回答與你儲存的某個密鑰相符，因此 Happier 將其隱藏，無法讀取結果。請更改此步驟的回答選項，或為該密鑰使用其他值。',
         agentUnreachable: '無法連線到智慧代理',

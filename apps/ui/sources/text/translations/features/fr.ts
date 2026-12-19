@@ -24092,6 +24092,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
     },
 
     run: {
+        attentionSourceRecovery: "Ouvre la session d’origine pour vérifier si cette demande attend encore ta réponse.",
         title: 'Exécution',
         frozenVersion: "Cette exécution utilise sa version de départ. Les modifications ne concernent que les exécutions futures.",
         selectOccurrence: 'Choisir une étape',
@@ -24181,7 +24182,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
             noValues: "Aucune étape précédente ni aucun déclencheur ne donne de valeur à cette étape.",
             noMatch: "Aucune valeur ne correspond.",
             noRunValue: "Pas encore d'exécution",
-            triggerNoPayload: "Ce déclencheur lance le workflow sans transmettre de valeurs.",
+            triggerNoPayload: "Ce déclencheur n’a pas de données d’événement à parcourir. Les entrées déclarées du workflow sont disponibles pour ses étapes.",
             result: "Résultat",
             lastRun: "Dernière exécution",
             earlierRun: ({ number }: { number: number }) => `Exécution ${number} dans l’historique`,
@@ -24315,6 +24316,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         didNotFinish: 'Cette étape ne s’est pas terminée',
         causeNotRecorded: 'La cause de l’échec n’a pas été enregistrée',
         usageLimitWait: 'Attends la réinitialisation de la limite d’utilisation du fournisseur, puis réessaie.',
+        stepTimedOut: 'Cette étape a dépassé le délai imparti.',
         agentTimedOut: 'Impossible de joindre l’Agent à temps',
         replySecretMasked: 'La réponse de l’agent correspondait à l’un de vos secrets enregistrés : Happier l’a masquée et n’a pas pu lire le résultat. Modifiez les choix de réponse de cette étape ou utilisez une autre valeur pour ce secret.',
         agentUnreachable: 'Impossible de joindre l’Agent',

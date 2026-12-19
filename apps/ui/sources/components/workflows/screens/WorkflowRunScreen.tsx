@@ -421,7 +421,7 @@ const selectMachineName = (machine: Machine | null): string | null | undefined =
     isMachineDisplayNamePending(machine) ? undefined : getMachineDisplayName(machine);
 const selectMachineHomeDir = (machine: Machine | null): string | null => machine?.metadata?.homeDir ?? null;
 
-function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: React.ReactNode; onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean }>): React.ReactElement {
+function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (state: WorkflowRunSummaryV1['state']) => React.ReactNode; onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean }>): React.ReactElement {
     const openExecutionRunDetails = useOpenExecutionRunDetails();
     const { theme } = useUnistyles();
     // On a phone each section already stands on the page text inset, which meets the header's Back (NF-32): no
@@ -2509,9 +2509,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
             style={props.embedded ? styles.embeddedRoot : styles.root}
         >
             <WorkflowRunContent
-                occurrenceDetails={props.occurrenceDetails ?? (summary.origin.kind === 'automation'
+                occurrenceDetails={props.occurrenceDetails?.(summary.state) ?? (summary.origin.kind === 'automation'
                     ? <WorkflowOccurrenceRunDetails target={{ kind: 'occurrence', automationId: summary.origin.automationId, runId: summary.id }}
-                        serverId={activeAccountScope?.serverId ?? null} active={activelyViewed} />
+                        serverId={activeAccountScope?.serverId ?? null} active={activelyViewed} managedRunState={summary.state} />
                     : null)}
                 runAgainStatus={runAgainStatus}
                 embedded={props.embedded === true}

@@ -242,10 +242,10 @@ function readTriggerInputSchema(when: TriggerWhenValue | null, retained?: Workfl
 }
 
 /**
- * A schedule or a session event starts the run without a value a step can read. A session event's facts
- * (changed files, cost, context use) only decide whether it matches; the run never receives them.
+ * Schedule and lifecycle starts expose no browsable Event payload. Lifecycle filter facts decide
+ * matching; declared Workflow inputs are admitted separately and remain available to steps.
  */
-function startsWithoutValues(when: TriggerWhenValue | null): boolean {
+function hasNoBrowsableEventPayload(when: TriggerWhenValue | null): boolean {
     return when !== null && (when.kind === 'schedule' || isSessionLifecycleWhen(when));
 }
 
@@ -636,7 +636,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                                 : summary === title || row.trigger.kind === 'runLifecycle' ? t('workflows.page.inspector.options') : summary }),
                     onSelectStart: (id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set)),
                     onRemove: () => removeRow(row),
-                    payloadless: startsWithoutValues(when),
+                    payloadless: hasNoBrowsableEventPayload(when),
                     readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
                     renderOutput: () => renderHistory(row),
                     historyHref,
@@ -651,7 +651,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 startId: readWorkflowTriggerStartId(item.when), startTitle: title, detail: nativeSourceName ?? null, enabled: item.enabled ?? true, incomplete,
                 onSelectStart: (id) => selectStart(item.when, id, (next) => editPending(item.clientId, next)),
                 onRemove: () => removePending(item.clientId, title),
-                payloadless: startsWithoutValues(item.when),
+                payloadless: hasNoBrowsableEventPayload(item.when),
                 readInputSchema: () => readTriggerInputSchema(item.when),
                 renderRows: () => blocks[rows.length + index] })),
         ];
