@@ -627,10 +627,14 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             payload: { publicKey: publicKeyBase64, responseKind: "tokenOnly",
                 response: createTerminalProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw }) } });
 
+        const writer = Reflect.get(Reflect.get(db, "_requestHandler"), "client");
         const admissionReads: boolean[] = [];
         const stop = observeSqliteRequests({ before: query => {
-            if (query.model === "Machine" && query.action === "findFirst"
-                && (query.args as { where?: { accessClass?: unknown } })?.where?.accessClass === "full") {
+            if (query.client !== writer) return;
+            const joinedCustodyRead = query.rawSql?.includes('FROM "AccountSignIn"')
+                && query.rawSql.includes('JOIN "Machine"');
+            const standaloneCustodyRead = query.model === "Machine" && query.action === "findFirst";
+            if (joinedCustodyRead || standaloneCustodyRead) {
                 admissionReads.push(query.transactionId !== undefined);
             }
         } });
