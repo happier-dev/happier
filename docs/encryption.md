@@ -3682,8 +3682,11 @@ keys. A contradictory key or an incompatible retained binding returns
 history rules out returning to the initial recipient even if its proof survives.
 When the cohort changes during the first enrollment, a still-current client
 can prepare and sign the new cohort.
-Plain Accounts keep enrollment unavailable. These writes are held during 0.3
-development until the composed activation gate passes.
+`enroll_pq` stays refused for Plain Accounts. For an unenrolled Plain Account,
+`prepare_pq_enrollment` replies `ready` with the enrollment facts, and the
+Account's first conversion to E2EE admits the enrollment inside the conversion.
+That admission requires a Plain Account with no PQ enrollment, no recovery
+history and no predecessor reader, and it refuses a candidate that names one.
 
 Issued 0.3 Account proofs explicitly name Ed25519 for bootstrap or ML-DSA-65
 for an enrolled Account. The signed input includes the Home audience, locator,

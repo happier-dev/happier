@@ -1555,9 +1555,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     const proof = await readAccountPqModeConversionBindingInTx(tx, userId, migrationRequest.targetAccountRecipient);
                     if (proof) {
                         targetRecipient = projectVerifiedOtherResourceRecipientV1(proof.binding);
-                    } else if (migrationRequest.targetAccountRecipient && (await tx.account.findUniqueOrThrow({
-                        where: { id: userId }, select: { pqSigningPublicKey: true },
-                    })).pqSigningPublicKey === null) {
+                    } else if (migrationRequest.targetAccountRecipient) {
+                        // The admission owner decides whether this Account may enroll and fails closed.
                         firstPqEnrollmentPending = true;
                     } else return {
                         type: "invalid-params" as const,
