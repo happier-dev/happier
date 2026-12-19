@@ -10,6 +10,7 @@ import { forwardHappierBridgeTool } from './registerHappierBridgeTools';
 import type { OutboundMcpListen } from './outboundMcpTransport';
 import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions';
 import { isMcpToolNameAlias, projectMcpToolNames } from '@/mcp/runtime/projectMcpToolNames';
+import { createLazyMcpJsonSchemaValidator } from '@/mcp/sdk/lazyJsonSchemaValidator';
 import { attachDualMcpProtocolBoundary } from '@/mcp/sdk/protocolBoundary';
 
 /** `call` executes a tool (it inherits turn cancellation); `list_tools` is pure tool discovery; `read` is resources. */
@@ -32,7 +33,10 @@ export function createForwardingMcpServer(input: Readonly<{
 }>): McpServer {
   const { upstream, toolNameMaxLength } = input;
   if (toolNameMaxLength !== undefined) projectMcpToolNames([], toolNameMaxLength);
-  const server = new McpServer({ name: 'Happier MCP Bridge', version: '1.0.0' });
+  const server = new McpServer(
+    { name: 'Happier MCP Bridge', version: '1.0.0' },
+    { jsonSchemaValidator: createLazyMcpJsonSchemaValidator() },
+  );
   let aliasToOriginalName: Map<string, string> | null = null;
   const originalSendToolListChanged = server.sendToolListChanged.bind(server);
   server.sendToolListChanged = () => {

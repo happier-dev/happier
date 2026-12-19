@@ -95,11 +95,12 @@ export async function serveSessionMcpRelayConnection(
     const sessionId = host.sessionId;
     const acceptedAt = sessionId === undefined ? undefined : performance.now();
     const [{ Client }, { InMemoryTransport }, { StdioServerTransport }, { createForwardingMcpServer },
-        { InitializeResultSchema, isJSONRPCResultResponse }] = await Promise.all([
+        { createLazyMcpJsonSchemaValidator }, { InitializeResultSchema, isJSONRPCResultResponse }] = await Promise.all([
         import('@modelcontextprotocol/sdk/client/index.js'),
         import('@modelcontextprotocol/sdk/inMemory.js'),
         import('@modelcontextprotocol/sdk/server/stdio.js'),
         import('@/mcp/bridges/forwardingMcpServer'),
+        import('@/mcp/sdk/lazyJsonSchemaValidator'),
         import('@modelcontextprotocol/sdk/types.js'),
     ]);
     // Either lifetime can end while the SDK modules load, before handlers are attached.
@@ -114,7 +115,10 @@ export async function serveSessionMcpRelayConnection(
         kind: ForwardingMcpUpstreamKind): Promise<T> => {
         const mcp = await host.createRequestServer({ kind, watchSession });
         const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
-        const client = new Client({ name: 'happier-session-relay', version: '1' });
+        const client = new Client(
+            { name: 'happier-session-relay', version: '1' },
+            { jsonSchemaValidator: createLazyMcpJsonSchemaValidator() },
+        );
         try {
             await mcp.connect(serverSide);
             await client.connect(clientSide);
