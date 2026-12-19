@@ -739,6 +739,7 @@ export default {
           points: [
             'Only Homes you linked are listed; a Home asks you to sign in before it shows anything',
             'Opening one connects this device the same way as adding it by hand',
+            'Or choose Add a Home from your account menu: connect with a pairing link or QR code, enter its address, or set one up on a server over SSH',
           ],
           pic: { ...HC_HOMES, crop: [490, 175, 680, 335], mcrop: [490, 370, 680, 140], alt: 'Homes on a new device: Personal, Work and Lab Homes, and Acme, found through Happier Cloud with Sign in beside it.' },
           cap: 'Acme, found through your Happier sign-in, waiting for you to sign in.',
@@ -1055,7 +1056,7 @@ export default {
         ],
         [
           'Which sign-in providers work?',
-          'Any OpenID Connect provider, such as Okta, Entra ID, Auth0, or Keycloak, plus GitHub, WorkOS, and client certificates checked by your proxy. Directory sync keeps Teams current through WorkOS or a GitHub organization. Happier doesn’t offer its own SCIM endpoint.',
+          'Any OpenID Connect provider, such as Okta, Entra ID, Auth0, or Keycloak, plus GitHub, WorkOS, and client certificates checked by your proxy. Directory sync keeps Teams current through WorkOS or a GitHub organization. Happier doesn’t offer its own SCIM endpoint. With client certificates, people choose Sign in with certificate and use the one installed on their device; if the browser presents none, or one the Home doesn’t accept, the sign-in screen says which.',
         ],
         [
           'How does it scale across servers?',

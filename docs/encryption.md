@@ -10851,6 +10851,8 @@ target-bound request and reports the unavailable path instead of opening sign-in
 First-time authentication to a different Iroh-only Home is not completed by this continuation fix:
 it still requires descriptor-aware authentication-entry transport integration. Post-auth descriptor
 approval does not establish that pre-auth capability.
+The optional `machineName` in a V4 link is display text from the link's author, used to title the approval
+screen. It identifies no Machine and takes no part in authorization.
 
 Native-app QR pairing provides relay-independent authentication
 because the secret travels camera-to-app. Web pairing cannot make the same guarantee against a

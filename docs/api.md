@@ -821,11 +821,11 @@ failure does not trigger a v1 downgrade.
   - Current development CLIs cap pairing crypto validity by this deadline. `auth request --json` reports the effective `expiresAtMs` and `expiryNotice`; if the server omits expiry, `expiresAtMs` is `null` and the notice advises prompt approval and rerunning after failure. The nested `pairing.expiresAtMs` remains the crypto binding deadline, not a promise of server acceptance.
 
 - `GET /v1/auth/request/status?publicKey=...`
-  - Response: `{ status: "not_found" | "pending" | "authorized", supportsV2 }`.
+  - Response: `{ status: "not_found" | "pending" | "authorized", supportsV2, installationBindingCandidate? }`. The candidate is relayed from the pairing transcript unverified.
 
 - `POST /v1/auth/response`
-  - Requires a present-user bearer. The current request body is `{ response, publicKey, responseKind, authorizeUnattendedTeamAccess? }`.
-  - The response is `{ success: true }`. When unattended Team access was requested and the approving credential provided no current sign-in evidence, the success response includes `unattendedTeamAccess: "authentication_evidence_unavailable"`. The terminal connects and can do independently authorized work. Teams that require a specific sign-in still evaluate the terminal credential against their own policy.
+  - Requires a present-user bearer. The current request body is `{ response, publicKey, responseKind, authorizeUnattendedTeamAccess?, accessClass?, installationBinding? }`. Admission runs inside the completing transaction; an approver that is not a present user receives 403 `present_user_required`.
+  - The response is `{ success: true }`. When the request stored a verified installation binding, it also includes `installationBinding: "stored"` and the bound `machineId`, so the approving client can follow that Machine without guessing from the list. When unattended Team access was requested and the approving credential provided no current sign-in evidence, the success response includes `unattendedTeamAccess: "authentication_evidence_unavailable"`. The terminal connects and can do independently authorized work. Teams that require a specific sign-in still evaluate the terminal credential against their own policy.
 
 - `POST /v1/auth/account/request`
   - Body: `{ publicKey }`

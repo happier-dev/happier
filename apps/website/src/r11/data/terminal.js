@@ -542,8 +542,8 @@ export default {
         },
         {
           icon: 'capture',
-          title: 'Pair a machine with a QR code',
-          text: 'Add a new machine or CLI to your Home by scanning a code from your phone.',
+          title: 'Connect a terminal from your phone or browser',
+          text: 'Run happier auth login. The terminal shows where to get the app, a code to scan with Happier on your phone and a link for the browser. Check which Home the computer joins, then connect it.',
         },
         {
           icon: 'browser',

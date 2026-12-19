@@ -7,7 +7,7 @@ By the end of this page you will be signed in to a specific Home — the one you
 meant, not whichever one the app happened to be pointing at — from a client or
 from a terminal.
 
-> **Availability:** The Home-first Welcome screen and account-based Home discovery are in the current unreleased 0.3 checkout. Stable 0.2 keeps its released Relay-oriented sign-in.
+> **Availability:** The Home-first Welcome screen, device approval and terminal connection described here are in unreleased 0.3 development builds. Stable 0.2 keeps its Relay-oriented sign-in and [released device-linking flows](/accounts/device-linking-and-restore).
 
 ## The one idea behind this screen
 
@@ -56,13 +56,13 @@ with a service is not by itself entry to any Home.
 
 Finally, the navigation actions:
 
-- **Scan a QR or paste a Home link** — enter a Home directly from an invite.
+- **Scan a QR or paste a pairing link** — enter a Home directly from a code another device shows. Without a camera, it reads **Use a pairing link**.
 - **Use a different Home** — switch the Home in focus before signing in.
 - **Choose sign-in service** — only offered when no Home is in focus yet.
 - **Create a Personal Home** — subtitled *Create a Personal Home on this computer*.
 
 A returning device reorders this: its direct Home methods come first, **Scan a QR
-or paste a Home link** moves up beside them, and account creation drops to the
+or paste a pairing link** moves up beside them, and account creation drops to the
 bottom as **Start fresh — create a new account**. Nothing is hidden; the order
 follows what you are most likely to want.
 
@@ -91,15 +91,9 @@ You never have to go through a service. Three direct routes reach a named Home:
 
 ### Paste or scan
 
-Choose **Scan a QR or paste a Home link**. A pairing QR shown by another signed-in
-device, or its **Show Pairing Link** equivalent, carries the exact Home. Pairing
-material is short-lived and single-use — if it expires, generate a new one rather
-than reusing it.
+To sign in on a phone, open **Add your phone** on a computer already signed in to that Home. If Happier isn't on the phone yet, install it from the App Store or Google Play codes on that screen. Then open Happier on the phone and scan the pairing QR, or paste its pairing link. See [Add a phone from a signed-in computer](/accounts/device-linking-and-restore#add-a-phone-from-a-signed-in-computer).
 
-In the unreleased 0.3 app, when the new device shows a QR or shares its pairing
-link, open it on an already signed-in device. Check the Home shown on the
-confirmation screen and choose **Approve** to add the device, or **Cancel** to
-end the request.
+To restore a new browser or computer, open the QR code or pairing link it shows on a device already signed in to the same Home. Check the device and Home it names, then add it or choose **Don’t add**. If you have only your recovery key, choose **Use a key** for that Home. See [Restore a new browser or desktop](/accounts/device-linking-and-restore#restore-a-new-browser-or-desktop).
 
 In the unreleased 0.3 desktop app, successful pairing also continues through
 local machine setup for that Home. Browsers and phones remain client-only.
@@ -119,7 +113,22 @@ descriptor is what reaches it — see the CLI path below.
 
 </Steps>
 
+## Sign in with a company certificate
+
+Choose **Sign in with certificate** on the Home that offers it. Use your company-issued certificate when the browser asks for it. If Happier opens a browser from the desktop or mobile app, return to the app to finish. If the Home is unavailable, retry the same sign-in. If it refuses the certificate, check with your administrator that the certificate is valid for this Home. See [Client certificate authentication](/self-hosting/auth-mtls).
+
 ## Signing in from a terminal
+
+### Approve from your phone or a browser
+
+On the computer you want to connect, run `happier auth login` and choose how to approve it:
+
+- **Mobile app (recommended):** the CLI prints App Store and Google Play links above the terminal QR. Sign in to the same Home on your phone, then scan the QR in Happier.
+- **Web browser:** open the link the CLI prints.
+
+Check the Home on the approval screen, then choose **Connect**. If a link has expired, see [Connect a terminal](/accounts/device-linking-and-restore#connect-a-terminal).
+
+### Set up with `happier setup`
 
 `happier setup` is the headless equivalent of the whole journey. What it asks
 depends on what it can already see.

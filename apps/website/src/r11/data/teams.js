@@ -1214,8 +1214,8 @@ export default {
         {
           time: 'Step 2',
           station: 'Join card',
-          title: 'Clear invitation card',
-          text: 'The invite card names who invited you, the Team, its Home, the role and when it expires. On a mailbox mismatch, switch Accounts or verify the mailbox. Accounts are never silently merged.',
+          title: 'Review the invitation and join the Team',
+          text: 'See who invited you, the Team, its Home and the role on offer. Sign in if asked, then accept to open the Team. If the invite went to another mailbox, switch Accounts or verify that mailbox.',
           pic: { ...JOIN_CARD, alt: 'Invitation card naming the Team, its Home, and Member role.' },
         },
         {
@@ -1271,7 +1271,7 @@ export default {
           id: 'public-links',
           eyebrow: 'External sharing',
           title: 'Show a session to a client with a read-only link that expires',
-          text: 'Need to show a transcript to a client or an outside reviewer? Create a public link from the Share sheet: anyone with it can read along, nobody can steer or approve, and you decide how long it lives and how many times it opens. Embedded visuals load without reaching the network.',
+          text: 'Need to show a transcript to a client or an outside reviewer? Create a read-only link from the Share sheet and choose how long it lives and how many times it opens. When the link requires consent, viewers see who shared it and choose Accept and view before they read, even without signing in. Embedded visuals load without reaching the network.',
           points: [
             '<b>Bounded exposure.</b> Choose 7 days, 30 days, or never; cap opens at 10, 50, or unlimited; regenerate or delete at any time.',
             '<b>Consent &amp; access log.</b> Enable consent to record viewer IP and user agent for 90 days (with consent off, nothing is logged).',

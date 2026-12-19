@@ -369,7 +369,7 @@ export const USE_CASES: UseCaseRecord[] = [
         steps: [
             {
                 title: 'Invite them under the right role',
-                detail: 'Invite the contractor by email or link as a guest or member. Invitations shows who is still waiting and when each invite expires; once they join, an online device of yours prepares their encrypted access.',
+                detail: 'Invite the contractor by email or link as a guest or member. They see the Team and its Home, sign in if asked, and accept. Invitations shows who is still waiting and when each invite expires. Once they join, an online device of yours prepares their encrypted access.',
                 featureSlug: '/features/teams',
                 featureLabel: 'Teams',
                 shot: {
@@ -1084,7 +1084,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Check your Account’s encryption mode and pair a device',
-                detail: 'Your Account shows its encryption mode. Pair your phone by scanning the QR code. After pairing, your phone appears under devices.',
+                detail: 'Your Account shows its encryption mode. Open Settings → Add your phone on your computer and scan the code with Happier on your phone. After pairing, your phone appears under devices.',
                 featureSlug: '/security',
                 featureLabel: 'Security',
                 shot: {

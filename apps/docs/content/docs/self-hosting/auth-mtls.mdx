@@ -151,6 +151,8 @@ Notes:
 - For deep links, use a scheme prefix like `happier://` (or a more specific prefix like `happier:///mtls`).
 - In the 0.3 Tauri desktop app, choosing certificate sign-in for a Home opens the system browser. The app shows a wait step and completes sign-in when the browser returns through the registered app scheme.
 
+The 0.3 app shows when it is checking the certificate and distinguishes an unavailable Home from one that refused sign-in. For an unavailable Home, have the person retry once they can reach it. For a refusal, check that the client presented a valid certificate for the selected Home and that the deployment admits the identity it carries. See [Sign in with a company certificate](/getting-started/sign-in#sign-in-with-a-company-certificate).
+
 ### Auto-redirect (skip the connection screen)
 
 If mTLS is the only supported login flow for your deployment, you can enable auto-redirect so users don’t have to tap “Sign in with certificate”.
