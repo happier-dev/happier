@@ -1788,11 +1788,6 @@ function VirtualizedList<Item>(
   // only where this fact changed (the rows just above the old and the new selection).
   const rowKeysRef = useRef(rowKeys);
   rowKeysRef.current = rowKeys;
-  const rowPrecedesSelected = useCallback((rowIndex: number) => {
-    const next = rowKeysRef.current[rowIndex + 1];
-    return selectionEnabled && next !== undefined && (selectedKeyRef.current === next
-      || (multiStore !== null && multiSelectedKeysRef.current.has(next)));
-  }, [multiStore, selectionEnabled]);
   // Page rows use the existing physical page; positioned page mode windows them without another scroller.
   const pageScroll = props.pageLayout !== undefined || collectionControl?.pageScroll === true;
   const pageWidth = useRef<number | null>(null);
@@ -1828,6 +1823,12 @@ function VirtualizedList<Item>(
     : authorPageGeometry.directory === undefined ? undefined : { ...authorPageGeometry.directory, rowGapPx: authorPageGeometry.rowGapPx };
   // Row rules follow the same columns that position the directory cells.
   const catalogDirectoryColumns = catalogDirectory?.columns ?? 1;
+  // The row a rule sits over is the next line's in the same column (DESIGN-ACCEPT-STORE-S10-1218 fix 4).
+  const rowPrecedesSelected = useCallback((rowIndex: number) => {
+    const next = rowKeysRef.current[rowIndex + catalogDirectoryColumns];
+    return selectionEnabled && next !== undefined && (selectedKeyRef.current === next
+      || (multiStore !== null && multiSelectedKeysRef.current.has(next)));
+  }, [catalogDirectoryColumns, multiStore, selectionEnabled]);
   const renderRow = useCallback(
     (
       input: Readonly<{

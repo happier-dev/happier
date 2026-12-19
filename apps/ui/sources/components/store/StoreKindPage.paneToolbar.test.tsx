@@ -35,3 +35,34 @@ it('keeps the catalog choice in the band only while no listing stands beside the
     const open = await renderScreen(head(true));
     expect(open.findByTestId('store.kind.app.catalog')).toBeNull();
 });
+
+/** Whether a React element tree, as passed in props, holds an element with this testID. */
+function holds(node: React.ReactNode, testID: string): boolean {
+    if (Array.isArray(node)) return node.some(child => holds(child, testID));
+    if (!React.isValidElement<{ testID?: string; children?: React.ReactNode }>(node)) return false;
+    return node.props.testID === testID || holds(node.props.children, testID);
+}
+
+// DESIGN-ACCEPT-STORE-S10-1218 fix 6: the project scope is the chip under the title (S40 "scope below title"), at every
+// width; the header's controls hold only the kind's one create entry.
+it.each([false, true])('puts the scope chip under the title and the create entry on the title row (phone: %s)', async (stacked) => {
+    const screen = await renderScreen(
+        <AppPaneProvider>
+            <StoreListingPaneOpenContext.Provider value={false}>
+                <StoreKindFrameBody kind="app" title="Apps" description="Apps you can deploy." search="Search apps" stacked={stacked}
+                    scoped createEntry={<Text testID="store.kind.app.newApp">New app</Text>}
+                    scopeChip={<Text testID="store.projectScope">All projects</Text>} query="" onQueryChange={() => {}}
+                    registrySelect={<Text testID="store.kind.app.catalog">All catalogs</Text>}>
+                    {null}
+                </StoreKindFrameBody>
+            </StoreListingPaneOpenContext.Provider>
+        </AppPaneProvider>,
+    );
+    // The memoised head is the outermost node carrying its testID.
+    const header = screen.root.findAll(node => node.props.testID === 'store.kind.app.header' && 'title' in node.props)[0];
+    expect(header).toBeDefined();
+    expect(holds(header!.props.band, 'store.projectScope')).toBe(true);
+    expect(holds(header!.props.actions, 'store.projectScope')).toBe(false);
+    expect(holds(header!.props.actions, 'store.kind.app.newApp')).toBe(true);
+    expect(holds(header!.props.band, 'store.kind.app.newApp')).toBe(false);
+});

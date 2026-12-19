@@ -17,7 +17,7 @@ import { placementHeightAt, placementOffsetAt, useCellPlacement, type CellPlacem
 
 /**
  * `directory` is a catalog directory's row-major columns: rows window by line (a line is one cell of up to `columns` rows),
- * and a section with a single row spans its line, exactly as `CatalogDirectory` draws them without windowing.
+ * and a section with a single row keeps the first cell of its line, exactly as `CatalogDirectory` draws them without windowing.
  */
 export type PageCollectionGeometry = Readonly<{
   rowHeight(key: string): number; headerHeight: number; width: number | null; defaultRowHeight: number;
@@ -265,7 +265,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     });
     // A section's rows, one cell each, or one cell per line of the directory's columns.
     const appendRows = (data: readonly Item[], sectionIndex: number | null, qualify: (key: string) => string, unit: string | null) => {
-      const lineSize = geometry.directory === undefined || data.length < 2 ? 1 : Math.max(1, geometry.directory.columns);
+      const lineSize = geometry.directory === undefined ? 1 : Math.max(1, geometry.directory.columns);
       for (let start = 0; start < data.length; start += lineSize) {
         const items = data.slice(start, start + lineSize);
         const keys = items.map((item, offsetInLine) => request.keyForItem(item, start + offsetInLine));
@@ -534,7 +534,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
           : geometry.directory === undefined ? (cell.items[0] === undefined ? null : request.renderItem(cell.items[0], cell.index, cell.sectionIndex,
               authoredRowTabs || reportsRowPresentation ? rowPresented(at) : undefined))
           : <CatalogDirectory columns={cell.columns}
-              columnGapPx={geometry.directory.columnGapPx} spanLoneRow={false}
+              columnGapPx={geometry.directory.columnGapPx}
               {...(geometry.directory.lineTestID === undefined ? {} : { lineTestID: geometry.directory.lineTestID })}
               rows={cell.items.map((item, inLine) => <Fragment key={cell.keys[inLine]}>{request.renderItem(item, cell.index + inLine, cell.sectionIndex)}</Fragment>)} />}
       </View>

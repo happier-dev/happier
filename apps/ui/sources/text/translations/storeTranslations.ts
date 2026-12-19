@@ -68,6 +68,8 @@ export type StoreTranslation = Readonly<{
   unnamedCatalog: string;
   pasteCompose: string;
   runImage: string;
+  /** Store → Apps' one create menu: paste a Compose file or run an image. */
+  newApp: string;
   definitionNoProjects: string;
   definitionProjectsRefused: string;
   catalogLabel: string;
@@ -224,6 +226,7 @@ const en: StoreTranslation = {
   unnamedCatalog: 'A catalog',
   pasteCompose: "Paste a Compose file",
   runImage: "Run an image",
+  newApp: "New app",
   definitionNoProjects: "Add a project first.",
   definitionProjectsRefused: "This Home didn’t let you read its projects.",
   catalogLabel: 'Catalog',
@@ -374,6 +377,7 @@ const ca: StoreTranslation = {
   unnamedCatalog: 'Un catàleg',
   pasteCompose: "Enganxa un fitxer Compose",
   runImage: "Executa una imatge",
+  newApp: "Nova aplicació",
   definitionNoProjects: "Primer afegeix un projecte.",
   definitionProjectsRefused: "Aquesta Home no t’ha deixat llegir els seus projectes.",
   catalogLabel: 'Catàleg',
@@ -523,6 +527,7 @@ const de: StoreTranslation = {
   unnamedCatalog: 'Ein Katalog',
   pasteCompose: "Compose-Datei einfügen",
   runImage: "Image ausführen",
+  newApp: "Neue App",
   definitionNoProjects: "Füge zuerst ein Projekt hinzu.",
   definitionProjectsRefused: "Diese Home hat das Lesen ihrer Projekte nicht erlaubt.",
   catalogLabel: 'Katalog',
@@ -672,6 +677,7 @@ const es: StoreTranslation = {
   unnamedCatalog: 'Un catálogo',
   pasteCompose: "Pegar un archivo Compose",
   runImage: "Ejecutar una imagen",
+  newApp: "Nueva aplicación",
   definitionNoProjects: "Añade primero un proyecto.",
   definitionProjectsRefused: "Esta Home no te dejó leer sus proyectos.",
   catalogLabel: 'Catálogo',
@@ -822,6 +828,7 @@ const fr: StoreTranslation = {
   unnamedCatalog: 'Un catalogue',
   pasteCompose: "Coller un fichier Compose",
   runImage: "Exécuter une image",
+  newApp: "Nouvelle app",
   definitionNoProjects: "Ajoutez d’abord un projet.",
   definitionProjectsRefused: "Cette Home ne vous a pas laissé lire ses projets.",
   catalogLabel: 'Catalogue',
@@ -971,6 +978,7 @@ const it: StoreTranslation = {
   unnamedCatalog: 'Un catalogo',
   pasteCompose: "Incolla un file Compose",
   runImage: "Esegui un’immagine",
+  newApp: "Nuova app",
   definitionNoProjects: "Aggiungi prima un progetto.",
   definitionProjectsRefused: "Questa Home non ti ha permesso di leggere i suoi progetti.",
   catalogLabel: 'Catalogo',
@@ -1119,6 +1127,7 @@ const ja: StoreTranslation = {
   unnamedCatalog: 'カタログ',
   pasteCompose: "Compose ファイルを貼り付け",
   runImage: "イメージを実行",
+  newApp: "新しいアプリ",
   definitionNoProjects: "先にプロジェクトを追加してください。",
   definitionProjectsRefused: "このHomeのプロジェクトを読み取れませんでした。",
   catalogLabel: 'カタログ',
@@ -1268,6 +1277,7 @@ const pl: StoreTranslation = {
   unnamedCatalog: 'Katalog',
   pasteCompose: "Wklej plik Compose",
   runImage: "Uruchom obraz",
+  newApp: "Nowa aplikacja",
   definitionNoProjects: "Najpierw dodaj projekt.",
   definitionProjectsRefused: "Ten Home nie pozwolił odczytać swoich projektów.",
   catalogLabel: 'Katalog',
@@ -1418,6 +1428,7 @@ const pt: StoreTranslation = {
   unnamedCatalog: 'Um catálogo',
   pasteCompose: "Colar um arquivo Compose",
   runImage: "Executar uma imagem",
+  newApp: "Novo app",
   definitionNoProjects: "Adicione um projeto primeiro.",
   definitionProjectsRefused: "Esta Home não permitiu ler os seus projetos.",
   catalogLabel: 'Catálogo',
@@ -1567,6 +1578,7 @@ const ru: StoreTranslation = {
   unnamedCatalog: 'Каталог',
   pasteCompose: "Вставить файл Compose",
   runImage: "Запустить образ",
+  newApp: "Новое приложение",
   definitionNoProjects: "Сначала добавьте проект.",
   definitionProjectsRefused: "Этот Home не разрешил прочитать его проекты.",
   catalogLabel: 'Каталог',
@@ -1714,6 +1726,7 @@ const zhHans: StoreTranslation = {
   unnamedCatalog: '某个目录',
   pasteCompose: "粘贴 Compose 文件",
   runImage: "运行镜像",
+  newApp: "新建应用",
   definitionNoProjects: "请先添加项目。",
   definitionProjectsRefused: "此 Home 不允许读取其项目。",
   catalogLabel: '目录',
@@ -1861,6 +1874,7 @@ const zhHant: StoreTranslation = {
   unnamedCatalog: '某個目錄',
   pasteCompose: "貼上 Compose 檔案",
   runImage: "執行映像",
+  newApp: "新增應用程式",
   definitionNoProjects: "請先新增專案。",
   definitionProjectsRefused: "此 Home 不允許讀取其專案。",
   catalogLabel: '目錄',

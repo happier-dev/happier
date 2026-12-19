@@ -135,8 +135,9 @@ it.each(['populated', 'empty', 'failed', 'partial'] as const)('holds the initial
     expect(directory.props.rows).toHaveLength(2);
     if (outcome === 'populated') {
         const heldRows = directory.props.rows;
-        for (const id of ['store.kind.app.pasteCompose', 'store.kind.app.runImage']) {
+        for (const id of ['store.kind.app.newApp']) {
             const menu = () => screen.findAllByTestId(id + '.menu').find(node => typeof node.props.onOpenChange === 'function')!;
+            expect(screen.findAllByTestId(id + '.menu').some(node => typeof node.props.onOpenChange === 'function')).toBe(true);
             await act(async () => { menu().props.onOpenChange(true); });
             await flushHookEffects();
             expect(screen.findAllByTestId('store.kind.app.loading')).toHaveLength(0);

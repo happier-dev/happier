@@ -1311,6 +1311,60 @@ describe('Collection table', () => {
       view.unmount();
     }
   });
+  it.each(['page', 'page-virtualized'] as const)('keeps a lone section row in the first cell of its two-column line (%s; DESIGN-ACCEPT-STORE-S10-1218 fix 1)', async (scroll) => {
+    const catalog: Entry[] = [
+      { id: 'pick', title: 'n8n', group: 'needs', repo: '', reason: '', age: '' },
+      ...Array.from({ length: 3 }, (_, index): Entry => ({ id: `rest-${index}`, title: `Server ${index}`, group: 'rest', repo: '', reason: '', age: '' })),
+    ];
+    const view = mount({
+      items: catalog,
+      grouped: true,
+      presentation: 'list',
+      scroll,
+      detail: 'none',
+      anatomy: { ...anatomy, rowRole: 'catalogRow', description: (entry) => `What ${entry.title} does` },
+    });
+    try {
+      view.measure(1440);
+      await act(async () => {});
+      const lineOf = (key: string) => view.query(`row:${key}`)!.closest('[data-testid="collection:directory-line"]');
+      // The lone row stands in a two-column line like its neighbours', so its end control keeps their column edge.
+      expect(lineOf('rest-0')).not.toBeNull();
+      expect(lineOf('pick')).not.toBeNull();
+      expect(lineOf('pick')).not.toBe(lineOf('rest-0'));
+    } finally {
+      view.unmount();
+    }
+  });
+  it('names a directory section\'s count once, in its All N, never again beside its title (DESIGN-ACCEPT-STORE-S10-1218 fix 2)', async () => {
+    const catalog = Array.from({ length: 6 }, (_, index): Entry => ({
+      id: `item-${index}`, title: `Server ${index}`, group: index < 2 ? 'needs' : 'rest', repo: '', reason: '', age: '',
+    }));
+    const view = mount({
+      items: catalog,
+      presentation: 'list',
+      scroll: 'page',
+      detail: 'none',
+      anatomy: { ...anatomy, rowRole: 'catalogRow', description: (entry) => `What ${entry.title} does` },
+      groupAction: (key) => key === 'rest' ? { kind: 'link', label: 'All 371', onPress: () => undefined } : null,
+    });
+    try {
+      view.measure(1440);
+      await act(async () => {});
+      // The smallest element holding the title and what ends its heading row (its All, or its description).
+      const headingOf = (title: string, end: string) => {
+        const leaf = [...view.container.querySelectorAll('*')].find((node) => node.textContent === title && node.children.length === 0)!;
+        let heading: Element | null = leaf.parentElement;
+        while (heading !== null && !(heading.textContent ?? '').includes(end)) heading = heading.parentElement;
+        return heading!.textContent ?? '';
+      };
+      expect(headingOf('Everything else', 'All 371')).not.toMatch(/^Everything else\s*4/u);
+      // A section with no All keeps its number.
+      expect(headingOf('Needs you', 'You act next')).toMatch(/^Needs you2/u);
+    } finally {
+      view.unmount();
+    }
+  });
   it('windows a sheet-sectioned page list without losing its sections, dividers or keyboard reach', async () => {
     const listeners = new Set<() => void>();
     let window = { top: 0, bottom: 800 };
@@ -5913,14 +5967,16 @@ describe('a page-sized collection (scroll page)', () => {
     expect(lineOf('a')).not.toBeNull();
     expect(lineOf('a')).toBe(lineOf('b'));
     expect(lineOf('a')!.compareDocumentPosition(view.query('row:b')!) & Node.DOCUMENT_POSITION_CONTAINED_BY).toBeTruthy();
-    // A directory parts its rows by spacing: no row rule under a text column that stops short of the row's action.
-    expect(view.queryAll('happier-list-row-rule')).toHaveLength(0);
+    // The one list-row rule parts a directory's rows (DESIGN-ACCEPT-STORE-S10-1218 fix 4): only under a row its own
+    // section continues in its column, so never above a section title or after a section's last line.
+    expect(view.queryAll('happier-list-row-rule')).toHaveLength(grouped ? 0 : 1);
     const rowA = view.query('row:a')!;
     const rowB = view.query('row:b');
     act(() => { rowA.focus(); });
     view.measure(500);
-    // Narrower than two columns can hold: one column, a row per line.
+    // Narrower than two columns can hold: one column, a row per line, each followed row ruled.
     expect(lineOf('a')).toBeNull();
+    expect(view.queryAll('happier-list-row-rule')).toHaveLength(grouped ? 1 : 2);
     // Recomposing the columns keeps every row mounted (focus, press state and a pane's source survive a resize).
     expect(view.query('row:a')).toBe(rowA);
     expect(view.query('row:b')).toBe(rowB);

@@ -373,23 +373,24 @@ export function StoreKindFrameBody(props: Readonly<{
   children: React.ReactNode;
 }>): React.ReactNode {
   const paneOpen = React.useContext(StoreListingPaneOpenContext);
-  // With a listing open beside the directory, what narrows the page leaves the toolbar for the band ("what narrows
-  // the page sits in its band"): the catalog choice is the filter menu's Source condition, and the project scope
-  // chip stands in the band's filter row, so the toolbar keeps one row at 1440 (PAGE-ACCEPT-176 R3-D5).
-  const scopeInBand = paneOpen && props.scoped && !props.stacked;
-  const accessory = props.accessory ?? (paneOpen ? scopeInBand ? props.scopeChip : undefined : props.registrySelect);
-  const headerScope = scopeInBand ? null : props.scopeChip;
+  // With a listing open beside the directory, the catalog choice leaves the band for the search's filter menu (its
+  // Source condition), so the head keeps its rows (PAGE-ACCEPT-176 R3-D5).
+  const catalogs = props.accessory ?? (paneOpen ? undefined : props.registrySelect);
+  // The project scope is the chip under the title at every width (S40 Store "scope below title"; DESIGN Catalogs §1),
+  // never a control beside the search; the title row keeps only the kind's one create entry, which a pushed phone
+  // page folds into its bar's "⋯" (DESIGN-ACCEPT-STORE-S10-1218 fix 6).
+  const scope = props.scoped ? props.scopeChip : null;
+  const hasBand = scope != null || catalogs != null || props.condition != null;
   return (
     <ItemList pageColumn="wide" testID={`store.kind.${props.kind}`}>
       <PageContentColumn>
         {/* The main-screen head every main page draws (ruling 11-13): its search behind the magnifier like any main
-            page, the funnel ending the field; what narrows the page (catalog, Machine, conditions) sits in its band. */}
+            page, the funnel ending the field; what narrows the page (scope, catalog, conditions) sits in its band. */}
         <MainScreenHeader
           testID={`store.kind.${props.kind}.header`}
           title={props.title}
           description={props.description}
-          {...(props.stacked ? {} : props.scoped && headerScope ? { actions: props.createEntry
-            ? <View style={styles.headerActions}>{props.createEntry}{headerScope}</View> : headerScope } : props.createEntry ? { actions: props.createEntry } : {})}
+          {...(props.createEntry ? { actions: props.createEntry } : {})}
           search={{
             value: props.query,
             onChangeText: props.onQueryChange,
@@ -397,20 +398,20 @@ export function StoreKindFrameBody(props: Readonly<{
             testID: `store.kind.${props.kind}.search`,
             ...(props.filter?.filterButton ? { trailing: props.filter.filterButton } : {}),
           }}
-          band={props.stacked || accessory || props.condition ? <>
-            {props.stacked ? <>
-              {/* The catalog chips take their own row under the scope and wrap, rather than squeezing beside it. */}
-              <View style={styles.phoneScope}>{props.scoped ? props.scopeChip : null}{props.accessory ?? null}{props.createEntry}</View>
-              {props.accessory === undefined && accessory ? <View style={styles.phoneCatalogs}>{accessory}</View> : null}
-              {props.condition ?? null}
-            </> : accessory || props.condition ? (
-              // One filter row: what narrows the page by catalog leads, the kind's either-or ends it, on one line.
-              <View style={styles.filterRow}>
-                {accessory}
-                {props.condition ? <View style={styles.filterRowEnd}>{props.condition}</View> : null}
-              </View>
-            ) : null}
-          </> : undefined}
+          band={!hasBand ? undefined : props.stacked ? <>
+            {/* A phone: the scope chip under the title, then the catalogs on their own strip, then the kind's either-or. */}
+            {scope != null || props.accessory !== undefined
+              ? <View style={styles.phoneScope}>{scope}{props.accessory ?? null}</View> : null}
+            {props.accessory === undefined && catalogs ? <View style={styles.phoneCatalogs}>{catalogs}</View> : null}
+            {props.condition ?? null}
+          </> : (
+            // One filter row: the scope chip leads, then what narrows the page by catalog, the kind's either-or ends it.
+            <View style={styles.filterRow}>
+              {scope}
+              {catalogs}
+              {props.condition ? <View style={styles.filterRowEnd}>{props.condition}</View> : null}
+            </View>
+          )}
           conditions={props.filter?.tokenRow}
         />
         {props.children}
@@ -1195,11 +1196,14 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   });
   const addLabel = props.addLabel ?? t('capabilities.store.add');
   const onwardColor = useUnistyles().theme.colors.text.secondary;
+  // One description line keeps a desktop list's rows one height, beside a listing too; a phone row has room for two.
+  const descriptionLines = useDeviceType() === 'phone' ? 2 : 1;
   const anatomy = React.useMemo(
     (): CollectionAnatomy<Row> =>
       buildCapabilityCollectionAnatomy<Row>({
         title: (row) => row.title,
         description: (row) => row.description,
+        descriptionLines,
         mark: (row) => row.mark,
         facts: (row) => row.facts ?? {},
         // The + is its own target: it opens the same Add owner the row does, never a second Add.
@@ -1220,7 +1224,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
         accessibilityLabel: (row) => row.title,
         testID: (row) => `store.kind.${props.kind}.row.${row.key}`,
       }),
-    [addLabel, onwardColor, props.kind],
+    [addLabel, descriptionLines, onwardColor, props.kind],
   );
   const [loadingMore, setLoadingMore] = React.useState(false);
   const loadMore = props.list.nextPage;

@@ -9,7 +9,7 @@ import type { RegistryCatalogItemSummary as RegistryItemSummaryV1 } from '@/regi
 import { RegistrySourcesUnavailable } from './RegistrySourcesUnavailable';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { Text } from '@/components/ui/text/Text';
 import { Item } from '@/components/ui/lists/Item';
@@ -75,6 +75,9 @@ export const RegistryShelfAddControl = React.memo(function RegistryShelfAddContr
     renderAddedIcon: () => <Icon name="check" size={14} color={theme.colors.text.tertiary} />,
     renderAddedLabel: label => <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.tertiary }}>{label}</Text>,
     renderRetry: input => <RoundButton {...input} size="small" display="secondary" />,
-    renderAdd: ({ title, ...input }) => <IconButton {...input} iconName="plus" variant="plain" tooltip={title} />,
+    // The row's quiet end mark (DESIGN "Healthy state is quiet"): the list-row glyph step in tertiary ink, on the
+    // plain button's full hit area, so it never outweighs the name beside it (DESIGN-ACCEPT-STORE-S10-1218 fix 3).
+    renderAdd: ({ title, ...input }) => <IconButton {...input} variant="plain" tooltip={title} iconSize={ICON_SIZE.sm}
+      icon={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />} />,
   }} />;
 });

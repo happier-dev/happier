@@ -1063,6 +1063,9 @@ const DIRECTORY_ROW_INSET = resolveHappierCatalogDirectoryRowEdges(0).contentIns
 const catalogDirectoryRowContentStyle: HappierPortableStyle = { paddingLeft: DIRECTORY_ROW_INSET - 1 };
 /** With no trailing control the content itself ends on the section's edge. */
 const catalogDirectoryRowTrailingStyle: HappierPortableStyle = { ...catalogDirectoryRowContentStyle, paddingRight: DIRECTORY_ROW_INSET - 1 };
+/** A directory row's list-row rule: from its text column (content inset, then its mark box and gap) to its fill's trailing edge. */
+const DIRECTORY_ROW_RULE = Object.freeze({ marginStart: DIRECTORY_ROW_INSET + CATALOG_ROW.markBox + CATALOG_ROW.markGap, marginEnd: 0 });
+const DIRECTORY_UNMARKED_ROW_RULE = Object.freeze({ marginStart: DIRECTORY_ROW_INSET, marginEnd: 0 });
 const NO_CELLS: readonly never[] = Object.freeze([]);
 const CollectionStageContext = createContext<CollectionStage<unknown> | null>(null);
 /**
@@ -2453,7 +2456,9 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   );
   // Page rows and virtualizer overscan stay mounted offscreen; the highlight reads physical visibility.
   const needsYou = anatomy.needsYou?.(item) ?? null;
-  const rule = divided && geometry === 'list' && stage.directoryRow === null ? listRowRuleInset(stage, item, pageSection) : null;
+  const rule = !divided || geometry !== 'list' ? null
+    : stage.directoryRow === null ? listRowRuleInset(stage, item, pageSection)
+    : stage.anatomy.leadingControl?.(item) != null || stage.anatomy.glyph(item) != null ? DIRECTORY_ROW_RULE : DIRECTORY_UNMARKED_ROW_RULE;
   const ruleStartPx = rule?.marginStart;
   const ruleEndPx = rule?.marginEnd;
   const tableRowContextValue = useMemo<HappierCollectionTableRowFacts>(() => {
@@ -3173,6 +3178,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // The heading names the rows' end column only while the rows draw it (see `titleMetaCaption`).
   const titleMetaCaption = anatomy.titleMetaAlign === 'row' && rowGeometry === 'list' && rowRole !== 'catalogRow'
     && !bylineLayout.fieldColumns && !isSingleLineListAnatomy(anatomy) ? anatomy.titleMetaCaption ?? null : null;
+  const groupAction = props.groupAction;
   const sections = useMemo(() => {
     // A declared untitled section spanning the windowed page already is the table's one sheet.
     // Preserve that row tree on both sides of the responsive transition so a focused row stays mounted.
@@ -3225,7 +3231,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         // A collapsed group counts the rows it puts away. A catalog list's group is a plain heading (lab m:mcp), uncounted.
         // A group sharing a page section's sheet is that sheet's band, counted like the table's (owner D1).
         // A group still waiting for its first window holds an unknown count, never zero: it says no number until it loads.
-        ...(catalogList || (group?.count === undefined && loadingGroups && section.items.length === 0) ? {}
+        // A directory section whose title row ends in its "All N ›" says its number there once, never again beside the
+        // title (DESIGN.md Catalogs §7; DESIGN-ACCEPT-STORE-S10-1218 fix 2).
+        ...(catalogList || (group?.count === undefined && loadingGroups && section.items.length === 0)
+          || (catalogDirectory && group !== null && groupAction?.(group.key) != null) ? {}
           : { count: group?.count !== undefined ? group.count : tree === null ? (model.sections[index]?.items.length ?? section.items.length)
           : (model.sections[index]?.items ?? []).filter((member) => tree.get(model.keyOf(member))?.context !== true).length }),
         ...(group?.description === undefined ? {} : { description: group.description }),
@@ -3242,7 +3251,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       nextSections[nextSections.length - 1] = { ...last, data: [...last.data, { kind: 'after', key: AFTER_ROWS_CELL_KEY, content: afterRows }] };
     }
     return nextSections;
-  }, [afterRows, catalogList, closingPeeks, collapsedGroups, drawnSections, expandable, expanded, ghostPeeks, grouped, listPeeks, loadingGroupRows, loadingGroups, loneGroup, model.keyOf, model.sections, pageSections, pageTracker, pageWindows, sheetTable, titleMetaCaption, tree]);
+  }, [afterRows, catalogDirectory, catalogList, closingPeeks, collapsedGroups, drawnSections, expandable, expanded, ghostPeeks, groupAction, grouped, listPeeks, loadingGroupRows, loadingGroups, loneGroup, model.keyOf, model.sections, pageSections, pageTracker, pageWindows, sheetTable, titleMetaCaption, tree]);
   // A page section's last row ends its sheet; on a table's sheet only the very last row does (a band follows the rest).
   const previousDividedKeys = useRef<ReadonlySet<string> | null>(null);
   // A browse list on a phone lies flat on the page (owner 2026-11-15): its sheet divides its rows in the one list-row
@@ -3257,11 +3266,15 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const dividedKeys = useMemo(() => {
     // It lies flat on its page like a phone's browse list, and rules its rows of two or more lines alike (owner
     // 2026-11-15); a one-line list parts by spacing alone.
-    if (!(pageSections || (foldedTable && !oneLineRows)) || catalogDirectory || (flatBrowseSheet && oneLineRows)) {
+    // A directory's catalog rows part by the one list-row rule too (DESIGN.md "One list-row rule … the Store"): each row
+    // a row of its own section follows in its column, the next line's, is ruled; a section's last line is not.
+    if (!catalogDirectory && (!(pageSections || (foldedTable && !oneLineRows)) || (flatBrowseSheet && oneLineRows))) {
       previousDividedKeys.current = null;
       return null;
     }
-    const keys = sheetTable
+    const keys = catalogDirectory
+      ? drawnSections.flatMap((section) => section.items.slice(0, Math.max(0, section.items.length - directoryColumns)).map(model.keyOf))
+      : sheetTable
       ? drawnSections.flatMap((section) => section.items.map(model.keyOf)).slice(0, -1)
       : drawnSections.flatMap((section) => section.items.slice(0, -1).map(model.keyOf));
     const previous = previousDividedKeys.current;
@@ -3271,7 +3284,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     const next = new Set(keys);
     previousDividedKeys.current = next;
     return next;
-  }, [catalogDirectory, drawnSections, flatBrowseSheet, foldedTable, model.keyOf, oneLineRows, pageSections, sheetTable]);
+  }, [catalogDirectory, directoryColumns, drawnSections, flatBrowseSheet, foldedTable, model.keyOf, oneLineRows, pageSections, sheetTable]);
   // An ungrouped page list (a phone, a narrow page) keeps the table's header recomposed on its sheet: what the rows
   // are on the left, the order they are in on the right (lab `rp` Hp "Started by Happier · Memory ↓").
   const sort = props.sort;

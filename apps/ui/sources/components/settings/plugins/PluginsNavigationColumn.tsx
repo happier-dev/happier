@@ -198,12 +198,18 @@ const PluginsDeveloperMenu = React.memo(function PluginsDeveloperMenu() {
     );
 });
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
     column: {
         flex: 1,
         minHeight: 0,
     },
+    // Pinned under the scrolling kinds, it is parted from them by the column's hairline, as the rail's ruled foot is,
+    // so a row scrolled under it reads as going under rather than overlapping (DESIGN-ACCEPT-STORE-S10-1218 fix 15).
     foot: {
+        flexShrink: 0,
+        paddingTop: theme.space.s4,
         paddingBottom: 8,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: theme.colors.border.default,
     },
 }));

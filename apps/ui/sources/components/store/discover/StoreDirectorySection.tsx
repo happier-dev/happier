@@ -7,6 +7,7 @@ import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollec
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStoreRegistryIdentity } from '../catalog/StoreRegistryIdentity';
 import { storeKindWord } from '../catalog/storeKindCopy';
@@ -128,9 +129,12 @@ export const StoreDirectory = React.memo(function StoreDirectory(props: Readonly
         const all = latestSections.current.find(section => section.key === groupKey)?.all;
         return all ? { label: all.label, onPress: () => latestSections.current.find(section => section.key === groupKey)?.all?.onPress(), kind: 'link' } : null;
     }, [allLabels]);
+    // One description line keeps a desktop directory's rows one height, beside a listing too; a phone row has room for two.
+    const descriptionLines = useDeviceType() === 'phone' ? 2 : 1;
     const anatomy = React.useMemo((): CollectionAnatomy<Row> => buildCapabilityCollectionAnatomy<Row>({
         title: row => row.title,
         description: row => row.description,
+        descriptionLines,
         ...(showKind ? { kindLabel: (row: Row) => storeKindWord(row.kind) } : {}),
         mark: row => <StoreDiscoverItemMark item={row} />,
         facts: () => ({}),
@@ -147,7 +151,7 @@ export const StoreDirectory = React.memo(function StoreDirectory(props: Readonly
         ),
         accessibilityLabel: row => row.title,
         testID: row => `${testID}.${row.id}`,
-    }), [onAdd, showKind, testID]);
+    }), [descriptionLines, onAdd, showKind, testID]);
     if (rows.length === 0) return null;
     return (
         <CoreCollectionScope renderPageScroller={passThroughScroller}>

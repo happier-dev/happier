@@ -3,10 +3,12 @@ import * as React from 'react';
 import type { SelectionListFilter } from '@/components/ui/selectionList';
 import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 /**
  * Which catalogs a kind page reads: every source is its own one-press chip, so switching catalogs never opens a menu
- * first (lab sharing-store-client-review-1205, store-catalog / store-shell-sources). The row wraps on a phone.
+ * first (lab sharing-store-client-review-1205, store-catalog / store-shell-sources). On a phone they are one strip that
+ * scrolls sideways rather than wrapping into rows above the first section (lab `hp:search`; DESIGN-ACCEPT-STORE-S10-1218 fix 6).
  */
 export const StoreCatalogChips = React.memo(function StoreCatalogChips(
   props: Readonly<{
@@ -18,6 +20,7 @@ export const StoreCatalogChips = React.memo(function StoreCatalogChips(
   }>,
 ): React.ReactNode {
   const { sources, sourceId, onSourceChange, disabled, testIDPrefix } = props;
+  const phone = useDeviceType() === 'phone';
   const filters = React.useMemo<SelectionListFilter[]>(
     () =>
       [
@@ -39,7 +42,7 @@ export const StoreCatalogChips = React.memo(function StoreCatalogChips(
   );
   return (
     <SelectionListFilterChips
-      placement="wrap"
+      placement={phone ? 'row' : 'wrap'}
       filters={filters}
       testID={testIDPrefix}
     />
