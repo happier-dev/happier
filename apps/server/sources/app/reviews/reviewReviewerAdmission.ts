@@ -3,6 +3,8 @@ import type { Tx } from '@/storage/inTx';
 import { randomUUID } from 'node:crypto';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Prisma } from '@prisma/client';
+import { EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE } from '@/app/teams/groups/effectiveGroupMembership';
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, SEATED_TEAM_ROLE_WHERE } from '@/app/teams/memberships/effectiveMembership';
 
 export const reviewRequestedReviewerAdmissionOrder = [
     { createdAt: 'asc' },
@@ -32,11 +34,9 @@ export async function admitReviewRequestedReviewersInTx(tx: Tx, input: Readonly<
     if (input.reviewers.length === 0) return [];
     const teamIds = [...new Set(input.reviewers.flatMap(({ principal }) => principal.kind === 'team' ? [principal.teamId] : []))];
     const groupIds = [...new Set(input.reviewers.flatMap(({ principal }) => principal.kind === 'group' ? [principal.groupId] : []))];
-    const membership = { status: 'active', account: { status: 'active' }, team: { archivedAt: null },
-        role: { in: ['owner', 'admin', 'member'] } } satisfies Prisma.TeamMembershipWhereInput;
     const teamAccounts = new Map<string, string[]>();
     for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 7 })) {
-        const rows = await tx.teamMembership.findMany({ where: { teamId: { in: [...ids] }, ...membership }, select: { teamId: true, accountId: true } });
+        const rows = await tx.teamMembership.findMany({ where: { teamId: { in: [...ids] }, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE }, select: { teamId: true, accountId: true } });
         for (const row of rows) {
             const accounts = teamAccounts.get(row.teamId) ?? [];
             accounts.push(row.accountId);
@@ -45,8 +45,14 @@ export async function admitReviewRequestedReviewersInTx(tx: Tx, input: Readonly<
     }
     const groupAccounts = new Map<string, string[]>();
     for (const ids of portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 7 })) {
-        const rows = await tx.teamGroupMembership.findMany({ where: { teamGroupId: { in: [...ids] }, teamMembership: membership },
-            select: { teamGroupId: true, teamMembership: { select: { accountId: true } } } });
+        const rows = await tx.teamGroupMembership.findMany({
+            where: {
+                ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
+                teamGroupId: { in: [...ids] },
+                teamMembership: { ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE.teamMembership, ...SEATED_TEAM_ROLE_WHERE },
+            },
+            select: { teamGroupId: true, teamMembership: { select: { accountId: true } } },
+        });
         for (const row of rows) {
             const accounts = groupAccounts.get(row.teamGroupId) ?? [];
             accounts.push(row.teamMembership.accountId);

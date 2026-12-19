@@ -39,6 +39,7 @@ function registerHttpRoutes(app: Fastify) {
     app.register(import('@fastify/rate-limit'), resolveApiRateLimitPluginOptions(process.env));
     registerApiRoutes(app);
 }
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { writeReviewRoundState } from './reviewRecordService';
 
@@ -304,6 +305,14 @@ describe('Review requested-person HTTP flow', () => {
         const optional = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         await makeShareEligibleForTest(owner.id, [optional.id]);
+        const team = await db.team.create({ data: { name: 'Round reviewers', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: optional.id, role: 'member' },
+        ] } } });
+        const membership = await db.teamMembership.findUniqueOrThrow({ where: { teamId_accountId: { teamId: team.id, accountId: optional.id } } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Round reviewers') } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+            teamMembershipId: membership.id, nativeContribution: true } });
+        const groupPrincipal = { kind: 'group', teamId: team.id, groupId: group.id } as const;
         const ownerToken = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
         const optionalToken = await createAccountTokenForTests(optional.id, { kind: 'account', authority: 'present_user' });
         const outsiderToken = await createAccountTokenForTests(outsider.id, { kind: 'account', authority: 'present_user' });
@@ -329,9 +338,13 @@ describe('Review requested-person HTTP flow', () => {
                 principal: { kind: 'account', accountId: optional.id }, accessLevel: 'view' }))).toMatchObject({ ok: true });
             expect((await post(ownerToken, `/v1/reviews/${reviewId}/reviewers`, { roundOrdinal: 1, reviewers: [
                 { principal: { kind: 'account', accountId: owner.id }, required: true },
-                { principal: { kind: 'account', accountId: optional.id }, required: false },
+                { principal: groupPrincipal, required: false },
             ] })).statusCode).toBe(200);
             expect((await post(ownerToken, `/v1/reviews/${reviewId}/verdicts`, { roundOrdinal: 1, verdict: 'approve' })).statusCode).toBe(200);
+            const archived = await post(ownerToken, homeDomainActionPathForMethod('teams.groups.archive', 'POST'),
+                { v: 1, teamId: team.id, groupId: group.id });
+            expect(archived.statusCode, archived.body).toBe(200);
+            expect(archived.json()).toMatchObject({ archivedAt: expect.any(Number) });
             expect((await post(optionalToken, `/v1/reviews/${reviewId}/verdicts`, { roundOrdinal: 1, verdict: 'comment' })).statusCode).toBe(200);
             const settled = await post(ownerToken, `/v1/artifacts/${reviewId}`, { header, expectedHeaderVersion: 1,
                 body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [firstRound] }) }), expectedBodyVersion: 1,
@@ -372,12 +385,12 @@ describe('Review requested-person HTTP flow', () => {
                 expect((await records.read(reviewId))?.rounds.map(round => round.comparisonId))
                     .toEqual(['a'.repeat(64), 'b'.repeat(64)]);
             });
-            for (const token of [ownerToken, optionalToken]) {
-                const human = await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(token) });
+            {
+                const human = await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(ownerToken) });
                 expect(human.json()).toMatchObject({ roundOrdinal: 2, needsYou: { requestedVerdict: true, canSubmitVerdict: true } });
                 expect(human.json().requests).toEqual(expect.arrayContaining([
                     expect.objectContaining({ roundOrdinal: 2, principal: { kind: 'account', accountId: owner.id }, required: true }),
-                    expect.objectContaining({ roundOrdinal: 2, principal: { kind: 'account', accountId: optional.id }, required: false }),
+                    expect.objectContaining({ roundOrdinal: 2, principal: groupPrincipal, required: false }),
                 ]));
                 expect(human.json().requests).toHaveLength(2);
                 expect(human.json().verdicts).toHaveLength(2);
@@ -386,7 +399,13 @@ describe('Review requested-person HTTP flow', () => {
             expect(await db.reviewVerdict.findMany({ where: { reviewId, roundOrdinal: 1 }, orderBy: { accountId: 'asc' } })).toEqual(oldVerdicts);
             expect(await db.artifactGrant.findMany({ where: { artifactId: reviewId }, orderBy: { id: 'asc' } })).toEqual(grants);
             expect((await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(outsiderToken) })).statusCode).toBe(404);
-            expect((await post(optionalToken, `/v1/reviews/${reviewId}/verdicts`, { roundOrdinal: 2, verdict: 'approve' })).statusCode).toBe(200);
+            const member = await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(optionalToken) });
+            expect(member.statusCode, member.body).toBe(200);
+            expect(ReviewHumanStateV1Schema.parse(member.json())).toMatchObject({
+                roundOrdinal: 2, needsYou: { requestedVerdict: false, canSubmitVerdict: false },
+            });
+            expect((await post(optionalToken, `/v1/reviews/${reviewId}/verdicts`, { roundOrdinal: 2, verdict: 'approve' })).json())
+                .toMatchObject({ error: 'review_reviewer_not_requested' });
         }, { authentication: 'real' });
     });
 
