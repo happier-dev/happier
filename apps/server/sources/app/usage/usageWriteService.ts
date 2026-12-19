@@ -645,11 +645,12 @@ async function hasNativeSessionLinkWitnessInTx(tx: Tx, accountId: string, subjec
 export async function deleteNativeUsageHistory(accountId: string, request: UsageNativeHistoryDeleteRequest): Promise<Readonly<{ ok: true; deletedEventCount: number } | { ok: false; error: 'machine-not-found' }>> {
     return inTx(async (tx) => {
         if (!(await tx.machine.findFirst({ where: { id: request.machineId, accountId }, select: { id: true } }))) return { ok: false, error: 'machine-not-found' };
+        const { startMs, endMs } = request.dateRange ?? {};
         const where: Prisma.UsageEventWhereInput = {
             accountId, machineId: request.machineId,
             observedAt: {
-                ...(request.dateRange?.startMs !== undefined ? { gte: new Date(request.dateRange.startMs) } : {}),
-                ...(request.dateRange?.endMs !== undefined ? { lte: new Date(request.dateRange.endMs) } : {}),
+                ...(startMs !== undefined ? { gte: new Date(startMs) } : {}),
+                ...(endMs !== undefined ? { lte: new Date(endMs) } : {}),
             },
             AND: [
                 { metadata: jsonPathEquals(['captureOrigin'], 'native') },
@@ -692,6 +693,9 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
             // Advance past every candidate, including rows the stored subject excluded.
             afterId = candidates.length === pageSize ? candidates.at(-1)?.id : undefined;
         } while (afterId !== undefined);
+        // A dated no-op leaves the root's history intact. Lifetime deletion can
+        // still retire a source whose only retained evidence is its coverage fact.
+        if (deletedEventCount === 0 && (startMs !== undefined || endMs !== undefined)) return { ok: true, deletedEventCount: 0 };
         const droppedCoverage = await deleteNativeUsageSourceCoverage(tx, accountId, request.machineId, request.sourceRootKey);
         if (deletedEventCount === 0 && !droppedCoverage) return { ok: true, deletedEventCount: 0 };
         await refreshTeamCredentialUsageCountersInTx(tx, {
