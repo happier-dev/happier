@@ -1036,47 +1036,46 @@ export async function setSessionFolderAssignmentsInTx(tx: SessionOrganizationTx,
     folderId: string | null;
     authentication: SessionAccessAuthentication;
 }>): Promise<SetSessionFolderAssignmentResult[]> {
-    await acquireSessionOrganizationMutationAdmissionInTx(tx, params.accountId, params.sessionIds);
+    const { accountId, folderId } = params;
+    await acquireSessionOrganizationMutationAdmissionInTx(tx, accountId, params.sessionIds);
     const accessible = await readAccessibleOrganizationSessionIdsInTx(tx, params);
-    const folderValid = params.folderId === null || (await findActiveSessionOrganizationFoldersById({
+    const folderValid = folderId === null || (await findActiveSessionOrganizationFoldersById({
         tx,
-        accountId: params.accountId,
-        folderIds: [params.folderId],
+        accountId,
+        folderIds: [folderId],
     })).length === 1;
     const assigned = folderValid ? params.sessionIds.filter(id => accessible.has(id)) : [];
     const chunks = (values: readonly string[]) => portableQueryChunks({ values, bindingsPerValue: 1, fixedBindings: 4 });
+    const existing = new Map<string, string>();
+    for (const chunk of chunks(assigned)) {
+        const rows = await tx.sessionFolderAssignment.findMany({
+            where: { accountId, sessionId: { in: [...chunk] } }, select: { sessionId: true, folderId: true },
+        });
+        for (const row of rows) existing.set(row.sessionId, row.folderId);
+    }
+    const changed = assigned.filter(sessionId => (existing.get(sessionId) ?? null) !== folderId);
 
-    if (params.folderId === null) {
-        for (const chunk of chunks(assigned)) {
-            await tx.sessionFolderAssignment.deleteMany({ where: { accountId: params.accountId, sessionId: { in: [...chunk] } } });
+    if (folderId === null) {
+        for (const chunk of chunks(changed)) {
+            await tx.sessionFolderAssignment.deleteMany({ where: { accountId, sessionId: { in: [...chunk] } } });
         }
-    } else if (assigned.length > 0) {
-        const existing = new Set<string>();
-        for (const chunk of chunks(assigned)) {
-            const rows = await tx.sessionFolderAssignment.findMany({
-                where: { accountId: params.accountId, sessionId: { in: [...chunk] } }, select: { sessionId: true } });
-            for (const row of rows) existing.add(row.sessionId);
-        }
-        for (const chunk of chunks(assigned.filter(id => existing.has(id)))) {
+    } else {
+        for (const chunk of chunks(changed.filter(id => existing.has(id)))) {
             await tx.sessionFolderAssignment.updateMany({
-                where: { accountId: params.accountId, sessionId: { in: [...chunk] } }, data: { folderId: params.folderId } });
+                where: { accountId, sessionId: { in: [...chunk] } }, data: { folderId },
+            });
         }
-        for (const chunk of portableQueryChunks({ values: assigned.filter(id => !existing.has(id)), bindingsPerValue: 6 })) {
-            await tx.sessionFolderAssignment.createMany({ data: chunk.map(sessionId => ({
-                accountId: params.accountId, sessionId, folderId: params.folderId! })) });
+        for (const chunk of portableQueryChunks({ values: changed.filter(id => !existing.has(id)), bindingsPerValue: 6 })) {
+            await tx.sessionFolderAssignment.createMany({ data: chunk.map(sessionId => ({ accountId, sessionId, folderId })) });
         }
     }
 
-    await markSessionFolderAssignmentChanged(tx, {
-        accountId: params.accountId,
-        sessionIds: assigned,
-        folderId: params.folderId,
-    });
+    await markSessionFolderAssignmentChanged(tx, { accountId, sessionIds: changed, folderId });
 
     return params.sessionIds.map((sessionId): SetSessionFolderAssignmentResult => {
         if (!accessible.has(sessionId)) return { error: "session-not-found" };
         if (!folderValid) return { error: "invalid-folder" };
-        return { sessionId, folderId: params.folderId };
+        return { sessionId, folderId };
     });
 }
 

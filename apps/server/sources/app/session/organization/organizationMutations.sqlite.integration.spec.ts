@@ -12,6 +12,7 @@ import {
 } from "@happier-dev/protocol";
 import { deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
 import {
+    buildSessionFolderAssignmentChangeEntityIdV1,
     buildWorkflowFolderAssignmentChangeEntityIdV1,
     SESSION_ORGANIZATION_FOLDERS_CHANGE_ENTITY_ID_V1,
     SessionOrganizationChangeHintSchema,
@@ -30,7 +31,7 @@ import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prismaClie
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
-import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
+import { captureSqliteTransactionModes, observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import type { Tx } from "@/storage/inTx";
 
 import { setSessionTagAssignments, upsertSessionOrganizationTag } from "./organizationMutations";
@@ -562,6 +563,71 @@ describe("session organization mutations on SQLite", () => {
             wakes.length = 0;
             expect((await batch(own.map(session => session.id), { kind: 'pin', request: { pinned: true } })).every(entry => entry.ok)).toBe(true);
             expect(wakes).toHaveLength(0);
+        } finally {
+            eventRouter.clearIo();
+            await app.close();
+        }
+    });
+
+    it("publishes only changed Session folder assignments, including when clearing a mixed batch", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const createSessionId = async () => (await db.session.create({
+            data: { accountId: account.id, tag: randomUUID(), metadata: "{}" }, select: { id: true },
+        })).id;
+        const [first, second, unfiled] = await Promise.all([createSessionId(), createSessionId(), createSessionId()]);
+        const createFolderId = async (folderKey: string) => (await db.sessionOrganizationFolder.create({
+            data: { accountId: account.id, folderKey, folderHash: hashSessionOrganizationKey(folderKey) }, select: { id: true },
+        })).id;
+        const [folderId, otherFolderId] = await Promise.all([createFolderId("batch-folder"), createFolderId("other-folder")]);
+        const app = createAuthenticatedTestApp();
+        registerSessionOrganizationRoutes(app);
+        await app.ready();
+        const headers = { "x-test-user-id": account.id };
+        const wakes: unknown[] = [];
+        eventRouter.setIo({ to: () => ({ emit: (event, payload) => {
+            if (event === "update" && UpdateContainerSchema.parse(payload).body.t === "account-change") wakes.push(payload);
+        }, disconnectSockets: () => {} }) });
+        try {
+            const file = async (sessionIds: string[], destination: string | null, expectedWakes: number) => {
+                wakes.length = 0;
+                const assignmentWrites: string[] = [];
+                const stop = observeSqliteRequests({ before: ({ model, action }) => {
+                    if (model === "SessionFolderAssignment" && ["createMany", "updateMany", "deleteMany"].includes(action)) {
+                        assignmentWrites.push(action);
+                    }
+                } });
+                const response = await app.inject({ method: "POST", url: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1,
+                    headers, payload: { sessionIds, op: { kind: "folder", request: { folderId: destination } } } }).finally(stop);
+                expect(response.statusCode, response.body).toBe(200);
+                const { results } = SessionOrganizationBatchResponseV1Schema.parse(response.json());
+                expect(results).toEqual(sessionIds.map(sessionId => ({
+                    sessionId, ok: true, result: { sessionId, folderId: destination },
+                })));
+                expect(wakes).toHaveLength(expectedWakes);
+                return assignmentWrites;
+            };
+
+            const checkpoint = () => db.sessionOrganizationCheckpoint.findUniqueOrThrow({ where: { accountId: account.id } });
+            const changeCursor = async (sessionId: string) => (await db.accountChange.findUnique({
+                where: { accountId_kind_entityId: { accountId: account.id, kind: "account",
+                    entityId: buildSessionFolderAssignmentChangeEntityIdV1(sessionId) } }, select: { cursor: true },
+            }))?.cursor;
+            expect(await file([first], folderId, 1)).toEqual(["createMany"]);
+            const firstCursor = await changeCursor(first);
+            expect(await file([first, second], folderId, 1)).toEqual(["createMany"]);
+            expect(await changeCursor(first)).toBe(firstCursor);
+            expect(await changeCursor(second)).toBeGreaterThan(firstCursor!);
+            const filedCheckpoint = await checkpoint();
+            expect(await file([first, second], folderId, 0)).toEqual([]);
+            expect(await checkpoint()).toEqual(filedCheckpoint);
+            expect(await file([second, unfiled], null, 1)).toEqual(["deleteMany"]);
+            expect(await changeCursor(unfiled)).toBeUndefined();
+            const clearedCheckpoint = await checkpoint();
+            expect(await file([second, unfiled], null, 0)).toEqual([]);
+            expect(await checkpoint()).toEqual(clearedCheckpoint);
+            expect(await file([first], otherFolderId, 1)).toEqual(["updateMany"]);
+            expect(await db.sessionFolderAssignment.findMany({ where: { accountId: account.id },
+                select: { sessionId: true, folderId: true } })).toEqual([{ sessionId: first, folderId: otherFolderId }]);
         } finally {
             eventRouter.clearIo();
             await app.close();
