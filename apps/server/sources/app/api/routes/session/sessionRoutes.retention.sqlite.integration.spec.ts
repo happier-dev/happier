@@ -467,18 +467,6 @@ describe('session retention routes', () => {
             expect(invoked.json()).toMatchObject({ pin: { sessionId: first.id, listPinned: true } });
             expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
 
-            await archive(first.id);
-            const tool = await app.inject(remoteMcpTestRequest({
-                method: 'POST', url: '/mcp', headers: bearer(keepOnly.token),
-                payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
-                    name: getActionSpec(SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1).bindings?.mcpToolName,
-                    arguments: { sessionId: first.id },
-                } },
-            }));
-            expect(tool.statusCode, tool.body).toBe(200);
-            expect(tool.json().result.isError, tool.body).toBeUndefined();
-            expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
-
             // The SDK sends Keep as an untargeted clear envelope: the Session has no Machine, and Home executes it.
             const keepAction = (token: string, sessionId: string) => app.inject({
                 method: 'POST', url: `/v1/actions/${SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1}`, headers: bearer(token),
@@ -490,6 +478,18 @@ describe('session retention routes', () => {
             expect(executed.json(), executed.body).toMatchObject({
                 execution: { ok: true, result: { pin: { sessionId: first.id, listPinned: true } } },
             });
+            expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
+
+            await archive(first.id);
+            const tool = await app.inject(remoteMcpTestRequest({
+                method: 'POST', url: '/mcp', headers: bearer(keepOnly.token),
+                payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+                    name: getActionSpec(SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1).bindings?.mcpToolName,
+                    arguments: { sessionId: first.id },
+                } },
+            }));
+            expect(tool.statusCode, tool.body).toBe(200);
+            expect(tool.json().result.isError, tool.body).toBeUndefined();
             expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
 
             // A token limited to one Session keeps no other, though its Account owns both.

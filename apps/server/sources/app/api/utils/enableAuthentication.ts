@@ -137,8 +137,8 @@ const INTERNAL_MCP_DISPATCH_HEADER = `x-happier-internal-mcp-${randomBytes(8).to
 const admittedInternalMcpDispatches = new Map<string, AdmittedInternalMcpDispatchContext>();
 
 /**
- * Carries an already-admitted Remote MCP principal across a process-internal
- * Home-domain Action `app.inject` dispatch without re-running `verifyRequestPrincipal`.
+ * Carries an already-admitted Action principal across a process-internal
+ * Home-route `app.inject` dispatch without re-running `verifyRequestPrincipal`.
  * Uses a per-process random header name + single-use 256-bit nonce deleted immediately
  * on consumption (and in `finally`), so no external HTTP caller can ever forge or replay it.
  */
@@ -231,9 +231,10 @@ export function enableAuthentication(app: Fastify) {
                 },
             };
             const allowedAction = request.routeOptions.config.allowAdmittedRemoteMcpAction;
+            const routeAcceptsAction = allowedAction === true || allowedAction === internalMcpDispatch.actionId;
             if (isRestrictedAuthTokenDeniedForRoute({
                 ...request,
-                externalActionExecutionAuthorized: allowedAction === true || allowedAction === internalMcpDispatch.actionId,
+                externalActionExecutionAuthorized: routeAcceptsAction,
                 routeOptions: routeOptionsWithInternalMcp,
             })) {
                 const error = request.routeOptions?.config?.allowAccountDirectoryToken === true
@@ -241,6 +242,9 @@ export function enableAuthentication(app: Fastify) {
                     : request.routeOptions?.config?.restrictedAuthFailureError
                         ?? PRESENT_USER_REQUIRED_ERROR;
                 return sendAuthenticationForbidden(reply, { error });
+            }
+            if (routeAcceptsAction) {
+                request.admittedInternalActionId = internalMcpDispatch.actionId;
             }
             captureAccountStoredContentCompatibilityForHttpRequest(request);
             return;

@@ -183,6 +183,8 @@ declare module 'fastify' {
         apiTokenPrincipal?: VerifiedApiTokenPrincipal;
         /** Exact server-revalidated Runner scope; Account ownership is not authorization. */
         sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
+        /** Action identity from a route-authorized, single-use internal dispatch. */
+        admittedInternalActionId?: ActionId;
         /** Exact Machine-bound external Action proof admitted this request. */
         externalActionExecutionAuthorized?: true;
         externalActionSessionCollectorAdmission?: Readonly<{

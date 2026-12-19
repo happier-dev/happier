@@ -1,7 +1,7 @@
 import { requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MachineAutomationRunClaimGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { WorkflowRunTriageSubjectIndexV1Schema } from '@happier-dev/protocol/automations/automationSubjectV1';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { isTransactionStorageError, readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { z } from "zod/mini";
@@ -183,16 +183,20 @@ export function registerWorkflowRunStorageRoutes(
             machineId: publisher.machineId, installationId: publisher.machineInstallationId, lifecyclePoolSelections });
         return { recorded: true };
     });
-    app.post(PATH, { preHandler: app.authenticate, schema: { body: OperationSchema } }, async (request, reply) => {
+    app.post(PATH, { preHandler: app.authenticate, config: { allowAdmittedRemoteMcpAction: WORKFLOW_RUN_CANCEL_ACTION_ID_V1 }, schema: { body: OperationSchema } }, async (request, reply) => {
         const body = request.body;
         const executorOperation = isWorkflowRunExecutorStorageOperationV1(body.operation);
         const publisherMachineId = 'publisherMachineId' in body ? body.publisherMachineId : undefined;
         const externalAction = request.externalActionExecutionAuthorized === true;
+        const internalCancel = request.admittedInternalActionId === WORKFLOW_RUN_CANCEL_ACTION_ID_V1;
+        if (internalCancel && body.operation !== 'cancel') {
+            return reply.code(403).send({ error: 'run_access_denied' });
+        }
         if (body.operation === 'admit' && body.subjectIndex && (!externalAction
             || request.externalActionEffectActionId !== WORKFLOW_RUN_START_ACTION_ID_V1)) {
             return reply.code(403).send({ error: 'run_access_denied' });
         }
-        if (!executorOperation && !externalAction && isRestrictedAuthTokenKind(request.authTokenKind)) {
+        if (!executorOperation && !externalAction && !internalCancel && isRestrictedAuthTokenKind(request.authTokenKind)) {
             return reply.code(401).send(null);
         }
         let firstStartAccountId = request.userId;

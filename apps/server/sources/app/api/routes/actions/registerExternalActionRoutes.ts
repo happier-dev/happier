@@ -8,7 +8,7 @@ import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { admitHeadlessAction } from './headlessActionAdmission';
-import { executeAdmittedHomeDomainAction } from './executeAdmittedHomeDomainAction';
+import { executeAdmittedHomeDomainAction, executeAdmittedWorkflowRunCancelAction } from './executeAdmittedHomeDomainAction';
 import { executeHomeAccountRead, resolveHomeAccountRead } from './executeHomeAccountRead';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -67,7 +67,7 @@ import { MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, ManagedM
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { isHomeClearInputActionSpecV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -1606,7 +1606,8 @@ export function registerExternalActionRoutes(
                 const spec = publicAction.success ? getActionSpec(publicAction.data) : undefined;
                 const read = publicAction.success ? resolveHomeAccountRead(publicAction.data) : undefined;
                 const homeClearInput = spec && !read && isHomeClearInputActionSpecV1(spec);
-                if (publicAction.success && spec && (read?.externalHttp || homeClearInput)) {
+                const workflowRunCancel = publicAction.success && publicAction.data === WORKFLOW_RUN_CANCEL_ACTION_ID_V1;
+                if (publicAction.success && spec && (read?.externalHttp || homeClearInput || workflowRunCancel)) {
                     const input = spec.inputSchema.safeParse(envelope.input);
                     let execution: ActionExecuteResult | null = null;
                     if (!input.success) {
@@ -1626,9 +1627,11 @@ export function registerExternalActionRoutes(
                             ? { ok: false as const, errorCode: admission.errorCode, error: admission.errorCode }
                             : read
                                 ? await executeHomeAccountRead(read, input.data, request, admission, lifetime.signal, app)
-                                : await executeAdmittedHomeDomainAction(app, request, publicAction.data, input.data, {
-                                    encryptionMode: admission.encryptionMode, signal: lifetime.signal,
-                                });
+                                : homeClearInput
+                                    ? await executeAdmittedHomeDomainAction(app, request, publicAction.data, input.data, {
+                                        encryptionMode: admission.encryptionMode, signal: lifetime.signal,
+                                    })
+                                    : await executeAdmittedWorkflowRunCancelAction(app, request, input.data);
                     }
                     if (execution) return sendHomeRead(execution, envelope.requestId);
                 }
