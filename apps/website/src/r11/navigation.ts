@@ -1,4 +1,5 @@
 import { DISCORD_INVITE_URL } from '../data/community';
+import { LICENSE_URL } from '../data/downloads';
 import { NAMED_AGENTS } from './agentRoster';
 /**
  * Canonical navigation and route-locale classification for the Happier 0.3 website.
@@ -280,7 +281,7 @@ export const R11_FOOTER_COLUMNS = [
             { label: 'Free SEO & GEO tools', href: '/tools' },
             { label: 'GitHub', href: 'https://github.com/happier-dev/happier', external: true },
             { label: 'Discord', href: DISCORD_INVITE_URL, external: true },
-            { label: 'Licensing', href: 'https://github.com/happier-dev/happier/blob/main/legal/LICENSING.md', external: true },
+            { label: 'Licensing', href: LICENSE_URL, external: true },
         ],
     },
 ] as const;

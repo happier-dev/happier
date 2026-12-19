@@ -120,8 +120,8 @@ export const DOCS_URL = 'https://docs.happier.dev/';
 export const GUIDES_URL = 'https://guides.happier.dev/';
 export const GITHUB_REPO_URL = 'https://github.com/happier-dev/happier';
 
-/** The repo spells it LICENCE. `…/blob/main/LICENSE` is a 404. */
-export const LICENSE_URL = 'https://github.com/happier-dev/happier/blob/main/LICENCE';
+/** The repository's licensing guide covers the clients, server and plugins. */
+export const LICENSE_URL = `${GITHUB_REPO_URL}/blob/main/legal/LICENSING.md`;
 
 /** `docs.happier.dev/changelog` is a 404; the route is /releases. */
 export const CHANGELOG_URL = 'https://docs.happier.dev/releases';
