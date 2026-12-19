@@ -807,6 +807,8 @@ export type ActionExecutorContext = Readonly<{
   widgetAreaContext?: Readonly<{ surface: WidgetSurfaceRefV1; values: Readonly<Record<string, readonly import('../../json/strictJsonValue.js').JsonValue[]>> }>;
   /** Effective host-stamped role policy; never accepted from Action input. */
   workspaceWrites?: 'allow' | 'deny';
+  /** An SDK child of a verified, read-only contributed PAT root, stamped by the target handler. */
+  admittedReadOnlyContributedAction?: true;
   /** Host-only nested source-read constraint; never accepted from Action input. */
   requiredContributedActionDangerLevel?: 'safe';
   /** Host-only current occurrence from contributed Action transport admission. */

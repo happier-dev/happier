@@ -27,7 +27,7 @@ import { prepareAgentAuxiliaryNativeOperation } from './agentAuxiliaryNativeOper
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { createCommittedContributedActionDefinitionLister, listRuntimeContributedActionDefinitions } from './invocation/actions/createCommittedContributedActionDeps';
+import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from './invocation/actions/createCommittedContributedActionDeps';
 import type { PluginReloadController } from './reload/controller';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
@@ -572,6 +572,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
         /** Source and lifetime of the authenticated invoking Account process. */
         accountExecution?: Pick<AccountPluginActivationSourcesInput, 'credentials' | 'serverUrl' | 'isCurrent' | 'isCredentialCurrent'>
             & Readonly<{ machineId?: string; explicitMachineId?: string; serverId?: string; serverIdentityId?: string;
+                /** Actual process custody, distinct from a selected remote Machine. */
+                hostMachineId?: string;
                 savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
                 /** This Account's own Home features (its web app and advertised public OAuth clients). */
                 readHomeFeatures?: () => Promise<CliServerFeaturesSnapshot | undefined> }>;
@@ -3700,6 +3702,27 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     || !pluginSourceCustodyEqual(callerSourceCustody, request.caller.sourceCustody)) return {
                     status: 'unavailable' as const, code: 'plugin_action_generation_retired', message: 'The Account caller is retired',
                     actionHandlerInvocation: 'notStarted' as const };
+                const context = request.approvalContext;
+                if (context?.admittedReadOnlyContributedAction) {
+                    const actionId = formatQualifiedPluginActionId(request.action);
+                    if (machineId !== params.accountExecution.hostMachineId) return {
+                        status: 'unavailable', code: 'credential_scope_denied', message: 'credential_scope_denied',
+                        actionHandlerInvocation: 'notStarted', data: { details: { reason: 'target_not_granted', actionId } },
+                    };
+                    if (!await accountActivationSources!.revalidate(request.caller.pluginId, request.signal)) return {
+                        status: 'unavailable', code: 'plugin_action_generation_retired',
+                        message: 'The Account caller is retired', actionHandlerInvocation: 'notStarted',
+                    };
+                    // The signed root already reached this daemon. Spend that admission in its committed
+                    // registry, without creating an unrelated RPC invocation under the installed bearer.
+                    const invoke = createCommittedContributedActionInvoker({ inheritedInvocation: {
+                        caller: request.caller, operationRequestId: request.requestId, requiredReadOnly: true,
+                    } });
+                    return projectContributedActionExecuteResult(await invoke({
+                        action: request.action, input: request.input, context, signal: request.signal,
+                        requiredDangerLevel: request.requiredDangerLevel,
+                    }));
+                }
                 const { declarations: sources } = await readAccountMachineSourceDeclarations!({ machineId,
                     targetPluginId: request.caller.pluginId, sourcePluginId: request.action.pluginId, signal: request.signal,
                     ...(explicitTarget?.availability === 'current' ? { requireOnlineIfKnown: true } : {}) });

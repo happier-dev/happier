@@ -276,7 +276,8 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
         ...(clientId === undefined ? {} : { clientId }),
         ...(messageActionReference ? { messageActionReference } : {}),
         ...(requiredDangerLevel ? { requiredDangerLevel } : {}),
-        ...(input.executeAdmittedSessionCollectorRead ? { requiredReadOnly: true as const } : {}),
+        ...(input.executeAdmittedSessionCollectorRead || context.admittedReadOnlyContributedAction
+          ? { requiredReadOnly: true as const } : {}),
         ...(resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope } : {}),
         approvalContext,
         ...(context.contributedActionExecutionOrigin ? {

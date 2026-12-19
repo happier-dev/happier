@@ -164,6 +164,7 @@ import { CODE_INTELLIGENCE_QUERY_KIND_BY_ACTION_ID, CodeIntelligenceActionInputS
 import { DaemonLspQueryResponseSchema, DaemonLspRestartResponseSchema, DaemonLspApplyResponseSchema, type DaemonLspApplyRequest, type DaemonLspQueryRequest } from '../machines/languageIntelligence.js';
 import { queryCodeIntelligenceFallback } from '../machines/codeIntelligenceFallback.js';
 import { ActionInvokeInputSchema } from './actionInvokeInput.js';
+import { readActionMachineSelectorIdsV1 } from './externalActionTargetSelectors.js';
 import { InternalTaskActionIdSchema } from './internalTaskActions.js';
 import { PetChooseInputV1Schema } from '../pets/selection.js';
 import { PetImportInputV1Schema } from '../pets/importActionV1.js';
@@ -1455,10 +1456,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const binding = ctx.externalActionExecutionAuthorization?.binding;
     if (actionId === ACTION_INVOKE_ACTION_ID_V1 && binding?.usageCollectorParent
       && sameStrictJsonValue(binding.deploymentReadAdmission, projectDeploymentTelemetryReadAdmissionV1(actionId, input))) return null;
-    if (hasHostReviewedChildCredentialScopeAdmissionV1(ctx, actionId, input, discovery)) return null;
-    // A resolved group leaf inherits its admitted Action ceiling. New target
-    // operands still pass the canonical grant membership owner below.
-    const evaluateScope: typeof evaluateApiTokenGrantV1 = targetOnly
+    const inheritedRead = ctx.admittedReadOnlyContributedAction === true && ctx.actionCaller?.kind === 'plugin'
+      && binding && 'grant' in binding && binding.contributedActionId !== undefined;
+    if (!inheritedRead && hasHostReviewedChildCredentialScopeAdmissionV1(ctx, actionId, input, discovery)) return null;
+    // An admitted group leaf or SDK read child inherits the root Action ceiling.
+    // The resolved operand still passes the canonical target owner below.
+    const evaluateScope: typeof evaluateApiTokenGrantV1 = targetOnly || inheritedRead
       ? ({ grant, target, targetMachineId }) => isApiTokenGrantTargetMemberV1(grant, target, targetMachineId)
         ? { ok: true } : { ok: false, reason: target ? 'target_not_granted' : 'target_required' }
       : evaluateApiTokenGrantV1;
@@ -1496,6 +1499,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const contributedDefinition = grant.approvalProfile && contributedQualifiedId
       ? knownDefinition ?? getContributedActionDefinition(contributedQualifiedId, ctx) : undefined;
     if (discovery) {
+      if (inheritedRead) return null;
       // Before operand resolution only the Action ceiling is knowable. The
       // concrete operand reaches the full grant owner once, below.
       return isApiTokenGrantActionAllowedV1(grant,
@@ -1521,6 +1525,27 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const target = targetOverride === null ? null : sessionId ? { kind: 'session' as const, sessionId }
       : widgetSurface || definitionAction || omittedContributedTarget ? null : ctx.externalActionTarget
       ?? (ctx.defaultSessionId ? { kind: 'session' as const, sessionId: ctx.defaultSessionId } : null);
+    if (inheritedRead) {
+      const nativeId = ActionIdSchema.safeParse(actionId);
+      const deny = (reason: 'action_not_granted' | 'target_not_granted'): ActionExecuteFailure => ({
+        ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', effectAttempted: false,
+        details: { reason, actionId: contributedQualifiedId ?? actionId },
+      });
+      // A contributed child still consumes its leased read-only declaration at dispatch.
+      if (!contributedQualifiedId && (!nativeId.success || getActionSpec(nativeId.data).sideEffectClass !== 'read')) {
+        return deny('action_not_granted');
+      }
+      const boundSessionId = binding.target.kind === 'session' ? binding.target.sessionId : undefined;
+      if (!sameStrictJsonValue(ctx.externalActionTarget, binding.target)
+        || (ctx.contributedActionMachineTarget && ctx.contributedActionMachineTarget.machineId !== binding.machineId)
+        || (nativeId.success && readActionMachineSelectorIdsV1(nativeId.data, readRecord(input))
+          .some(machineId => machineId !== binding.machineId))
+        || (sessionId && sessionId !== boundSessionId)
+        || (declaration && readActionSessionTargetOperands(readRecord(input), declaration.field)
+          .some(({ value }) => normalizeSessionTargetV1(value) !== boundSessionId))) {
+        return deny('target_not_granted');
+      }
+    }
     const result = evaluateScope({
       grant: actionId === 'approval.request.decide' ? { ...grant, targets: null } : grant,
       actionId: rootInputAction ?? (contributedQualifiedId && actionId !== 'action.invoke' ? 'action.invoke' : actionId),
@@ -1566,7 +1591,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? evaluateApiTokenGrantV1({ grant, actionId: 'session.spawn_new' }) : copyResult;
     return continuationResult.ok ? null : {
       ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: { reason: continuationResult.reason,
-        actionId: continuationResult.deniedActionId ?? actionId,
+        actionId: continuationResult.deniedActionId ?? (inheritedRead ? contributedQualifiedId : undefined) ?? actionId,
         ...(finalResult.ok && copySessionId && !copyResult.ok ? { sourceSessionId: copySessionId } : {}),
       },
     };

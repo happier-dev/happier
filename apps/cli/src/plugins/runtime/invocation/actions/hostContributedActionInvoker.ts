@@ -82,6 +82,7 @@ export function createHostContributedActionInvoker(params: Readonly<{
             action,
             ...(context.operationRequestId === undefined ? {} : { requestId: context.operationRequestId }),
             ...(requiredDangerLevel ? { requiredDangerLevel } : {}),
+            ...(context.admittedReadOnlyContributedAction ? { requiredReadOnly: true as const } : {}),
             ...(parsedInput === undefined ? { input: undefined } : { input: parsedInput.data }),
             surface: 'plugin',
             ...(caller.originSurface ? { originSurface: caller.originSurface } : {}),

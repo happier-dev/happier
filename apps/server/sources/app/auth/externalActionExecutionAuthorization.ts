@@ -1799,7 +1799,8 @@ function isTargetRestrictedTokenBinding(binding: ExternalActionExecutionAuthoriz
 
 function refuseScopedTokenGrant(proof: ExternalActionExecutionRequestProof, reason: ApiTokenGrantDenialReasonV1): false {
     proof.onRefusal?.('credential_action_admission', {
-        ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: { reason },
+        ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied',
+        details: { reason, actionId: proof.effectActionId },
     });
     return false;
 }
@@ -4853,9 +4854,9 @@ function isTokenArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof:
     // daemon executes the create it admitted.
     if (ownCreate) return isOrdinaryArtifactCreateHttpPurpose(proof);
     if (isTargetRestrictedTokenBinding(binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+    if (effectActionId === 'artifact.get') return isReadOnlyArtifactHttpPurpose(proof);
     const admission = evaluateApiTokenGrantV1({ grant: binding.grant, actionId: effectActionId });
     if (!admission.ok) return refuseScopedTokenGrant(proof, admission.reason);
-    if (effectActionId === 'artifact.get') return isReadOnlyArtifactHttpPurpose(proof);
     if (verified.reviewedChildAdmission?.role !== 'actions.execute') return false;
     if (effectActionId === 'artifact.update') return proof.method.toUpperCase() === 'GET' && isArtifactRecipientKeyPreparationHttpPurpose(proof)
         || isArtifactJsonUpdateHttpPurpose(proof, true);

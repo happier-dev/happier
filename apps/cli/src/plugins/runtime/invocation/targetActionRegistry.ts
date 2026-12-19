@@ -742,6 +742,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     lifetime.settleContext();
                 };
                 const context = invocation.approvalContext;
+                const rootBinding = context?.externalActionExecutionAuthorization?.binding;
+                const admittedReadRoot = isReadOnly && rootBinding && 'grant' in rootBinding
+                    && rootBinding.contributedActionId === formatQualifiedPluginActionId({
+                        pluginId: registration.pluginId, localId: registration.localId,
+                    });
                 // The policy gate has admitted this exact handler input. The
                 // person's own app press supplies intent for its nested effects;
                 // relaying to the Account host must not create another Ask.
@@ -800,7 +805,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(invocation.externalActionContext
                         ? { externalActionContext: invocation.externalActionContext }
                         : {}),
-                    ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),
+                    ...(context ? { approvalContext: admittedReadRoot
+                        ? { ...context, admittedReadOnlyContributedAction: true as const } : context } : {}),
                     ...(invocation.requesterAccount ? { requesterAccount: invocation.requesterAccount } : {}),
                     actionInput: input,
                     ...(invocation.selectedActionInputCarrier

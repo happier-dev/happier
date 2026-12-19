@@ -24,13 +24,14 @@ import { LocalHistoryStatusResultV1Schema } from '@happier-dev/protocol/storage/
 import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import type { Fastify as AppFastify } from '../../../../server/sources/app/api/types';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
+import { preparePlainAccountApiTokenLabel } from '../../../../server/sources/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '../../../../server/sources/testkit/rotatedAccount';
 import { db } from '../../../../server/sources/storage/db';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '../../../../server/sources/app/api/utils/enableSchemaValidation';
 import { registerRemoteMcpRoutes } from '../../../../server/sources/app/api/routes/mcp/registerRemoteMcpRoutes';
-import { remoteMcpTestRequest } from '../../../../server/sources/app/api/routes/mcp/remoteMcpTestWire';
+import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '../../../../server/sources/app/api/routes/mcp/remoteMcpTestWire';
 import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountApiTokenManagementRoutes } from '../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
@@ -152,6 +153,9 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     artifactRequests.length = 0;
     let selectedArtifactId = artifactId;
     let metadataOnly = false;
+    let tryWrite = false;
+    let childMachineId: string | undefined;
+    const writeArtifactId = randomUUID();
     let pluginRuns = 0;
     let openedArtifact: unknown;
     const executor = createCliActionExecutorFromCredentials({ credentials: installed, readCredentials: async () => installed,
@@ -162,18 +166,29 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       invokeContributedAction: request => invoke(request) });
     const runtime = createExternalActionRuntime('global', 'happier.design', async context => {
       pluginRuns += 1;
+      if (childMachineId) {
+        await context.services.actions.execute({ pluginId: 'happier.design', localId: 'work/read' },
+          { artifactId, metadataOnly: true }, { machineId: childMachineId });
+        return;
+      }
+      if (tryWrite) {
+        await context.services.actions.execute('artifact.create', { artifactId: writeArtifactId, header, body: JSON.stringify(work) });
+        return;
+      }
       // The installed plugin's metadata branch requires no encrypted content.
       openedArtifact = metadataOnly ? { items: [{ artifactId }] }
         : await context.services.actions.execute('artifact.get', { artifactId: selectedArtifactId });
     }, () => ({ serverIdentityId, materializationRef: { pluginId: 'happier.design', machineId,
       materializationId: 'mcp-design-fixture' } }), () => ({ serverId: serverIdentityId, machineId }),
     undefined, services, 'safe', undefined,
-    { localId: 'work/read', surfaces: ['mcp'], onInput: input => {
+    { localId: 'work/read', surfaces: ['mcp', 'cli'], readOnly: true, onInput: input => {
       if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.artifactId !== 'string') {
         throw new Error('Expected captured Work read input');
       }
       selectedArtifactId = input.artifactId;
       metadataOnly = input.metadataOnly === true;
+      tryWrite = input.tryWrite === true;
+      childMachineId = typeof input.childMachineId === 'string' ? input.childMachineId : undefined;
     } });
     const lease: PluginRuntimeRegistryLease = { registry: runtime, source: 'ephemeral', durableRevision: -1, release: async () => {} };
     const invoke: ReturnType<typeof createDaemonExternalActionContributedInvoker> =
@@ -388,7 +403,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
             input: { action: { pluginId: 'happier.design', localId: 'work/read' }, input: { artifactId: id, metadataOnly } } },
         } } }));
       expect(response.statusCode).toBe(200);
-      const result = response.json().result;
+      const result = (readRemoteMcpTestResponse(response) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
       return { isError: result.isError === true, value: JSON.parse(result.content[0].text) };
     };
     const metadataResult = await call(token, artifactId, true);
@@ -401,6 +416,40 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       expect(missingArtifact).toMatchObject({ result: { isError: false }, opened: { artifact: null } });
       expect(result).toMatchObject({ isError: false });
       expect(openedArtifact).toMatchObject({ artifact: { header, body: JSON.stringify(work), revision: { headerVersion: 1, bodyVersion: 1 } } });
+
+      const pat = await auth.createApiToken({
+        accountId, tokenId: randomUUID(),
+        label: await preparePlainAccountApiTokenLabel(accountId, 'Qualified Design reader'),
+        grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['happier.design/actions/work/read'] } },
+      });
+      const invokeWork = async (metadataOnly: boolean, options?: { writeToken?: string; childMachineId?: string }) => {
+        openedArtifact = undefined;
+        const response = await app.inject({
+          method: 'POST', url: '/v1/actions/action.invoke', headers: { authorization: `Bearer ${options?.writeToken ?? pat.token}` },
+          payload: { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId },
+            input: { action: { pluginId: 'happier.design', localId: 'work/read' }, input: { artifactId, metadataOnly, tryWrite: options?.writeToken !== undefined, childMachineId: options?.childMachineId } } },
+        });
+        expect(response.statusCode).toBe(200);
+        return response.json().execution;
+      };
+      expect(await invokeWork(true)).toMatchObject({ ok: true });
+      expect(openedArtifact).toEqual({ items: [{ artifactId }] });
+      expect.soft(await invokeWork(false)).toMatchObject({ ok: true });
+      expect.soft(openedArtifact).toMatchObject({ artifact: { header, body: JSON.stringify(work) } });
+
+      expect.soft(await invokeWork(false, { childMachineId: randomUUID() })).toMatchObject({ ok: false,
+        errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted', actionId: 'happier.design/actions/work/read' } });
+      expect(openedArtifact).toBeUndefined();
+
+      const patWithWrite = await auth.createApiToken({
+        accountId, tokenId: randomUUID(),
+        label: await preparePlainAccountApiTokenLabel(accountId, 'Reader with independent Artifact create'),
+        grant: { ...API_TOKEN_FULL_GRANT_V1,
+          actions: { families: [], ids: ['happier.design/actions/work/read', 'artifact.create'] } },
+      });
+      expect(await invokeWork(false, { writeToken: patWithWrite.token })).toMatchObject({ ok: false,
+        errorCode: 'credential_scope_denied', details: { reason: 'action_not_granted', actionId: 'artifact.create' } });
+      expect(artifacts.read(writeArtifactId)).toBeUndefined();
     } else {
       // A plugin reads for itself, so none starts here, not even one that would open nothing.
       for (const refused of [metadataResult, missingArtifact.result, result]) {
@@ -431,7 +480,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
           headers: { authorization: `Bearer ${bearerToken}` }, payload: { jsonrpc: '2.0', id: 3, method: 'tools/call',
             params: { name: 'action_execute', arguments: { actionId: 'artifact.get', input: { artifactId } } } } }));
         expect(response.statusCode, response.body).toBe(200);
-        const answer = response.json().result;
+        const answer = (readRemoteMcpTestResponse(response) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
         return { isError: answer.isError === true, value: JSON.parse(answer.content[0].text) };
       };
       // No Machine named: Home picks this one and relays what it opened.
@@ -499,7 +548,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
           input: { serverId: serverIdentityId, machineId, includeTotals: false } },
       } } }));
     expect(history.statusCode).toBe(200);
-    const historyResult = history.json().result;
+    const historyResult = (readRemoteMcpTestResponse(history) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
     expect(historyResult.isError, history.body).not.toBe(true);
     expect(JSON.parse(historyResult.content[0].text)).toEqual(historyStatus);
     expect(historyReads).toBe(1);

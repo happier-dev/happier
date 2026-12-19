@@ -314,7 +314,9 @@ export function isApiTokenGrantWithinV1(child: ApiTokenGrantV1, parent: ApiToken
   if (parent.actions !== null || parent.approvalProfile !== undefined) {
     if (child.actions === null && (!child.approvalProfile
       || child.approvalProfile.profileId !== parent.approvalProfile?.profileId)) return false;
-    const ordinaryIdWithin = (id: string) => (DECISION_ACTION_IDS as readonly string[]).includes(id)
+    // The invocation wrapper grants no authority by itself; the selected contribution is scoped by its qualified ID.
+    const ordinaryIdWithin = (id: string) => id === ACTION_INVOKE_ACTION_ID_V1
+      || (DECISION_ACTION_IDS as readonly string[]).includes(id)
       || APPROVAL_OBSERVATION_IDS.has(id)
       || actionGranted(parent, id);
     if (child.actions && (!child.actions.ids.every(ordinaryIdWithin)

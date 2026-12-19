@@ -331,7 +331,8 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
         serverId,
         ...(serverIdentityId ? { serverIdentityId } : {}),
         ...(machineId ? { machineId } : {}),
-        ...(explicitMachineId ? { explicitMachineId } : {}) },
+        ...(explicitMachineId ? { explicitMachineId } : {}),
+        ...(params.host.runtimeActionMachineId ? { hostMachineId: params.host.runtimeActionMachineId } : {}) },
     }).catch(unavailableSource);
     // A non-search call reaches runtime construction only after its exact
     // current declaration selected Account execution. Losing that source does

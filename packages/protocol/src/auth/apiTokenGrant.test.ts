@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { listActionSpecs, projectSessionSpawnNewApiRequest } from '../actions/actionSpecs.js';
 import { DECISION_ACTION_IDS } from '../actions/actionIds.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -564,10 +565,18 @@ describe('monotonic child attenuation', () => {
     expect(within(grant({ actions: { families: ['messaging'], ids: [] } }), answer)).toBe(false);
   });
   it('does not introduce contributed actions absent from the parent', () => {
-    const contributed = grant({ actions: { families: [], ids: ['example/action'] } });
+    const exact = 'example/action';
+    const contributed = grant({ actions: { families: [], ids: [exact] } });
+    const wrapped = grant({ actions: { families: [], ids: [ACTION_INVOKE_ACTION_ID_V1, exact] } });
+    const other = grant({ actions: { families: [], ids: [ACTION_INVOKE_ACTION_ID_V1, 'other/action'] } });
     expect(within(contributed, full)).toBe(true);
-    expect(within(contributed, grant({ actions: { families: [], ids: ['other/action'] } }))).toBe(false);
     expect(within(contributed, contributed)).toBe(true);
+    expect(within(wrapped, wrapped)).toBe(true);
+    expect(within(wrapped, contributed)).toBe(true);
+    expect(within(wrapped, other)).toBe(false);
+    expect(evaluate({ grant: wrapped, actionId: ACTION_INVOKE_ACTION_ID_V1, contributedQualifiedId: 'other/action' })).toEqual({
+      ok: false, reason: 'action_not_granted',
+    });
   });
   it('rejects widening nullable sets, approve, origins and create bindings', () => {
     const bound = grant({ create: { ...create, connectedServices, placement: { folderId: 'leads', tagIds: ['inbound'] } }, targets: { sessions: [], machines: ['m1'] } });

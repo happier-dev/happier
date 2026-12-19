@@ -170,6 +170,8 @@ export function projectContributedActionExecuteResult(result: ActionExecuteResul
     const pluginFailure = record?.name === 'PluginError' && record.code === result.errorCode
         && (record.message ?? record.code) === result.error ? record : null;
     return { status: 'failed', code: result.errorCode, message: result.error,
+        ...(!pluginFailure && result.errorCode === 'credential_scope_denied'
+            ? { data: executorFailure('action.invoke', result).data } : {}),
         ...(pluginFailure ? { data: pluginFailure,
             ...(typeof pluginFailure.retryable === 'boolean' ? { retryable: pluginFailure.retryable } : {}),
             ...(readPluginActionFailureHandlerInvocation({ code: result.errorCode, message: result.error, data: pluginFailure })
@@ -946,6 +948,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(source?.externalActionExecutionAuthorization
                 ? { externalActionExecutionAuthorization: source.externalActionExecutionAuthorization } : {}),
             ...(source?.externalActionCredential ? { externalActionCredential: source.externalActionCredential } : {}),
+            ...(source?.admittedReadOnlyContributedAction ? { admittedReadOnlyContributedAction: true as const } : {}),
             ...(source?.rpcSessionAuthorization ? { rpcSessionAuthorization: source.rpcSessionAuthorization } : {}),
             ...(source?.externalActionTarget ? { externalActionTarget: source.externalActionTarget } : {}),
             ...(source?.signExternalActionApprovalInput
