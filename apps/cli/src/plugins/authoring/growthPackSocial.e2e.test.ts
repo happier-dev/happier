@@ -55,7 +55,7 @@ it('publishes the retained one-shot Workflow and refuses bypasses at the committ
     const unexpected = async (): Promise<never> => { throw new Error('Unexpected transport'); };
     const descriptor = plugin.manifest.contributes.connectedAccountDescriptors.find(candidate => candidate.id === account.service.localId);
     if (!descriptor) throw new Error('Missing X Account declaration');
-    const access = plugin.manifest.hostAccess.optional.find(candidate => candidate.id === SOCIAL_PURPOSE);
+    const access = [...plugin.manifest.hostAccess.required, ...plugin.manifest.hostAccess.optional].find(candidate => candidate.id === SOCIAL_PURPOSE);
     if (!access) throw new Error('Missing Social Connected Account purpose');
     const optionalAccess = createDefaultPluginAccessScopeRegistry().createSelection({
         pluginId: plugin.manifest.id, accessId: access.id, capability: access.capability, scope: access.scope, selectedAtMs: Date.now(),

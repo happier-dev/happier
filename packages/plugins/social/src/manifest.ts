@@ -210,10 +210,10 @@ export const plugin = definePlugin({
         } },
         { id: workspace, capability: 'filesystem', reason: 'Read selected post attachments in the workspace.',
             scope: { locations: [{ root: 'workspace' }], access: ['read'] } },
-    ], optional: [
+        // Required: Social is bundled, and a bundled plugin has no install review that could select optional access.
         { id: SOCIAL_PURPOSE, capability: 'connectedAccounts', reason: 'Use the selected social account.',
             scope: { serviceRefs: nativeProviders.map(provider => provider.id), operations: ['select', 'use'], materializationKinds: ['environment'] } },
-    ] },
+    ], optional: [] },
     contributionPoints: { providers: socialProviderProtocol.point() },
     connectedAccountDescriptors: connectedAccounts,
     accountCollections: { 'scheduled-posts': scheduledPosts },

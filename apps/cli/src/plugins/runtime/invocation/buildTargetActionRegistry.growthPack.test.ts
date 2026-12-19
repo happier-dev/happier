@@ -89,7 +89,7 @@ async function actionFixture(options: {
     const materialize = kit.registration('connectedAccountDescriptors', serviceId)?.materialize;
     const canonical = readCanonicalPluginManifest(manifest);
     const descriptor = canonical?.contributes.connectedAccountDescriptors.find(entry => entry.id === serviceId);
-    const access = canonical?.hostAccess?.optional.find(entry => entry.id === purpose);
+    const access = [...canonical?.hostAccess?.required ?? [], ...canonical?.hostAccess?.optional ?? []].find(entry => entry.id === purpose);
     if (!handler || !materialize || !canonical || !descriptor || !access) {
         throw new Error('The authored Action and Connected Account must activate');
     }
