@@ -15277,7 +15277,7 @@ const ru: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: 'В этот раз не найдено',
         openReview: 'Открыть обзор',
         emptyTitle: 'Обзоров пока нет',
-        emptyReason: 'Попросите рецензентов проверить сессию, ветку или pull request перед слиянием. Замечания появятся здесь, а исправления вернутся в сессию.',
+        emptyReason: 'Попросите рецензентов проверить сессию, ветку или pull request перед слиянием.',
         startReview: 'Начать обзор',
         reviewHabitTitle: 'Проверять мои изменения',
         reviewHabitEachTurn: 'Каждый ход',

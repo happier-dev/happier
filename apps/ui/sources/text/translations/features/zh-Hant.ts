@@ -15147,7 +15147,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: '這次未找到',
         openReview: '開啟審查',
         emptyTitle: '還沒有審查',
-        emptyReason: '合併前，請審查者檢查工作階段、分支或拉取請求。發現會匯集在這裡，修正會回到工作階段中。',
+        emptyReason: '合併前，請審查者檢查工作階段、分支或拉取請求。',
         startReview: '開始審查',
         reviewHabitTitle: '審查我的變更',
         reviewHabitEachTurn: '每輪',

@@ -15134,7 +15134,7 @@ const es: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: 'No encontrado esta vez',
         openReview: 'Abrir revisión',
         emptyTitle: 'Aún no hay revisiones',
-        emptyReason: 'Pide a los revisores que comprueben una sesión, una rama o un pull request antes de fusionar. Los hallazgos llegan aquí y las correcciones vuelven a una sesión.',
+        emptyReason: 'Pide a los revisores que comprueben una sesión, una rama o un pull request antes de fusionar.',
         startReview: 'Iniciar una revisión',
         reviewHabitTitle: 'Revisar mis cambios',
         reviewHabitEachTurn: 'Cada turno',

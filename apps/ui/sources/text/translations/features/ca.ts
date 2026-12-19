@@ -15235,7 +15235,7 @@ const ca: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: 'No trobat aquesta vegada',
         openReview: 'Obre la revisió',
         emptyTitle: 'Encara no hi ha revisions',
-        emptyReason: 'Demana als revisors que comprovin una sessió, una branca o una pull request abans de fusionar. Les troballes arriben aquí i les correccions tornen a una sessió.',
+        emptyReason: 'Demana als revisors que comprovin una sessió, una branca o una pull request abans de fusionar.',
         startReview: 'Inicia una revisió',
         reviewHabitTitle: 'Revisa els meus canvis',
         reviewHabitEachTurn: 'Cada torn',

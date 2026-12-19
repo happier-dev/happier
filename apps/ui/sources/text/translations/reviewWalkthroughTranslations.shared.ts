@@ -523,7 +523,7 @@ export const en: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: 'Not found this time',
         openReview: 'Open review',
         emptyTitle: 'No reviews yet',
-        emptyReason: 'Ask reviewers to check a session, a branch or a pull request before you merge. Findings land here, and fixes go back to a session.',
+        emptyReason: 'Ask reviewers to check a session, branch or pull request before you merge.',
         startReview: 'Start a review',
         reviewHabitTitle: 'Review my changes',
         reviewHabitEachTurn: 'Each turn',

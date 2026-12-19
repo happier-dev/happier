@@ -15267,7 +15267,7 @@ const pl: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: 'Tym razem nie znaleziono',
         openReview: 'Otwórz przegląd',
         emptyTitle: 'Brak przeglądów',
-        emptyReason: 'Poproś recenzentów o sprawdzenie sesji, gałęzi lub pull requesta przed scaleniem. Ustalenia trafiają tutaj, a poprawki wracają do sesji.',
+        emptyReason: 'Poproś recenzentów o sprawdzenie sesji, gałęzi lub pull requesta przed scaleniem.',
         startReview: 'Rozpocznij przegląd',
         reviewHabitTitle: 'Przeglądaj moje zmiany',
         reviewHabitEachTurn: 'Po każdej turze',

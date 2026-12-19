@@ -15273,7 +15273,7 @@ const fr: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: 'Introuvable cette fois',
         openReview: 'Ouvrir la revue',
         emptyTitle: 'Pas encore de revues',
-        emptyReason: 'Demandez une relecture d’une session, d’une branche ou d’une pull request avant de fusionner. Les constats arrivent ici et les corrections repartent vers une session.',
+        emptyReason: 'Demandez une relecture d’une session, d’une branche ou d’une pull request avant de fusionner.',
         startReview: 'Lancer une revue',
         reviewHabitTitle: 'Relire mes changements',
         reviewHabitEachTurn: 'À chaque tour',

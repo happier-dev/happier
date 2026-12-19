@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { reviewStateLabel } from './reviewStateLabel';
 import type { CollectionConditionBindings, HappierCollectionConditionValuePicker } from '@happier-dev/plugin-ui/components';
-import { createDefaultCollectionSpaceV1, type CollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
+import { createDefaultCollectionSpaceV1, getDefaultCollectionSpaceIdV1, type CollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import type {
   EntityDragScopeV1,
   EntityDropAdmissionV1,
@@ -9,7 +9,7 @@ import type {
   EntityDropOutcomeV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { entityDragScopesEqualV1 } from '@happier-dev/protocol/plugins/ui';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   DEFAULT_REVIEW_LIST_FILTER_V1,
   ReviewListFilterV1Schema,
@@ -109,6 +109,8 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
     draft: reviewsListDraft,
   });
   const activeSpace = binding.activeSpace as ReviewSpace | null;
+  const filtersActive = !sameStrictJsonValue(binding.filters, DEFAULT_REVIEW_LIST_FILTER_V1)
+    || (activeSpace !== null && activeSpace.id !== getDefaultCollectionSpaceIdV1('review'));
   const request = React.useMemo(
     (): ReviewListRequestV1 => ({
       ...(binding.filters as ReviewListFilterV1),
@@ -124,6 +126,10 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
   );
   // The default query stands until a saved space binds; a bound non-default space then asks once for its own rows.
   const list = useReviewList(request, { enabled: focused });
+  // Only a complete unqueried default response is first run. A saved view, a continuation, a local query, or a list
+  // still loading keeps its recovery controls available even when that view has no rows.
+  const isFirstRun = list.status === 'ready' && list.items?.length === 0 && list.cursor === null
+    && !filtersActive && !binding.searchQuery.trim();
   const setMembership = useReviewSpaceMembership();
   const artifactIds = React.useMemo(() => list.items?.map(item => item.reviewId) ?? [], [list.items]);
   const openedTitles = useArtifactTitleProjections(list.scope, artifactIds, focused, openLatest ? artifactIds[0] : undefined);
@@ -164,6 +170,7 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
     searchQuery,
     setSearchQuery,
     filters: binding.filters,
+    isFirstRun,
     setFilters: binding.setFilters,
     spaces: binding.spaces as readonly ReviewSpace[],
     selectedSpaceId: binding.selectedSpaceId,
@@ -173,7 +180,7 @@ export function useReviewsCollectionView(focused: boolean, commandOwner = true, 
     spacesReady: binding.spacesReady,
     spaceSettingsScope: binding.spaceSettingsScope,
     setMembership,
-  }), [focused, list, items, titles, searchQuery, setSearchQuery, binding.filters, binding.setFilters,
+  }), [focused, list, items, titles, searchQuery, setSearchQuery, binding.filters, isFirstRun, binding.setFilters,
     binding.spaces, binding.selectedSpaceId, binding.selectedSpace, activeSpace, binding.spacesEnabled,
     binding.spacesReady, binding.spaceSettingsScope, setMembership]);
 }

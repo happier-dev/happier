@@ -58,7 +58,8 @@ export function useSurfaceStateCardSize(): SurfaceStateContainerSize | undefined
 /**
  * The step of a state that replaces a whole page (a page route that loaded nothing): `page`, or `phone` on a
  * phone. A page-level failure at this step draws the failed scene; a state inside a pane keeps its container's.
+ * Set `enabled` false when a caller keeps the hook for a stable presenter but cannot consume a page step.
  */
-export function usePageSurfaceStateSize(): Extract<HappierStateSize, 'page' | 'phone'> {
-    return useDeviceType() === 'phone' ? 'phone' : 'page';
+export function usePageSurfaceStateSize(enabled = true): Extract<HappierStateSize, 'page' | 'phone'> {
+    return useDeviceType(enabled) === 'phone' ? 'phone' : 'page';
 }

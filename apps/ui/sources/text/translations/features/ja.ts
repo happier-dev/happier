@@ -15187,7 +15187,7 @@ const ja: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: '今回は見つかりませんでした',
         openReview: 'レビューを開く',
         emptyTitle: 'レビューはまだありません',
-        emptyReason: 'マージ前に、セッション・ブランチ・プルリクエストをレビュアーに確認してもらいましょう。指摘はここに集まり、修正はセッションに戻ります。',
+        emptyReason: 'マージ前に、セッション・ブランチ・プルリクエストをレビュアーに確認してもらい、修正はセッションに戻ります。',
         startReview: 'レビューを開始',
         reviewHabitTitle: '変更をレビュー',
         reviewHabitEachTurn: 'ターンごと',

@@ -15127,7 +15127,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: '这次未找到',
         openReview: '打开审查',
         emptyTitle: '还没有审查',
-        emptyReason: '合并前，请审查者检查会话、分支或拉取请求。发现会汇集在这里，修复会回到会话中。',
+        emptyReason: '合并前，请审查者检查会话、分支或拉取请求。',
         startReview: '开始审查',
         reviewHabitTitle: '审查我的更改',
         reviewHabitEachTurn: '每轮',

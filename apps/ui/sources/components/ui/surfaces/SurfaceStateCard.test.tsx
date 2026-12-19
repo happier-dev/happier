@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Dimensions, View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -522,6 +522,57 @@ describe('SurfaceStateCard pane-state composition', () => {
     beforeEach(() => {
         accessibilityPlatform.os = 'web';
         vi.useRealTimers();
+    });
+
+    it('uses the page state step only for an implicit phone content replacement, preserving desktop and container action geometry', async () => {
+        const getWindow = vi.spyOn(Dimensions, 'get');
+        const { SurfaceStateSizeProvider } = await import('./surfaceStateSize');
+        const findAction = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) => screen.findAll(
+            node => node.props?.testID === testID && 'title' in node.props,
+        )[0]!;
+        const render = async (width: number, card: React.ReactElement) => {
+            getWindow.mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+            return renderScreen(card);
+        };
+
+        try {
+            const desktop = await render(1440, <SurfaceStateCard testID="implicit-desktop" kind="empty" title="No reviews yet"
+                replacesContent action={{ label: 'Start a review', onPress: () => {} }} />);
+            expect(findAction(desktop, 'implicit-desktop-action').props.size).toBe('small');
+            expect(findAction(desktop, 'implicit-desktop-action').props.style).toBeUndefined();
+
+            const phone = await render(390, <SurfaceStateCard testID="implicit-phone" kind="empty" title="No reviews yet"
+                replacesContent action={{ label: 'Start a review', onPress: () => {} }}
+                secondaryAction={{ label: 'Review after each turn', onPress: () => {} }} />);
+            for (const testID of ['implicit-phone-action', 'implicit-phone-secondary-action']) {
+                const action = findAction(phone, testID);
+                expect(action.props.size).toBe('normal');
+                expect(action.props.style).toMatchObject({ alignSelf: 'stretch', width: '100%' });
+            }
+
+            const phoneCard = await render(390, <SurfaceStateCard testID="ordinary-phone" kind="empty" title="Nothing here"
+                action={{ label: 'Create one', onPress: () => {} }} />);
+            expect(findAction(phoneCard, 'ordinary-phone-action').props.size).toBe('small');
+
+            const deferred = createDeferred<void>();
+            const onPress = vi.fn(() => deferred.promise);
+            const providerTransition = (size: 'pane' | undefined) => {
+                const card = <SurfaceStateCard testID="pane-phone" kind="empty" title="Nothing here" replacesContent
+                    action={{ label: 'Create one', onPress }} />;
+                return <SurfaceStateSizeProvider size={size}>{card}</SurfaceStateSizeProvider>;
+            };
+            const pane = await render(390, providerTransition(undefined));
+            await act(async () => { pane.pressByTestId('pane-phone-action'); });
+            expect(onPress).toHaveBeenCalledOnce();
+            await pane.update(providerTransition('pane'));
+            expect(findAction(pane, 'pane-phone-action').props.size).toBe('mini');
+            await act(async () => { pane.pressByTestId('pane-phone-action'); });
+            expect(onPress).toHaveBeenCalledOnce();
+            deferred.resolve();
+            await act(async () => deferred.promise);
+        } finally {
+            getWindow.mockRestore();
+        }
     });
 
     it.each(['card', 'sheet', 'pane'] as const)('reserves the %s live row before revealing how long it has been waiting', async (size) => {

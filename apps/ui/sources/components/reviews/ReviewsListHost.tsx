@@ -334,9 +334,9 @@ function ReviewsColumnList({ view, add, notices, children }: Readonly<{
 }
 
 /**
- * The phone page's head, the one every phone main screen opens on (lab list-home-390): the Home line, then the saved view
- * as the page's title with search and the "+" on its row, and the spaces under it. The open search ends in the filter,
- * which the title's menu opens too.
+ * A phone with Reviews opens on the main-screen head: the saved view is its title, with search and the "+" on its row,
+ * and spaces underneath. First run keeps only the Reviews title because its invitation owns Start a review. The open
+ * search ends in the filter, which the title's menu opens too.
  */
 function ReviewsPhoneHead({ view, add }: Readonly<{ view: ReviewsCollectionView; add?: ReviewsAdd }>): React.ReactElement {
     const header = useReviewsSpaceHeader(view, 'reviews-space', 'page');
@@ -345,6 +345,7 @@ function ReviewsPhoneHead({ view, add }: Readonly<{ view: ReviewsCollectionView;
         value: searchQuery, onChangeText: setSearchQuery, placeholder: t('reviewWalkthrough.collection.search'),
         testID: 'reviews:search', trailing: header.filterButton,
     }), [header.filterButton, searchQuery, setSearchQuery]);
+    if (view.isFirstRun) return <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} />;
     return <>
         <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} titleControl={header.titleControl}
             search={search} createTrigger={add ? <ReviewsAddMenu add={add} /> : null}

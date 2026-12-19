@@ -15238,7 +15238,7 @@ const de: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: 'Diesmal nicht gefunden',
         openReview: 'Überprüfung öffnen',
         emptyTitle: 'Noch keine Überprüfungen',
-        emptyReason: 'Lass eine Sitzung, einen Branch oder einen Pull Request prüfen, bevor du mergst. Befunde landen hier, Korrekturen gehen zurück an eine Sitzung.',
+        emptyReason: 'Lass eine Sitzung, einen Branch oder einen Pull Request prüfen, bevor du mergst.',
         startReview: 'Überprüfung starten',
         reviewHabitTitle: 'Meine Änderungen prüfen',
         reviewHabitEachTurn: 'Jede Runde',

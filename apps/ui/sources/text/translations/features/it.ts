@@ -15242,7 +15242,7 @@ const it: ReviewWalkthroughTranslations = {
         historyNotFoundThisTime: 'Non trovato questa volta',
         openReview: 'Apri revisione',
         emptyTitle: 'Ancora nessuna revisione',
-        emptyReason: 'Chiedi ai revisori di controllare una sessione, un branch o una pull request prima del merge. I rilievi arrivano qui e le correzioni tornano a una sessione.',
+        emptyReason: 'Chiedi ai revisori di controllare una sessione, un branch o una pull request prima del merge.',
         startReview: 'Avvia una revisione',
         reviewHabitTitle: 'Rivedi le mie modifiche',
         reviewHabitEachTurn: 'A ogni turno',

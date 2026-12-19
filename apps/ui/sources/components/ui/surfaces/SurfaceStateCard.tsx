@@ -20,7 +20,7 @@ import { useSectionLeadingColumn } from '@/components/ui/lists/sectionLeadingCol
 import { t } from '@/text';
 
 import { readDemoUnavailableSurfaceCopy } from './demoUnavailablePresentation';
-import { useSurfaceStateCardSize, useSurfaceStateQuietActions } from './surfaceStateSize';
+import { usePageSurfaceStateSize, useSurfaceStateCardSize, useSurfaceStateQuietActions } from './surfaceStateSize';
 import { useSurfaceStateElapsedSeconds } from './useSurfaceStateElapsedSeconds';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useModalContentId } from '@/modal/ModalProvider';
@@ -125,8 +125,9 @@ const stylesheet = StyleSheet.create((theme) => ({
  * content.
  *
  * Size comes from the container: the right sidebar, details drawer and phone panes set it once through
- * `SurfaceStateSizeProvider`, an explicit `size` wins, and outside both the card keeps its unsized
- * centred column. One message per state; the container never resizes around it.
+ * `SurfaceStateSizeProvider`, and an explicit `size` wins. A whole-body replacement outside a sized
+ * container takes the phone page step on phone, while desktop and other cards keep their unsized centred
+ * column. One message per state; the container never resizes around it.
  *
  * i18n is the caller's responsibility: `title` and `reason` are already-translated HUMAN copy (route
  * reason codes through `resolveReasonCopy` first). The raw machine code goes on `diagnosticCode`: it is
@@ -210,6 +211,12 @@ type SurfaceStateCardProps = Readonly<{
 }>;
 
 export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactElement {
+    const containerSize = useSurfaceStateCardSize();
+    // The presenter stays mounted when a provider arrives. Ineligible cards use the responsive owner's
+    // disabled mode, so they do not subscribe to Dimensions just to keep their unsized presentation.
+    const pageSize = usePageSurfaceStateSize(
+        input.replacesContent === true && input.size === undefined && containerSize === undefined,
+    );
     // The demo's typed cause has one presentation wherever it lands: "Not in the demo" with Get Happier,
     // in the caller's container and size, without its domain copy or diagnostics.
     const demo = readDemoUnavailableSurfaceCopy(input.diagnosticCode);
@@ -218,8 +225,8 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
         lineDensity: input.lineDensity, accessibilitySemantics: input.accessibilitySemantics, ...demo,
     } : input;
     const { theme } = useUnistyles();
-    const containerSize = useSurfaceStateCardSize();
-    const size = props.size ?? containerSize;
+    const size = props.size ?? containerSize
+        ?? (props.replacesContent && pageSize === 'phone' ? pageSize : undefined);
     const reportedEmpty = (props.kind === 'empty' || (props.kind === 'unavailable' && size !== 'line')) && props.body === undefined;
     useReportSurfaceStateContent(props.replacesContent === true, reportedEmpty, size === 'line', props.kind === 'loading');
     const failureGlyph = resolveHappierStateFailureGlyph(props.kind);
