@@ -60,6 +60,44 @@ import { hasReceiptLinkGrantInTx, readReceiptLinkGranteesInTx } from '@/app/arti
 import { admitHostedAnalyticsActivationInTx } from './hostedAnalyticsAdmission';
 
 export type DeploymentEnvironmentRow = NonNullable<Awaited<ReturnType<Tx['deploymentEnvironment']['findUnique']>>>;
+export type DeploymentEnvironmentHeaderRow = Pick<
+    DeploymentEnvironmentRow,
+    | 'id' | 'projectSourceId' | 'createdByAccountId' | 'revision' | 'protection' | 'purpose'
+    | 'previewTemplateEnvironmentId' | 'previewRepositoryId' | 'previewPullRequestId'
+    | 'previewTargetLinkId' | 'previewCompanionOfEnvironmentId' | 'deployerMode'
+    | 'dataEditorMode' | 'dataAgentAccess' | 'controllerMachineId' | 'buildMachineId'
+    | 'edgeMachineId' | 'telemetryMachineId' | 'telemetryEventsEnabled' | 'runtimeTargetLinkId'
+    | 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'
+    | 'createdAt' | 'updatedAt' | 'deletedAt'
+>;
+export const DEPLOYMENT_ENVIRONMENT_HEADER_SELECT = {
+    id: true,
+    projectSourceId: true,
+    createdByAccountId: true,
+    revision: true,
+    protection: true,
+    purpose: true,
+    previewTemplateEnvironmentId: true,
+    previewRepositoryId: true,
+    previewPullRequestId: true,
+    previewTargetLinkId: true,
+    previewCompanionOfEnvironmentId: true,
+    deployerMode: true,
+    dataEditorMode: true,
+    dataAgentAccess: true,
+    controllerMachineId: true,
+    buildMachineId: true,
+    edgeMachineId: true,
+    telemetryMachineId: true,
+    telemetryEventsEnabled: true,
+    runtimeTargetLinkId: true,
+    contentArtifactId: true,
+    contentHeaderVersion: true,
+    contentBodyVersion: true,
+    createdAt: true,
+    updatedAt: true,
+    deletedAt: true,
+} as const satisfies Prisma.DeploymentEnvironmentSelect;
 export type AdmittedDeploymentEnvironment = Extract<Awaited<ReturnType<typeof loadDeploymentEnvironmentInTx>>, { ok: true }>;
 
 /** A refused first link must unwind the enclosing Environment transaction. */
@@ -145,7 +183,7 @@ export function canManageDeploymentEnvironmentBindings(admission: DeploymentSour
     return (admission.canManage || admittedBindingsManagement === true) && !row.deletedAt;
 }
 
-export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow & Readonly<{
+export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentHeaderRow & Readonly<{
     principals?: readonly DeploymentEnvironmentPrincipalRow[];
     previewCompanionOfEnvironment?: Readonly<{ previewTemplateEnvironmentId: string | null }> | null;
 }>, serverId: string, admission: DeploymentSourceAdmission, admittedBindingsManagement?: true,

@@ -574,11 +574,27 @@ export async function readMachineDevcontainerChildInTx(tx: Tx, machineId: string
     return (await readMachineDevcontainerChildrenInTx(tx, [machineId])).get(machineId) ?? null;
 }
 
+const CURRENT_MACHINE_MANAGED_ENROLLMENT_SELECT = {
+    id: true,
+    homeId: true,
+    custodianAccountId: true,
+    controllerMachineId: true,
+    enrolledMachineId: true,
+    admittedInput: true,
+    creationState: true,
+    allocation: true,
+    archivedAt: true,
+    resource: true,
+} as const satisfies Prisma.ManagedMachineSelect;
+type CurrentMachineManagedEnrollmentRow = Prisma.ManagedMachineGetPayload<{
+    select: typeof CURRENT_MACHINE_MANAGED_ENROLLMENT_SELECT;
+}>;
+
 /** Fleet projections use the same current-enrollment authority as point reads. */
 export async function readMachineDevcontainerChildrenInTx(
     tx: Tx,
     machineIds: readonly string[],
-    preloadedByEnrolledMachineId?: ReadonlyMap<string, StoredManagedMachine>,
+    preloadedByEnrolledMachineId?: ReadonlyMap<string, CurrentMachineManagedEnrollmentRow>,
 ): Promise<ReadonlyMap<string, DevcontainerChildProjectionV1 | null>> {
     const rows = await readCurrentMachineManagedEnrollmentsInTx(tx, machineIds, preloadedByEnrolledMachineId);
     return new Map([...rows].map(([machineId, row]) => [machineId, readStoredManagedDevcontainerChild(row)]));
@@ -587,7 +603,7 @@ export async function readMachineDevcontainerChildrenInTx(
 /** Openings already hold the enrollment association and its Machine in this snapshot. */
 export async function projectMachineDevcontainerChildrenInTx(tx: Tx, machines: readonly Readonly<
     Pick<Prisma.MachineGetPayload<Record<string, never>>, 'id' | 'accountId' | 'revokedAt' | 'replacedByMachineId'>
-    & { managedResource: StoredManagedMachine | null }
+    & { managedResource: CurrentMachineManagedEnrollmentRow | null }
 >[]): Promise<ReadonlyMap<string, DevcontainerChildProjectionV1 | null>> {
     const enrolled = machines.filter(machine => machine.managedResource !== null);
     if (enrolled.length === 0) return new Map();
@@ -605,11 +621,11 @@ export async function projectMachineDevcontainerChildrenInTx(tx: Tx, machines: r
 async function readCurrentMachineManagedEnrollmentsInTx(
     tx: Tx,
     machineIds: readonly string[],
-    preloadedByEnrolledMachineId?: ReadonlyMap<string, StoredManagedMachine>,
-): Promise<ReadonlyMap<string, StoredManagedMachine>> {
-    const result = new Map<string, StoredManagedMachine>();
+    preloadedByEnrolledMachineId?: ReadonlyMap<string, CurrentMachineManagedEnrollmentRow>,
+): Promise<ReadonlyMap<string, CurrentMachineManagedEnrollmentRow>> {
+    const result = new Map<string, CurrentMachineManagedEnrollmentRow>();
     if (machineIds.length === 0) return result;
-    const rows: StoredManagedMachine[] = [];
+    const rows: CurrentMachineManagedEnrollmentRow[] = [];
     const missingMachineIds: string[] = [];
     for (const machineId of new Set(machineIds)) {
         const preloaded = preloadedByEnrolledMachineId?.get(machineId);
@@ -620,7 +636,10 @@ async function readCurrentMachineManagedEnrollmentsInTx(
         }
     }
     for (const ids of portableQueryChunks({ values: missingMachineIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        rows.push(...await tx.managedMachine.findMany({ where: { enrolledMachineId: { in: [...ids] } } }));
+        rows.push(...await tx.managedMachine.findMany({
+            where: { enrolledMachineId: { in: [...ids] } },
+            select: CURRENT_MACHINE_MANAGED_ENROLLMENT_SELECT,
+        }));
     }
     if (rows.length === 0) return result;
     const homeId = await readCurrentServerIdentityId(process.env, tx);
@@ -746,7 +765,9 @@ function readCurrentStoredManagedResource(
     return resource.success ? resource.data : null;
 }
 
-function readStoredManagedDevcontainerChild(row: StoredManagedMachine): DevcontainerChildProjectionV1 | null {
+function readStoredManagedDevcontainerChild(
+    row: Pick<StoredManagedMachine, 'id' | 'controllerMachineId' | 'enrolledMachineId' | 'creationState' | 'allocation' | 'archivedAt' | 'resource'>,
+): DevcontainerChildProjectionV1 | null {
     if (!row.controllerMachineId) return null;
     const resource = readCurrentStoredManagedResource(row);
     if (!resource) return null;

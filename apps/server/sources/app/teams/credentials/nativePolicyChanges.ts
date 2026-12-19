@@ -10,10 +10,29 @@ type NativePolicyScope =
     | Readonly<{ accountId: string }>;
 
 async function readNativePolicyMachinesInTx(tx: Tx, input: NativePolicyScope) {
-    const scopes: Prisma.SessionTeamCredentialBindingWhereInput[] = 'accountId' in input
-        ? [{ OR: [{ session: { accountId: input.accountId } }, { resource: { custodianAccountId: input.accountId } }] }]
-        : [...portableQueryChunks({ values: [...new Set('sessionIds' in input ? input.sessionIds : input.resourceIds)],
-            bindingsPerValue: 1 })].map(ids => ({ ['sessionIds' in input ? 'sessionId' : 'resourceId']: { in: [...ids] } }));
+    const scopes: Prisma.SessionTeamCredentialBindingWhereInput[] = [];
+    if ('accountId' in input) {
+        const sessions = await tx.session.findMany({
+            where: { accountId: input.accountId },
+            select: { id: true },
+        });
+        for (const ids of portableQueryChunks({ values: sessions.map(row => row.id), bindingsPerValue: 1 })) {
+            scopes.push({ sessionId: { in: [...ids] } });
+        }
+        const resources = await tx.teamCredentialResource.findMany({
+            where: { custodianAccountId: input.accountId },
+            select: { id: true },
+        });
+        for (const ids of portableQueryChunks({ values: resources.map(row => row.id), bindingsPerValue: 1 })) {
+            scopes.push({ resourceId: { in: [...ids] } });
+        }
+    } else {
+        const field = 'sessionIds' in input ? 'sessionId' : 'resourceId';
+        const values = [...new Set('sessionIds' in input ? input.sessionIds : input.resourceIds)];
+        for (const ids of portableQueryChunks({ values, bindingsPerValue: 1 })) {
+            scopes.push({ [field]: { in: [...ids] } });
+        }
+    }
     const managedIds = new Set<string>();
     for (const scope of scopes) {
         const rows = await tx.sessionTeamCredentialBinding.findMany({

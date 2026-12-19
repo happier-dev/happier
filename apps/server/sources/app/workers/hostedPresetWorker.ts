@@ -1284,9 +1284,19 @@ export function startHostedPresetWorker(options: Readonly<{
                     scheduleRecovery();
                     return;
                 }
+                const fireJobScan = needsRemoteWakeFallback || retryPending;
+                const fireLifecycle = needsRemoteWakeFallback
+                    || retryPending
+                    || fullLifecyclePending
+                    || (lifecycleNextAt !== undefined && lifecycleNextAt <= Date.now());
+                if (!fireJobScan && !fireLifecycle) {
+                    scheduleRecovery();
+                    return;
+                }
                 retryPending = false;
-                fullLifecyclePending = true;
-                wake();
+                if (fireLifecycle) fullLifecyclePending = true;
+                if (fireJobScan) wake();
+                else wake({ kind: 'lifecycle' });
             }, Math.min(delay, maxTimerDelayMs));
             deadline.unref();
         }
@@ -1476,6 +1486,21 @@ export function startHostedPresetWorker(options: Readonly<{
         }
     }
 
+    function startBestEffortHostedArchiveDelete(input: Parameters<HostedArchiveDeleter>[0]): Promise<void> | undefined {
+        if (!options.deleteHostedArchive) return undefined;
+        try {
+            return Promise.resolve(options.deleteHostedArchive(input)).then(
+                () => undefined,
+                error => {
+                    try { onError(error); } catch { /* Cleanup failure never overwrites restore/bind result. */ }
+                },
+            );
+        } catch (error) {
+            try { onError(error); } catch { /* Cleanup failure never overwrites restore/bind result. */ }
+            return undefined;
+        }
+    }
+
     async function processJob(homeId: string, candidate: Candidate, signal: AbortSignal): Promise<void> {
         let managedId: string | undefined;
         try {
@@ -1600,16 +1625,6 @@ export function startHostedPresetWorker(options: Readonly<{
                                 });
                             });
                             leaseBegun = true;
-                            // Best-effort cleanup of the consumed archive snapshot after restore succeeds;
-                            // cleanup failure never overwrites the successful restore result.
-                            if (reusableCandidate.lifecycleState === 'archived' && reusableCandidate.recoveryRef && options.deleteHostedArchive) {
-                                await options.deleteHostedArchive({
-                                    homeId,
-                                    managedId: reused.managedId,
-                                    recoveryRef: reusableCandidate.recoveryRef,
-                                    signal,
-                                }).catch(onError);
-                            }
                         } catch (wakeError) {
                             if (!leaseBegun) {
                                 if (vmWoken) {
@@ -1642,17 +1657,32 @@ export function startHostedPresetWorker(options: Readonly<{
                             }
                             throw wakeError;
                         }
-                        if (signal.aborted) return;
-                        if (await tryEmitReadyPlacementAndBind({
-                            homeId,
-                            managedId: reused.managedId,
-                            runId: candidate.runId,
-                            requesterAccountId: candidate.requesterAccountId,
-                            presetId: candidate.presetId,
-                            job,
-                            signal,
-                        }) === 'bound') {
-                            wake();
+                        // Best-effort cleanup of the consumed archive snapshot after restore succeeds;
+                        // start off the wake/bind critical path and settle before job completion so
+                        // cleanup neither blocks binding nor escapes worker lifecycle.
+                        const archiveCleanupPromise = reusableCandidate.lifecycleState === 'archived' && reusableCandidate.recoveryRef
+                            ? startBestEffortHostedArchiveDelete({
+                                homeId,
+                                managedId: reused.managedId,
+                                recoveryRef: reusableCandidate.recoveryRef,
+                                signal,
+                            })
+                            : undefined;
+                        try {
+                            if (signal.aborted) return;
+                            if (await tryEmitReadyPlacementAndBind({
+                                homeId,
+                                managedId: reused.managedId,
+                                runId: candidate.runId,
+                                requesterAccountId: candidate.requesterAccountId,
+                                presetId: candidate.presetId,
+                                job,
+                                signal,
+                            }) === 'bound') {
+                                wake();
+                            }
+                        } finally {
+                            await archiveCleanupPromise;
                         }
                         return;
                     }
@@ -1729,6 +1759,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 })) : null;
             const resumeNativeEnrollment = job.hostedEscrowArmingGrantId && admitted.machine.enrolledMachineId
                 && admitted.machine.hostedLifecycle?.state !== 'archived' && !readyPlacement;
+            let replayArchiveCleanupPromise: Promise<void> | undefined;
             if (!admitted.machine.enrolledMachineId || resumeNativeEnrollment) {
                 let reservedLease: Readonly<{ id: string; fenceToken: string }> | undefined;
                 if (!resumeNativeEnrollment && 'presetContent' in admitted) {
@@ -1776,14 +1807,6 @@ export function startHostedPresetWorker(options: Readonly<{
                         if (!currentLease) throw new SandboxCreditError('lease_unavailable');
                         const providerResourceId = currentLease.providerResourceId
                             ?? extractHostedSandboxProviderResourceId(provisioned.nativeResource, admitted.machine.id);
-                        if (currentLease.providerResourceId === null) {
-                            await recordHostedSandboxResourceInTx(tx, {
-                                leaseId: reservedLease.id,
-                                fenceToken: reservedLease.fenceToken,
-                                providerResourceId,
-                                resource: provisioned.nativeResource,
-                            });
-                        }
                         await beginHostedSandboxLeaseInTx(tx, {
                             leaseId: reservedLease.id,
                             fenceToken: reservedLease.fenceToken,
@@ -1886,14 +1909,6 @@ export function startHostedPresetWorker(options: Readonly<{
                         });
                     });
                     leaseBegun = true;
-                    if (options.deleteHostedArchive) {
-                        await options.deleteHostedArchive({
-                            homeId,
-                            managedId: admitted.machine.id,
-                            recoveryRef: archivedLifecycle.recoveryRef,
-                            signal,
-                        }).catch(onError);
-                    }
                 } catch (replayRestoreError) {
                     if (!leaseBegun) {
                         if (vmRestored) {
@@ -1908,6 +1923,12 @@ export function startHostedPresetWorker(options: Readonly<{
                     }
                     throw replayRestoreError;
                 }
+                replayArchiveCleanupPromise = startBestEffortHostedArchiveDelete({
+                    homeId,
+                    managedId: admitted.machine.id,
+                    recoveryRef: archivedLifecycle.recoveryRef,
+                    signal,
+                });
             } else if (admitted.replayed && admitted.machine.desired === 'start' && admitted.machine.observation?.power === 'stopped') {
                 if (await tryEmitReadyPlacementAndBind({
                     homeId,
@@ -1937,18 +1958,22 @@ export function startHostedPresetWorker(options: Readonly<{
                     signal,
                 });
             }
-            if (signal.aborted) return;
-            if (await tryEmitReadyPlacementAndBind({
-                homeId,
-                managedId: admitted.machine.id,
-                runId: candidate.runId,
-                requesterAccountId: candidate.requesterAccountId,
-                presetId: candidate.presetId,
-                job,
-                ...(readyPlacement ? { readyPlacement } : {}),
-                signal,
-            }) === 'bound') {
-                wake();
+            try {
+                if (signal.aborted) return;
+                if (await tryEmitReadyPlacementAndBind({
+                    homeId,
+                    managedId: admitted.machine.id,
+                    runId: candidate.runId,
+                    requesterAccountId: candidate.requesterAccountId,
+                    presetId: candidate.presetId,
+                    job,
+                    ...(readyPlacement ? { readyPlacement } : {}),
+                    signal,
+                }) === 'bound') {
+                    wake();
+                }
+            } finally {
+                await replayArchiveCleanupPromise;
             }
         } catch (error) {
             if (signal.aborted) return;

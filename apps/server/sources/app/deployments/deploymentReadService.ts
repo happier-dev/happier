@@ -20,7 +20,7 @@ import type { Tx } from '@/storage/inTx';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx, projectDeploymentSourceAdmission,
     canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentDefinitionMachinesInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, readDeploymentDatabasePolicyInTx,
+import { DEPLOYMENT_ENVIRONMENT_HEADER_SELECT, loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, readDeploymentDatabasePolicyInTx,
     readDeploymentEnvironmentRequiredSecretUsesInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
 import { readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
 import { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1 } from '@happier-dev/deployments';
@@ -31,7 +31,7 @@ import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protoco
 import { readCompleteTeardownTargetLinkIdsInTx } from './deploymentDispositionService';
 import { openDeploymentReadCursor, refuseDeploymentReadCursor, sealDeploymentReadCursor } from './deploymentReadCursor';
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
-import { projectDeploymentReceiptHeader, readDeploymentReceiptByRequestKeyInTx, type DeploymentReceiptHeaderRow } from './deploymentService';
+import { DEPLOYMENT_RECEIPT_HEADER_SELECT, projectDeploymentReceiptHeader, readDeploymentReceiptByRequestKeyInTx, type DeploymentReceiptHeaderRow } from './deploymentService';
 import { readLiveReferencedDeploymentIdsInTx } from './deploymentLiveReferences';
 import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentReadsInTx, admitDeploymentStoredContentsInTx, deploymentContentReference, projectPlainDeploymentStoredContent } from './deploymentStoredContent';
 import { readDeploymentPendingContent } from './deploymentPendingService';
@@ -494,7 +494,7 @@ export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
     authentication: DeploymentAuthentication = {},
     acceptedRead?: AcceptedDeploymentRead,
 ) {
-    const row = await tx.deployment.findUnique({ where: { id: input.deploymentId } });
+    const row = await tx.deployment.findUnique({ where: { id: input.deploymentId }, select: DEPLOYMENT_RECEIPT_HEADER_SELECT });
     if (!row || (input.environmentId !== undefined && input.environmentId !== row.environmentId)) return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.read', causeKind: row ? 'access_denied' : 'not_found' });
     const admitted = acceptedEnvironmentRead(acceptedRead, row.environmentId, row.id);
     const loaded = await loadDeploymentEnvironmentForReadInTx(tx, actorAccountId, input.serverId, row.environmentId, authentication, {
@@ -666,20 +666,22 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         ...(includeArtifacts ? { artifacts: [] } : {}),
         nextCursor: null,
     });
-    const hydratedInclude = {
+    const hydratedSelect = {
+        ...DEPLOYMENT_ENVIRONMENT_HEADER_SELECT,
         principals: deploymentEnvironmentPrincipalSelect,
         previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
         // Exact visible groups consume Environment headers, not latest-attempt
         // history. Ordinary inventory retains its incumbent receipt projection.
         deployments: input.environmentIds === undefined
             ? { where: { state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } },
-                orderBy: [{ requestedAt: 'desc' as const }, { id: 'desc' as const }], take: 1 } : false,
+                orderBy: [{ requestedAt: 'desc' as const }, { id: 'desc' as const }], take: 1,
+                select: DEPLOYMENT_RECEIPT_HEADER_SELECT } : false,
         domains: input.environmentIds === undefined ? { where: { deletedAt: null }, orderBy: { id: 'asc' as const } } : false,
         runtimeTargetLink: { include: { machines: { orderBy: { position: 'asc' as const } },
-            activeDeployment: input.environmentIds === undefined } },
-    } satisfies Prisma.DeploymentEnvironmentInclude;
+            activeDeployment: input.environmentIds === undefined ? { select: DEPLOYMENT_RECEIPT_HEADER_SELECT } : false } },
+    } satisfies Prisma.DeploymentEnvironmentSelect;
     const readRows = (where: Prisma.DeploymentEnvironmentWhereInput) => tx.deploymentEnvironment.findMany({
-        where, orderBy: { id: 'desc' }, take: limit + 1, include: hydratedInclude,
+        where, orderBy: { id: 'desc' }, take: limit + 1, select: hydratedSelect,
     });
     // Source metadata access does not imply an openable private Environment.
     // Admit headers in batches through the Artifact owner (including Source
@@ -1152,7 +1154,7 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
         // The Environment lock admits one in-progress receipt, so observing
         // that fact never needs to page settled history or fetch content.
         const busy = await tx.deployment.findFirst({ where: { ...filters,
-            AND: { state: { in: deploymentInProgressStates() } } } });
+            AND: { state: { in: deploymentInProgressStates() } } }, select: DEPLOYMENT_RECEIPT_HEADER_SELECT });
         return { ok: true as const, items: busy ? [projectDeploymentReceiptHeader(busy)] : [], nextCursor: null };
     }
     const orderBy = input.orderBy ?? 'requestedAt';
@@ -1176,6 +1178,7 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
             },
         orderBy: orderBy === 'settledAt' ? [{ settledAt: 'desc' }, { id: 'desc' }] : [{ requestedAt: 'desc' }, { id: 'desc' }],
         take: limit + 1,
+        select: DEPLOYMENT_RECEIPT_HEADER_SELECT,
     });
     const hasNext = rows.length > limit;
     const selected = rows.slice(0, limit);

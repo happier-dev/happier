@@ -1,6 +1,6 @@
 import type { Tx } from '@/storage/inTx';
 import type { Prisma } from '@prisma/client';
-import { AccountStatus, TeamMembershipStatus } from '@/storage/prisma';
+import { AccountStatus, RelationshipStatus, TeamMembershipStatus } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveGrantableTeamsForActorInTx } from '@/app/teams/queries';
 import { resolveGrantableTeamGroupsForActorInTx } from '@/app/teams/groups/grantableGroups';
@@ -146,6 +146,63 @@ export async function resolveShareAccountSubjectsInTx(
     }
     return { ok: true, subject: { kind: 'account', accountId } };
   });
+}
+
+/**
+ * Resolve the exact Account ids eligible for collaboration discovery via indexed
+ * UserRelationship and TeamMembership reads (zero Account table scans).
+ * Keeps the identical friendship + active non-archived co-Team rule as
+ * `buildShareEligibleAccountWhere`.
+ */
+export async function readShareEligibleAccountIdsInTx(
+  tx: Tx,
+  actorAccountId: string,
+): Promise<readonly string[]> {
+  const incomingFriends = await tx.userRelationship.findMany({
+    where: { toUserId: actorAccountId, status: RelationshipStatus.friend },
+    select: { fromUserId: true },
+  });
+  const outgoingFriends = await tx.userRelationship.findMany({
+    where: { fromUserId: actorAccountId, status: RelationshipStatus.friend },
+    select: { toUserId: true },
+  });
+  const actorMemberships = await tx.teamMembership.findMany({
+    where: {
+      accountId: actorAccountId,
+      status: TeamMembershipStatus.active,
+      team: { archivedAt: null },
+    },
+    select: { teamId: true },
+  });
+
+  const eligible = new Set<string>();
+  for (const row of incomingFriends) {
+    if (row.fromUserId !== actorAccountId) eligible.add(row.fromUserId);
+  }
+  for (const row of outgoingFriends) {
+    if (row.toUserId !== actorAccountId) eligible.add(row.toUserId);
+  }
+
+  const teamIds = [...new Set(actorMemberships.map((row) => row.teamId))];
+  for (const chunk of portableQueryChunks({
+    values: teamIds,
+    bindingsPerValue: 1,
+    fixedBindings: 2,
+  })) {
+    const coMembers = await tx.teamMembership.findMany({
+      where: {
+        teamId: { in: [...chunk] },
+        status: TeamMembershipStatus.active,
+        accountId: { not: actorAccountId },
+      },
+      select: { accountId: true },
+    });
+    for (const row of coMembers) {
+      if (row.accountId !== actorAccountId) eligible.add(row.accountId);
+    }
+  }
+
+  return [...eligible];
 }
 
 /**

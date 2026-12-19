@@ -1254,6 +1254,7 @@ describe('Review read Actions through authenticated HTTP', () => {
         artifactReads.length = 0;
         const retained = await readRetained(ownerToken);
         const retainedReads = artifactReads.length;
+        const retainedArtifactRead = artifactReads[0];
         const otherAccount = await readRetained(outsiderToken);
         expect(otherAccount.statusCode).toBe(200);
         expect(otherAccount.json()).not.toHaveProperty('contentArtifactUnchanged');
@@ -1280,7 +1281,9 @@ describe('Review read Actions through authenticated HTTP', () => {
         }));
         expect(retained.statusCode).toBe(200);
         expect(retained.json()).toEqual({ ...summary.json(), contentArtifactUnchanged: true });
-        expect(retainedReads).toBe(artifactReads.length);
+        expect(retainedReads).toBe(1);
+        expect(retainedArtifactRead).not.toHaveProperty('select.body', true);
+        expect(artifactReads).toHaveLength(2);
     });
 
     it('reads persisted findings beyond one page and only the current requested-person verdict', async () => {

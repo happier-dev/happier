@@ -21,11 +21,26 @@ const receiptProjection = {
     environment: { select: { deletedAt: true, projectSourceId: true } }, targetLink: { select: { deletedAt: true, detachedAt: true } },
 } satisfies Prisma.DeploymentSelect;
 
+const admissionDeploymentSelect = {
+    id: true,
+    environmentId: true,
+    actionOperationId: true,
+    operation: true,
+    state: true,
+    requestedByAccountId: true,
+    cancelRequestedAt: true,
+    acceptedControllerMachineId: true,
+    acceptedControllerInstallationId: true,
+    acceptedBuildMachineId: true,
+    acceptedBuildInstallationId: true,
+    targetLink: { select: { sourceKind: true, targetKind: true } },
+} as const satisfies Prisma.DeploymentSelect;
+
 /** The accepted Compose controller binds existing pairing; no separate pending enrollment owner. */
 export async function admitDeploymentAppEnrollmentInTx(tx: Tx, input: DeploymentAppEnrollmentCorrelationV1,
     publisher: Publisher, continuation: Readonly<{ pairingPublicKey?: string; existingMachineId?: string }> = {}) {
     const canonical = DeploymentAppEnrollmentCorrelationV1Schema.parse(input);
-    const row = await tx.deployment.findUnique({ where: { id: canonical.deploymentId }, include: { targetLink: true } });
+    const row = await tx.deployment.findUnique({ where: { id: canonical.deploymentId }, select: admissionDeploymentSelect });
     const accepted = row && readDeploymentAcceptedExecution(row);
     if (!row || !accepted || canonical.homeId !== await readCurrentServerIdentityId(process.env, tx)
         || row.environmentId !== canonical.environmentId || row.actionOperationId !== canonical.actionOperationId
@@ -43,24 +58,37 @@ export async function admitDeploymentAppEnrollmentInTx(tx: Tx, input: Deployment
         try { key = privacyKit.decodeBase64(continuation.pairingPublicKey); }
         catch { return { ok: false as const, error: 'deployment_invalid' as const }; }
         if (key.length !== nacl.box.publicKeyLength) return { ok: false as const, error: 'deployment_invalid' as const };
-        const request = await tx.terminalAuthRequest.findUnique({ where: { publicKey: privacyKit.encodeHex(key) } });
+        const request = await tx.terminalAuthRequest.findUnique({
+            where: { publicKey: privacyKit.encodeHex(key) },
+            select: { id: true, createdAt: true, responseAccountId: true, deploymentAppEnrollment: true },
+        });
         if (!request || Date.now() >= terminalAuthRequestExpiresAt(request.createdAt, resolveTerminalAuthRequestPolicyFromEnv(process.env))
             || request.responseAccountId !== null && request.responseAccountId !== row.requestedByAccountId
             || request.deploymentAppEnrollment !== null && !isDeepStrictEqual(request.deploymentAppEnrollment, canonical)) {
             return { ok: false as const, error: 'deployment_conflict' as const };
         }
         if (request.deploymentAppEnrollment === null) await tx.terminalAuthRequest.update({ where: { id: request.id },
-            data: { deploymentAppEnrollment: canonical } });
+            data: { deploymentAppEnrollment: canonical }, select: { id: true } });
     }
     if (continuation.existingMachineId) {
-        const machine = await tx.machine.findUnique({ where: { id: continuation.existingMachineId } });
+        const machine = await tx.machine.findUnique({
+            where: { id: continuation.existingMachineId },
+            select: {
+                id: true,
+                accountId: true,
+                installationId: true,
+                deploymentAppDeploymentId: true,
+                revokedAt: true,
+                replacedByMachineId: true,
+            },
+        });
         const previous = machine?.deploymentAppDeploymentId && await tx.deployment.findUnique({ where: { id: machine.deploymentAppDeploymentId },
             select: { environmentId: true } });
         if (!machine || machine.accountId !== row.requestedByAccountId || classifyMachineAvailabilityState(machine) !== 'available'
             || !machine.installationId || machine.id === publisher.machineId || machine.installationId === publisher.installationId
             || !previous || previous.environmentId !== row.environmentId) return { ok: false as const, error: 'deployment_conflict' as const };
         if (machine.deploymentAppDeploymentId !== row.id) await tx.machine.update({ where: { id: machine.id },
-            data: { deploymentAppDeploymentId: row.id } });
+            data: { deploymentAppDeploymentId: row.id }, select: { id: true } });
     }
     return { ok: true as const, enrollment: canonical, enrollmentAccountId: row.requestedByAccountId,
         ...(continuation.existingMachineId ? { machineId: continuation.existingMachineId } : {}) };
@@ -103,7 +131,18 @@ export async function readCurrentDeploymentAppTerminalCredentialInTx(tx: Pick<Tx
 /** The installed child's ordinary registration is the sole producer of its completed association. */
 export async function linkDeploymentAppEnrollmentInTx(tx: Tx, input: DeploymentAppEnrollmentCorrelationV1,
     accountId: string, machineId: string, signInId?: string): Promise<void> {
-    const machine = await tx.machine.findUnique({ where: { id: machineId } });
+    const machine = await tx.machine.findUnique({
+        where: { id: machineId },
+        select: {
+            id: true,
+            accountId: true,
+            installationId: true,
+            deploymentAppDeploymentId: true,
+            signInId: true,
+            revokedAt: true,
+            replacedByMachineId: true,
+        },
+    });
     if (!machine || machine.accountId !== accountId || classifyMachineAvailabilityState(machine) !== 'available'
         || !machine.installationId || machine.id === input.controller.machineId
         || machine.installationId === input.controller.installationId) throw new ManagedMachineError('resource_mismatch');
@@ -124,7 +163,7 @@ export async function linkDeploymentAppEnrollmentInTx(tx: Tx, input: DeploymentA
     }
     await tx.machine.update({ where: { id: machineId }, data: {
         deploymentAppDeploymentId: input.deploymentId, signInId,
-    } });
+    }, select: { id: true } });
 }
 
 /** Existing Machine reads supply the pointer; ordinary Machines add no receipt lookup. */

@@ -764,7 +764,7 @@ type SessionProjectionPublication = Readonly<{
     rowWrittenInTx?: true;
 }>;
 
-type ProjectionChangeKind = "account" | "savedSecretResource" | "session" | "machine" | "artifact" | "automation"
+type ProjectionChangeKind = "account" | "savedSecretResource" | "session" | "share" | "machine" | "artifact" | "automation"
     | typeof MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1;
 
 /** Set-oriented projection publication with optional shared or per-Account Session facts. */
@@ -870,7 +870,7 @@ async function publishAccountProjectionChanges(
                 SELECT "accountId", count(*)::int AS total FROM requested GROUP BY "accountId"
             ), next AS (
                 UPDATE "Account" SET "seq" = "seq" + totals.total,
-                    "updatedAt" = CASE WHEN $2 IN ('session', 'machine', 'artifact', 'automation') THEN "updatedAt" ELSE $3 END
+                    "updatedAt" = CASE WHEN $2 IN ('session', 'share', 'machine', 'artifact', 'automation') THEN "updatedAt" ELSE $3 END
                 FROM totals WHERE "Account"."id" = totals."accountId"
                 RETURNING "Account"."id", "Account"."seq"
             ), artifact_rows AS (
@@ -889,7 +889,7 @@ async function publishAccountProjectionChanges(
                     WHEN $5::boolean THEN jsonb_set($4::jsonb, '{homeGovernance,sessionVisibilityChangedAtCursor}',
                         to_jsonb(next."seq" - totals.total + row_number() OVER (PARTITION BY next."id" ORDER BY requested."entityId")))
                     ELSE $4::jsonb END,
-                CASE WHEN $2 = 'session' AND EXISTS (
+                CASE WHEN $2 IN ('session', 'share') AND EXISTS (
                     SELECT 1 FROM "Session" WHERE "id" = requested."entityId"
                 ) THEN requested."entityId" ELSE NULL END,
                 CASE WHEN $2 = 'machine' AND EXISTS (
@@ -995,7 +995,7 @@ async function publishAccountProjectionChanges(
     const retainedMachineIds = new Set<string>();
     const storedArtifactKinds = kind === 'artifact' ? new Map<string, string | null>() : undefined;
     for (const ids of portableQueryChunks({ values: [...recipientsByEntity.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
-        if (kind === "session" && !sessionPublication?.rowWrittenInTx) {
+        if ((kind === "session" || kind === "share") && !sessionPublication?.rowWrittenInTx) {
             for (const row of await tx.session.findMany({ where: { id: { in: [...ids] } }, select: { id: true } })) {
                 retainedSessionIds.add(row.id);
             }
@@ -1025,7 +1025,7 @@ async function publishAccountProjectionChanges(
             : workflowRunHint === null ? hint : { workflowRun: { ...workflowRunHint, previousCursor: retained?.cursor ?? null } };
         return { accountId, kind, entityId, cursor, changedAt,
             hint: changeHint,
-            ...(kind === "session" ? { sessionId: sessionPublication?.rowWrittenInTx || retainedSessionIds.has(entityId) ? entityId : null } : {}),
+            ...(kind === "session" || kind === "share" ? { sessionId: sessionPublication?.rowWrittenInTx || retainedSessionIds.has(entityId) ? entityId : null } : {}),
             ...(kind === "machine" ? { machineId: retainedMachineIds.has(entityId) ? entityId : null } : {}),
             ...(storedArtifactKinds ? {
                 artifactId: storedArtifactKinds.has(entityId) ? entityId : null,

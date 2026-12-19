@@ -7701,7 +7701,10 @@ export async function verifyExternalActionMachineRpcExecution(
                     rootRequestId: binding.requestId, rootBinding: binding, rootReviewedChildPlan: binding.deploymentReviewedChildPlan,
                     rootPreparationAdmission: binding.deploymentPreparationAdmission, reviewedChild: execution.reviewedChild })) return refuseExternalActionExecutionRequest('deployment_child_root_input', { rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD });
         }
-        const machine = await db.machine.findUnique({ where: { id: binding.machineId } }).then(decodeMachineStoredContent);
+        const machine = await db.machine.findUnique({ where: { id: binding.machineId }, select: {
+            installationId: true, installationPublicKey: true, installationXWingPublicKey: true,
+            revokedAt: true, replacedByMachineId: true,
+        } });
         // Mint owns root permission admission; this finite child proves the captured installation and exact routing.
         const principal = projectAcceptedDeploymentPrincipal(binding);
         if (!machine?.installationPublicKey || machine.installationId !== binding.installationId
@@ -7862,7 +7865,10 @@ export async function verifyExternalActionMachineRpcExecution(
                 || slot.discussion.creationLocalId !== derived.root.retry.creationLocalId
                 || !sameStrictJsonValue(slot.modelLaunch, derived.launch)) return null;
         }
-        const machine = await db.machine.findUnique({ where: { id: binding.machineId } }).then(decodeMachineStoredContent);
+        const machine = await db.machine.findUnique({ where: { id: binding.machineId }, select: {
+            installationId: true, installationPublicKey: true,
+            revokedAt: true, replacedByMachineId: true,
+        } });
         const destination = await resolveMachineAdmission({ actorAccountId: binding.accountId, machineId,
             requiredRole: setupPlanChild || backupReceiverChild ? 'manage' : 'use' });
         const current = await verifyCurrentExternalActionPrincipal(binding);

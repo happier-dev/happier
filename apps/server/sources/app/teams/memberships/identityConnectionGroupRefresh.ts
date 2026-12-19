@@ -2,7 +2,7 @@ import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 
-import { applyExternalGroupContributionInTx } from "./externalFacts";
+import { applyExternalGroupContributionsBatchInTx } from "./externalFacts";
 import { sessionHistoryAccessOf } from "./sessionHistory";
 import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx } from "./sessionAccessEffects";
 
@@ -82,6 +82,7 @@ export async function prepareIdentityConnectionGroupRefresh(input: Readonly<{
         applyInTx: async (tx) => {
             const currentBindings = await readBindings(tx, input);
             if (!sameBindings(bindings, currentBindings)) return;
+            if (currentBindings.length === 0) return;
             const membership = await tx.teamMembership.findUnique({
                 where: {
                     teamId_accountId: { teamId: input.teamId, accountId: input.accountId },
@@ -102,17 +103,17 @@ export async function prepareIdentityConnectionGroupRefresh(input: Readonly<{
                     teamGroupIds: currentBindings.map((binding) => binding.teamGroupId),
                 },
             }, async (sessionAccessImpacts) => {
-                for (const binding of currentBindings) {
-                    await applyExternalGroupContributionInTx(tx, {
-                        teamId: input.teamId,
+                await applyExternalGroupContributionsBatchInTx(tx, {
+                    teamId: input.teamId,
+                    items: currentBindings.map((binding) => ({
                         groupId: binding.teamGroupId,
                         accountId: input.accountId,
                         externalGroupBindingId: binding.id,
                         desired: activeExternalGroupIds.has(binding.externalGroupId) ? "present" : "absent",
-                        historyAccess,
-                        sessionAccessImpacts,
-                    });
-                }
+                    })),
+                    historyAccess,
+                    sessionAccessImpacts,
+                });
             });
         },
     };

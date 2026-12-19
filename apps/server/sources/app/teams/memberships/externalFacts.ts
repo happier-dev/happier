@@ -402,19 +402,23 @@ export async function withdrawIneligibleDirectoryGroupContributionsInTx(
         }),
     ]);
     const eligibleGroupIds = new Set(projectedMembers.map((member) => member.externalGroupId));
-    for (const contribution of contributions) {
-        if (eligibleGroupIds.has(contribution.binding.externalGroupId)) continue;
-        await applyTeamGroupContributionInTx(tx, {
-            teamId: input.teamId,
+    const ineligible = contributions.filter(
+        (contribution) => !eligibleGroupIds.has(contribution.binding.externalGroupId),
+    );
+    if (ineligible.length === 0) return;
+    await applyTeamGroupContributionsBatchInTx(tx, {
+        teamId: input.teamId,
+        items: ineligible.map((contribution) => ({
             teamGroupId: contribution.teamGroupId,
             teamMembershipId: input.teamMembershipId,
-            contribution: { kind: "external", externalGroupBindingId: contribution.externalGroupBindingId },
-            desired: "absent",
-            // Removal never mints a horizon; retained union members keep theirs.
-            historyAccess: "from_membership",
-            sessionAccessImpacts: input.sessionAccessImpacts,
-        });
-    }
+            accountId: input.accountId,
+            contribution: { kind: "external" as const, externalGroupBindingId: contribution.externalGroupBindingId },
+            desired: "absent" as const,
+        })),
+        // Removal never mints a horizon; retained union members keep theirs.
+        historyAccess: "from_membership",
+        sessionAccessImpacts: input.sessionAccessImpacts,
+    });
 }
 
 export type ExternalGroupContributionResult =

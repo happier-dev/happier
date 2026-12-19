@@ -8,7 +8,10 @@ import {
 import type { SessionHistoryAccess } from "@/storage/enums.generated";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { mintSessionAccessStartsAt } from "../memberships/sessionHistory";
-import { advanceBrokerJobRevisionsForGroupInTx } from '../credentials/brokerJobWithdrawal';
+import {
+    advanceBrokerJobRevisionsForGroupInTx,
+    advanceBrokerJobRevisionsForGroupsInTx,
+} from '../credentials/brokerJobWithdrawal';
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 
@@ -641,8 +644,11 @@ export async function applyTeamGroupContributionsBatchInTx(
                 }
             }
         }
-        for (const teamGroupId of removedGroupIds) {
-            await advanceBrokerJobRevisionsForGroupInTx(tx, { teamId: input.teamId, teamGroupId });
+        if (removedGroupIds.size > 0) {
+            await advanceBrokerJobRevisionsForGroupsInTx(tx, {
+                teamId: input.teamId,
+                teamGroupIds: [...removedGroupIds],
+            });
         }
 
         return results;

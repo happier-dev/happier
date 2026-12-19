@@ -52,6 +52,39 @@ async function readReviewCandidateIdsInTx(tx: Tx, input: ReviewListRequestV1 & {
     const { sql: runtime, identifier: name, dialect: provider, mysql } = storageSql();
     const { col } = dialect();
     const { actorAccountId, limit, updated, needsDecision, workflowRunId, reviewIds, spaceId, spaceMembershipMode, sharedWithTeamId, scope } = input;
+    const usesSmart = spaceId === undefined || spaceMembershipMode === 'filter_or_manual';
+    let workflowRunReviewIds: string[] | undefined;
+    if (workflowRunId !== undefined && usesSmart) {
+        // Seek ReviewWorkflowRun_runId_idx and ReviewWorkflowRun_composedWorkflowRunId_idx
+        // directly instead of embedding a correlated OR EXISTS inside every grant arm.
+        const directLinks = await tx.reviewWorkflowRun.findMany({
+            where: { runId: workflowRunId },
+            select: { reviewId: true },
+        });
+        const composedLinks = await tx.reviewWorkflowRun.findMany({
+            where: { composedWorkflowRunId: workflowRunId },
+            select: { reviewId: true },
+        });
+        workflowRunReviewIds = [...new Set([
+            ...directLinks.map(link => link.reviewId),
+            ...composedLinks.map(link => link.reviewId),
+        ])];
+    }
+    const team = sharedWithTeamId === undefined
+        ? null
+        : await resolveTeamArtifactScopeInTx(tx, { actorAccountId, sharedWithTeamId, teamResourceKind: 'reviews' });
+    if (team && !team.ok) throw Object.assign(new Error(team.error), { code: team.error });
+    const effectiveWorkflowReviewIds = workflowRunReviewIds === undefined
+        ? undefined
+        : reviewIds === undefined
+            ? workflowRunReviewIds
+            : (() => {
+                const allowed = new Set(reviewIds);
+                return workflowRunReviewIds.filter(id => allowed.has(id));
+            })();
+    if (spaceId === undefined && effectiveWorkflowReviewIds !== undefined && effectiveWorkflowReviewIds.length === 0) {
+        return [];
+    }
     const artifactId = col('a', 'id');
     const accountId = col('a', 'accountId');
     const updatedAt = col('a', 'updatedAt');
@@ -59,8 +92,6 @@ async function readReviewCandidateIdsInTx(tx: Tx, input: ReviewListRequestV1 & {
     const metadata = { projectSourceId: input.projectSourceId, subjectKind: input.subjectKind, sourceKind: input.sourceKind,
         state: input.state, workflowId: input.workflowId, sourceSessionId: input.sourceSessionId };
     const smart = Object.entries(metadata).flatMap(([key, value]) => value === undefined ? [] : [sql`${col('m', key)} = ${value}`]);
-    if (workflowRunId !== undefined) smart.push(sql`EXISTS (SELECT 1 FROM ${name('ReviewWorkflowRun')} w
-        WHERE ${col('w', 'reviewId')} = ${artifactId} AND (${col('w', 'runId')} = ${workflowRunId} OR ${col('w', 'composedWorkflowRunId')} = ${workflowRunId}))`);
     if (updated?.op === 'between') smart.push(sql`${updatedAt} BETWEEN ${new Date(updated.fromMs)} AND ${new Date(updated.toMs)}`);
     else if (updated?.op === 'before') smart.push(sql`${updatedAt} < ${new Date(updated.atMs)}`);
     else if (updated?.op === 'after') smart.push(sql`${updatedAt} > ${new Date(updated.atMs)}`);
@@ -68,43 +99,88 @@ async function readReviewCandidateIdsInTx(tx: Tx, input: ReviewListRequestV1 & {
         const finding = sql`EXISTS (SELECT 1 FROM review_comments c WHERE c.review_id = ${artifactId} AND ${roots('c')} AND ${actionable('c')})`;
         smart.push(needsDecision ? finding : sql`NOT ${finding}`);
     }
-    let selection = smart;
+    let manual: ReturnType<typeof sql> | undefined;
     if (spaceId !== undefined) {
         const { some } = createArtifactResourceSpaceMembershipWhere({ accountId: actorAccountId, spaceId }).resourceSpaceMemberships;
-        const manual = sql`EXISTS (SELECT 1 FROM ${name('ResourceSpaceMembership')} s WHERE ${col('s', 'resourceId')} = ${artifactId}
+        manual = sql`EXISTS (SELECT 1 FROM ${name('ResourceSpaceMembership')} s WHERE ${col('s', 'resourceId')} = ${artifactId}
             AND ${col('s', 'accountId')} = ${some.accountId} AND ${col('s', 'spaceId')} = ${some.spaceId}
             AND ${col('s', 'resourceKind')} = ${some.resourceKind})`;
-        selection = spaceMembershipMode === 'filter_or_manual'
-            ? smart.length ? [sql`((${runtime.join(smart, ' AND ')}) OR ${manual})`] : []
-            : [manual];
     }
-    const common = [sql`${col('a', 'deletedAt')} IS NULL`, runtime.raw(artifactOrdinarySqlPredicate(mysql)), ...selection];
-    if (reviewIds !== undefined) common.push(sql`${artifactId} IN (${sqlTextSetSubquery(provider, reviewIds, 'utf8mb4_unicode_ci')})`);
-    if (before) common.push(sql`(${updatedAt} < ${before.updatedAt} OR (${updatedAt} = ${before.updatedAt} AND ${artifactId} < ${before.id}))`);
+    type SelectionBranch = Readonly<{ selection: readonly ReturnType<typeof sql>[]; applyReviewIds: boolean; hasIdFilter: boolean }>;
+    const branches: SelectionBranch[] = [];
+    if (effectiveWorkflowReviewIds !== undefined) {
+        const wfChunks = portableQueryChunks({
+            values: effectiveWorkflowReviewIds,
+            bindingsPerValue: team === null ? 2 : 1,
+            fixedBindings: 220,
+        });
+        for (const chunk of wfChunks) {
+            branches.push({
+                selection: [...smart, sql`${artifactId} IN (${runtime.join([...chunk])})`],
+                applyReviewIds: false,
+                hasIdFilter: true,
+            });
+        }
+        if (manual !== undefined) {
+            branches.push({ selection: [manual], applyReviewIds: true, hasIdFilter: false });
+        }
+    } else {
+        const selection = manual === undefined
+            ? smart
+            : spaceMembershipMode === 'filter_or_manual'
+                ? smart.length ? [sql`((${runtime.join(smart, ' AND ')}) OR ${manual})`] : []
+                : [manual];
+        branches.push({ selection, applyReviewIds: true, hasIdFilter: false });
+    }
     const owned = sql`${accountId} = ${actorAccountId}`;
     const open = scope === 'myWork' ? sql`${artifactId} IN (${openRequestedReviewIdsSql(actorAccountId)})` : undefined;
     const take = limit + 1;
-    const page = (where: readonly ReturnType<typeof sql>[]) => sql`
-        SELECT ${artifactId} AS id, ${updatedAt} AS ${name('updatedAt')}
-        FROM ${artifact} a JOIN ${name('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${artifactId}
-        WHERE ${runtime.join([...common, ...where], ' AND ')}
-        ORDER BY ${updatedAt} DESC, ${artifactId} DESC LIMIT ${take}`;
-    let candidateQuery;
-    if (sharedWithTeamId === undefined) {
-        const received = resourceGrantReceivedIdsSql({ actorAccountId, resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
-        const grants = sql`${received} UNION ALL SELECT a.${name('id')} FROM ${artifact} a WHERE ${artifactFolderAccessSqlPredicate(actorAccountId)}`;
-        const receivedPage = page([sql`${accountId} <> ${actorAccountId}`, sql`${artifactId} IN (${grants})`, ...(open ? [open] : [])]);
-        candidateQuery = sql`SELECT id FROM (
-            SELECT * FROM (${page([owned])}) owned_reviews
-            UNION ALL SELECT * FROM (${receivedPage}) received_reviews
-        ) admitted ORDER BY ${name('updatedAt')} DESC, id DESC LIMIT ${take}`;
-    } else {
-        const team = await resolveTeamArtifactScopeInTx(tx, { actorAccountId, sharedWithTeamId, teamResourceKind: 'reviews' });
-        if (!team.ok) throw Object.assign(new Error(team.error), { code: team.error });
-        const granted = sql`${artifactId} IN (SELECT c.${name('artifactId')} FROM (${team.candidates}) c)`;
-        candidateQuery = page([granted, ...(team.bucket ? [team.bucket] : []), ...(open ? [sql`(${owned} OR ${open})`] : [])]);
+    type CandidateRow = { id: string; updatedAt: Date | string | number | bigint };
+    const runBranch = async (branch: SelectionBranch): Promise<CandidateRow[]> => {
+        const common = [sql`${col('a', 'deletedAt')} IS NULL`, runtime.raw(artifactOrdinarySqlPredicate(mysql)), ...branch.selection];
+        if (branch.applyReviewIds && reviewIds !== undefined) {
+            common.push(sql`${artifactId} IN (${sqlTextSetSubquery(provider, reviewIds, 'utf8mb4_unicode_ci')})`);
+        }
+        if (before) common.push(sql`(${updatedAt} < ${before.updatedAt} OR (${updatedAt} = ${before.updatedAt} AND ${artifactId} < ${before.id}))`);
+        const page = (where: readonly ReturnType<typeof sql>[]) => sql`
+            SELECT ${artifactId} AS id, ${updatedAt} AS ${name('updatedAt')}
+            FROM ${artifact} a JOIN ${name('ReviewMetadata')} m ON ${col('m', 'artifactId')} = ${artifactId}
+            WHERE ${runtime.join([...common, ...where], ' AND ')}
+            ORDER BY ${updatedAt} DESC, ${artifactId} DESC LIMIT ${take}`;
+        let candidateQuery;
+        if (team === null) {
+            const received = resourceGrantReceivedIdsSql({ actorAccountId, resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
+            // When the branch already narrows Artifact by primary-key IDs (pre-resolved workflowRunId),
+            // evaluate folder access directly on the outer Artifact row instead of materializing an
+            // uncorrelated `SELECT a.id FROM Artifact a WHERE a.sharedFolderId IN (...)` subquery
+            // (which SQLite turns into a full-table `SCAN a` after ANALYZE when sharedFolderId is mostly NULL).
+            const receivedGrant = branch.hasIdFilter
+                ? sql`(${artifactId} IN (${received}) OR ${artifactFolderAccessSqlPredicate(actorAccountId)})`
+                : sql`${artifactId} IN (${received} UNION ALL SELECT a.${name('id')} FROM ${artifact} a WHERE ${artifactFolderAccessSqlPredicate(actorAccountId)})`;
+            const receivedPage = page([sql`${accountId} <> ${actorAccountId}`, receivedGrant, ...(open ? [open] : [])]);
+            candidateQuery = sql`SELECT id, ${name('updatedAt')} FROM (
+                SELECT * FROM (${page([owned])}) owned_reviews
+                UNION ALL SELECT * FROM (${receivedPage}) received_reviews
+            ) admitted ORDER BY ${name('updatedAt')} DESC, id DESC LIMIT ${take}`;
+        } else {
+            const granted = sql`${artifactId} IN (SELECT c.${name('artifactId')} FROM (${team.candidates}) c)`;
+            candidateQuery = page([granted, ...(team.bucket ? [team.bucket] : []), ...(open ? [sql`(${owned} OR ${open})`] : [])]);
+        }
+        return await tx.$queryRaw<CandidateRow[]>(candidateQuery);
+    };
+    if (branches.length === 1) {
+        return (await runBranch(branches[0]!)).map(row => row.id);
     }
-    return (await tx.$queryRaw<{ id: string }[]>(candidateQuery)).map(row => row.id);
+    const merged = new Map<string, { id: string; updatedAt: number }>();
+    for (const branch of branches) {
+        for (const row of await runBranch(branch)) {
+            if (!merged.has(row.id)) merged.set(row.id, { id: row.id, updatedAt: millis(row.updatedAt) });
+        }
+    }
+    return [...merged.values()]
+        .sort((left, right) => right.updatedAt - left.updatedAt || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0))
+        .slice(0, take)
+        .map(row => row.id);
 }
 
 export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { actorAccountId: string }): Promise<ReviewListResponseV1> {

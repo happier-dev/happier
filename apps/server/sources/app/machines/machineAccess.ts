@@ -71,7 +71,14 @@ export interface MachineAccessFacts {
 }
 const refusal = (code: MachineAccessRefusalCode): MachineAccessRefusalV1 => ({ kind: 'refused', code });
 
-const MACHINE_OPENING_HOST_FACTS_SELECT = {
+const MACHINE_OPENING_LEAN_MANAGED_RESOURCE_SELECT = {
+    select: {
+        id: true,
+        homeId: true,
+        ...MACHINE_RESOURCE_FACTS_SELECT.managedResource.select,
+    },
+} as const;
+const MACHINE_OPENING_ACCESS_SELECT = {
     id: true,
     kind: true,
     accountId: true,
@@ -85,11 +92,15 @@ const MACHINE_OPENING_HOST_FACTS_SELECT = {
     revokedAt: true,
     replacedAt: true,
     replacedByMachineId: true,
-    managedResource: true,
+    managedResource: MACHINE_OPENING_LEAN_MANAGED_RESOURCE_SELECT,
     account: MACHINE_RESOURCE_FACTS_SELECT.account,
 } as const;
+const MACHINE_OPENING_HOST_FACTS_SELECT = {
+    ...MACHINE_OPENING_ACCESS_SELECT,
+    managedResource: true,
+} as const;
 const MACHINE_OPENING_API_TOKEN_BOOTSTRAP_SELECT = {
-    ...MACHINE_OPENING_HOST_FACTS_SELECT,
+    ...MACHINE_OPENING_ACCESS_SELECT,
     runnerContentKeyBinding: true,
 } as const;
 const MACHINE_OPENING_BASE_SELECT = {
@@ -138,9 +149,10 @@ type MachineOpeningBaseRow = Omit<Prisma.MachineGetPayload<{ select: typeof MACH
         installationBinding?: Prisma.JsonValue | null;
         installationKeySelfBindingV1?: Uint8Array | null;
     }>;
+type MachineOpeningAccessRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_OPENING_ACCESS_SELECT }>;
 type MachineOpeningHostFactsRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_OPENING_HOST_FACTS_SELECT }>;
 type MachineOpeningApiTokenBootstrapRow = Prisma.MachineGetPayload<{ select: typeof MACHINE_OPENING_API_TOKEN_BOOTSTRAP_SELECT }>;
-type MachineOpeningQueryRow = (MachineOpeningBaseRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow) & MachineStoredContentBytesFields;
+type MachineOpeningQueryRow = (MachineOpeningBaseRow | MachineOpeningAccessRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow) & MachineStoredContentBytesFields;
 type MachineOpeningStorageRow = MachineOpeningQueryRow & Pick<MachineAdmissionFacts, 'grants'>;
 type MachineOpeningRow = MachineOpeningStorageRow & ReturnType<typeof projectResourceGrantRows<MachineOpeningStorageRow['grants'][number]>>;
 
@@ -594,7 +606,7 @@ export async function resolveMachineAccess(input: MachineActor) { return inReadS
 export async function readAccessibleMachineAccessInTx(tx: Tx, input: MachineActor): Promise<AccessibleMachineAccessV1 | null> {
     const openings = await readAccessibleMachineOpeningsInTx(tx, {
         actorAccountId: input.actorAccountId, machineIds: [input.machineId],
-        contentProjection: 'hostFacts', includeManagedWakeAvailability: false,
+        contentProjection: 'accessOnly', includeManagedWakeAvailability: false,
     });
     return openings.get(input.machineId)?.access ?? null;
 }
@@ -602,7 +614,7 @@ export async function readAccessibleMachineAccessInTx(tx: Tx, input: MachineActo
 export async function readMachineDataKeyForCallerInTx(tx: Tx, input: MachineActor): Promise<Uint8Array<ArrayBuffer> | null> {
     const openings = await readAccessibleMachineOpeningsInTx(tx, {
         actorAccountId: input.actorAccountId, machineIds: [input.machineId],
-        contentProjection: 'hostFacts', includeManagedWakeAvailability: false,
+        contentProjection: 'accessOnly', includeManagedWakeAvailability: false,
     });
     const opening = openings.get(input.machineId);
     return opening?.access.accessState === 'ready' ? opening.callerDataEncryptionKey : null;
@@ -749,6 +761,9 @@ function callerDataEncryptionKeyFromFacts(row: Pick<MachineFacts, 'id' | 'dataEn
     return key ? new Uint8Array(key) : null;
 }
 export function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAccessibleMachineOpeningsCommonInput & Readonly<{
+    contentProjection: 'accessOnly';
+}>): Promise<ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningAccessRow>>>;
+export function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAccessibleMachineOpeningsCommonInput & Readonly<{
     contentProjection: 'hostFacts';
 }>): Promise<ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningHostFactsRow>>>;
 export function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAccessibleMachineOpeningsCommonInput & Readonly<{
@@ -758,8 +773,8 @@ export function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAccessibleM
     contentProjection?: 'full' | 'actionBootstrap' | 'none';
 }>): Promise<ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningBaseRow>>>;
 export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAccessibleMachineOpeningsCommonInput & Readonly<{
-    contentProjection?: 'full' | 'hostFacts' | 'apiTokenBootstrap' | 'actionBootstrap' | 'none';
-}>): Promise<ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningBaseRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow>>> {
+    contentProjection?: 'full' | 'accessOnly' | 'hostFacts' | 'apiTokenBootstrap' | 'actionBootstrap' | 'none';
+}>): Promise<ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningBaseRow | MachineOpeningAccessRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow>>> {
     const result = new Map<string, AccessibleMachineOpening<MachineOpeningQueryRow>>();
     if (input.machineIds.length === 0) return result;
     const discoveryWhere = input.discovery ? {
@@ -767,15 +782,17 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
         ...(input.discovery.persistentOnly ? persistentMachineWhere : {}),
     } : {};
     const projection = input.contentProjection ?? 'full';
-    const baseSelect = projection === 'hostFacts'
-        ? MACHINE_OPENING_HOST_FACTS_SELECT
-        : projection === 'apiTokenBootstrap'
-            ? MACHINE_OPENING_API_TOKEN_BOOTSTRAP_SELECT
-            : projection === 'actionBootstrap'
-                ? MACHINE_OPENING_ACTION_BOOTSTRAP_SELECT
-                : input.includePresenceTransitions === false
-                    ? MACHINE_OPENING_WITHOUT_PRESENCE_SELECT
-                    : MACHINE_OPENING_BASE_SELECT;
+    const baseSelect = projection === 'accessOnly'
+        ? MACHINE_OPENING_ACCESS_SELECT
+        : projection === 'hostFacts'
+            ? MACHINE_OPENING_HOST_FACTS_SELECT
+            : projection === 'apiTokenBootstrap'
+                ? MACHINE_OPENING_API_TOKEN_BOOTSTRAP_SELECT
+                : projection === 'actionBootstrap'
+                    ? MACHINE_OPENING_ACTION_BOOTSTRAP_SELECT
+                    : input.includePresenceTransitions === false
+                        ? MACHINE_OPENING_WITHOUT_PRESENCE_SELECT
+                        : MACHINE_OPENING_BASE_SELECT;
     // An owner's grants cannot change their role; read base Machine rows first
     // and load grants only for foreign Machines when role resolution is needed.
     const machineSelect = { ...baseSelect,
@@ -878,7 +895,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
             && !(input.daemonStateScope === 'active' && !row.active && !opening.recipientWorkPending);
         opening.machine = finalizeOpeningMachineContent(row, decodeMetadata, decodeDaemonState);
     }
-    return result as ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningBaseRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow>>;
+    return result as ReadonlyMap<string, AccessibleMachineOpening<MachineOpeningBaseRow | MachineOpeningAccessRow | MachineOpeningHostFactsRow | MachineOpeningApiTokenBootstrapRow>>;
 }
 
 type MachineAdmissionsInput = Omit<MachineAdmissionInput, 'machineId'> & Readonly<{ machineIds: readonly string[] }>;

@@ -479,9 +479,7 @@ export type RevokeMachineInTxResult =
     | Readonly<{ ok: false; reason: "machine_not_found" }>
     | Readonly<{
         ok: true;
-        machine: Awaited<ReturnType<Tx["machine"]["update"]>> & Readonly<{
-            managedResource: Awaited<ReturnType<Tx["managedMachine"]["findUnique"]>>;
-        }>;
+        machine: Awaited<ReturnType<Tx["machine"]["update"]>>;
         deletedAccessKeys: number;
     }>;
 
@@ -491,14 +489,21 @@ export async function revokeMachineInTx(
 ): Promise<RevokeMachineInTxResult> {
     const machine = await tx.machine.findFirst({
         where: { accountId: params.accountId, id: params.machineId },
-        include: { managedResource: true },
-    }).then(decodeMachineStoredContent);
+        select: {
+            kind: true,
+            revokedAt: true,
+            replacedByMachineId: true,
+            deploymentAppDeploymentId: true,
+            dataEncryptionKey: true,
+            managedResource: { select: { id: true } },
+        },
+    });
     if (!machine) return { ok: false, reason: "machine_not_found" };
 
     const withdrawsContentReader = isPersistentMachine(machine) && !machine.revokedAt && !machine.replacedByMachineId
         && !machine.deploymentAppDeploymentId && !machine.managedResource && !isPlainMachineDataKeyMarker(machine.dataEncryptionKey);
     const revokedAt = machine.revokedAt ?? new Date();
-    let updated = machine;
+    let updated: Awaited<ReturnType<Tx["machine"]["update"]>> | undefined;
     let invalidatedSessionBindings: Readonly<{ accountId: string; sessionId: string }>[] = [];
     let deletedAccessKeys = 0;
 
@@ -522,7 +527,6 @@ export async function revokeMachineInTx(
                     },
                 },
                 data: { active: false, revokedAt, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
-                include: { managedResource: true },
             }).then(decodeMachineStoredContent);
             const deleted = await fencedTx.accessKey.deleteMany({
                 where: {
@@ -545,38 +549,41 @@ export async function revokeMachineInTx(
         },
     });
 
-    await revokeLegacyMachinePairingsInTx(tx, params.accountId, updated);
-    if (updated.signInId) await revokeAccountSignInInTx(tx, params.accountId, updated.signInId);
+    if (!updated) throw new Error("Revoked machine update did not execute");
+    const revokedMachine = updated;
+
+    await revokeLegacyMachinePairingsInTx(tx, params.accountId, revokedMachine);
+    if (revokedMachine.signInId) await revokeAccountSignInInTx(tx, params.accountId, revokedMachine.signInId);
     if (withdrawsContentReader) await completeAccountContentRootUpgradeInTx(tx, params.accountId);
-    await invalidateManagedWakeControllerInTx(tx, updated.id);
+    await invalidateManagedWakeControllerInTx(tx, revokedMachine.id);
     const cursor = await markAccountChanged(tx, {
         accountId: params.accountId,
         kind: "machine",
-        entityId: updated.id,
+        entityId: revokedMachine.id,
     });
 
     afterTx(tx, () => {
         eventRouter.disconnectMachineAndSessionSockets({
             accountId: params.accountId,
             machineId: params.machineId,
-            signInId: updated.signInId,
+            signInId: revokedMachine.signInId,
             sessionBindings: invalidatedSessionBindings,
         });
         eventRouter.emitUpdate({
             userId: params.accountId,
             payload: buildUpdateMachineUpdate(
-                updated.id,
+                revokedMachine.id,
                 cursor.resolveCursor(),
                 randomKeyNaked(12),
                 undefined,
                 undefined,
                 { active: false, revokedAt: revokedAt.getTime(), devcontainerChild: null },
             ),
-            recipientFilter: isPersistentMachine(updated)
+            recipientFilter: isPersistentMachine(revokedMachine)
                 ? { type: "user-scoped-only" }
-                : { type: "machine-scoped-only", machineId: updated.id },
+                : { type: "machine-scoped-only", machineId: revokedMachine.id },
         });
     });
 
-    return { ok: true, machine: updated, deletedAccessKeys };
+    return { ok: true, machine: revokedMachine, deletedAccessKeys };
 }

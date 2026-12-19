@@ -1212,7 +1212,16 @@ export async function requireManagedEnrollmentRowInTx(tx: Tx, retained: StoredMa
 export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollmentCorrelationV1, accountId: string, machineId: string,
     declarationBodies?: ManagedDeclarationBodies, signInId?: string): Promise<void> {
     const row = await requireManagedMachineRegistrationInTx(tx, { accountId, machineId, enrollment: input, declarationBodies });
-    const machine = await tx.machine.findUnique({ where: { id: machineId } }).then(decodeMachineStoredContent);
+    const machine = await tx.machine.findUnique({
+        where: { id: machineId },
+        select: {
+            id: true,
+            accountId: true,
+            installationId: true,
+            revokedAt: true,
+            replacedByMachineId: true,
+        },
+    });
     if (!machine || machine.accountId !== readManagedEnrollmentAccountId(row) || classifyMachineAvailabilityState(machine) !== "available") throw new ManagedMachineError("enrollment_retired");
     if (machine.id === row.controllerMachineId || machine.installationId === row.controllerInstallationId) throw new ManagedMachineError("resource_mismatch");
     if (row.enrolledMachineId && row.enrolledMachineId !== machineId) throw new ManagedMachineError("resource_mismatch");
@@ -1224,7 +1233,13 @@ export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollment
     const admitted = readManagedAdmissionState(row.admittedInput);
     const { replacementEnrollment, ...retainedAdmission } = admitted;
     if (replacementEnrollment && replacementEnrollment.machineId !== machineId) {
-        const previous = await tx.machine.findUnique({ where: { id: replacementEnrollment.machineId } }).then(decodeMachineStoredContent);
+        const previous = await tx.machine.findUnique({
+            where: { id: replacementEnrollment.machineId },
+            select: {
+                id: true,
+                accountId: true,
+            },
+        });
         if (!previous || previous.accountId !== readManagedEnrollmentAccountId(row)) throw new ManagedMachineError('resource_mismatch');
         await applyMachineReplacement({ tx, accountId, oldMachineId: previous.id,
             replacementMachineId: machineId, reason: 'managed_native_rebuild', source: 'automatic',

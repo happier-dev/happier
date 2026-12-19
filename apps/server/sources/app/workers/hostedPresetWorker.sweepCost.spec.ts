@@ -417,4 +417,228 @@ describe('hostedPresetWorker provider capability pre-mint guard (P-SW2-SW3-HOSTE
             restoreEnv(initialEnv);
         }
     });
+
+    it('fires a pure lifecycle timer deadline without scanning AutomationRun queues', async () => {
+        const initialEnv = snapshotEnv();
+        const harness = await createLightSqliteHarness({
+            tempDirPrefix: 'hosted-preset-lifecycle-timer-cost-',
+            initAuth: true,
+            initEncrypt: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: homeId },
+        });
+        const runScans: string[] = [];
+        const errors: unknown[] = [];
+        let stopObserving: (() => void) | undefined;
+        let worker: ReturnType<typeof startHostedPresetWorker> | undefined;
+        try {
+            const seeded = await seedHostedManagedSandbox({
+                pluginId: 'happier.machine.e2b',
+                localId: 'sandbox',
+                secretValue: 'e2b-secret',
+                choices: { templateId: 'base', timeoutSeconds: 3600 },
+                nativeResource: { sandboxId: 'e2b-timer-cut' },
+            });
+            await db.managedMachine.update({
+                where: { id: seeded.managedId },
+                data: { retention: { kind: 'deadline', at: Date.now() + 120, effect: 'stop' } },
+            });
+            let markStopped!: () => void;
+            const stopped = new Promise<void>(resolve => { markStopped = resolve; });
+            worker = startHostedPresetWorker({
+                serverRole: 'all',
+                redisEnabled: false,
+                fallbackPollMs: 60_000,
+                stopHostedMachine: async () => { markStopped(); },
+                onError: error => { errors.push(error); },
+            });
+            await worker.settled();
+
+            stopObserving = observeSqliteRequests({
+                before: ({ model, action, args }) => {
+                    if (model === 'AutomationRun' && action === 'findMany') {
+                        runScans.push(JSON.stringify(args));
+                    }
+                },
+            });
+            await stopped;
+            await worker.settled();
+
+            expect(errors).toEqual([]);
+            expect(runScans).toHaveLength(0);
+            const updated = await db.managedMachine.findUniqueOrThrow({ where: { id: seeded.managedId } });
+            expect(updated.desired).toBe('stop');
+        } finally {
+            stopObserving?.();
+            await worker?.stop();
+            await harness.close();
+            restoreEnv(initialEnv);
+        }
+    }, 60_000);
+
+    it('retries a failed orphan VM destroy (returning false) at the existing owner even after an intervening machine wake', async () => {
+        const initialEnv = snapshotEnv();
+        const harness = await createLightSqliteHarness({
+            tempDirPrefix: 'hosted-preset-orphan-retry-false-',
+            initAuth: true,
+            initEncrypt: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: homeId },
+        });
+        const errors: unknown[] = [];
+        let worker: ReturnType<typeof startHostedPresetWorker> | undefined;
+        try {
+            const seeded = await seedHostedManagedSandbox({
+                pluginId: 'happier.machine.e2b',
+                localId: 'sandbox',
+                secretValue: 'e2b-secret',
+                choices: { templateId: 'base', timeoutSeconds: 3600 },
+                nativeResource: { sandboxId: 'e2b-orphan-retry-false' },
+                allocation: 'bound',
+            });
+            // Unenrolled bound ManagedMachine whose admitted Run is terminal -> orphan reap candidate
+            // with no active lifecycle deadline.
+            await db.managedMachine.update({
+                where: { id: seeded.managedId },
+                data: { enrolledMachineId: null },
+            });
+            const now = new Date();
+            await db.automationRun.create({
+                data: {
+                    id: seeded.row.admittedActionRequestId,
+                    accountId: seeded.account.id,
+                    originKind: 'direct',
+                    automationId: null,
+                    causeKind: null,
+                    causeOccurredAt: null,
+                    workflowAcceptedSnapshotEnvelope: '{}',
+                    workflowCustodyState: 'pending',
+                    state: 'failed',
+                    scheduledAt: now,
+                    dueAt: now,
+                    finishedAt: now,
+                },
+            });
+
+            let destroyCalls = 0;
+            let markSecondDestroy!: () => void;
+            const secondDestroy = new Promise<void>(resolve => { markSecondDestroy = resolve; });
+            worker = startHostedPresetWorker({
+                serverRole: 'all',
+                redisEnabled: false,
+                fallbackPollMs: 120,
+                destroyHostedMachine: async (row) => {
+                    destroyCalls += 1;
+                    if (destroyCalls === 1) return false;
+                    await db.managedMachine.update({
+                        where: { id: row.id },
+                        data: { archivedAt: new Date() },
+                    });
+                    markSecondDestroy();
+                    return true;
+                },
+                onError: error => { errors.push(error); },
+            });
+            await worker.settled();
+            expect(destroyCalls).toBeGreaterThanOrEqual(1);
+
+            // An intervening non-lifecycle wake must never drop the pending orphan-reap retry.
+            emitHostedPresetWake({ kind: 'machine', machineId: `mach_unrelated_${randomUUID()}` });
+            await worker.settled();
+
+            const retryOutcome = await Promise.race([
+                secondDestroy.then(() => 'retried' as const),
+                new Promise<'timed_out'>(resolve => setTimeout(() => resolve('timed_out'), 2_500)),
+            ]);
+            expect(retryOutcome).toBe('retried');
+            await worker.settled();
+            expect(destroyCalls).toBe(2);
+            const archived = await db.managedMachine.findUniqueOrThrow({ where: { id: seeded.managedId } });
+            expect(archived.archivedAt).not.toBeNull();
+            expect(errors).toEqual([]);
+        } finally {
+            await worker?.stop();
+            await harness.close();
+            restoreEnv(initialEnv);
+        }
+    }, 60_000);
+
+    it('retries a failed orphan VM destroy (throwing a transient error) at the existing owner on the next recovery cycle', async () => {
+        const initialEnv = snapshotEnv();
+        const harness = await createLightSqliteHarness({
+            tempDirPrefix: 'hosted-preset-orphan-retry-throw-',
+            initAuth: true,
+            initEncrypt: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: homeId },
+        });
+        const errors: unknown[] = [];
+        let worker: ReturnType<typeof startHostedPresetWorker> | undefined;
+        try {
+            const seeded = await seedHostedManagedSandbox({
+                pluginId: 'happier.machine.e2b',
+                localId: 'sandbox',
+                secretValue: 'e2b-secret',
+                choices: { templateId: 'base', timeoutSeconds: 3600 },
+                nativeResource: { sandboxId: 'e2b-orphan-retry-throw' },
+                allocation: 'bound',
+            });
+            await db.managedMachine.update({
+                where: { id: seeded.managedId },
+                data: { enrolledMachineId: null },
+            });
+            const now = new Date();
+            await db.automationRun.create({
+                data: {
+                    id: seeded.row.admittedActionRequestId,
+                    accountId: seeded.account.id,
+                    originKind: 'direct',
+                    automationId: null,
+                    causeKind: null,
+                    causeOccurredAt: null,
+                    workflowAcceptedSnapshotEnvelope: '{}',
+                    workflowCustodyState: 'pending',
+                    state: 'failed',
+                    scheduledAt: now,
+                    dueAt: now,
+                    finishedAt: now,
+                },
+            });
+
+            let destroyCalls = 0;
+            let markSecondDestroy!: () => void;
+            const secondDestroy = new Promise<void>(resolve => { markSecondDestroy = resolve; });
+            const transientError = new Error('transient e2b destroy 503');
+            worker = startHostedPresetWorker({
+                serverRole: 'all',
+                redisEnabled: false,
+                fallbackPollMs: 80,
+                destroyHostedMachine: async (row) => {
+                    destroyCalls += 1;
+                    if (destroyCalls === 1) throw transientError;
+                    await db.managedMachine.update({
+                        where: { id: row.id },
+                        data: { archivedAt: new Date() },
+                    });
+                    markSecondDestroy();
+                    return true;
+                },
+                onError: error => { errors.push(error); },
+            });
+            await worker.settled();
+            expect(destroyCalls).toBeGreaterThanOrEqual(1);
+
+            const retryOutcome = await Promise.race([
+                secondDestroy.then(() => 'retried' as const),
+                new Promise<'timed_out'>(resolve => setTimeout(() => resolve('timed_out'), 2_500)),
+            ]);
+            expect(retryOutcome).toBe('retried');
+            await worker.settled();
+            expect(destroyCalls).toBe(2);
+            const archived = await db.managedMachine.findUniqueOrThrow({ where: { id: seeded.managedId } });
+            expect(archived.archivedAt).not.toBeNull();
+            expect(errors).toEqual([transientError]);
+        } finally {
+            await worker?.stop();
+            await harness.close();
+            restoreEnv(initialEnv);
+        }
+    }, 60_000);
 });

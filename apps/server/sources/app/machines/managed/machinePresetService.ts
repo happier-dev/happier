@@ -112,6 +112,12 @@ function readPresetRecipientEnvelopeRows(recipients: ManagedMachinePresetV1['rec
     }
 }
 
+const PRESET_MUTATION_LOCK_DISCOVERY_SELECT = {
+    custodianAccountId: true,
+    teamId: true,
+    controllerMachineId: true,
+} as const satisfies Prisma.ManagedMachinePresetSelect;
+
 function ownerOf(row: Pick<StoredPreset, 'teamId' | 'custodianAccountId'>): ManagedMachinePresetV1["owner"] {
     return row.teamId ? { kind: "team", teamId: row.teamId } : { kind: "account", accountId: row.custodianAccountId ?? "" };
 }
@@ -283,7 +289,10 @@ export async function rewriteMachinePresetContentInTx(tx: Tx, input: Readonly<{
     expectedRevision: number;
     replacement: Pick<ManagedMachinePresetV1, 'content' | 'recipients'>;
 }>): Promise<Readonly<{ kind: 'saved'; revision: number }> | Readonly<{ kind: 'conflict'; currentRevision: number }> | Readonly<{ kind: 'not_found' }>> {
-    const discovered = await tx.managedMachinePreset.findUnique({ where: { id: input.presetId } });
+    const discovered = await tx.managedMachinePreset.findUnique({
+        where: { id: input.presetId },
+        select: PRESET_MUTATION_LOCK_DISCOVERY_SELECT,
+    });
     if (!discovered) return { kind: 'not_found' };
     await acquirePresetMutationAccountsInTx(tx, {
         actorAccountId: input.context.accountId,
@@ -1253,7 +1262,10 @@ async function updatePreparedPresetContentInTx(tx: Tx, row: StoredPreset, curren
 export async function updateMachinePreset(params: PresetPreparationContext & Readonly<{ input: ManagedMachinePresetUpdateInputV1 }>): Promise<PresetMutationResultV1> {
     const input = ManagedMachinePresetUpdateInputV1Schema.parse(params.input);
     try { return await inTx(async tx => {
-        const discovered = await tx.managedMachinePreset.findFirst({ where: { id: input.id, homeId: input.homeId } });
+        const discovered = await tx.managedMachinePreset.findFirst({
+            where: { id: input.id, homeId: input.homeId },
+            select: PRESET_MUTATION_LOCK_DISCOVERY_SELECT,
+        });
         if (discovered) await acquirePresetMutationAccountsInTx(tx, { actorAccountId: params.accountId, owner: ownerOf(discovered),
             controllerMachineIds: [...(discovered.controllerMachineId ? [discovered.controllerMachineId] : []), ...(input.patch.controller ? [input.patch.controller.machineId] : [])] });
         const row = discovered ? await tx.managedMachinePreset.findFirst({ where: { id: input.id, homeId: input.homeId } }) : null;
@@ -1331,7 +1343,10 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
 /** Archive follows admitted image cleanup; acquired rows and capacity are untouched. */
 async function setArchived(params: PresetPreparationContext & Readonly<{ input: ManagedMachinePresetRevisionInputV1 }>, archived: boolean): Promise<PresetMutationResultV1> {
     try { return await inTx(async tx => {
-        const discovered = await tx.managedMachinePreset.findFirst({ where: { id: params.input.id, homeId: params.input.homeId } });
+        const discovered = await tx.managedMachinePreset.findFirst({
+            where: { id: params.input.id, homeId: params.input.homeId },
+            select: PRESET_MUTATION_LOCK_DISCOVERY_SELECT,
+        });
         if (discovered) await acquirePresetMutationAccountsInTx(tx, { actorAccountId: params.accountId, owner: ownerOf(discovered),
             controllerMachineIds: discovered.controllerMachineId ? [discovered.controllerMachineId] : [] });
         const row = discovered ? await tx.managedMachinePreset.findFirst({ where: { id: params.input.id, homeId: params.input.homeId } }) : null;

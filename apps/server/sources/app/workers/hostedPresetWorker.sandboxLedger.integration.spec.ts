@@ -12,6 +12,7 @@ import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { startHostedPresetWorker } from './hostedPresetWorker';
 
 const homeId = `srv_${'m'.repeat(32)}`;
@@ -908,6 +909,55 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             expect(boundRun.assignments).toHaveLength(1);
         } finally {
             await raceWorker.stop();
+        }
+    });
+
+    it('begins a cold hosted sandbox lease in one HostedSandboxLease UPDATE instead of overwriting a redundant resource record in the same TX', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`,
+            accountId: account.id,
+            kind: 'included',
+            credits: 2_000,
+            createdAt: new Date(),
+        }));
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'stop' });
+        await admitRunForPreset(account.id, presetId);
+
+        let leaseUpdates = 0;
+        const stopObserving = observeSqliteRequests({
+            before: ({ model, action }) => {
+                if (model === 'HostedSandboxLease' && action === 'updateMany') {
+                    leaseUpdates += 1;
+                }
+            },
+        });
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            provisionSandbox: async () => ({
+                nativeResource: { sandboxId: 'e2b-cold-single-update' },
+                installationId: `inst_${randomUUID()}`,
+                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            }),
+            sandboxPool: {
+                globalDailyLimitUsd: 5,
+                providerRates: { e2b: 0.4 },
+            },
+            onError: error => { throw error; },
+        });
+        try {
+            await worker.settled();
+            const lease = await db.hostedSandboxLease.findFirstOrThrow({
+                where: { accountId: account.id },
+            });
+            expect(lease.status).toBe('running');
+            expect(lease.providerResourceId).toBe('e2b-cold-single-update');
+            expect(lease.startedAt).not.toBeNull();
+            expect(leaseUpdates).toBe(1);
+        } finally {
+            stopObserving();
+            await worker.stop();
         }
     });
 });

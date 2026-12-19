@@ -16,7 +16,7 @@ import { projectArtifactSourceReadersFromFacts } from '@/app/artifacts/artifactS
 import { readArtifactsForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { deploymentFailure, projectDeploymentSourceAdmission, type DeploymentAuthentication, type DeploymentFailure } from './deploymentAdmission';
-import { projectDeploymentEnvironmentHeader, type DeploymentEnvironmentRow } from './deploymentEnvironmentService';
+import { DEPLOYMENT_ENVIRONMENT_HEADER_SELECT, projectDeploymentEnvironmentHeader, type DeploymentEnvironmentHeaderRow } from './deploymentEnvironmentService';
 import { projectDeploymentDomainHeader } from './deploymentDomainService';
 import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
@@ -27,7 +27,7 @@ import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincip
 type Kind = 'domains' | 'data';
 type Input = DeploymentDomainPageInputV1 | DeploymentDataPageInputV1;
 type RuntimeTargetLinkRow = Parameters<typeof projectDeploymentTargetHeader>[0];
-type Environment = DeploymentEnvironmentRow & {
+type Environment = DeploymentEnvironmentHeaderRow & {
     principals: DeploymentEnvironmentPrincipalRow[];
     previewCompanionOfEnvironment: { previewTemplateEnvironmentId: string | null } | null;
     runtimeTargetLink?: RuntimeTargetLinkRow | null;
@@ -56,9 +56,21 @@ async function capturePostgresPage(tx: Tx, actorAccountId: string, input: Input,
     const rows = await tx.$queryRaw<Capture[]>(sql`WITH ${sourceScope.ctes}, page AS MATERIALIZED (
         SELECT ${key} AS key, e."projectSourceId", e."contentArtifactId" AS "environmentArtifactId",
             ${kind === 'domains' ? sql`d."contentArtifactId"` : sql`NULL::text`} AS "domainArtifactId",
-            to_jsonb(e) || jsonb_build_object(
+            jsonb_build_object(
+                'id', e."id", 'projectSourceId', e."projectSourceId", 'createdByAccountId', e."createdByAccountId",
+                'revision', e."revision", 'protection', e."protection", 'purpose', e."purpose",
+                'previewTemplateEnvironmentId', e."previewTemplateEnvironmentId", 'previewRepositoryId', e."previewRepositoryId",
+                'previewPullRequestId', e."previewPullRequestId", 'previewTargetLinkId', e."previewTargetLinkId",
+                'previewCompanionOfEnvironmentId', e."previewCompanionOfEnvironmentId", 'deployerMode', e."deployerMode",
+                'dataEditorMode', e."dataEditorMode", 'dataAgentAccess', e."dataAgentAccess",
+                'controllerMachineId', e."controllerMachineId", 'buildMachineId', e."buildMachineId",
+                'edgeMachineId', e."edgeMachineId", 'telemetryMachineId', e."telemetryMachineId",
+                'telemetryEventsEnabled', e."telemetryEventsEnabled", 'runtimeTargetLinkId', e."runtimeTargetLinkId",
+                'contentArtifactId', e."contentArtifactId", 'contentHeaderVersion', e."contentHeaderVersion",
+                'contentBodyVersion', e."contentBodyVersion",
                 'createdAt', EXTRACT(EPOCH FROM e."createdAt") * 1000, 'updatedAt', EXTRACT(EPOCH FROM e."updatedAt") * 1000,
-                'deletedAt', EXTRACT(EPOCH FROM e."deletedAt") * 1000,
+                'deletedAt', EXTRACT(EPOCH FROM e."deletedAt") * 1000
+            ) || jsonb_build_object(
                 'principals', COALESCE((SELECT jsonb_agg(jsonb_build_object('purpose', dp."purpose", 'principalKind', dp."principalKind",
                         'principalId', dp."principalId", 'principalTeamId', dp."principalTeamId"))
                     FROM "DeploymentEnvironmentDeployer" dp WHERE dp."environmentId" = e."id"), '[]'::jsonb),
@@ -114,9 +126,11 @@ async function capturePortablePage(
     dialect: 'sqlite' | 'mysql',
     sourceScopeWhere: Prisma.Sql,
 ): Promise<Candidate[]> {
-    const include = { principals: deploymentEnvironmentPrincipalSelect,
+    const baseEnvironmentSelect = {
+        ...DEPLOYMENT_ENVIRONMENT_HEADER_SELECT,
+        principals: deploymentEnvironmentPrincipalSelect,
         previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
-        ...(kind === 'data' ? { runtimeTargetLink: { include: { machines: { orderBy: { position: 'asc' as const } } } } } : {}) } as const;
+    } as const satisfies Prisma.DeploymentEnvironmentSelect;
     const identifiers = (fragment: string) => prismaRuntime.raw(dialect === 'mysql' ? fragment.replaceAll('"', '`') : fragment);
     const sourceFilter = input.projectSourceId ? prismaRuntime.sql`AND ${identifiers('e."projectSourceId"')} = ${input.projectSourceId}` : prismaRuntime.empty;
     const domainIds = kind === 'domains' && 'domainIds' in input && input.domainIds !== undefined ? [...new Set(input.domainIds)] : undefined;
@@ -158,11 +172,20 @@ async function capturePortablePage(
     }
     if (ids.length === 0) return [];
     if (kind === 'domains') {
-        return (await tx.deploymentDomain.findMany({ where: { id: { in: ids } }, include: { environment: { include } }, orderBy: { id: 'asc' } }))
-            .map(row => ({ key: row.id, environment: row.environment, domain: row, environmentArtifact: null, domainArtifact: null }));
+        return (await tx.deploymentDomain.findMany({
+            where: { id: { in: ids } },
+            include: { environment: { select: baseEnvironmentSelect } },
+            orderBy: { id: 'asc' },
+        })).map(row => ({ key: row.id, environment: row.environment, domain: row, environmentArtifact: null, domainArtifact: null }));
     }
-    return (await tx.deploymentEnvironment.findMany({ where: { id: { in: ids } }, include, orderBy: { id: 'asc' } }))
-        .map(row => ({ key: row.id, environment: row, domain: null, environmentArtifact: null, domainArtifact: null }));
+    return (await tx.deploymentEnvironment.findMany({
+        where: { id: { in: ids } },
+        select: {
+            ...baseEnvironmentSelect,
+            runtimeTargetLink: { include: { machines: { orderBy: { position: 'asc' } } } },
+        },
+        orderBy: { id: 'asc' },
+    })).map(row => ({ key: row.id, environment: row, domain: null, environmentArtifact: null, domainArtifact: null }));
 }
 
 function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kind: 'domains', authentication: DeploymentAuthentication): Promise<DeploymentDomainPageSuccessV1 | DeploymentFailure>;

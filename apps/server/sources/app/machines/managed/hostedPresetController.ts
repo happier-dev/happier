@@ -244,8 +244,43 @@ export function computeHostedPresetAcquireRequestEnvelopeDigest(input: Readonly<
     return hash.digest('hex');
 }
 
+const HOSTED_PRESET_PLACEMENT_PIN_MANAGED_SELECT = {
+    id: true,
+    homeId: true,
+    custodianAccountId: true,
+    controllerMachineId: true,
+    controllerInstallationId: true,
+    admittedActionRequestId: true,
+    presetId: true,
+    creationState: true,
+    archivedAt: true,
+    allocation: true,
+    admittedInput: true,
+    launch: true,
+    resource: true,
+} as const satisfies Prisma.ManagedMachineSelect;
+
+type HostedPresetPlacementPinManagedRow = Pick<
+    StoredManagedMachine,
+    keyof typeof HOSTED_PRESET_PLACEMENT_PIN_MANAGED_SELECT
+>;
+
+type HostedPresetSandboxEscrowManagedRow = Pick<
+    StoredManagedMachine,
+    | 'homeId'
+    | 'custodianAccountId'
+    | 'admittedActionRequestId'
+    | 'presetId'
+    | 'controllerMachineId'
+    | 'controllerInstallationId'
+    | 'creationState'
+    | 'archivedAt'
+    | 'admittedInput'
+    | 'launch'
+>;
+
 /** Opens the exact allocation snapshot with the current arm's copy key. */
-export async function openHostedPresetSandboxEscrowInTx(tx: Tx, job: HostedPresetControllerJobCapability, managed: StoredManagedMachine) {
+export async function openHostedPresetSandboxEscrowInTx(tx: Tx, job: HostedPresetControllerJobCapability, managed: HostedPresetSandboxEscrowManagedRow) {
     const armingGrantId = job.hostedEscrowArmingGrantId;
     if (!armingGrantId || job.homeId !== managed.homeId || job.requesterAccountId !== managed.custodianAccountId
         || job.requestId !== managed.admittedActionRequestId || job.presetId !== managed.presetId
@@ -711,13 +746,16 @@ async function readHostedPresetPlacementPinCoreInTx(
         runId: string;
         escrowJob?: HostedPresetControllerJobCapability;
     }>,
-    preloaded?: Readonly<{ loadedManaged?: StoredManagedMachine; homeIdVerified?: boolean }>,
+    preloaded?: Readonly<{ loadedManaged?: HostedPresetPlacementPinManagedRow; homeIdVerified?: boolean }>,
 ): Promise<HostedPlacementPinV1 | null> {
     if (!preloaded?.homeIdVerified && await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
     const [managed, run] = await Promise.all([
         preloaded?.loadedManaged
             ? Promise.resolve(preloaded.loadedManaged)
-            : tx.managedMachine.findUnique({ where: { id: input.managedId } }),
+            : tx.managedMachine.findUnique({
+                where: { id: input.managedId },
+                select: HOSTED_PRESET_PLACEMENT_PIN_MANAGED_SELECT,
+            }),
         tx.automationRun.findUnique({
             where: { id: input.runId },
             select: {

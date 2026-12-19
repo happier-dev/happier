@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import type { Prisma } from '@prisma/client';
 import { DeploymentTeardownDispositionV1Schema, computeDeploymentTransitionRequestDigestV1,
     hasDeploymentReceiptContentV1,
     selectDeploymentTeardownDomainScopeV1,
@@ -70,6 +71,35 @@ function retainedDomainTeardownFailure() {
             remedy: "Remove this Environment's Domains first, then tear down" },
         failureCause: projectActionFailureCauseV1(new Error('unsupported_action'), 'deployment.teardown.admission') };
 }
+export const DEPLOYMENT_RECEIPT_HEADER_SELECT = {
+    id: true,
+    environmentId: true,
+    targetLinkId: true,
+    revision: true,
+    operation: true,
+    state: true,
+    requestKey: true,
+    requestedByAccountId: true,
+    actionOperationId: true,
+    contentArtifactId: true,
+    contentHeaderVersion: true,
+    contentBodyVersion: true,
+    originRunId: true,
+    approvalProfileId: true,
+    acceptedControllerMachineId: true,
+    acceptedControllerInstallationId: true,
+    acceptedBuildMachineId: true,
+    acceptedBuildInstallationId: true,
+    predecessorDeploymentId: true,
+    restoreBackupId: true,
+    rollbackOfDeploymentId: true,
+    promotedFromDeploymentId: true,
+    cancelRequestedAt: true,
+    requestedAt: true,
+    startedAt: true,
+    settledAt: true,
+} as const satisfies Prisma.DeploymentSelect;
+
 export type DeploymentReceiptHeaderRow = Pick<
     Receipt,
     | 'id' | 'environmentId' | 'targetLinkId' | 'revision' | 'operation' | 'state'
@@ -274,7 +304,10 @@ export async function settleDeploymentsOnControllerOffline(machineId: string, we
 }
 
 export function readDeploymentReceiptByRequestKeyInTx(tx: Tx, environmentId: string, requestKey: string) {
-    return tx.deployment.findUnique({ where: { environmentId_requestKey: { environmentId, requestKey } } });
+    return tx.deployment.findUnique({
+        where: { environmentId_requestKey: { environmentId, requestKey } },
+        select: DEPLOYMENT_RECEIPT_HEADER_SELECT,
+    });
 }
 
 /** Admission reserves one Environment receipt slot; it never dispatches or observes an effect. */

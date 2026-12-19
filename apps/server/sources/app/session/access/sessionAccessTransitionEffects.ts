@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { notifySessionHumanPresenceAccessChanged } from "@/app/session/humanPresence/sessionHumanPresenceService";
-import { markAccountsChanged, markSessionAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
+import { markAccountProjectionChanges, markSessionAccountsChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx, type SessionAccountCursorLockOptions } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { tombstoneSessionDraftsForSessionsInTx } from "@/app/account/sessionDrafts/sessionDraftService";
 import { removeRevokedAccountSessionFollowsInTx } from "@/app/session/follow/accountFollowService";
@@ -153,24 +153,41 @@ export async function applySessionAccessTransitionsEffectsInTx(tx: Tx, transitio
         await acquireSessionAccessTransitionCursorLocksInTx(tx, unfencedSessionIds, [...unfencedAccountIds]);
     }
     const publications: AccountChangePublication[] = [];
-    for (const transition of transitions) {
-        const { sessionId } = transition;
-        const { grantedAccountIds } = effectsBySession.get(sessionId)!;
-        if (grantedAccountIds.length === 0) continue;
+    const grantedTransitions = transitions.filter(
+        transition => effectsBySession.get(transition.sessionId)!.grantedAccountIds.length > 0,
+    );
+    if (grantedTransitions.length > 0) {
         // Membership and Account-status transitions can grow a Session's audience
         // without changing its owner's own access projection. The owner holds the
         // work this creates: a retained layout-0 upgrade, or recipient keys for an
         // E2EE Session. The wake names no recipient; the audience census decides.
         // The existing Session audience fence already includes that owner.
-        const candidate = await tx.session.findFirst({
-            where: { id: sessionId, OR: [SESSION_METADATA_PRIVACY_UPGRADE_SOURCE_WHERE, { encryptionMode: "e2ee" }] },
-            select: { accountId: true },
-        });
-        if (candidate && grantedAccountIds.some(accountId => accountId !== candidate.accountId)
-            && !transition.additionalPublicationAccountIds?.includes(candidate.accountId)) {
-            publications.push(...await markAccountsChanged(tx, {
-                accountIds: [candidate.accountId], kind: "share", entityId: sessionId,
-            }));
+        const candidateOwnerBySessionId = new Map<string, string>();
+        const grantedSessionIds = [...new Set(grantedTransitions.map(transition => transition.sessionId))];
+        for (const chunk of portableQueryChunks({ values: grantedSessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            const candidates = await tx.session.findMany({
+                where: {
+                    id: { in: [...chunk] },
+                    OR: [SESSION_METADATA_PRIVACY_UPGRADE_SOURCE_WHERE, { encryptionMode: "e2ee" }],
+                },
+                select: { id: true, accountId: true },
+            });
+            for (const candidate of candidates) {
+                candidateOwnerBySessionId.set(candidate.id, candidate.accountId);
+            }
+        }
+        const shareRecipientsBySession = new Map<string, readonly string[]>();
+        for (const transition of grantedTransitions) {
+            const { sessionId } = transition;
+            const ownerAccountId = candidateOwnerBySessionId.get(sessionId);
+            const { grantedAccountIds } = effectsBySession.get(sessionId)!;
+            if (ownerAccountId && grantedAccountIds.some(accountId => accountId !== ownerAccountId)
+                && !transition.additionalPublicationAccountIds?.includes(ownerAccountId)) {
+                shareRecipientsBySession.set(sessionId, [ownerAccountId]);
+            }
+        }
+        if (shareRecipientsBySession.size > 0) {
+            publications.push(...await markAccountProjectionChanges(tx, "share", shareRecipientsBySession));
         }
     }
     // Only final read-access loss retires the person's own draft; Edit-to-View
