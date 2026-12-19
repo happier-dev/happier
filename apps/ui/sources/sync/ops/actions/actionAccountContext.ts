@@ -5,6 +5,7 @@ import { pick } from 'zod/mini';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { TokenStorage, areCredentialsEqual, isTokenOnlyAuthCredentials, withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
@@ -1401,8 +1402,24 @@ export async function withActionAccountRequestSignal<TResult>(
     finally { merged.dispose(); retirement.dispose(); }
 }
 
+export function isCompletedHomeOpenApproval(request: ApprovalRequest, writeBasis: DecryptedArtifact | null): boolean {
+    const continuationCompleted = request.actionId === 'account.home_continuation.invoke' && request.status === 'executed'
+        && request.execution?.ok === true && typeof request.execution.result === 'object' && request.execution.result !== null
+        && 'status' in request.execution.result && request.execution.result.status === 'completed';
+    // The terminal projection discards its operands. The acknowledged execution claim retains the admitted operation.
+    const claim = continuationCompleted && writeBasis?.header && typeof writeBasis.body === 'string'
+        ? approvalArtifactBodyMatchesHeaderV1(writeBasis.header, writeBasis.body) : null;
+    const claimedInput = claim?.family === 'built_in' && claim.request.status === 'executing'
+        && claim.request.actionId === request.actionId ? claim.request.actionArgs : null;
+    return typeof claimedInput === 'object' && claimedInput !== null
+        && 'operation' in claimedInput && claimedInput.operation === 'open';
+}
+
 /** Only the Home-open ACK, or a decided terminal outcome whose invoking intent ended, may outlive its invocation signal/lifetime. */
-export async function captureApprovalSettlementAccount(original: LazyActionAccountContext, request: ApprovalRequest) {
+export async function captureApprovalSettlementAccount(
+    original: LazyActionAccountContext, request: ApprovalRequest, writeBasis: DecryptedArtifact | null,
+    trigger: 'before_write' | 'after_scope_refusal' = 'before_write',
+) {
     if (request.v !== 2 || request.executionOriginV1.accountId !== original.accountId
         || !areServerProfileIdentifiersEquivalent(request.executionOriginV1.serverId, original.serverId)) return null;
     // The invoking intent (for example a Settings write cancelled by a
@@ -1411,11 +1428,9 @@ export async function captureApprovalSettlementAccount(original: LazyActionAccou
     // signal is released from the final Artifact CAS.
     const intentEnded = original.accountOnlyLifetime.isCurrent() && original.invocationSignal?.aborted === true
         && (request.status === 'executed' || request.status === 'failed' || request.status === 'outcome_unknown');
-    const homeOpenAck = !original.accountLifetime.isCurrent() && request.actionId === 'account.home_continuation.invoke' && request.status === 'executed'
-        && request.execution?.ok === true && typeof request.actionArgs === 'object' && request.actionArgs !== null
-        && 'operation' in request.actionArgs && request.actionArgs.operation === 'open'
-        && typeof request.execution.result === 'object' && request.execution.result !== null
-        && 'status' in request.execution.result && request.execution.result.status === 'completed';
+    // The transport can refuse a stale generation before the local lifetime observes it.
+    const homeOpenAck = (!original.accountLifetime.isCurrent() || trigger === 'after_scope_refusal')
+        && isCompletedHomeOpenApproval(request, writeBasis);
     // The original context keeps the encryption it was captured with; the Account and this request are Plain now.
     // A decided request no longer holds its input, so its result says what happened.
     const settingsOutcome = request.actionId === 'settings.invoke' && request.status === 'executed' && request.execution?.ok === true
@@ -1424,12 +1439,18 @@ export async function captureApprovalSettlementAccount(original: LazyActionAccou
         && typeof settingsOutcome.value === 'object' && settingsOutcome.value !== null && 'mode' in settingsOutcome.value
         && settingsOutcome.value.mode === 'plain';
     if (!intentEnded && !homeOpenAck && !encryptionTurnedOff) return null;
-    const settlement = await captureLazyActionAccountContext(original.serverId, intentEnded ? undefined : original.invocationSignal);
-    if (settlement.accountId !== original.accountId || settlement.endpointUrl !== original.endpointUrl
-        || settlement.serverIdentityId !== original.serverIdentityId || !(retainsHomeAccountCredential(original.credentials, settlement.credentials)
-            // Turning encryption off keeps the bearer and key bytes and only marks the keys historical.
-            || encryptionTurnedOff && !isTokenOnlyAuthCredentials(original.credentials)
-                && retainsHomeAccountCredential(withAccountE2eeCustody(original.credentials, 'historical'), settlement.credentials))) {
+    const settlement = await captureLazyActionAccountContext(
+        original.serverId, intentEnded ? undefined : original.invocationSignal, undefined, original.accountLifetime.scope,
+    );
+    // The successful Home-open receipt belongs to the admitted Home and Account across bearer rotation.
+    // Other settlements still require continuity of the captured credential material.
+    const retainsSettlementCredential = homeOpenAck
+        || retainsHomeAccountCredential(original.credentials, settlement.credentials)
+        // Turning encryption off keeps the bearer and key bytes and only marks the keys historical.
+        || encryptionTurnedOff && !isTokenOnlyAuthCredentials(original.credentials)
+            && retainsHomeAccountCredential(withAccountE2eeCustody(original.credentials, 'historical'), settlement.credentials);
+    if (settlement.endpointUrl !== original.endpointUrl || settlement.serverIdentityId !== original.serverIdentityId
+        || !retainsSettlementCredential) {
         settlement.dispose();
         throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
     }

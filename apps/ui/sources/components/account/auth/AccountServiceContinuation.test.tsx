@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { encodeBase64 } from '@/encryption/base64';
@@ -274,11 +275,12 @@ describe('exact invoking-surface continuation', () => {
         { cancelOriginal: true, secondCard: false },
         { cancelOriginal: false, secondCard: true },
         { cancelOriginal: false, secondCard: false, requestApproval: true },
-        { cancelOriginal: false, secondCard: false, requestApproval: true, revokeCredential: true },
+        { cancelOriginal: false, secondCard: false, requestApproval: true, replacementAccountId: 'alice' },
+        { cancelOriginal: false, secondCard: false, requestApproval: true, replacementAccountId: 'bob' },
         { cancelOriginal: false, secondCard: false, requestApproval: true, cancelDecision: true },
-    ])('opens a Home from the actual authenticated mounted continuation despite its authorized focus change ($cancelOriginal cancellation, $secondCard second card, $requestApproval approval, $revokeCredential revocation, $cancelDecision decision cancellation)', async ({ cancelOriginal, secondCard, requestApproval, revokeCredential, cancelDecision }) => {
+    ])('opens a Home from the actual authenticated mounted continuation despite its authorized focus change ($cancelOriginal cancellation, $secondCard second card, $requestApproval approval, $replacementAccountId vault replacement, $cancelDecision decision cancellation)', async ({ cancelOriginal, secondCard, requestApproval, replacementAccountId, cancelDecision }) => {
         // Only the credential-read race needs an asynchronous OS vault; the other cases remain browser flows.
-        const vault = revokeCredential ? createDesktopSecureStorageBoundary() : null;
+        const vault = replacementAccountId ? createDesktopSecureStorageBoundary() : null;
         let nativeReadGate: Promise<void> | null = null;
         let nativeReadStarted = false;
         let targetScopeId = '';
@@ -305,7 +307,7 @@ describe('exact invoking-surface continuation', () => {
             } });
         try {
         let rotatedVaultEntry: readonly [string, string] | undefined;
-        if (vault) {
+        if (vault && replacementAccountId) {
             const storedEntry = [...vault.values.entries()].find(([, value]) => {
                 try { return parseAuthCredentials(JSON.parse(value))?.token === connection.credentials.token; }
                 catch { return false; }
@@ -314,16 +316,22 @@ describe('exact invoking-surface continuation', () => {
             const stored = parseAuthCredentials(JSON.parse(storedEntry[1]));
             if (!stored) throw new Error('Expected valid stored Home credentials');
             // Prepare another OS writer's bytes without mutating the live Account lifetime.
-            const rotated = parseAuthCredentials({ ...stored, token: `${stored.token}-rotated` });
+            const rotated = parseAuthCredentials({
+                ...stored, token: `${createAccountTokenForTests(replacementAccountId)}-rotated`,
+            });
             if (!rotated) throw new Error('Expected valid external replacement credentials');
             rotatedVaultEntry = [storedEntry[0], JSON.stringify(rotated)];
         }
         expect(await TokenStorage.setCredentialsForServerUrl(fixture.home.canonicalServerUrl,
             { serverId: target.id }, connection.credentials)).toBe(true);
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'alice', encryptionMode: 'plain' });
+        let settlementArtifactPath: string | undefined;
+        let settlementArtifactReads = 0;
         const requestHome = async (url: RequestInfo | URL, init?: RequestInit) => {
             const requestUrl = new URL(String(url));
             const path = requestUrl.pathname;
+            if (requestUrl.hostname === 'home-a.test' && path === settlementArtifactPath
+                && (init?.method ?? 'GET') === 'GET') settlementArtifactReads++;
             const artifactResponse = artifacts.handle(path, init);
             if (artifactResponse) return await artifactResponse;
             if (path === '/v1/auth/ping') return Response.json({});
@@ -383,6 +391,10 @@ describe('exact invoking-surface continuation', () => {
             let releaseFocus!: () => void;
             const focusRead = new Promise<void>(resolve => { releaseFocus = resolve; });
             nativeReadGate = vault ? focusRead : null;
+            // Count the exact Home's credential reads used to capture an Action Account.
+            // Pass through to the real credential and vault owners.
+            const credentialReads = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+            onTestFinished(() => { credentialReads.mockRestore(); });
             let decision: ReturnType<typeof executor.execute> | undefined;
             const decisionCancellation = new AbortController();
             let focusObserved = false;
@@ -390,7 +402,10 @@ describe('exact invoking-surface continuation', () => {
             const stopFocusObservation = subscribeActiveServer(snapshot => {
                 if (snapshot.serverId !== targetScopeId || focusObserved) return;
                 focusObserved = true;
-                if (approvalId) focusReceiptStatus = JSON.parse(artifacts.readPlainBody(approvalId) ?? 'null')?.status;
+                if (approvalId) {
+                    focusReceiptStatus = JSON.parse(artifacts.readPlainBody(approvalId) ?? 'null')?.status;
+                    settlementArtifactPath = `/v1/artifacts/${encodeURIComponent(approvalId)}`;
+                }
                 if (cancelOriginal) cancellation.abort();
                 if (cancelDecision) decisionCancellation.abort();
             });
@@ -411,7 +426,7 @@ describe('exact invoking-surface continuation', () => {
                     expect(original?.retirementSignal.aborted).toBe(true);
                 });
                 if (approvalId) expect(focusReceiptStatus).toBe('executing');
-                if (revokeCredential) {
+                if (replacementAccountId) {
                     await vi.waitFor(() => expect(nativeReadStarted).toBe(true));
                     if (!vault || !rotatedVaultEntry) throw new Error('Expected the Desktop vault replacement fixture');
                     // Another OS-vault writer is not serialized behind this process's held migration read.
@@ -422,8 +437,23 @@ describe('exact invoking-surface continuation', () => {
                 const settled = await decision;
                 // OWNER-RULINGS 2026-10-29: finite admitted work finishes;
                 // credential replacement applies at the next natural boundary.
-                expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'executed' } });
-                expect(JSON.parse(artifacts.readPlainBody(approvalId!) ?? 'null')).toMatchObject({ status: 'executed' });
+                const record = JSON.parse(artifacts.readPlainBody(approvalId!) ?? 'null');
+                if (replacementAccountId === 'bob') {
+                    expect(settled).toMatchObject({ ok: false, errorCode: 'approval_execution_outcome_unknown',
+                        details: { reasonCode: 'action_account_scope_changed' } });
+                    expect(record).toMatchObject({ status: 'executing' });
+                } else {
+                    expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'executed' } });
+                    expect(record).toMatchObject({ status: 'executed' });
+                    if (!replacementAccountId && !cancelDecision) expect(settlementArtifactReads).toBe(0);
+                }
+                if (!cancelDecision) {
+                    // The scope observer separately asks the vault to confirm absence.
+                    const originalHomeCaptures = credentialReads.mock.calls.filter(([url, options]) =>
+                        url === 'https://home-a.test' && options?.serverId === originServerId
+                        && options.storageReadFailure === 'surface' && !options.requireConfirmedAbsence);
+                    expect(originalHomeCaptures).toHaveLength(replacementAccountId ? 2 : 1);
+                }
             }
             await vi.waitFor(async () => {
                 await act(async () => {});
@@ -431,6 +461,7 @@ describe('exact invoking-surface continuation', () => {
                 if (cancelOriginal) expect(routerHarness.replace).not.toHaveBeenCalled();
                 else expect(routerHarness.replace).toHaveBeenCalledWith('/');
             });
+            if (approvalId && !cancelDecision) expect(routerHarness.replace).toHaveBeenCalledTimes(1);
             if (displacedApprovalId) {
                 expect(await executor.execute('approval.request.decide', { artifactId: displacedApprovalId, decision: 'approve' }, {
                     surface: 'ui', serverId: originServerId, expectedAccountId: 'alice',

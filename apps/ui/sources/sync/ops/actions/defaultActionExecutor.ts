@@ -281,7 +281,7 @@ import { isRecord, readNonEmptyString, readRecord } from '@happier-dev/protocol/
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 
-import { captureLazyActionAccountContext, captureApprovalSettlementAccount, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
+import { captureLazyActionAccountContext, captureApprovalSettlementAccount, isCompletedHomeOpenApproval, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
 import { readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
@@ -1843,19 +1843,17 @@ function deferActionPort<T>(create: () => T): () => T {
   }>) => {
     // Only the known Home-open ACK and a decided terminal outcome may outlive their
     // invoking presentation/intent; target decisions keep their captured Account lifetime.
-    const settlement = accountContext && request.v === 2
-      ? await captureApprovalSettlementAccount(accountContext, request) : null;
-    const artifactAccount = settlement ?? accountContext;
     const basis = approvalArtifacts.takeWriteBasis(artifactId);
-    const acquired = artifactAccount === accountContext ? basis : null;
-    const readFreshApproval = (id: string) => artifactAccount
-      ? artifactAccount.fetchArtifact(id, { fresh: true, prepareRecipientKeys: false })
-      : sync.fetchArtifactWithBody(id, { fresh: true, prepareRecipientKeys: false });
+    let settlement = accountContext && request.v === 2
+      ? await captureApprovalSettlementAccount(accountContext, request, basis) : null;
+    const acquired = settlement ? null : basis;
     try {
       let writeAttempted = false;
-      const attemptWrite = (cachedBasis: typeof acquired) => writeApprovalRequestArtifact({
+      const attemptWrite = (cachedBasis: typeof acquired, artifactAccount = settlement ?? accountContext) => writeApprovalRequestArtifact({
         artifactId, request, expectedStatus,
-        read: async id => cachedBasis ?? await readFreshApproval(id),
+        read: async id => cachedBasis ?? (artifactAccount
+          ? await artifactAccount.fetchArtifact(id, { fresh: true, prepareRecipientKeys: false })
+          : await sync.fetchArtifactWithBody(id, { fresh: true, prepareRecipientKeys: false })),
         write: async (writeBasis, header, body) => {
           writeAttempted = true;
           if (artifactAccount) {
@@ -1886,13 +1884,24 @@ function deferActionPort<T>(create: () => T): () => T {
           }
         },
       });
-      let written = await attemptWrite(acquired);
-      if (acquired && !writeAttempted && !written.ok) {
+      let written: Awaited<ReturnType<typeof attemptWrite>>;
+      try {
+        written = await attemptWrite(acquired);
+        if (acquired && !writeAttempted && !written.ok) written = await attemptWrite(null);
+      } catch (error) {
+        if (settlement || !accountContext || request.v !== 2
+          || !(error instanceof Error && 'code' in error && error.code === 'action_account_scope_changed')
+          || !isCompletedHomeOpenApproval(request, basis)) throw error;
+        // The incumbent write may be the first to observe external vault replacement.
+        // Settle the already executed claim through its CAS, without replaying the Action.
+        settlement = await captureApprovalSettlementAccount(accountContext, request, basis, 'after_scope_refusal');
+        if (!settlement) throw error;
         written = await attemptWrite(null);
       }
       if (written.ok) {
         approvalCoordinator.notifyApprovalUpdated({ artifactId, request });
         // Background Home readers observe consent through the existing feed.
+        const artifactAccount = settlement ?? accountContext;
         if (artifactAccount) publishHomeAccountChange(artifactAccount.serverId, [artifactId], { changeKinds: ['artifact'] });
       }
       return written;
