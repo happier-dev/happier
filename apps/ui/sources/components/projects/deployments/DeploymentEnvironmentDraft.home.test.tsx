@@ -1,11 +1,16 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { computeActionReviewDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { lookedAfterByChoiceId } from '@happier-dev/plugin-ui/components';
+import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installPortableAccountPluginReleaseForTest } from '@/dev/testkit/harness/portableAccountPlugin';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION } from './deploymentPlatformTargetPlugin.testFixture';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -22,15 +27,21 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { DeploymentEnvironmentDraft } = await import('./DeploymentEnvironmentDraft');
+const { NewAppDeploySteps } = await import('../starters/NewAppDeploySteps');
+const { NewAppScreen } = await import('../starters/NewAppScreen');
 type DeploymentDraftFrame = import('./DeploymentEnvironmentDraft').DeploymentDraftFrame;
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
 const { createDeploymentActions } = await import('./deploymentActions');
 const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
+const { DeploymentPlatformInspectState } = await import('./DeploymentPlatformInspectState');
 const { DeploymentHostedCredentialField } = await import('./DeploymentHostedCredentialField');
+const { DeploymentFirstDeployCard } = await import('./DeploymentFirstDeployCard');
 const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
-const { DeploymentHostedEnvironmentCreateInputV1Schema, DeploymentHostedTargetLinkInputV1Schema } =
+const { ProjectRefSelect } = await import('@/components/projects/ProjectRefSelect');
+const { DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreatePreviewV1Schema,
+  DeploymentHostedEnvironmentCreateInputV1Schema, DeploymentHostedTargetLinkInputV1Schema, DeploymentTargetHostedCheckInputV1Schema } =
   await import('@happier-dev/protocol/deployments/deploymentActionsV1');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
@@ -48,24 +59,40 @@ const PLAN: AccountPlanResponseV1 = { plan: null, limits: LIMITS, usage: { pinne
       managedServers: { active: 0, included: 3, addOnUnits: 0, unitPriceCents: 400, enrolledMachines: [] },
       serverMonitors: { active: 0, included: 25, addOnPackSize: 25, addOnUnits: 0, packPriceCents: 500 } } } };
 const TOKEN = { resourceId: 'deploy-token', resourceRevision: 2 };
+const REPOSITORY = {
+  provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+  repository: { nameWithOwner: 'alice/app', cloneUrl: 'https://github.com/alice/app.git', defaultBranch: 'main' },
+  protocol: 'https',
+} as const;
 
-async function openDraft(machines: readonly string[], options: Readonly<{ create?: boolean }> = {}) {
-  const serverId = await homes.addHome({ name: 'Deploy from Home', serverUrl: `https://deploy-from-home-${machines.length}.test`,
+async function openDraft(machines: readonly string[], options: Readonly<{ create?: boolean; pasted?: boolean; fresh?: boolean; discard?: Promise<void> }> = {}) {
+  const suffix = options.discard ? 'discard' : options.fresh ? 'fresh' : options.pasted ? 'pasted' : String(machines.length);
+  const serverId = await homes.addHome({ name: 'Deploy from Home', serverUrl: `https://deploy-from-home-${suffix}.test`,
     accountId: 'alice', serverIdentityId: `srv_${'7'.repeat(32)}`, currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
   const previous = storage.getState();
-  const pluginId = `com.example.home-draft-${machines.length}`;
-  const plugin = createDeploymentTargetsTestPlugin(pluginId, undefined, options.create ? { create: true } : {});
+  const pluginId = `com.example.home-draft-${suffix}`;
+  const plugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: options.create, emptyChoices: options.fresh });
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
     activate: api => plugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
     accountLifetime: account.accountLifetime, publishProjection: true });
   homes.answer(serverId, '/v1/account/plan', { body: PLAN });
-  homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
-    id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
-    createdByAccountId: 'alice', repository: {
-      provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
-      repository: { nameWithOwner: 'alice/app', cloneUrl: 'https://github.com/alice/app.git' }, protocol: 'https' },
-    defaultRef: 'main' } } });
+  const sourceWrites: unknown[] = [];
+  for (const route of ['POST /v1/projects/sources', 'PATCH /v1/projects/sources/source-app']) {
+    homes.answer(serverId, route, { select: input => {
+      sourceWrites.push(input);
+      return { status: 500, body: { error: 'unexpected_source_write' } };
+    } });
+  }
+  let sourceReads = 0;
+  homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+  homes.answer(serverId, 'GET /v1/projects/sources/source-app', { select: () => {
+    sourceReads += 1;
+    return { body: { ok: true, canManage: true, source: {
+      id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+      createdByAccountId: 'alice', repository: REPOSITORY, defaultRef: options.pasted ? 'previous-default' : 'main',
+    } } };
+  } });
   homes.answer(serverId, 'GET /v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
   homes.answer(serverId, 'POST /v1/deployments/targets/list', { body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
   homes.answer(serverId, 'GET /v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', { body: { resources: [{
@@ -79,14 +106,20 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   providerIdentity: { providerAccountId: 'cloud', providerResourceId: 'beta-west', providerEnvironment: 'production' },
   providerEnvironment: { kind: 'native', selection: { kind: 'production' } } };
   const checks: unknown[] = [];
+  const optionReads: unknown[] = [];
   homes.answer(serverId, 'POST /v1/deployments/targets/check', { select: payload => {
+    if (payload !== null && typeof payload === 'object' && 'fieldPath' in payload) {
+      optionReads.push(payload);
+      return { body: { options: [{ value: 'beta-west', label: 'Beta West' }] } };
+    }
     checks.push(payload);
     return { body: { kind: 'ready', provider } };
   } });
   const created: unknown[] = [];
+  const projectSourceId = options.fresh ? 'new-source' : 'source-app';
   homes.answer(serverId, 'POST /v1/deployments/environments', { select: payload => {
     created.push(payload);
-    return { body: { ok: true, environmentId: 'home-env', projectSourceId: 'source-app', revision: 1 } };
+    return { body: { ok: true, environmentId: 'home-env', projectSourceId, revision: 1 } };
   } });
   const linked: unknown[] = [];
   homes.answer(serverId, 'POST /v1/deployments/environments/home-env/targets', { select: payload => {
@@ -95,8 +128,54 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   } });
   const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
   homes.answer(serverId, 'GET /v1/deployments/environments/home-env', { body: { ok: true, targetLinks: [],
-    environment: { ...createDeploymentEnvironmentHeaderV1({ id: 'home-env', projectSourceId: 'source-app', serverId: `srv_${'7'.repeat(32)}`,
+    environment: { ...createDeploymentEnvironmentHeaderV1({ id: 'home-env', projectSourceId, serverId: `srv_${'7'.repeat(32)}`,
       owner: { kind: 'account', accountId: 'alice' } }), controllerMachineId: null } } });
+  if (options.discard) {
+    const homeId = `srv_${'7'.repeat(32)}`;
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ id: 'machine-env',
+      projectSourceId: 'machine-source', serverId: homeId, controllerMachineId: 'runtime', owner: { kind: 'account', accountId: 'alice' } }) });
+    const saved = detail.environment;
+    const machine = { machineId: 'runtime', installationId: 'runtime-installation', tokenEpoch: 0 };
+    homes.answer(serverId, 'GET /v1/projects/sources/machine-source', { body: { ok: true, canManage: true, source: {
+      id: 'machine-source', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+      createdByAccountId: 'alice', repository: REPOSITORY, defaultRef: 'main',
+    } } });
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({
+      workspaceRefs: [{ id: 'checked-out-app', serverId, machineId: machine.machineId, rootPath: '/work/app', createdAtMs: 1,
+        source: { sourceId: saved.projectSourceId, revision: 1 } }],
+    }) });
+    homes.answer(serverId, `GET /v1/deployments/environments/${saved.id}`, { body: { ok: true, environment: saved,
+      targetLinks: detail.targetLinks.map(item => item.targetLink) } });
+    homes.answer(serverId, `POST /v1/deployments/environments/${saved.id}/delete`, { select: async () => {
+      await options.discard;
+      return { body: { ok: true, environmentId: saved.id, revision: 2, detached: false } };
+    } });
+    await answerExternalActionAccountForHome(homes, serverId, { ...machine, actionId: 'deployments.environments.create', execute: input => {
+      if (typeof input === 'object' && input !== null && 'mode' in input) {
+        const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } =
+          DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+        return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors, controllerMachineId: machine.machineId,
+          contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 }, review: {
+          creationDefaults: { values: { controllerMachineId: machine.machineId, retainPreviousDeployments: 1 },
+            sources: { controllerMachineId: 'builtin', retainPreviousDeployments: 'builtin' } } } });
+      }
+      return { ok: true, environmentId: saved.id, projectSourceId: saved.projectSourceId, revision: 1, runtimeTargetLinkId: detail.targetLinks[0]!.targetLink.id };
+    } });
+    await answerExternalActionAccountForHome(homes, serverId, { ...machine, actionId: 'deployments.deploy',
+      deploymentSource: { id: saved.projectSourceId, revision: 1 }, execute: input => input,
+      failure: input => {
+        const review = { actionId: 'deployments.deploy', actionArgs: input, preview: { actionId: 'deployments.deploy', actionArgs: input,
+          deploymentReview: { inspection: 'complete', environment: { id: saved.id, name: 'Production' },
+            revision: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'c'.repeat(64)}` }, machineId: machine.machineId,
+            services: [{ name: 'web', replicas: 1, resources: { cpus: null, memory: null }, restartPolicy: null,
+              healthcheck: 'absent', ports: [], mounts: [] }], risks: [{ kind: 'privileged', service: 'web' }],
+            target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } } } };
+        return { errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false,
+          details: { review, reviewDigest: computeActionReviewDigestV1('deployments.deploy', review) } };
+      },
+    });
+  }
   const deployed: unknown[] = [];
   homes.answer(serverId, 'POST /v1/deployments/environments/home-env/deploy', { select: payload => {
     deployed.push(payload);
@@ -105,11 +184,22 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   await publishMachineInventoryForTest(account.accountLifetime.scope,
     machines.map(id => createMachineFixture({ id, installationId: `${id}-installation`, activeAt: Date.now() })));
   const frames: DeploymentDraftFrame[] = [];
-  const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
-    phone={false} platformAvailable initialTargetKey={`${pluginId}/beta`}
-    actions={createDeploymentActions(account.accountLifetime, 'source-app')}
-    steps={{ onFrame: frame => { frames.push(frame); }, onExit: () => {} }}
-    onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+  const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+  const screen = await renderScreen(options.fresh ? <NewAppScreen serverId={serverId} onClose={() => {}} /> : options.discard ? (
+    <NewAppDeploySteps serverId={serverId} lifetime={account.accountLifetime}
+      source={{ kind: 'pastedRepository', repository: REPOSITORY }} machine={{ serverId, machineId: 'runtime' }}
+      phone={false} setupActive={false} steps={steps} onLeave={() => {}} />
+  ) : options.pasted ? (
+    <NewAppDeploySteps serverId={serverId} lifetime={account.accountLifetime} projectSourceId="source-app"
+      source={{ kind: 'pastedRepository', attachProjectSourceId: 'source-app', repository: {
+        ...REPOSITORY, repository: { ...REPOSITORY.repository, nameWithOwner: 'Alice/App', cloneUrl: 'https://github.com/Alice/App' },
+      } }}
+      phone={false} setupActive={false} steps={steps} onLeave={() => {}} />
+  ) : (
+    <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app" phone={false} platformAvailable
+      initialTargetKey={`${pluginId}/beta`} actions={createDeploymentActions(account.accountLifetime, 'source-app')}
+      steps={steps} onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />
+  ));
   const frame = () => frames[frames.length - 1]!;
   const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
   const editor = () => screen.findAllByType(DeploymentPlatformTargetEditor)[0];
@@ -119,13 +209,25 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
     account.dispose();
     storage.setState(previous);
   };
-  return { screen, frame, settle, editor, checks, created, linked, deployed, provider, pluginId, dispose };
+  return { screen, frame, settle, editor, checks, optionReads, created, linked, deployed, provider, pluginId, sourceWrites,
+    scope: account.accountLifetime.scope,
+    get sourceReads() { return sourceReads; }, dispose };
 }
 
-it('deploys a platform from the Home with no Machine: create, link and deploy all go to the Home', async () => {
+it.each([
+  { entry: 'the saved repository', pasted: false },
+  { entry: 'an already resolved paste matching the Project repository', pasted: true },
+])('deploys $entry from the Home with no Machine', async ({ pasted }) => {
   machineRpc.call.mockReset();
-  const view = await openDraft([]);
+  const view = await openDraft([], { pasted });
   try {
+    if (pasted) {
+      const targetId = `${view.pluginId}/beta`;
+      const targets = () => view.screen.findAllByType(HappierRadioChoiceList)
+        .find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
+      await view.settle(() => expect(targets()?.props.options).toContainEqual(expect.objectContaining({ id: targetId })));
+      await act(async () => targets()!.props.onChange(targetId));
+    }
     // No Machine is needed: the Home deploys, and the platform's row on Where asks for the Home's saved token and the
     // resource (deploy-flow-final-1203 f-c7); the editor checks at the Home.
     await view.settle(() => expect(view.editor()?.props.environment.controllerMachineId).toBeNull());
@@ -141,10 +243,11 @@ it('deploys a platform from the Home with no Machine: create, link and deploy al
     await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
     // The answered place reads the chosen resource at the Home once, on Where, before Continue and before anything exists.
     await view.settle(() => expect(view.checks).toHaveLength(1));
-    expect(view.checks[0]).toMatchObject({ controllerMachineId: null, hostedCredential: TOKEN });
+    expect(view.checks[0]).toMatchObject({ controllerMachineId: null, hostedCredential: TOKEN, projectSourceId: 'source-app' });
     await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
     await act(async () => view.frame().press());
     await view.settle(() => expect(view.frame().step).toBe('configure'));
+    expect(view.created).toHaveLength(0);
     expect(view.screen.getTextContent()).toContain('Fathom Cloud');
     await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
     await act(async () => { void view.frame().press(); });
@@ -159,8 +262,134 @@ it('deploys a platform from the Home with no Machine: create, link and deploy al
       machines: [], hostedProvider: { t: 'plain', v: view.provider } });
     await view.settle(() => expect(view.deployed, view.screen.getTextContent()).toHaveLength(1));
     expect(view.deployed[0]).toMatchObject({ environmentId: 'home-env', targetLinkId: 'home-link', hostedCredential: TOKEN, branch: 'main' });
+    expect(view.sourceWrites).toHaveLength(0);
+    if (pasted) expect(view.sourceReads).toBeGreaterThan(0);
     expect(machineRpc.call).not.toHaveBeenCalled();
   } finally {
+    await view.dispose();
+  }
+});
+
+it('deploys an unsaved GitHub repository pasted into New app without a Machine', async () => {
+  machineRpc.call.mockReset();
+  const view = await openDraft([], { fresh: true });
+  try {
+    const addressField = () => view.screen.root.findAll(node => node.props.testID === 'newApp.code.address'
+      && typeof node.props.onChangeText === 'function')[0];
+    await view.settle(() => expect(addressField()).toBeDefined());
+    await act(async () => addressField()!.props.onChangeText('https://github.com/alice/fresh-app.git'));
+    await act(async () => addressField()!.props.onSubmitEditing());
+    const press = async (testID: string) => {
+      const button = () => view.screen.findByTestId(testID);
+      await view.settle(() => expect(button()?.props.disabled, view.screen.getTextContent()).toBe(false));
+      await act(async () => { void button()!.props.onPress(); });
+    };
+    await press('newApp.continue');
+    const targets = () => view.screen.findAllByType(HappierRadioChoiceList)
+      .find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
+    const targetId = `${view.pluginId}/beta`;
+    await view.settle(() => expect(targets()?.props.options).toContainEqual(expect.objectContaining({ id: targetId })));
+    await act(async () => targets()!.props.onChange(targetId));
+    await view.settle(() => expect(view.editor()?.props.environment.controllerMachineId).toBeNull());
+    await view.settle(() => expect(view.optionReads.length).toBeGreaterThan(0));
+    // The only eligible resource is selected from the Home options by the editor.
+    await view.settle(() => expect(view.screen.findAllByType(ActionInputFields)[0]?.props.input)
+      .toMatchObject({ beta: 'beta-west' }));
+    const fill = async (path: string, value: unknown) => {
+      const field = () => view.screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
+      await view.settle(() => expect(field(), view.screen.getTextContent()).toBeDefined());
+      await act(async () => field()!.props.onPatch({ [path]: value }));
+    };
+    await fill('providerAccountId', 'cloud');
+    await fill('providerEnvironment', { kind: 'native', selection: { kind: 'production' } });
+    await view.settle(() => {
+      const observed = view.screen.findAllByType(DeploymentPlatformInspectState)[0]?.props.outcome;
+      const refusal = observed?.kind === 'refused' ? observed.code : observed?.kind;
+      expect(view.checks, `${refusal ?? 'No Check outcome'}\n${view.screen.getTextContent()}`).toHaveLength(1);
+    });
+    const check = DeploymentTargetHostedCheckInputV1Schema.parse(view.checks[0]);
+    const newProject = { name: 'fresh-app', requestKey: expect.any(String), owner: { kind: 'account', accountId: 'alice' },
+      repository: { provider: { id: 'happier.scm.forge.github/github', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'alice/fresh-app', cloneUrl: 'https://github.com/alice/fresh-app.git' }, protocol: 'https' } };
+    expect(check).toMatchObject({ controllerMachineId: null, hostedCredential: TOKEN, fields: { beta: 'beta-west' }, newProject });
+    expect(check).not.toHaveProperty('projectSourceId');
+    expect(view.optionReads[0]).toMatchObject({ controllerMachineId: null, hostedCredential: TOKEN, fieldPath: 'beta', newProject: check.newProject });
+    expect(view.optionReads[0]).not.toHaveProperty('projectSourceId');
+    await press('project-deployments.draft.continue');
+    await view.settle(() => expect(view.screen.findAllByType(ProjectRefSelect)).toHaveLength(1));
+    await act(async () => view.screen.findAllByType(ProjectRefSelect)[0]!.props.onChange('release'));
+    expect(view.sourceWrites).toHaveLength(0);
+    expect(view.created).toHaveLength(0);
+    expect(view.linked).toHaveLength(0);
+    expect(view.deployed).toHaveLength(0);
+    await press('project-deployments.draft.deploy');
+    await view.settle(() => expect(view.deployed).toHaveLength(1));
+    expect(view.created).toHaveLength(1);
+    const create = DeploymentHostedEnvironmentCreateInputV1Schema.parse(view.created[0]);
+    expect(create).toMatchObject({ controllerMachineId: null, newProject: check.newProject, definition: { from: 'repository', ref: 'release' } });
+    expect(create).not.toHaveProperty('projectSourceId');
+    expect(view.linked).toHaveLength(1);
+    expect(view.linked[0]).toMatchObject({ environmentId: 'home-env', hostedProvider: { t: 'plain', v: view.provider } });
+    expect(view.deployed[0]).toMatchObject({ environmentId: 'home-env', targetLinkId: 'home-link', branch: 'release', hostedCredential: TOKEN });
+    await view.settle(() => expect(view.screen.findAllByType(DeploymentFirstDeployCard)[0]?.props)
+      .toMatchObject({ environmentId: 'home-env', projectSourceId: 'new-source' }));
+    expect(view.sourceWrites).toHaveLength(0);
+    expect(machineRpc.call).not.toHaveBeenCalled();
+  } finally {
+    await view.dispose();
+  }
+});
+
+it('rechecks the hosted target when a pending Machine discard replaces the reviewed Project request', async () => {
+  let finishDiscard!: () => void;
+  const discard = new Promise<void>(resolve => { finishDiscard = resolve; });
+  const view = await openDraft(['runtime'], { discard });
+  try {
+    await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
+    await act(async () => view.frame().press());
+    await view.settle(() => expect(view.frame().step).toBe('configure'));
+    await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
+    await act(async () => { void view.frame().press(); });
+    await view.settle(() => expect(view.frame().secondary?.testID, view.screen.getTextContent()).toBe('project-deployments.draft.deployAsk.discard'));
+    await act(async () => view.frame().secondary!.press());
+    await view.settle(() => expect(view.frame().secondary).toBeNull());
+    await act(async () => view.frame().back());
+    await view.settle(() => expect(view.frame().step).toBe('where'));
+    await publishMachineInventoryForTest(view.scope, []);
+    const targetId = `${view.pluginId}/beta`;
+    const targets = () => view.screen.findAllByType(HappierRadioChoiceList)
+      .find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
+    await view.settle(() => expect(targets()?.props.options).toContainEqual(expect.objectContaining({ id: targetId })));
+    await act(async () => targets()!.props.onChange(targetId));
+    await view.settle(() => expect(view.editor()?.props.environment.controllerMachineId).toBeNull());
+    const field = (path: string) => view.screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
+    const fill = async (path: string, value: unknown) => {
+      await view.settle(() => expect(field(path), view.screen.getTextContent()).toBeDefined());
+      await act(async () => field(path)!.props.onPatch({ [path]: value }));
+    };
+    const fillTarget = async () => {
+      await fill('beta', 'beta-west');
+      await fill('providerAccountId', 'cloud');
+      await fill('providerEnvironment', { kind: 'native', selection: { kind: 'production' } });
+    };
+    await fillTarget();
+    await view.settle(() => expect(view.checks, view.screen.getTextContent()).toHaveLength(1));
+    await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
+    const oldRequestKey = DeploymentTargetHostedCheckInputV1Schema.parse(view.checks[0]).newProject?.requestKey;
+    expect(oldRequestKey).toEqual(expect.any(String));
+    await act(async () => finishDiscard());
+    await view.settle(() => {
+      const current = view.editor()?.props.environment.newProject;
+      expect(current?.repository).toEqual(REPOSITORY);
+      expect(current?.requestKey).not.toBe(oldRequestKey);
+    });
+    const newRequestKey = view.editor()!.props.environment.newProject!.requestKey;
+    await fillTarget();
+    await view.settle(() => expect(view.checks, view.screen.getTextContent()).toHaveLength(2));
+    expect(DeploymentTargetHostedCheckInputV1Schema.parse(view.checks[1]).newProject?.requestKey).toBe(newRequestKey);
+    await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
+  } finally {
+    finishDiscard();
     await view.dispose();
   }
 });

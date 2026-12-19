@@ -29,7 +29,8 @@ function harness(readAddressMachines: () => ProjectSourceAddressMachines = () =>
     const request = vi.fn<ServerFetch>().mockImplementation(async (_path, init) => {
         const { serverId: _serverId, requestKey: _requestKey, ...draft } = ProjectSourcesCreateInputV1Schema.parse(JSON.parse(String(init?.body)));
         return new Response(JSON.stringify({ ok: true,
-            source: { ...draft, id: 'source', revision: 1, createdByAccountId: scope.accountId }, canManage: true }));
+            source: { ...draft, id: 'source', revision: 1, createdByAccountId: scope.accountId,
+                owner: { kind: 'account', accountId: scope.accountId } }, canManage: true }));
     });
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({ scmActionExecute: createUiScmAction(),
         ...createProjectSourceActionDeps({ ...scope, credentialAuthorityKind: 'account', request,
@@ -48,8 +49,29 @@ beforeEach(() => {
 });
 
 describe('Source editor address producer', () => {
+    it('resolves an online GitHub address through the App without a Machine or inferred branch', async () => {
+        const { controller } = harness(() => ({ inventoryStatus: 'idle', machines: [] }));
+        await controller.resolveAddress('https://github.com/acme/ops-tools.git');
+        expect(controller.getSnapshot().addressResolution).toMatchObject({ kind: 'resolved', selector: {
+            provider: { id: 'happier.scm.forge.github/github', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'acme/ops-tools', cloneUrl: 'https://github.com/acme/ops-tools.git' }, protocol: 'https',
+        } });
+        const resolution = controller.getSnapshot().addressResolution;
+        if (resolution.kind !== 'resolved') throw new Error('Expected the address to resolve');
+        expect(resolution.selector.repository.defaultBranch).toBeUndefined();
+        expect(rpc).not.toHaveBeenCalled();
+        controller.dispose();
+    });
+    it('reports an unsupported local path even when no Machine is connected', async () => {
+        const { controller } = harness(() => ({ inventoryStatus: 'idle', machines: [] }));
+        await controller.resolveAddress('/home/alice/repo');
+        expect(controller.getSnapshot().addressResolution).toMatchObject({ kind: 'unsupported' });
+        expect(controller.getSnapshot().addressSaveDisabledReason).toBe('projects.sources.addressUnsupported');
+        expect(rpc).not.toHaveBeenCalled();
+        controller.dispose();
+    });
     it('distinguishes a pending Machine list from settled absence through the real inventory reader', async () => {
-        const { controller, execute } = harness(() => readProjectSourceAddressMachines(scope.serverId));
+        const { controller } = harness(() => readProjectSourceAddressMachines(scope.serverId));
         storage.setState({ isDataReady: true, machines: {}, machineListByServerId: {},
             machineListStatusByServerId: { [scope.serverId]: 'loading' } });
         await controller.resolveAddress('forge.test/team/repo');
@@ -61,7 +83,7 @@ describe('Source editor address producer', () => {
             machineListStatusByServerId: { [scope.serverId]: 'idle' } });
         await controller.resolveAddress('forge.test/team/repo');
         expect(controller.getSnapshot().addressSaveDisabledReason).toBe('projects.sources.addressNoMachine');
-        expect(execute).not.toHaveBeenCalled();
+        expect(rpc).not.toHaveBeenCalled();
         controller.dispose();
     });
 
@@ -128,12 +150,13 @@ describe('Source editor address producer', () => {
     it('refuses Save without a reachable Machine and discards stale and retired transport replies', async () => {
         const finishes: Array<(value: unknown) => void> = [];
         rpc.mockImplementation(async () => await new Promise(done => finishes.push(done)));
-        const { controller, execute } = harness();
+        const { controller, request } = harness();
         await controller.resolveAddress('forge.test/team/repo', { inventoryStatus: 'idle', machines: [{ id: 'offline', active: false },
             { id: 'replaced', active: true, replacedByMachineId: 'new' }] });
         expect(controller.getSnapshot().addressResolution).toMatchObject({ kind: 'no_reachable_machine' });
         await controller.save();
-        expect(execute).not.toHaveBeenCalled();
+        expect(request).not.toHaveBeenCalled();
+        expect(rpc).not.toHaveBeenCalled();
         const old = controller.resolveAddress('forge.test/old/repo', { ...inventory, preferredMachineId: 'offline' });
         expect(controller.getSnapshot().addressResolution).toMatchObject({ machineId: 'online' });
         await vi.waitFor(() => expect(finishes).toHaveLength(1));

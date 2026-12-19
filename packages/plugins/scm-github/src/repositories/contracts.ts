@@ -1,6 +1,6 @@
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
-export { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../adapter.js';
+export { GITHUB_SCM_HOSTING_PROVIDER_ID, githubHostingProviderAdapter } from '../adapter.js';
 
 export const GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1 = 'github/repositories/list';
 

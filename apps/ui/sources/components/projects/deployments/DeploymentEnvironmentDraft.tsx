@@ -49,7 +49,6 @@ import { rememberDeployTargetLastUsed, useDeployTargetLastUsed } from '@/sync/do
 import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWherePlatformFooter, useDeployWhereAccountLines } from './DeployWherePlaceFooter';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
-import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { DeploymentFirstDeployCard, type DeploymentFirstDeployFramedHead, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
 import { readDeployReviewNews, type DeployReviewFact } from './deploymentSetupDeployReview';
 import { useEnvironmentRecord } from './useEnvironmentName';
@@ -59,8 +58,8 @@ import { projectSourceRepositoryFacts } from '@/components/projects/sources/proj
 import { persistPastedRepositorySource } from '@/components/projects/sources/persistPastedRepositorySource';
 import { readProjectSourcesCatalog } from '@/components/projects/sources/projectSourcesCatalog';
 import { useProjectSource, useProjectSourceActionExecute } from '@/components/projects/sources/useProjectSources';
-import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { readScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { readProjectSourceRepositoryIdentityV1, type ProjectSourceRepositorySelectorV1, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
@@ -115,7 +114,6 @@ import { openDeploymentFolderWorkspace, openDeploymentSourceCheckoutAfterRefusal
 import { DeploymentCheckoutLocation, useDeploymentCheckoutLocation } from './DeploymentCheckoutLocation';
 import { findWizardEnvironment, readWizardEnvironmentDeploy, type WizardEnvironmentMatch } from './findWizardEnvironment';
 import { readLoadedProjectEnvironmentCollection } from './useDeploymentProject';
-import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -447,17 +445,24 @@ export const DeploymentEnvironmentDraft = React.memo(
       pendingAttachProjectRef.current = null;
       setSavedPastedSource(null);
     }, [props.pastedRepository?.selector]);
+    const pastedSelector = props.pastedRepository?.selector;
     const attachProjectSourceId = props.pastedRepository?.attachProjectSourceId ?? null;
     const attachProjectRead = useProjectSource(attachProjectSourceId ? props.lifetime : null, attachProjectSourceId);
+    const openingProject = attachProjectRead.source?.source ?? null;
+    const pastedRepositoryIdentity = React.useMemo(() => readProjectSourceRepositoryIdentityV1(pastedSelector), [pastedSelector]);
+    const matchingPastedSource = React.useMemo(() => openingProject && sameScmHostingRepositoryIdentity(
+      readProjectSourceRepositoryIdentityV1(openingProject.repository), pastedRepositoryIdentity,
+    ) ? openingProject : null, [openingProject, pastedRepositoryIdentity]);
+    const providedSource = props.source ?? savedPastedSource ?? matchingPastedSource;
     const projectSelection = props.projectChoice?.selection;
     const sourceId = props.projectChoice ? (projectSelection && 'projectSourceId' in projectSelection ? projectSelection.projectSourceId : null)
-      : (savedPastedSource?.id ?? props.sourceId);
+      : (savedPastedSource?.id ?? matchingPastedSource?.id ?? props.sourceId);
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const inheritedSetupGutter = useContainedPageGutterPx();
-    const projectSourceRead = useProjectSource(props.source || savedPastedSource ? null : props.lifetime, props.source || savedPastedSource ? null : sourceId);
-    const source = props.source ?? savedPastedSource ?? projectSourceRead.source?.source ?? null;
-    const effectiveRepository = source?.repository ?? props.pastedRepository?.selector ?? null;
+    const projectSourceRead = useProjectSource(providedSource ? null : props.lifetime, providedSource ? null : sourceId);
+    const source = providedSource ?? projectSourceRead.source?.source ?? null;
+    const effectiveRepository = source?.repository ?? pastedSelector ?? null;
     const pastedRepositoryName = props.pastedRepository
       ? props.pastedRepository.selector.repository.nameWithOwner.split('/').at(-1) ?? props.pastedRepository.selector.repository.nameWithOwner
       : null;
@@ -472,7 +477,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       return { ...input, requestKey: pastedEnvironmentKey.current.requestKey };
     };
     const [pastedProjectGeneration, setPastedProjectGeneration] = React.useState(0);
-    const pastedNewProject = React.useMemo((): DeploymentNewProjectV1 | null => {
+    const pastedNewProject = React.useMemo(() => {
       if (!props.pastedRepository || !props.lifetime || !pastedRepositoryName) return null;
       const owner = { kind: 'account' as const, accountId: props.lifetime.scope.accountId };
       const identity = JSON.stringify([pastedRepositoryName, owner, props.pastedRepository.selector]);
@@ -484,10 +489,10 @@ export const DeploymentEnvironmentDraft = React.memo(
         owner,
         requestKey: pastedProjectKey.current.requestKey,
         repository: props.pastedRepository.selector,
-      };
+      } satisfies DeploymentNewProjectV1;
     }, [pastedProjectGeneration, pastedRepositoryName, props.lifetime, props.pastedRepository]);
     const executeProjectSourceAction = useProjectSourceActionExecute();
-    const resolveSource = projectSourceRead.resolveSource;
+    const resolveSource = matchingPastedSource ? attachProjectRead.resolveSource : projectSourceRead.resolveSource;
     const allMachines = useMachineListForServer(
       props.lifetime?.scope.serverId ?? '', props.lifetime?.isCurrent() === true,
     );
@@ -734,7 +739,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       machines.find((machine) => machine.id === preferredId && deploysHere(machine)) ?? machines.find(deploysHere) ?? null;
     const chosenPresence = chosen ? presence.get(chosen.id) : undefined;
     const folderPath = folderSelection && folderSelection.machineId === chosen?.id ? folderSelection.path : null;
-    const defaultBranch = source?.defaultRef ?? effectiveRepository?.repository.defaultBranch ?? null;
+    const defaultBranch = pastedSelector?.repository.defaultBranch ?? source?.defaultRef ?? effectiveRepository?.repository.defaultBranch ?? null;
     const branch = ref ?? defaultBranch;
     // A repository-free Project has only stored definitions; a door may also ask for one in any Project.
     const definitionKind = props.definitionKind ?? (source !== null && source.repository === undefined ? 'compose' : null);
@@ -783,7 +788,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const targetKey = pickedTargetKey ?? lastUsedOffered ?? (stepped ? soleOfferedTarget : OWN_SERVER_TARGET);
     const connectServerSelected = targetKey === CONNECT_SERVER_TARGET;
     const platformTarget = props.platformAvailable === true ? platformTargets.find((target) => target.key === targetKey) ?? null : null;
-    React.useEffect(() => setPlatformProvider(null), [platformTarget?.key, source?.revision]);
+    const hostedNewProject = !sourceId && (!attachProjectSourceId || openingProject?.repository) ? pastedNewProject : null;
+    React.useEffect(() => setPlatformProvider(null), [platformTarget?.key, source?.revision, hostedNewProject?.requestKey]);
     const offeredPlatformTargets = platformTargets.filter(target => offeredTargetIds.includes(target.key));
     // Each offered platform's row says who it would deploy as (lab f-c7–c9); a page draft has no such rows.
     const whereAccountLines = useDeployWhereAccountLines(props.lifetime ?? null, stepped ? offeredPlatformTargets : NO_PLATFORM_TARGETS,
@@ -794,9 +800,10 @@ export const DeploymentEnvironmentDraft = React.memo(
       : [];
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
-    const platformHomeDeployEligible = onPlatform && sourceId !== null && !props.copyFrom
+    const platformHomeDeployEligible = onPlatform && !props.copyFrom
       && Boolean(props.actions?.createHosted)
-      && source?.repository != null && source.owner?.kind === 'account' && source.owner.accountId === props.lifetime?.scope.accountId
+      && (hostedNewProject !== null || (source?.repository != null && source.owner?.kind === 'account'
+        && source.owner.accountId === props.lifetime?.scope.accountId))
       && platformTarget?.sourceMethods.includes('gitIntegration') === true;
     const lookedAfterMachineId = !onPlatform && chosen ? chosen.id : null;
     const machineLookAfterDemanded = lookedAfterMachineId !== null && (!stepped || configureVisited);
@@ -807,8 +814,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     // With no Machine that deploys, the Home is the place; otherwise a Machine deploys, as before, until the person picks the Home.
     const homeDeploys = homeDeployOffered && (deployFromHome || !machines.some(deploysHere));
     const platformEnvironment = React.useMemo(() => sourceId ? { projectSourceId: sourceId, definition, repositoryBranch: branch,
-      ...(homeDeploys ? { controllerMachineId: null } : chosen ? { controllerMachineId: chosen.id } : {}) } : null,
-    [sourceId, definition, branch, chosen?.id, homeDeploys]);
+      ...(homeDeploys ? { controllerMachineId: null } : chosen ? { controllerMachineId: chosen.id } : {}) }
+      : homeDeploys && hostedNewProject ? { newProject: hostedNewProject, definition, repositoryBranch: branch, controllerMachineId: null } : null,
+    [sourceId, definition, branch, chosen?.id, homeDeploys, hostedNewProject]);
     // "Looked after by" (lab f-d3/f-d5): the chosen Machine, or the Home's Always-On, with what that costs; its press
     // runs before Create so a refused or pending purchase creates nothing.
     const lookedAfterMachineName = lookedAfterMachineId !== null && chosen ? getMachineDisplayName(chosen, allMachines ?? []) : null;
@@ -988,22 +996,22 @@ export const DeploymentEnvironmentDraft = React.memo(
         if (!retryLink && !run) {
           let pastedCreateTarget: Readonly<{ projectSourceId: string }> | Readonly<{ newProject: DeploymentNewProjectV1 }> | null = null;
           pendingAttachProjectRef.current = null;
-          if (props.pastedRepository) {
+          if (props.pastedRepository && place.kind === 'machine') {
             if (attachProjectSourceId) {
-              const openingProject = attachProjectRead.source?.source ?? await attachProjectRead.resolveSource();
-              if (!openingProject) {
+              const project = openingProject ?? await attachProjectRead.resolveSource();
+              if (!project) {
                 setRefusal({ kind: 'refused', reason: 'other', code: 'source_unavailable' });
                 return;
               }
-              if (!openingProject.repository) {
-                pastedCreateTarget = { projectSourceId: openingProject.id };
-                pendingAttachProjectRef.current = { id: openingProject.id, revision: openingProject.revision };
-              } else if (sameScmHostingRepositoryIdentity(
-                readScmHostingRepositoryIdentity({ ...openingProject.repository.provider, nameWithOwner: openingProject.repository.repository.nameWithOwner }),
-                readScmHostingRepositoryIdentity({ ...props.pastedRepository.selector.provider, nameWithOwner: props.pastedRepository.selector.repository.nameWithOwner }),
-              )) {
-                pastedCreateTarget = { projectSourceId: openingProject.id };
-                resolvedPastedSource = openingProject;
+              const matches = openingProject ? matchingPastedSource !== null : sameScmHostingRepositoryIdentity(
+                readProjectSourceRepositoryIdentityV1(project.repository), pastedRepositoryIdentity,
+              );
+              if (!project.repository) {
+                pastedCreateTarget = { projectSourceId: project.id };
+                pendingAttachProjectRef.current = { id: project.id, revision: project.revision };
+              } else if (matches) {
+                pastedCreateTarget = { projectSourceId: project.id };
+                resolvedPastedSource = project;
               } else if (pastedNewProject) {
                 pastedCreateTarget = { newProject: pastedNewProject };
               }
@@ -1027,9 +1035,12 @@ export const DeploymentEnvironmentDraft = React.memo(
             }
           }
           const hostedCreate = actions.createHosted;
-          if (place.kind === 'home' && resolvedSourceId && branch && hostedCreate) {
+          if (place.kind === 'home' && platformEnvironment && branch && hostedCreate) {
+            const hostedProject = 'newProject' in platformEnvironment ? { newProject: platformEnvironment.newProject }
+              : { projectSourceId: platformEnvironment.projectSourceId };
+            createdNewProject = 'newProject' in hostedProject;
             // The Home places the repository Environment with no Machine; that shape carries no Review to prepare.
-            const input = { projectSourceId: resolvedSourceId, controllerMachineId: null, purpose: 'standard' as const, name: name.trim(),
+            const input = { ...hostedProject, controllerMachineId: null, purpose: 'standard' as const, name: name.trim(),
               protection: production ? 'production' as const : 'nonProduction' as const, deployerMode, deployerPrincipals: [...deployerPrincipals],
               definition: { from: 'repository' as const, ref: branch },
               ...(platformTarget ? { intendedPlatform: { pluginId: platformTarget.pluginId, localId: platformTarget.targetId } } : {}) };
@@ -2120,14 +2131,12 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The Home deploys only through the platform's Git integration (nothing is uploaded from a Machine).
     const deliveryMethods = homeDeploys ? HOME_SOURCE_METHODS : onPlatform && platformTarget ? platformTarget.sourceMethods : NO_SOURCE_METHODS;
     const defaultDelivery: DeploymentSourceMethodV1 = resolveDeploymentCreateSourceMethod({
-      repository: (source ? readProjectRepositoryIdentityV1({ source }) : effectiveRepository
-        ? readScmHostingRepositoryIdentity({ ...effectiveRepository.provider, nameWithOwner: effectiveRepository.repository.nameWithOwner })
-        : null) ?? undefined });
+      repository: (source ? readProjectSourceRepositoryIdentityV1(source.repository) : pastedRepositoryIdentity) ?? undefined });
     const delivery = deliveryMethods.length === 0 ? undefined
       : [pickedDelivery, defaultDelivery].find((method): method is DeploymentSourceMethodV1 => method != null && deliveryMethods.includes(method))
         ?? deliveryMethods[0];
     const renderPlatformEditor = (renderSetup?: React.ComponentProps<typeof DeploymentPlatformTargetEditor>['renderSetup']) => platformEditorMounted && platformTarget && platformEnvironment && props.lifetime && actions ? (
-            <DeploymentPlatformTargetEditor key={`${platformTarget.key}:${source?.revision ?? ''}`}
+            <DeploymentPlatformTargetEditor key={`${platformTarget.key}:${source?.revision ?? ''}:${hostedNewProject?.requestKey ?? ''}`}
               name={name} environment={platformEnvironment} ownerAccountId={props.lifetime.scope.accountId}
               lifetime={props.lifetime} actions={actions} platforms={platforms}
               {...(stepped ? { presentation: 'card' as const, ...(delivery ? { sourceMethod: delivery } : {}) } : {})}

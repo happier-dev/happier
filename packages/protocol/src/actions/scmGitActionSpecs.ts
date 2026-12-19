@@ -69,6 +69,7 @@ import { SessionTargetV1Schema } from './sessionTargetV1.js';
 import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 import { ScmHistoryEntriesInputV1Schema, ScmHistoryEntriesResponseSchema } from '../scm/entriesHistoryV1.js';
 import type { ActionId } from './actionIds.js';
+import { SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1 } from './scmActionIdsV1.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import {
   describeScmBranchMergeApprovalSummary,
@@ -88,7 +89,7 @@ import {
 export function requiresExplicitScmMachineTarget(actionId: string): boolean {
   return actionId === 'scm.diffSummary.result.list' || actionId === 'scm.diffSummary.result.clear'
     || actionId === 'scm.repository.discover'
-    || actionId === 'scm.hostingRepository.resolveAddress' || actionId === 'scm.hostingRepository.get';
+    || actionId === SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1 || actionId === 'scm.hostingRepository.get';
 }
 
 /** These SCM operations admit or continue an Agent Run using the original requester's custody. */
@@ -1634,10 +1635,11 @@ const SCM_GIT_ACTION_SPECS_REPOSITORY: readonly [
     },
   }),
   defineScmActionSpec({
-    id: 'scm.hostingRepository.resolveAddress', approval: {result: 'required'},
+    id: SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1, approval: {result: 'required'},
     title: 'Resolve repository address',
-    description: 'Resolve a credential-free repository address through the selected Machine’s SCM hosting providers.',
+    description: 'Resolve a credential-free repository address through the App’s GitHub contribution or the selected Machine’s SCM hosting providers.',
     safety: 'safe', placements: [], sideEffectClass: 'read',
+    executionPlacements: ['machine', 'client'],
     bindings: { rpcMethod: RPC_METHODS.SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS, sdkMethod: 'scm.hostingRepository.resolveAddress',
       mcpToolName: 'scm_hosting_repository_resolve_address', voiceClientToolName: 'resolveScmRepositoryAddress' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
