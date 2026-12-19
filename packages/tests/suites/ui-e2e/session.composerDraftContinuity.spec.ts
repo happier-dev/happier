@@ -2,6 +2,23 @@ import { test, expect, type Browser, type BrowserContext, type Page } from '@pla
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import {
+    AccountEncryptionCurrentnessResponseSchema,
+    admitAccountWritePolicy,
+    buildAccountStoredContentCompatibilityHttpHeadersV1,
+    createPlainSessionOwnerMetadataEnvelopeV1,
+    createSessionOwnerMetadataV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    V2SessionListResponseSchema,
+    projectSessionSharedMetadataV1,
+} from '@happier-dev/protocol';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import {
+    projectSessionDisplayV1,
+    sealSessionOwnerDisplayEnvelopeV1,
+    sealSessionSharedDisplayEnvelopeV1Sync,
+} from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createTestAuthMtls } from '../../src/testkit/auth';
@@ -10,15 +27,20 @@ import { fetchJson } from '../../src/testkit/http';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { authenticateAndStartDaemon } from '../../src/testkit/uiE2e/authenticateAndStartDaemon';
+import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
+import { buildCredentialsAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
+import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
+import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 
-import { sessionListOccurrenceId } from '../../src/testkit/uiE2e/sessionListRowTestId';
+import { sessionListOccurrenceId, sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
 import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 
 let rowServerId: string;
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
+const storageScope = `e2e-session-composer-draft-${run.runId}`;
 
 const IDENTITY_HEADERS = {
     email: 'session-composer-draft-continuity@example.com',
@@ -28,6 +50,7 @@ const IDENTITY_HEADERS = {
 
 type SessionCreateResponse = Readonly<{
     session?: Readonly<{ id?: unknown }>;
+    error?: unknown;
 }>;
 
 type MessageCreateResponse = Readonly<{
@@ -60,10 +83,20 @@ type DraftReadResponse = Readonly<{
 }>;
 
 const DRAFT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const compatibilityHeaders = buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION);
 
 function requireString(value: unknown, context: string): string {
     if (typeof value === 'string' && value.trim().length > 0) return value;
     throw new Error(`Missing ${context}`);
+}
+
+function readEnvelopeTransportShape(record: object, key: string): string {
+    if (!Object.hasOwn(record, key)) return 'omitted';
+    const value: unknown = Object.getOwnPropertyDescriptor(record, key)?.value;
+    if (value === null) return 'null';
+    if (typeof value !== 'object') return typeof value;
+    const tag: unknown = Object.getOwnPropertyDescriptor(value, 't')?.value;
+    return tag === 'plain' || tag === 'encrypted' ? tag : 'object';
 }
 
 async function createPlainSession(params: Readonly<{
@@ -72,20 +105,47 @@ async function createPlainSession(params: Readonly<{
     title: string;
 }>): Promise<SeededSession> {
     const tag = `composer-draft-${randomUUID()}`;
+    const metadata = { name: params.title, path: `/tmp/${tag}`, flavor: 'claude' };
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error(`Invalid seeded Session metadata for ${params.title}`);
+    const sharedMetadata = projectSessionSharedMetadataV1({
+        metadata,
+        agentState: null,
+        sourceMetadataLayoutVersion: 0,
+    });
+    const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata });
+    if (!display.owner) throw new Error(`Missing seeded Session owner display for ${params.title}`);
+    const sharedDisplay = sealSessionSharedDisplayEnvelopeV1Sync({
+        sessionMode: 'plain',
+        display: display.shared,
+    });
+    const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({
+        accountMode: 'plain',
+        display: display.owner,
+        writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
+    });
+    if (!sharedDisplay.ok || !ownerDisplay.ok) {
+        throw new Error(`Failed to seal seeded Session display for ${params.title}`);
+    }
     const response = await fetchJson<SessionCreateResponse>(`${params.baseUrl}/v1/sessions`, {
         method: 'POST',
         headers: {
             Authorization: `Bearer ${params.token}`,
             'Content-Type': 'application/json',
+            ...compatibilityHeaders,
         },
         body: JSON.stringify({
             tag,
-            metadata: JSON.stringify({
+            metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+            sharedMetadata: { ciphertext: JSON.stringify(sharedMetadata) },
+            ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+            displayProjectionV1: {
                 v: 1,
-                name: params.title,
-                path: `/tmp/${tag}`,
-                flavor: 'claude',
-            }),
+                sourceMetadataVersion: 0,
+                metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+                shared: sharedDisplay.envelope,
+                owner: ownerDisplay.envelope,
+            },
             agentState: null,
             dataEncryptionKey: null,
             encryptionMode: 'plain',
@@ -94,13 +154,30 @@ async function createPlainSession(params: Readonly<{
     });
 
     if (response.status !== 200) {
-        throw new Error(`Failed to create seeded session ${params.title} (status=${response.status})`);
+        const errorCode = typeof response.data?.error === 'string' ? response.data.error : 'none';
+        throw new Error(`Failed to create seeded session ${params.title} (status=${response.status}, error=${errorCode})`);
     }
 
     return {
         id: requireString(response.data?.session?.id, `session id for ${params.title}`),
         title: params.title,
     };
+}
+
+async function readAccountEncryptionMode(params: Readonly<{
+    baseUrl: string;
+    token: string;
+}>): Promise<'plain' | 'e2ee'> {
+    const response = await fetchJson<unknown>(`${params.baseUrl}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`, {
+        headers: { Authorization: `Bearer ${params.token}` },
+        timeoutMs: 20_000,
+    });
+    if (response.status !== 200) {
+        throw new Error(`Failed to read Account encryption currentness (status=${response.status})`);
+    }
+    const parsed = AccountEncryptionCurrentnessResponseSchema.safeParse(response.data);
+    if (!parsed.success) throw new Error('Invalid Account encryption currentness response');
+    return parsed.data.mode;
 }
 
 async function postPlainUserMessage(params: Readonly<{
@@ -116,6 +193,7 @@ async function postPlainUserMessage(params: Readonly<{
             Authorization: `Bearer ${params.token}`,
             'Content-Type': 'application/json',
             'Idempotency-Key': localId,
+            ...compatibilityHeaders,
         },
         body: JSON.stringify({
             localId,
@@ -208,6 +286,7 @@ async function readDraft(params: Readonly<{
         headers: {
             Authorization: `Bearer ${params.token}`,
             'Content-Type': 'application/json',
+            ...compatibilityHeaders,
         },
         body: JSON.stringify({ address: params.address }),
         timeoutMs: 20_000,
@@ -287,8 +366,9 @@ async function getTextareaMeasurements(locator: ReturnType<Page['locator']>): Pr
     });
 }
 
+test.use(secretBearingBrowserCapturePolicy);
+
 test.describe('ui e2e: session composer draft continuity', () => {
-    test.describe.configure({ mode: 'serial' });
     const suiteDir = run.testDir('session-composer-draft-continuity-suite');
     const cliHomeDir = resolve(join(suiteDir, 'cli-home'));
 
@@ -297,6 +377,7 @@ test.describe('ui e2e: session composer draft continuity', () => {
     let daemon: StartedDaemon | null = null;
     let uiBaseUrl: string | null = null;
     let proxyStop: (() => Promise<void>) | null = null;
+    let proxyBaseUrl: string | null = null;
     let token: string | null = null;
     let sessionA: SeededSession | null = null;
     let sessionB: SeededSession | null = null;
@@ -345,6 +426,7 @@ test.describe('ui e2e: session composer draft continuity', () => {
             },
         });
         proxyStop = proxy.stop;
+        proxyBaseUrl = proxy.baseUrl;
 
         const auth = await createTestAuthMtls(server.baseUrl, {
             email: IDENTITY_HEADERS.email,
@@ -367,8 +449,8 @@ test.describe('ui e2e: session composer draft continuity', () => {
                 ...process.env,
                 EXPO_PUBLIC_DEBUG: '1',
                 EXPO_PUBLIC_HAPPY_SERVER_URL: proxy.baseUrl,
-                EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-session-composer-draft-${run.runId}`,
-                HAPPIER_E2E_UI_WEB_MODE: 'export',
+                EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: storageScope,
+                HAPPIER_E2E_UI_WEB_MODE: process.env.HAPPIER_E2E_UI_WEB_MODE ?? 'export',
             },
         });
         uiBaseUrl = normalizeLoopbackBaseUrl(ui.baseUrl);
@@ -382,263 +464,440 @@ test.describe('ui e2e: session composer draft continuity', () => {
         await server?.stop().catch(() => {});
     });
 
-    test('restores long draft expansion and web scroll position after switching sessions', async ({ page }) => {
-        test.setTimeout(420_000);
-        if (!server || !uiBaseUrl || !sessionA || !sessionB) throw new Error('missing composer continuity fixtures');
+    test.describe(() => {
+        test.describe.configure({ mode: 'serial' });
+        test('restores long draft expansion and web scroll position after switching sessions', async ({ page }) => {
+            test.setTimeout(420_000);
+            if (!server || !uiBaseUrl || !sessionA || !sessionB) throw new Error('missing composer continuity fixtures');
 
-        daemon = await authenticateAndStartDaemon({
-            page,
-            testDir: suiteDir,
-            cliHomeDir,
-            serverUrl: server.baseUrl,
-            uiBaseUrl,
-            createAccount: false,
-            accountReadyTimeoutMs: 180_000,
-            daemonStartupTimeoutMs: 180_000,
+            daemon = await authenticateAndStartDaemon({
+                page,
+                testDir: suiteDir,
+                cliHomeDir,
+                serverUrl: server.baseUrl,
+                uiBaseUrl,
+                createAccount: false,
+                accountReadyTimeoutMs: 180_000,
+                daemonStartupTimeoutMs: 180_000,
+            });
+
+            const longDraft = Array.from({ length: 36 }, (_, index) => `line ${index + 1} composer continuity ${run.runId}`).join('\n');
+            const composerA = await openSession({ page, uiBaseUrl, session: sessionA });
+            await composerA.fill(longDraft);
+            await expect(composerA).toHaveValue(longDraft);
+
+            const expansionToggle = page.getByTestId('agent-input-expand-toggle');
+            await expect(expansionToggle).toHaveCount(1, { timeout: 60_000 });
+            const collapsedMeasurements = await getTextareaMeasurements(composerA);
+            await expansionToggle.click();
+            await expect.poll(
+                async () => (await getTextareaMeasurements(composerA)).clientHeight,
+                { timeout: 30_000 },
+            ).toBeGreaterThan(collapsedMeasurements.clientHeight + 8);
+            const expandedMeasurements = await getTextareaMeasurements(composerA);
+            const savedScrollTop = await setTextareaScrollTopToEnd(composerA);
+            expect(savedScrollTop).toBeGreaterThan(0);
+
+            const composerB = await openSession({ page, uiBaseUrl, session: sessionB });
+            await expect(composerB).toHaveValue('');
+
+            const restoredComposerA = await openSession({ page, uiBaseUrl, session: sessionA });
+            await expect(restoredComposerA).toHaveValue(longDraft);
+            await expect.poll(
+                async () => (await getTextareaMeasurements(restoredComposerA)).clientHeight,
+                { timeout: 30_000 },
+            ).toBeGreaterThan(expandedMeasurements.clientHeight - 8);
+            await expect.poll(
+                async () => (await getTextareaMeasurements(restoredComposerA)).scrollTop,
+                { timeout: 30_000 },
+            ).toBeGreaterThan(0);
         });
 
-        const longDraft = Array.from({ length: 36 }, (_, index) => `line ${index + 1} composer continuity ${run.runId}`).join('\n');
-        const composerA = await openSession({ page, uiBaseUrl, session: sessionA });
-        await composerA.fill(longDraft);
-        await expect(composerA).toHaveValue(longDraft);
+        test('keeps stable UUID identities across reload/resume and preserves multiple new-session drafts', async ({ page }) => {
+            test.setTimeout(360_000);
+            if (!uiBaseUrl) throw new Error('missing ui base url');
 
-        const expansionToggle = page.getByTestId('agent-input-expand-toggle');
-        await expect(expansionToggle).toHaveCount(1, { timeout: 60_000 });
-        const collapsedMeasurements = await getTextareaMeasurements(composerA);
-        await expansionToggle.click();
-        await expect.poll(
-            async () => (await getTextareaMeasurements(composerA)).clientHeight,
-            { timeout: 30_000 },
-        ).toBeGreaterThan(collapsedMeasurements.clientHeight + 8);
-        const expandedMeasurements = await getTextareaMeasurements(composerA);
-        const savedScrollTop = await setTextareaScrollTopToEnd(composerA);
-        expect(savedScrollTop).toBeGreaterThan(0);
+            const draftAText = `new-session draft A ${run.runId}`;
+            const draftBText = `new-session draft B ${run.runId}`;
+            const draftA = await openNewSessionDraft({ page, uiBaseUrl });
+            await fillAndFlushDraft(page, draftA.composer, draftAText);
 
-        const composerB = await openSession({ page, uiBaseUrl, session: sessionB });
-        await expect(composerB).toHaveValue('');
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await expect(page).toHaveURL(new RegExp(`[?&]draftId=${draftA.draftId}(?:&|$)`), { timeout: 60_000 });
+            await expect(page.getByTestId('new-session-composer-input')).toHaveValue(draftAText, { timeout: 60_000 });
 
-        const restoredComposerA = await openSession({ page, uiBaseUrl, session: sessionA });
-        await expect(restoredComposerA).toHaveValue(longDraft);
-        await expect.poll(
-            async () => (await getTextareaMeasurements(restoredComposerA)).clientHeight,
-            { timeout: 30_000 },
-        ).toBeGreaterThan(expandedMeasurements.clientHeight - 8);
-        await expect.poll(
-            async () => (await getTextareaMeasurements(restoredComposerA)).scrollTop,
-            { timeout: 30_000 },
-        ).toBeGreaterThan(0);
-    });
+            await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 120_000);
+            const rowA = page.getByTestId(`session-draft-row:new-session:${draftA.draftId}`);
+            await expect(page.getByTestId('session-drafts-section')).toBeVisible({ timeout: 60_000 });
+            await expect(rowA).toBeVisible();
 
-    test('keeps stable UUID identities across reload/resume and preserves multiple new-session drafts', async ({ page }) => {
-        test.setTimeout(360_000);
-        if (!uiBaseUrl) throw new Error('missing ui base url');
+            await rowA.click();
+            await expect(page).toHaveURL(new RegExp(`[?&]draftId=${draftA.draftId}(?:&|$)`), { timeout: 60_000 });
+            await page.getByTestId('new-session-draft-start-another').click();
+            await expect(page.getByTestId('new-session-composer-input')).toBeVisible({ timeout: 60_000 });
+            const draftBId = await expect.poll(
+                () => new URL(page.url()).searchParams.get('draftId'),
+                { timeout: 60_000 },
+            ).toMatch(DRAFT_ID_PATTERN).then(() => new URL(page.url()).searchParams.get('draftId'));
+            if (!draftBId) throw new Error('fresh New session action did not establish a draftId');
+            expect(draftBId).not.toBe(draftA.draftId);
+            await fillAndFlushDraft(page, page.getByTestId('new-session-composer-input'), draftBText);
 
-        const draftAText = `new-session draft A ${run.runId}`;
-        const draftBText = `new-session draft B ${run.runId}`;
-        const draftA = await openNewSessionDraft({ page, uiBaseUrl });
-        await fillAndFlushDraft(page, draftA.composer, draftAText);
+            await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 120_000);
+            await expect(page.getByTestId(`session-draft-row:new-session:${draftA.draftId}`)).toBeVisible({ timeout: 60_000 });
+            await expect(page.getByTestId(`session-draft-row:new-session:${draftBId}`)).toBeVisible();
 
-        await page.reload({ waitUntil: 'domcontentloaded' });
-        await expect(page).toHaveURL(new RegExp(`[?&]draftId=${draftA.draftId}(?:&|$)`), { timeout: 60_000 });
-        await expect(page.getByTestId('new-session-composer-input')).toHaveValue(draftAText, { timeout: 60_000 });
-
-        await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 120_000);
-        const rowA = page.getByTestId(`session-draft-row:new-session:${draftA.draftId}`);
-        await expect(page.getByTestId('session-drafts-section')).toBeVisible({ timeout: 60_000 });
-        await expect(rowA).toBeVisible();
-
-        await rowA.click();
-        await expect(page).toHaveURL(new RegExp(`[?&]draftId=${draftA.draftId}(?:&|$)`), { timeout: 60_000 });
-        await page.getByTestId('new-session-draft-start-another').click();
-        await expect(page.getByTestId('new-session-composer-input')).toBeVisible({ timeout: 60_000 });
-        const draftBId = await expect.poll(
-            () => new URL(page.url()).searchParams.get('draftId'),
-            { timeout: 60_000 },
-        ).toMatch(DRAFT_ID_PATTERN).then(() => new URL(page.url()).searchParams.get('draftId'));
-        if (!draftBId) throw new Error('fresh New session action did not establish a draftId');
-        expect(draftBId).not.toBe(draftA.draftId);
-        await fillAndFlushDraft(page, page.getByTestId('new-session-composer-input'), draftBText);
-
-        await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 120_000);
-        await expect(page.getByTestId(`session-draft-row:new-session:${draftA.draftId}`)).toBeVisible({ timeout: 60_000 });
-        await expect(page.getByTestId(`session-draft-row:new-session:${draftBId}`)).toBeVisible();
-
-        await rowA.click();
-        await expect(page).toHaveURL(new RegExp(`[?&]draftId=${draftA.draftId}(?:&|$)`), { timeout: 60_000 });
-        await expect(page.getByTestId('new-session-composer-input')).toHaveValue(draftAText, { timeout: 60_000 });
-    });
-
-    test('projects an existing-session draft and preserves edits made while the captured send is in flight', async ({ page }) => {
-        test.setTimeout(360_000);
-        if (!uiBaseUrl || !sessionA) throw new Error('missing existing-session fixtures');
-
-        const submitted = `captured send ${run.runId}`;
-        const newer = `newer edit during send ${run.runId}`;
-        const composer = await openSession({ page, uiBaseUrl, session: sessionA });
-        await fillAndFlushDraft(page, composer, submitted);
-
-        await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 120_000);
-        await expect(page.getByTestId(`session-list-draft-indicator:${sessionListOccurrenceId(rowServerId, sessionA.id)}`)).toBeVisible({ timeout: 60_000 });
-
-        const reopened = await openSession({ page, uiBaseUrl, session: sessionA });
-        await expect(reopened).toHaveValue(submitted);
-        const send = page.getByTestId('session-composer-send');
-        await expect(send).toBeEnabled({ timeout: 30_000 });
-
-        let releaseResponse!: () => void;
-        const mayRespond = new Promise<void>((resolve) => { releaseResponse = resolve; });
-        let didIntercept = false;
-        const sendPath = `/v2/sessions/${sessionA.id}/messages`;
-        await page.route(`**${sendPath}`, async (route) => {
-            didIntercept = true;
-            const response = await route.fetch();
-            await mayRespond;
-            await route.fulfill({ response });
+            await rowA.click();
+            await expect(page).toHaveURL(new RegExp(`[?&]draftId=${draftA.draftId}(?:&|$)`), { timeout: 60_000 });
+            await expect(page.getByTestId('new-session-composer-input')).toHaveValue(draftAText, { timeout: 60_000 });
         });
-        await send.click();
-        await expect(reopened).toBeFocused();
-        await expect.poll(() => didIntercept, { timeout: 30_000 }).toBe(true);
-        await reopened.fill(newer);
-        await reopened.press('Tab');
-        await expect(reopened).not.toBeFocused();
-        const focusedElsewhere = await page.locator(':focus').elementHandle();
-        if (!focusedElsewhere) throw new Error('Expected another control to receive focus');
-        const sendResponse = page.waitForResponse((response) => (
-            new URL(response.url()).pathname === sendPath
-                && response.request().method() === 'POST'
-        ));
-        releaseResponse();
-        expect((await sendResponse).ok()).toBe(true);
-        await expect(send).toBeEnabled({ timeout: 60_000 });
-        await expect(reopened).toHaveValue(newer, { timeout: 60_000 });
-        expect(await focusedElsewhere.evaluate((element) => document.activeElement === element)).toBe(true);
-        await page.unroute(`**${sendPath}`);
-    });
 
-    test('converges an existing-session clear across two contexts without lifecycle resurrection', async ({ page, browser }) => {
-        test.setTimeout(360_000);
-        if (!server || !token || !uiBaseUrl || !sessionB) throw new Error('missing existing-session draft fixtures');
+        test('projects an existing-session draft and preserves edits made while the captured send is in flight', async ({ page }) => {
+            test.setTimeout(360_000);
+            if (!uiBaseUrl || !sessionA) throw new Error('missing existing-session fixtures');
 
-        const seed = `existing-session shared draft ${run.runId}`;
-        const firstComposer = await openSession({ page, uiBaseUrl, session: sessionB });
-        await fillAndFlushDraft(page, firstComposer, seed);
-        const second = await openSecondSessionContext({ browser, uiBaseUrl, session: sessionB });
+            const submitted = `captured send ${run.runId}`;
+            const newer = `newer edit during send ${run.runId}`;
+            const composer = await openSession({ page, uiBaseUrl, session: sessionA });
+            await fillAndFlushDraft(page, composer, submitted);
 
-        try {
-            await expect(second.composer).toHaveValue(seed, { timeout: 60_000 });
-            await fillAndFlushDraft(second.page, second.composer, '');
-            await expect(firstComposer).toHaveValue('', { timeout: 60_000 });
+            await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 120_000);
+            await expect(page.getByTestId(`session-list-draft-indicator:${sessionListOccurrenceId(rowServerId, sessionA.id)}`)).toBeVisible({ timeout: 60_000 });
 
-            await page.evaluate(() => window.dispatchEvent(new Event('blur')));
-            await expect.poll(async () => (await readDraft({
-                baseUrl: server!.baseUrl,
-                token: token!,
-                address: { kind: 'session', sessionId: sessionB!.id },
-            })).status, { timeout: 60_000 }).toBe('deleted');
-            await expect(firstComposer).toHaveValue('');
-        } finally {
-            await second.context.close();
-        }
-    });
+            const reopened = await openSession({ page, uiBaseUrl, session: sessionA });
+            await expect(reopened).toHaveValue(submitted);
+            const send = page.getByTestId('session-composer-send');
+            await expect(send).toBeEnabled({ timeout: 30_000 });
 
-    test('rebases distinct fields, exposes same-field conflict, and does not resurrect a deleted draft across two contexts', async ({ page, browser }) => {
-        test.setTimeout(420_000);
-        if (!server || !token || !uiBaseUrl) throw new Error('missing synchronized draft fixtures');
+            let releaseResponse!: () => void;
+            const mayRespond = new Promise<void>((resolve) => { releaseResponse = resolve; });
+            let didIntercept = false;
+            const sendPath = `/v2/sessions/${sessionA.id}/messages`;
+            await page.route(`**${sendPath}`, async (route) => {
+                didIntercept = true;
+                const response = await route.fetch();
+                await mayRespond;
+                await route.fulfill({ response });
+            });
+            await send.click();
+            await expect(reopened).toBeFocused();
+            await expect.poll(() => didIntercept, { timeout: 30_000 }).toBe(true);
+            await reopened.fill(newer);
+            await reopened.press('Tab');
+            await expect(reopened).not.toBeFocused();
+            const focusedElsewhere = await page.locator(':focus').elementHandle();
+            if (!focusedElsewhere) throw new Error('Expected another control to receive focus');
+            const sendResponse = page.waitForResponse((response) => (
+                new URL(response.url()).pathname === sendPath
+                    && response.request().method() === 'POST'
+            ));
+            releaseResponse();
+            expect((await sendResponse).ok()).toBe(true);
+            await expect(send).toBeEnabled({ timeout: 60_000 });
+            await expect(reopened).toHaveValue(newer, { timeout: 60_000 });
+            expect(await focusedElsewhere.evaluate((element) => document.activeElement === element)).toBe(true);
+            await page.unroute(`**${sendPath}`);
+        });
 
-        const seed = `two-context base ${run.runId}`;
-        const clientA = await openNewSessionDraft({ page, uiBaseUrl });
-        await fillAndFlushDraft(page, clientA.composer, seed);
-        const clientB = await openSecondContext({ browser, uiBaseUrl, draftId: clientA.draftId });
-        try {
-            await expect(clientB.composer).toHaveValue(seed, { timeout: 60_000 });
+        test('converges an existing-session clear across two contexts without lifecycle resurrection', async ({ page, browser }) => {
+            test.setTimeout(360_000);
+            if (!server || !token || !uiBaseUrl || !sessionB) throw new Error('missing existing-session draft fixtures');
 
-            await clientB.context.setOffline(true);
-            await clientB.composer.fill(`offline distinct text ${run.runId}`);
-            await clientB.composer.blur();
-            await waitForDraftMutation(page, () => selectPermissionMode(page, 'yolo'));
-            await clientB.context.setOffline(false);
+            const seed = `existing-session shared draft ${run.runId}`;
+            const firstComposer = await openSession({ page, uiBaseUrl, session: sessionB });
+            await fillAndFlushDraft(page, firstComposer, seed);
+            const second = await openSecondSessionContext({ browser, uiBaseUrl, session: sessionB });
 
-            await expect.poll(async () => {
-                const document = requirePlainDraftDocument(await readDraft({
+            try {
+                await expect(second.composer).toHaveValue(seed, { timeout: 60_000 });
+                await fillAndFlushDraft(second.page, second.composer, '');
+                await expect(firstComposer).toHaveValue('', { timeout: 60_000 });
+
+                await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+                await expect.poll(async () => (await readDraft({
+                    baseUrl: server!.baseUrl,
+                    token: token!,
+                    address: { kind: 'session', sessionId: sessionB!.id },
+                })).status, { timeout: 60_000 }).toBe('deleted');
+                await expect(firstComposer).toHaveValue('');
+            } finally {
+                await second.context.close();
+            }
+        });
+
+        test('rebases distinct fields, exposes same-field conflict, and does not resurrect a deleted draft across two contexts', async ({ page, browser }) => {
+            test.setTimeout(420_000);
+            if (!server || !token || !uiBaseUrl) throw new Error('missing synchronized draft fixtures');
+
+            const seed = `two-context base ${run.runId}`;
+            const clientA = await openNewSessionDraft({ page, uiBaseUrl });
+            await fillAndFlushDraft(page, clientA.composer, seed);
+            const clientB = await openSecondContext({ browser, uiBaseUrl, draftId: clientA.draftId });
+            try {
+                await expect(clientB.composer).toHaveValue(seed, { timeout: 60_000 });
+
+                await clientB.context.setOffline(true);
+                await clientB.composer.fill(`offline distinct text ${run.runId}`);
+                await clientB.composer.blur();
+                await waitForDraftMutation(page, () => selectPermissionMode(page, 'yolo'));
+                await clientB.context.setOffline(false);
+
+                await expect.poll(async () => {
+                    const document = requirePlainDraftDocument(await readDraft({
+                        baseUrl: server!.baseUrl,
+                        token: token!,
+                        address: { kind: 'newSession', draftId: clientA.draftId },
+                    }));
+                    return {
+                        text: document.composer.text.value,
+                        permissionMode: document.target.authoring?.permissionMode?.value,
+                    };
+                }, { timeout: 90_000 }).toEqual({
+                    text: `offline distinct text ${run.runId}`,
+                    permissionMode: 'yolo',
+                });
+                await expect(clientA.composer).toHaveValue(`offline distinct text ${run.runId}`, { timeout: 60_000 });
+                await expect(clientB.composer).toHaveValue(`offline distinct text ${run.runId}`, { timeout: 60_000 });
+
+                await clientB.context.setOffline(true);
+                await clientB.composer.fill(`client B conflict ${run.runId}`);
+                await clientB.composer.blur();
+                await fillAndFlushDraft(page, clientA.composer, `client A conflict ${run.runId}`);
+                await clientB.context.setOffline(false);
+
+                const conflict = clientB.page.getByTestId('session-draft-conflict:composer.text');
+                await expect(conflict).toBeVisible({ timeout: 90_000 });
+                await clientB.page.getByTestId('session-draft-conflict-action:composer.text:use-synced').click();
+                await expect(clientB.composer).toHaveValue(`client A conflict ${run.runId}`, { timeout: 60_000 });
+
+                await clientB.context.setOffline(true);
+                await clientB.composer.fill(`stale edit must not resurrect ${run.runId}`);
+                await clientB.composer.blur();
+                await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 120_000);
+                await page.getByTestId(`session-draft-menu:new-session:${clientA.draftId}`).click();
+                await page.getByTestId(`session-draft-delete:new-session:${clientA.draftId}`).click();
+                await expect(page.getByTestId('web-modal-confirm')).toBeVisible({ timeout: 30_000 });
+                await page.getByTestId('web-modal-confirm').click();
+                await expect(page.getByTestId(`session-draft-row:new-session:${clientA.draftId}`)).toHaveCount(0, { timeout: 60_000 });
+                const deleted = await readDraft({
+                    baseUrl: server.baseUrl,
+                    token,
+                    address: { kind: 'newSession', draftId: clientA.draftId },
+                });
+                expect(deleted.status).toBe('deleted');
+                const tombstoneRevision = deleted.record?.revision;
+
+                await clientB.context.setOffline(false);
+                await expect.poll(async () => (await readDraft({
                     baseUrl: server!.baseUrl,
                     token: token!,
                     address: { kind: 'newSession', draftId: clientA.draftId },
-                }));
-                return {
-                    text: document.composer.text.value,
-                    permissionMode: document.target.authoring?.permissionMode?.value,
-                };
-            }, { timeout: 90_000 }).toEqual({
-                text: `offline distinct text ${run.runId}`,
-                permissionMode: 'yolo',
-            });
-            await expect(clientA.composer).toHaveValue(`offline distinct text ${run.runId}`, { timeout: 60_000 });
-            await expect(clientB.composer).toHaveValue(`offline distinct text ${run.runId}`, { timeout: 60_000 });
+                })).record?.revision, { timeout: 60_000 }).toBe(tombstoneRevision);
+            } finally {
+                await clientB.context.close();
+            }
+        });
 
-            await clientB.context.setOffline(true);
-            await clientB.composer.fill(`client B conflict ${run.runId}`);
-            await clientB.composer.blur();
-            await fillAndFlushDraft(page, clientA.composer, `client A conflict ${run.runId}`);
-            await clientB.context.setOffline(false);
+        test('cycles only current-session user messages with repeated ArrowUp in per-session history scope', async ({ page }) => {
+            test.setTimeout(300_000);
+            if (!uiBaseUrl || !sessionA || !sessionB) throw new Error('missing composer history fixtures');
 
-            const conflict = clientB.page.getByTestId('session-draft-conflict:composer.text');
-            await expect(conflict).toBeVisible({ timeout: 90_000 });
-            await clientB.page.getByTestId('session-draft-conflict-action:composer.text:use-synced').click();
-            await expect(clientB.composer).toHaveValue(`client A conflict ${run.runId}`, { timeout: 60_000 });
+            const composerA = await openSession({ page, uiBaseUrl, session: sessionA });
+            await composerA.fill('');
+            await composerA.click();
 
-            await clientB.context.setOffline(true);
-            await clientB.composer.fill(`stale edit must not resurrect ${run.runId}`);
-            await clientB.composer.blur();
-            await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 120_000);
-            await page.getByTestId(`session-draft-menu:new-session:${clientA.draftId}`).click();
-            await page.getByTestId(`session-draft-delete:new-session:${clientA.draftId}`).click();
-            await expect(page.getByTestId('web-modal-confirm')).toBeVisible({ timeout: 30_000 });
-            await page.getByTestId('web-modal-confirm').click();
-            await expect(page.getByTestId(`session-draft-row:new-session:${clientA.draftId}`)).toHaveCount(0, { timeout: 60_000 });
-            const deleted = await readDraft({
-                baseUrl: server.baseUrl,
-                token,
-                address: { kind: 'newSession', draftId: clientA.draftId },
-            });
-            expect(deleted.status).toBe('deleted');
-            const tombstoneRevision = deleted.record?.revision;
+            await composerA.press('ArrowUp');
+            await expect(composerA).toHaveValue('newer session A user prompt', { timeout: 30_000 });
 
-            await clientB.context.setOffline(false);
-            await expect.poll(async () => (await readDraft({
-                baseUrl: server!.baseUrl,
-                token: token!,
-                address: { kind: 'newSession', draftId: clientA.draftId },
-            })).record?.revision, { timeout: 60_000 }).toBe(tombstoneRevision);
-        } finally {
-            await clientB.context.close();
-        }
+            await composerA.press('ArrowUp');
+            await expect(composerA).toHaveValue('older session A user prompt', { timeout: 30_000 });
+
+            await composerA.press('ArrowDown');
+            await expect(composerA).toHaveValue('newer session A user prompt', { timeout: 30_000 });
+
+            await composerA.press('ArrowDown');
+            await expect(composerA).toHaveValue('', { timeout: 30_000 });
+
+            const composerB = await openSession({ page, uiBaseUrl, session: sessionB });
+            await composerB.fill('');
+            await composerB.click();
+            await composerB.press('ArrowUp');
+            await expect(composerB).toHaveValue('session B user prompt must stay isolated', { timeout: 30_000 });
+            await expect(composerB).not.toHaveValue('newer session A user prompt');
+        });
     });
 
-    test('cycles only current-session user messages with repeated ArrowUp in per-session history scope', async ({ page }) => {
-        test.setTimeout(300_000);
-        if (!uiBaseUrl || !sessionA || !sessionB) throw new Error('missing composer history fixtures');
+    test('keeps real Side Chat recents and drafts isolated from desktop through the phone sheet', async ({ page }) => {
+        test.setTimeout(420_000);
+        if (!server || !token || !uiBaseUrl || !proxyBaseUrl || !sessionA || !sessionB) {
+            throw new Error('missing Side Chat draft fixtures');
+        }
 
-        const composerA = await openSession({ page, uiBaseUrl, session: sessionA });
-        await composerA.fill('');
-        await composerA.click();
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const diagnostics = collectBrowserDiagnostics({ page, metadataOnly: true });
+        const marker = `side chat persisted A marker ${run.runId}`;
+        const draftB = `side chat isolated B draft ${run.runId}`;
+        await postPlainUserMessage({
+            baseUrl: server.baseUrl,
+            token,
+            sessionId: sessionA.id,
+            text: marker,
+        });
+        try {
+            await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
+                serverUrl: proxyBaseUrl,
+                serverIdentityId: rowServerId,
+                credentials: { token },
+                storageScope,
+            }));
+            await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 120_000);
+            await expect(page.getByTestId(sessionListRowTestId(rowServerId, sessionA.id))).toBeVisible({ timeout: 120_000 });
+        } catch (error) {
+            throw appendBrowserDiagnostics(error, diagnostics());
+        }
+        const accountEncryptionMode = await readAccountEncryptionMode({ baseUrl: server.baseUrl, token });
+        expect(accountEncryptionMode).toBe('plain');
+        const launcher = page.getByTestId('side-chat-launcher').first();
+        const picker = page.getByTestId('side-chat-session-picker-list');
+        const recentA = page.getByTestId(`side-chat-switcher-recent-${sessionA.id}`);
+        const recentB = page.getByTestId(`side-chat-switcher-recent-${sessionB.id}`);
+        const aWindow = page.getByTestId('side-chat-window').filter({ hasText: sessionA.title });
+        const aTranscript = aWindow.getByTestId('transcript-chat-list');
+        const bWindow = page.getByTestId('side-chat-window').filter({ hasText: sessionB.title });
+        const close = async (window: ReturnType<Page['getByTestId']>) => {
+            await window.getByTestId('side-chat-window-header').getByRole('button', { name: 'Close', exact: true }).click();
+            await expect(window).toBeHidden({ timeout: 60_000 });
+        };
 
-        await composerA.press('ArrowUp');
-        await expect(composerA).toHaveValue('newer session A user prompt', { timeout: 30_000 });
+        await expect(launcher).toBeVisible({ timeout: 120_000 });
+        await launcher.click();
+        await expect(recentA).toHaveCount(0);
+        const pickerPageRead = page.waitForResponse(response => {
+            const url = new URL(response.url());
+            return response.request().method() === 'GET' && url.pathname === '/v2/sessions';
+        });
+        await page.getByTestId('side-chat-switcher-open-session').click();
+        const pickerPageResponse = await pickerPageRead;
+        expect(pickerPageResponse.status()).toBe(200);
+        const pickerPageResult = V2SessionListResponseSchema.safeParse(await pickerPageResponse.json());
+        if (!pickerPageResult.success) throw new Error('Invalid ordinary Session picker page response');
+        const pickerPage = pickerPageResult.data;
+        const pickerRowA = pickerPage.sessions.find(session => session.id === sessionA.id);
+        expect(pickerRowA).toBeDefined();
+        const ownerMetadataTransport = pickerRowA === undefined
+            ? 'missing-row'
+            : readEnvelopeTransportShape(pickerRowA, 'ownerMetadata');
+        const pickerRowFacts = {
+            accountEncryptionMode,
+            metadataLayoutVersion: pickerRowA?.metadataLayoutVersion ?? null,
+            metadataAudience: pickerRowA?.metadataAudience ?? null,
+            sessionEncryptionMode: pickerRowA?.encryptionMode ?? null,
+            documents: pickerRowA?.documents ?? null,
+            accessLevel: pickerRowA?.effectiveAccess?.level ?? null,
+            readTranscript: pickerRowA?.effectiveAccess?.capabilities.readTranscript ?? false,
+            ownerMetadataTransport,
+            displayProjection: pickerRowA?.displayProjectionV1 === undefined
+                ? 'omitted'
+                : {
+                    shared: pickerRowA.displayProjectionV1.shared.t,
+                    owner: pickerRowA.displayProjectionV1.owner?.t ?? 'omitted',
+                },
+        } as const;
+        expect(pickerRowFacts).toMatchObject({
+            accountEncryptionMode: 'plain',
+            metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+            metadataAudience: 'owner',
+            sessionEncryptionMode: 'plain',
+            documents: 'omitted',
+            accessLevel: 'owner',
+            readTranscript: true,
+            displayProjection: { shared: 'plain', owner: 'plain' },
+        });
+        await expect(picker).toBeVisible({ timeout: 60_000 });
+        const selectA = page.getByTestId(`side-chat-session-picker-option-${sessionA.id}`);
+        const emptyPicker = page.getByTestId('side-chat-session-picker-list:empty');
+        const loadingPicker = page.getByTestId('side-chat-session-picker-list:pagination:loading');
+        const retryPicker = page.getByTestId('side-chat-session-picker-list:pagination:retry');
+        let pickerTerminalState = {
+            selectedAVisible: false,
+            emptyVisible: false,
+            loadingVisible: true,
+            retryVisible: false,
+        };
+        await expect.poll(async () => {
+            pickerTerminalState = {
+                selectedAVisible: await selectA.isVisible(),
+                emptyVisible: await emptyPicker.isVisible(),
+                loadingVisible: await loadingPicker.isVisible(),
+                retryVisible: await retryPicker.isVisible(),
+            };
+            if (pickerTerminalState.selectedAVisible) return 'option';
+            if (pickerTerminalState.retryVisible) return 'retry';
+            if (!pickerTerminalState.loadingVisible && pickerTerminalState.emptyVisible) return 'empty';
+            return 'pending';
+        }, {
+            timeout: 60_000,
+            message: `Side Chat picker did not settle (safeRowFacts=${JSON.stringify(pickerRowFacts)})`,
+        }).not.toBe('pending');
+        expect(pickerTerminalState, `Unexpected Side Chat picker terminal state (safeRowFacts=${JSON.stringify(pickerRowFacts)})`).toEqual({
+            selectedAVisible: true,
+            emptyVisible: false,
+            loadingVisible: false,
+            retryVisible: false,
+        });
+        await selectA.click();
+        await expect(aWindow).toBeVisible({ timeout: 60_000 });
+        await expect(aTranscript).toBeVisible({ timeout: 60_000 });
+        await expect(aTranscript.getByText(marker, { exact: true })).toBeVisible({ timeout: 60_000 });
 
-        await composerA.press('ArrowUp');
-        await expect(composerA).toHaveValue('older session A user prompt', { timeout: 30_000 });
+        await close(aWindow);
+        await launcher.click();
+        await expect(recentA).toBeVisible({ timeout: 60_000 });
+        await recentA.click();
+        await expect(aWindow).toBeVisible({ timeout: 60_000 });
+        await expect(aTranscript.getByText(marker, { exact: true })).toBeVisible({ timeout: 60_000 });
 
-        await composerA.press('ArrowDown');
-        await expect(composerA).toHaveValue('newer session A user prompt', { timeout: 30_000 });
+        await close(aWindow);
+        await launcher.click();
+        await page.getByTestId('side-chat-switcher-open-session').click();
+        await expect(picker).toBeVisible({ timeout: 60_000 });
+        const selectB = page.getByTestId(`side-chat-session-picker-option-${sessionB.id}`);
+        await expect(selectB).toBeVisible({ timeout: 60_000 });
+        await selectB.click();
+        await expect(bWindow).toBeVisible({ timeout: 60_000 });
+        const bComposer = bWindow.getByTestId('session-composer-input');
+        await expect(bComposer).toBeVisible({ timeout: 60_000 });
+        await fillAndFlushDraft(page, bComposer, draftB);
+        await expect(bComposer).toHaveText(draftB);
+        expect(requirePlainDraftDocument(await readDraft({
+            baseUrl: server.baseUrl,
+            token,
+            address: { kind: 'session', sessionId: sessionB.id },
+        })).composer.text.value).toBe(draftB);
 
-        await composerA.press('ArrowDown');
-        await expect(composerA).toHaveValue('', { timeout: 30_000 });
+        await close(bWindow);
+        await launcher.click();
+        await expect(recentA).toBeVisible({ timeout: 60_000 });
+        await recentA.click();
+        await expect(aWindow).toBeVisible({ timeout: 60_000 });
+        await expect(aTranscript.getByText(marker, { exact: true })).toBeVisible({ timeout: 60_000 });
+        await expect(aWindow.getByText(draftB, { exact: true })).toHaveCount(0);
+        await expect(aWindow.getByTestId('session-composer-input')).toHaveText('');
 
-        const composerB = await openSession({ page, uiBaseUrl, session: sessionB });
-        await composerB.fill('');
-        await composerB.click();
-        await composerB.press('ArrowUp');
-        await expect(composerB).toHaveValue('session B user prompt must stay isolated', { timeout: 30_000 });
-        await expect(composerB).not.toHaveValue('newer session A user prompt');
+        await close(aWindow);
+        await launcher.click();
+        await expect(recentB).toBeVisible({ timeout: 60_000 });
+        await recentB.click();
+        await expect(bWindow).toBeVisible({ timeout: 60_000 });
+        await expect(bComposer).toHaveText(draftB, { timeout: 60_000 });
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        const phonePage = page.getByTestId('side-chat-page');
+        const phoneSheet = page.getByTestId('side-chat-sheet');
+        await expect(phonePage).toBeVisible({ timeout: 60_000 });
+        await expect(phoneSheet).toBeVisible({ timeout: 60_000 });
+        await expect(page.getByTestId('side-chat-window')).toHaveCount(0);
+        await expect(phoneSheet.getByTestId('session-composer-input')).toHaveText(draftB, { timeout: 60_000 });
+        await expect(phoneSheet.getByText(marker, { exact: true })).toHaveCount(0);
     });
 });
