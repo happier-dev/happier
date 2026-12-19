@@ -37,11 +37,14 @@ import { createProviderConnectionTeamCredentialSourceSnapshot } from './teamCred
 import { prepareTeamCredentialNativeProviderSource, type TeamCredentialNativeProviderSourceAuthority } from './teamCredentialNativeProviderSource';
 
 import {
+  createProviderConnectionBrokerSourceOpen,
   isProviderConnectionDirectSourceCurrent,
   materializeProviderConnectionDirectCredential,
   resolveAdmittedProviderConnectionDirectSourceSnapshot,
   resolveAdmittedProviderConnectionSourceSnapshot,
 } from './providerConnectionSource';
+import { createProviderConnectionHttpTransport } from './providerConnectionHttpTransport';
+import { createBrokerProviderRegistry } from './providerBroker.testkit';
 
 // System boundaries only: the Home HTTP transport (catalog list and features)
 // and the credentials file. The Provider source owner, Account Settings and the
@@ -229,6 +232,60 @@ describe('Provider direct source admits its shared Saved Secret before preparati
   afterEach(() => {
     resetActiveAccountSettingsSnapshotForTests();
     vi.unstubAllGlobals();
+  });
+
+  it.each(['source capture', 'request materialization'])('opens a different Account’s broker test with a cold catalog at %s', async (phase) => {
+    const coldSnapshot = () => {
+      resetActiveAccountSettingsSnapshotForTests();
+      setActiveAccountSettingsSnapshot({ source: 'network', settings, providerConnectionsCatalog,
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
+    };
+    if (phase === 'source capture') coldSnapshot();
+    vi.mocked(axios.get).mockClear();
+    const upstream = vi.fn(async () => ({
+      status: 200, headers: {}, read: async () => null, cancel: () => undefined,
+    }));
+    const transport = createProviderConnectionHttpTransport({ openHttp: upstream });
+    const brokerRegistry = { ...registry, providersByContributionKey: new Map([
+      ...registry.providersByContributionKey, ...createBrokerProviderRegistry().providersByContributionKey,
+    ]) };
+    const open = createProviderConnectionBrokerSourceOpen({
+      machineId: 'machine-a',
+      readResource: async () => ({ teamId: 'team-a', source, enabled: true, revision: 1,
+        brokerPlacement: { kind: 'machine', machineId: 'machine-a' } }),
+      withRegistry: async read => read(brokerRegistry),
+      getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+      collectDnsEvidence: async () => dnsEvidenceByEndpointUrl,
+      openProviderConnectionTransport: transport.open,
+    });
+    const opening = open({ source, resourceId: 'resource-a', resourceRevision: 1, brokerMachineId: 'machine-a',
+      operation: { kind: 'resource_test', actorAccountId: 'team-member', requestId: 'test-request' },
+      application: { implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+        endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+      signal: new AbortController().signal,
+    });
+    await expect(opening).resolves.toMatchObject({ projection: { access: { request: expect.any(Function) } } });
+    const opened = await opening;
+    if ('unavailable' in opened) throw new Error(opened.unavailable);
+    try {
+      if (phase === 'request materialization') coldSnapshot();
+      const request = opened.projection.access.request;
+      if (!request) throw new Error('Expected the broker transport');
+      const sending = request({ method: 'POST', pathAndQuery: '/v1/responses',
+        headers: { authorization: 'Bearer requester-must-not-cross' } });
+      await expect(sending).resolves.toMatchObject({ status: 200 });
+      const response = await sending;
+      await response.body?.cancel();
+      expect(upstream).toHaveBeenCalledWith(expect.objectContaining({
+        url: 'https://gateway.example/v1/responses',
+        headers: expect.objectContaining({ authorization: 'Bearer shared-provider-value' }),
+      }));
+      expect(vi.mocked(axios.get).mock.calls[0]?.[1]).toMatchObject({
+        headers: { Authorization: `Bearer ${token}` }, params: { resourceIds: [resourceId] },
+      });
+    } finally {
+      await opened.projection.cleanup();
+    }
   });
 
   it.each(['contribution', 'custom', 'custom without Machine grant'] as const)('publishes the prepared %s static key only with current consent for a distinct E2EE recipient', async kind => {

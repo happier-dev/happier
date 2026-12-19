@@ -13,7 +13,7 @@ import type {
   TeamCredentialSourceMemberV1,
 } from '@happier-dev/protocol/teams';
 
-import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshotLifetimeToken, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { refreshSavedSecretCatalogForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { resolveProviderConnectionForMachine, resolveProviderConnectionSecurityFingerprintMatch } from '@/providers/registry';
@@ -93,6 +93,14 @@ type ProviderConnectionOpenInput = TeamCredentialBrokerSourceOpenInput & Readonl
 
 type RuntimeCredentialResult = Awaited<ReturnType<typeof resolveRuntimeProviderCredential>>;
 type RuntimeCredentialLease = Extract<RuntimeCredentialResult, { ok: true }>['lease'];
+
+type SourceSavedSecretAdmissionInput = Readonly<{
+  source: ProviderConnectionSource;
+  machineId: string;
+  expectedScopeKey: string;
+  operationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
+  signal?: AbortSignal;
+}>;
 
 export type ProviderConnectionRegistryReader = <TResult>(
   read: (registry: ProviderContributionRegistryView) => TResult | Promise<TResult>,
@@ -387,30 +395,85 @@ export async function resolveAdmittedProviderConnectionSourceSnapshot(input: Rea
   if (!current || current.scopeKey !== input.expectedScopeKey || input.signal?.aborted) {
     return fail('provider_authorization_changed', input.source, input.machineId);
   }
-  const providerSettings = readProviderSettingsForCli(current).settings;
+  const admitted = await admitProviderConnectionSourceSavedSecrets(input, current, input.endpoint?.credentialTransport);
+  return admitted.ok ? resolveFrom(admitted.snapshot) : admitted;
+}
+
+async function admitProviderConnectionSourceSavedSecrets(
+  input: SourceSavedSecretAdmissionInput,
+  snapshot: ActiveAccountSettingsSnapshot,
+  transport?: ProviderCredentialTransportV1,
+): Promise<Readonly<{ ok: true; snapshot: ActiveAccountSettingsSnapshot } | { ok: false; error: ProviderErrorV1 }>> {
+  const providerSettings = readProviderSettingsForCli(snapshot).settings;
   // Binding selection does not require opened material. The direct selector
   // excludes companion sets; native preparation supplies its selected transport.
   const references = [input.source.credentialSlotId,
-    ...(input.endpoint?.credentialTransport.additionalCredentials ?? []).map(row => row.slotId)]
+    ...(transport?.additionalCredentials ?? []).map(row => row.slotId)]
     .flatMap(slotId => {
       const ref = resolveProviderSecretBindingIdV1(providerSettings, input.source.connectionId, input.machineId, slotId);
       return ref === null ? [] : [{ ref }];
     });
-  if (!references.length) return resolveFrom(current);
-  let admitted: ActiveAccountSettingsSnapshot;
+  if (!references.length) return { ok: true, snapshot };
   try {
-    admitted = await refreshSavedSecretCatalogForOperation({
+    const admitted = await refreshSavedSecretCatalogForOperation({
       expectedScopeKey: input.expectedScopeKey,
       operationContext: input.operationContext,
       references,
       ...(input.signal ? { signal: input.signal } : {}),
     });
+    return { ok: true, snapshot: admitted };
   } catch (error) {
     return { ok: false, error: providerSavedSecretAdmissionError(error, {
       connectionId: input.source.connectionId, machineId: input.machineId,
     }) };
   }
-  return resolveFrom(admitted);
+}
+
+/** A broker projection can encounter a withdrawn ambient catalog even after
+ * the Home admitted the Team request. Admit the exact source references in
+ * the custodian's Account before inspecting or rendering them again. */
+async function projectBrokerSourceWithSavedSecretAdmission(input: Readonly<{
+  source: ProviderConnectionSource;
+  machineId: string;
+  snapshot: ActiveAccountSettingsSnapshot;
+  getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
+  brokerSignal?: AbortSignal;
+  captureOnly?: true;
+  readTransport: () => ProviderCredentialTransportV1 | undefined;
+  project(snapshot: ActiveAccountSettingsSnapshot, materializer: SavedSecretMaterializerV1): ResolveResult;
+}>) {
+  const project = (snapshot: ActiveAccountSettingsSnapshot, isCurrent?: () => boolean) => {
+    const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, {
+      reuseOpenedContents: !input.captureOnly,
+      isCurrent,
+    });
+    return { result: input.project(snapshot, materializer), snapshot, materializer };
+  };
+  const initial = project(input.snapshot, input.captureOnly ? () => !input.brokerSignal?.aborted : undefined);
+  const expectedScopeKey = input.snapshot.scopeKey;
+  const signal = input.brokerSignal;
+  if (initial.result.ok || initial.result.error.savedSecretReason !== 'reference_unavailable' || !signal || !expectedScopeKey) {
+    return initial;
+  }
+  const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+  const isCurrent = () => !signal.aborted
+    && getActiveAccountSettingsSnapshotLifetimeToken() === lifetime
+    && input.getAccountSettingsSnapshot()?.scopeKey === expectedScopeKey;
+  const admitted = await admitProviderConnectionSourceSavedSecrets({
+    source: input.source, machineId: input.machineId, expectedScopeKey, signal,
+  }, input.snapshot, input.readTransport());
+  if (!admitted.ok) return { ...initial, result: admitted };
+  if (!isCurrent()) {
+    return { ...initial, result: fail('provider_authorization_changed', input.source, input.machineId) };
+  }
+  // Keep the connection and grant facts from this projection. Only the Saved
+  // Secret owner's newly admitted data replaces the initial snapshot fields.
+  return project({
+    ...input.snapshot,
+    savedSecretResources: admitted.snapshot.savedSecretResources,
+    savedSecretCatalogState: admitted.snapshot.savedSecretCatalogState,
+    settingsSecretsReadKeys: admitted.snapshot.settingsSecretsReadKeys,
+  }, isCurrent);
 }
 
 /** Direct material captures plaintext and therefore pins the exact Saved
@@ -526,6 +589,8 @@ export async function materializeProviderConnectionBrokerSource(input: Readonly<
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   localCandidateUrlsByConnectionId?: ResolveProviderConnectionBrokerSourceInput['localCandidateUrlsByConnectionId'];
   getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
+  /** Native callers already completed Saved Secret admission in their invocation. */
+  brokerSignal?: AbortSignal;
 }>): Promise<Awaited<ReturnType<typeof resolveRuntimeProviderCredential>>> {
   const accountSnapshot = input.getAccountSettingsSnapshot();
   if (accountSnapshot?.providerConnectionsCatalog?.status !== 'ready') {
@@ -537,26 +602,33 @@ export async function materializeProviderConnectionBrokerSource(input: Readonly<
       }),
     };
   }
-  const savedSecretMaterializer = createSavedSecretMaterializerFromSnapshotV1(accountSnapshot, { reuseOpenedContents: true });
-  const current = resolveProviderConnectionBrokerSource({
+  const projected = await projectBrokerSourceWithSavedSecretAdmission({
     source: input.expected.source,
     machineId: input.expected.machineId,
-    endpointTemplateId: input.expected.endpoint.endpointTemplateId,
-    protocol: input.expected.endpoint.protocol,
-    // The open already carries the exact selected transport; final
-    // materialization must too, or a Provider publishing
-    // several runtime header transports for one protocol becomes ambiguous
-    // here and no request can be brokered.
-    expectedCredentialTransport: input.expected.credentialRef.transport,
-    accountSettings: accountSnapshot.settings,
-    providerSettings: readProviderSettingsForCli(accountSnapshot).settings,
-    savedSecretMaterializer,
-    registry: input.registry,
-    dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
-    ...(input.localCandidateUrlsByConnectionId
-      ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId }
-      : {}),
+    snapshot: accountSnapshot,
+    getAccountSettingsSnapshot: input.getAccountSettingsSnapshot,
+    brokerSignal: input.brokerSignal,
+    readTransport: () => input.expected.credentialRef.transport,
+    project: (snapshot, savedSecretMaterializer) => resolveProviderConnectionBrokerSource({
+      source: input.expected.source, machineId: input.expected.machineId,
+      endpointTemplateId: input.expected.endpoint.endpointTemplateId,
+      protocol: input.expected.endpoint.protocol,
+      // The open already carries the exact selected transport; final
+      // materialization must too, or a Provider publishing
+      // several runtime header transports for one protocol becomes ambiguous
+      // here and no request can be brokered.
+      expectedCredentialTransport: input.expected.credentialRef.transport,
+      accountSettings: snapshot.settings,
+      providerSettings: readProviderSettingsForCli(snapshot).settings,
+      savedSecretMaterializer,
+      registry: input.registry,
+      dnsEvidenceByEndpointUrl: input.dnsEvidenceByEndpointUrl,
+      ...(input.localCandidateUrlsByConnectionId
+        ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId }
+        : {}),
+    }),
   });
+  const current = projected.result;
   if (!current.ok) return current;
   if (input.requireContribution && !current.snapshot.provider) {
     return fail('provider_authorization_changed', input.expected.source, input.expected.machineId);
@@ -565,12 +637,12 @@ export async function materializeProviderConnectionBrokerSource(input: Readonly<
     credentialRef: current.snapshot.credentialRef,
     // Broker source selection already refused native external material.
     // Render through the same Saved Secret owner and its request-local opens.
-    resolveSavedSecretMaterializer: async () => savedSecretMaterializer,
+    resolveSavedSecretMaterializer: async () => projected.materializer,
     // Materialize from the exact current snapshot whose connection, grant,
     // endpoint and credential slot were just revalidated. The credential
     // reference deliberately comes from that current snapshot so rotation of
     // the Saved Secret in the pinned slot is adopted at request time.
-    getAccountSettingsSnapshot: () => accountSnapshot,
+    getAccountSettingsSnapshot: () => projected.snapshot,
   });
 }
 
@@ -694,21 +766,29 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
       // only the protocol, so refuse ambiguity rather than guessing among
       // same-protocol Provider destinations.
       if (endpoints.length !== 1) return unavailable('endpoint_selection_unavailable');
-      const resolved = projectProviderConnectionBrokerSource({
+      const { result: resolved } = await projectBrokerSourceWithSavedSecretAdmission({
         source: request.source,
         machineId: input.machineId,
-        endpointTemplateId: endpoints[0]!.endpointTemplateId,
-        protocol: request.application.protocol,
-        ...(exactSelection
-          ? { expectedCredentialTransport: exactSelection.credentialTransport }
-          : {}),
-        accountSettings: accountSnapshot.settings,
-        providerSettings,
-        savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(accountSnapshot, {
-          isCurrent: () => !request.signal.aborted,
-        }),
-        registry,
-      }, resolution.record);
+        snapshot: accountSnapshot,
+        getAccountSettingsSnapshot: input.getAccountSettingsSnapshot,
+        brokerSignal: request.signal,
+        captureOnly: true,
+        readTransport: () => exactSelection?.credentialTransport ?? selectCredential({
+          record: resolution.record, protocol: request.application.protocol,
+        })?.transport,
+        project: (snapshot, savedSecretMaterializer) => projectProviderConnectionBrokerSource({
+          source: request.source, machineId: input.machineId,
+          endpointTemplateId: endpoints[0]!.endpointTemplateId,
+          protocol: request.application.protocol,
+          ...(exactSelection
+            ? { expectedCredentialTransport: exactSelection.credentialTransport }
+            : {}),
+          accountSettings: snapshot.settings,
+          providerSettings,
+          savedSecretMaterializer,
+          registry,
+        }, resolution.record),
+      });
       if (!resolved.ok) {
         preserveBrokerSourceHealthFailure(resolved.error);
         return unavailable('source_selection_unavailable');
@@ -742,6 +822,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         try {
           const materialized = await materializeProviderConnectionBrokerSource({
             expected,
+            brokerSignal: signal,
             registry: capture.registry,
             dnsEvidenceByEndpointUrl: capture.dnsEvidenceByEndpointUrl,
             ...(input.localCandidateUrlsByConnectionId
