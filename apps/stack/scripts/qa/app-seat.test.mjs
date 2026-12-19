@@ -139,19 +139,20 @@ test('one command starts a paired bed from current origin and finds it again by 
       'esac',
     ],
     ssh: [
-      'for arg; do case "$arg" in nl1|nl3|nl4) host=$arg;; esac; last=$arg; done',
+      'for arg; do case "$arg" in nl1|nl3|nl4) host=$arg;; -n) no_stdin=yes;; esac; last=$arg; done',
+      'case "$last" in *" app-seat \'list\' "*) if [ "${no_stdin:-no}" != yes ]; then cat >/dev/null; fi;; esac',
       'case "$last" in',
-      '  *" app-seat headroom") case "$host" in nl3) m=130000000;; *) m=80000000;; esac; printf "linux\\n200000000\\n%s\\n%s.test\\n25000000\\n" "$m" "$host";;',
-      '  *" app-seat \'prepare\' \'/worker/nl3\' \'lane-a\' \'both\' \'demo\' "*) echo public;;',
-      '  *" app-seat \'fetch-base\' \'/worker/nl3\' \'$TEST_REVISION\'") :;;',
-      '  *" app-seat \'start\' \'/worker/nl3\' \'lane-a\' \'both\' \'demo\' \'$TEST_REVISION\' "*) printf "%s\\n" https://nl3.test:9480 19480 none https://nl3.test:9481 19481;;',
-      '  *" app-seat \'list\' "*) if [ "$host" = nl3 ]; then printf "demo\\tboth\\tactive\\t7s\\thttps://nl3.test:9480\\thttps://nl3.test:9481\\n"; fi;;',
-      '  *" app-seat \'stop\' \'/worker/nl3\' \'lane-a\' \'demo\'") echo "Stopped demo";;',
+      '  *" app-seat headroom") case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n200000000\\n%s\\n%s.test\\n25000000\\n" "$m" "$host";;',
+      '  *" app-seat \'prepare\' \'/worker/nl1\' \'lane-a\' \'both\' \'demo\' "*) echo public;;',
+      '  *" app-seat \'fetch-base\' \'/worker/nl1\' \'$TEST_REVISION\'") :;;',
+      '  *" app-seat \'start\' \'/worker/nl1\' \'lane-a\' \'both\' \'demo\' \'$TEST_REVISION\' "*) printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481;;',
+      '  *" app-seat \'list\' "*) if [ "$host" = nl1 ]; then printf "demo\\tboth\\tactive\\t7s\\thttps://nl1.test:9480\\thttps://nl1.test:9481\\n"; fi;;',
+      '  *" app-seat \'stop\' \'/worker/nl1\' \'lane-a\' \'demo\'") echo "Stopped demo";;',
       '  *) exit 84;;',
       'esac',
     ],
     curl: [
-      'for arg; do case "$arg" in https://nl3.test:9480/health|https://nl3.test:9481/) echo "$arg" >> "$TEST_PROBES"; exit 0;; esac; done',
+      'for arg; do case "$arg" in https://nl1.test:9480/health|https://nl1.test:9481/) echo "$arg" >> "$TEST_PROBES"; exit 0;; esac; done',
       'exit 85',
     ],
   };
@@ -171,14 +172,14 @@ test('one command starts a paired bed from current origin and finds it again by 
   const flow = (...args) => spawnSync('bash', [launcher, ...args, '--owner=lane-a'], { cwd: root, env, encoding: 'utf8' });
   const start = flow('start', 'demo');
   assert.equal(start.status, 0, start.stderr || start.stdout);
-  assert.match(start.stdout, /HOME https:\/\/nl3\.test:9480/);
-  assert.match(start.stdout, /APP https:\/\/nl3\.test:9481/);
+  assert.match(start.stdout, /HOME https:\/\/nl1\.test:9480/);
+  assert.match(start.stdout, /APP https:\/\/nl1\.test:9481/);
   assert.match(start.stdout, new RegExp(revision));
-  assert.equal(execFileSync('cat', [probes], { encoding: 'utf8' }), 'https://nl3.test:9480/health\nhttps://nl3.test:9481/\n');
+  assert.equal(execFileSync('cat', [probes], { encoding: 'utf8' }), 'https://nl1.test:9480/health\nhttps://nl1.test:9481/\n');
   const list = flow('list');
   assert.equal(list.status, 0, list.stderr);
-  assert.match(list.stdout, /nl3\s+demo\s+both\s+active\s+7s\s+https:\/\/nl3\.test:9480\s+https:\/\/nl3\.test:9481/);
+  assert.match(list.stdout, /nl1\s+demo\s+both\s+active\s+7s\s+https:\/\/nl1\.test:9480\s+https:\/\/nl1\.test:9481/);
   const stop = flow('stop', 'demo');
   assert.equal(stop.status, 0, stop.stderr);
-  assert.match(stop.stdout, /nl3\s+Stopped demo/);
+  assert.match(stop.stdout, /nl1\s+Stopped demo/);
 });

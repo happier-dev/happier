@@ -54,6 +54,8 @@ shell_quote() {
 
 remote() {
   local -a ssh_args=(-T -o BatchMode=yes -o ControlMaster=no -o ControlPath=none)
+  # Only the bundle upload should inherit stdin from the controller.
+  if [[ $1 != store-bundle ]]; then ssh_args+=(-n); fi
   if [[ $ssh_config != - ]]; then ssh_args+=(-F "$ssh_config"); fi
   local command arg
   command="bash -c $(shell_quote "$worker") app-seat"
