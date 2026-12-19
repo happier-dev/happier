@@ -256,6 +256,9 @@ test('narrow Expo Metro opens the built Design Studio through the hosted HTML lo
         assert.fail([status, hostError, ...pageErrors, String(error)].filter(Boolean).join('\n'));
     }
     assert.equal(await canvas.getAttribute('data-readonly'), '');
+    const sharedStylesheet = guest.locator('#react-native-stylesheet');
+    const rules = await sharedStylesheet.evaluate(element => element.sheet?.cssRules.length ?? 0);
+    assert.ok(rules > 0, 'React Native Web styles must load and remain readable under the hosted document policy');
 });
 
 test('the application Metro graph honors installed private dependency versions', async t => {
