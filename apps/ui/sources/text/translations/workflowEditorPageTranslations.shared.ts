@@ -105,7 +105,8 @@ export const en = {
     changedForStep: 'Changed for this step',
     useWorkflowsValue: "Use workflow's",
     stepSettingsSubtitle: 'Settings for this step. The rest come from the workflow.',
-    issuesToFix: ({ count }: { count: number }) => (count === 1 ? '1 thing to fix before this can run' : `${count} things to fix before this can run`),
+    issuesToFix: ({ count, saveBlocked }: { count: number; saveBlocked: boolean }) =>
+        `${count} ${count === 1 ? 'thing' : 'things'} to fix before this can ${saveBlocked ? 'be saved or run' : 'run'}`,
     readyToRun: 'Ready',
     saveStatus: {
         notSaved: 'Not saved yet',

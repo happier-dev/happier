@@ -136,6 +136,10 @@ type Props = Readonly<{
   editable?: boolean;
   /** The Agents and models a step's engine line names, as the List's step cards read them. */
   authoringFacts?: SessionAuthoringControlFacts;
+  /** Each block's first issue in the List's words, once the page reveals issues. */
+  issueTexts?: Readonly<Record<string, string>>;
+  /** The page's Defaults repair owns the Agent prompt for these steps. */
+  stepsMissingDefaultAgent?: Readonly<Record<string, true>>;
   testIDPrefix: string;
 }>;
 
@@ -374,10 +378,12 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   // Under an Agent step's name, what runs it (lab `canvas-authoring` "Claude Code · Opus 5.5"), on a read-only map too.
   const authoringFacts = props.authoringFacts;
+  const stepsMissingDefaultAgent = props.stepsMissingDefaultAgent;
   const renderSubtitle = React.useCallback(
     (node: WorkflowFlowNode) => {
       const block = node.nodeId === node.blockId ? blocksById.get(node.blockId) : undefined;
       if (block?.kind === 'step') {
+        if (stepsMissingDefaultAgent?.[block.id] === true) return null;
         return (
           <WorkflowCanvasStepEngine step={block} definition={props.definition} authoringFacts={authoringFacts}
             testID={`${testIDPrefix}-node-${node.nodeId}-engine`} />
@@ -390,7 +396,17 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         <Text testID={`${testIDPrefix}-node-${node.nodeId}-kind`} numberOfLines={1} style={styles.stepEngine}>{line}</Text>
       );
     },
-    [authoringFacts, blocksById, props.definition, testIDPrefix],
+    [authoringFacts, blocksById, props.definition, stepsMissingDefaultAgent, testIDPrefix],
+  );
+  const issueTexts = props.issueTexts;
+  const renderIssue = React.useCallback(
+    (node: WorkflowFlowNode) => {
+      const issue = node.nodeId === node.blockId ? issueTexts?.[node.blockId] : undefined;
+      return issue === undefined ? null : (
+        <Text testID={`${testIDPrefix}-node-${node.nodeId}-issue`} accessibilityRole="alert" style={styles.issue}>{issue}</Text>
+      );
+    },
+    [issueTexts, testIDPrefix],
   );
   const bindLeading = React.useCallback(
     (node: WorkflowFlowNode, leading: React.ReactNode) => {
@@ -445,6 +461,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       renderSlot,
       renderFact,
       renderSubtitle,
+      renderIssue,
       renderMenu,
       bindLeading,
       header: canvasHeader,
@@ -458,6 +475,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       props.result,
       onNodeKeyDown,
       renderFact,
+      renderIssue,
       renderLabel,
       renderMenu,
       renderRowDecoration,
@@ -1015,6 +1033,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.border.default,
     marginHorizontal: theme.space.s4,
   },
+  issue: { ...Typography.variant('meta'), color: theme.colors.text.destructive, marginTop: theme.space.s4 },
   stepEngine: {
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,

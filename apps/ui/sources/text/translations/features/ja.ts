@@ -21948,7 +21948,8 @@ const ja: WorkflowEditorPageTranslations = {
     changedForStep: 'このステップで変更',
     useWorkflowsValue: 'ワークフローの設定を使う',
     stepSettingsSubtitle: 'このステップの設定です。その他はワークフローから引き継ぎます。',
-    issuesToFix: ({ count }: { count: number }) => (count === 1 ? '実行の前に直す点が 1 件あります' : `実行の前に直す点が ${count} 件あります`),
+    issuesToFix: ({ count, saveBlocked }: { count: number; saveBlocked: boolean }) =>
+        `${saveBlocked ? '保存または実行' : '実行'}の前に直す点が ${count} 件あります`,
     readyToRun: '準備完了',
     saveStatus: {
         notSaved: 'まだ保存されていません',
@@ -24272,6 +24273,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         unsupported_persisted_attachment: '添付されたメディアには、保存前に永続的な参照が必要です。',
         conversation_workspace_mismatch: 'この会話とワークスペースを一緒に続けることはできません。',
         target_unavailable: '実行する前に、このワークフローのエージェントを選んでください。',
+        chooseWorkflowAgent: 'エージェントを選ぶ',
+        resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `${repeat} 内の ${step} の結果を使用しています。`,
         emptyPrompt: 'このステップで行うことを書いてください。',
         emptyWaitPrompt: 'ここで確認または判断することを書いてください。',
         fieldMissing: ({ field }) => `${field} は必須です。`,

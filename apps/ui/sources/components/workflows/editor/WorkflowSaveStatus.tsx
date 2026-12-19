@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierDraftComparison, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 
 import { formatRelativeTime, formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -346,16 +347,17 @@ function StatusLine(props: Readonly<{ children: React.ReactNode }>): React.React
 }
 
 /**
- * The draft's validity readout ("2 things to fix…" leading to the first issue; a valid draft says nothing), drawn
+ * The draft's validity readout leads to the repair or the list of issues, drawn
  * as one fact of the status line — or alone, on a page without a save line.
  */
 export function WorkflowStatusReadout(props: Readonly<{
     text: string;
-    /** Leads to what the readout is about (the first issue). */
     onPress?: () => void;
+    link?: boolean;
     testID: string;
 }>): React.ReactElement {
     if (props.onPress === undefined) return <Text testID={props.testID} style={styles.status}>{props.text}</Text>;
+    if (props.link) return <TextLinkButton testID={props.testID} label={props.text} presentation="inline" size="meta" onPress={props.onPress} />;
     return <StatusAction testID={props.testID} label={props.text} tone="quiet" onPress={props.onPress} />;
 }
 

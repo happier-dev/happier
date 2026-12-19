@@ -130,14 +130,14 @@ import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflo
 import { projectWorkflowFlow, resolveWorkflowFlowEditTarget, type WorkflowFlowEditTarget } from '../flow/workflowFlowProjection';
 import { useWorkflowFlowChildren } from '../flow/useWorkflowFlowChildren';
 import { describeWorkflowCommandBlockedReason } from '../presentation/workflowBlockedReasonText';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowBlockCardName, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowRunAsTarget, WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
-import { formatWorkflowIssueText } from '../editor/workflowIssueText';
+import { formatWorkflowIssueText, isWorkflowDefaultAgentIssue } from '../editor/workflowIssueText';
 import type { WorkflowSettingsPart, WorkflowSettingsReveal } from '../editor/workflowSettingsReveal';
 import { PaneMainTopAnchor } from '@/components/ui/panels/paneMainComposerAnchor';
 import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../editor/WorkflowStepDataEditor';
@@ -565,11 +565,10 @@ export type WorkflowEditorBodyProps = Readonly<{
 }>;
 
 /**
- * A read-only page's purpose and its facts ("· Built-in") as one sentence. Each "·" is held to the
- * words on both sides, so a fact wraps with the last word before it and never sits alone on a line
- * (DESIGN-9 M4).
+ * Page facts travel with the words on either side of each "·", so the separator
+ * never sits alone on a line (DESIGN-9 M4).
  */
-function joinReadOnlyDescription(parts: readonly (string | undefined)[]): string {
+function joinWorkflowMeta(parts: readonly (string | undefined)[]): string {
     return parts.filter((part): part is string => part !== undefined && part.length > 0).join('\u00A0·\u00A0');
 }
 
@@ -705,6 +704,9 @@ function readWorkflowCommandFacts(draft: WorkflowEditorDraft, validation: Workfl
     documentEditable: boolean; targetResolved: boolean; runPending: boolean | undefined;
 }>) {
     const blockingIssue = firstBlockingWorkflowIssue(validation);
+    const blockingIssueBlockId = blockingIssue === null ? null : resolveWorkflowIssueBlockId(draft, blockingIssue);
+    const blockingIssueBlock = blockingIssueBlockId === null ? null : findWorkflowBlock(draft, blockingIssueBlockId);
+    const blockingIssueNeedsDefaultAgent = blockingIssue !== null && isWorkflowDefaultAgentIssue(blockingIssue, draft);
     const describe = (reason: WorkflowCommandBlockedReason | null) => describeWorkflowCommandBlockedReason({ reason, blockingIssue, draft });
     const runBlockedReason = resolveWorkflowRunBlockedReason({
         draft, validation, targetResolved: input.targetResolved,
@@ -712,10 +714,22 @@ function readWorkflowCommandFacts(draft: WorkflowEditorDraft, validation: Workfl
     });
     const saveBlockedReason = input.documentEditable ? resolveWorkflowSaveBlockedReason({ draft, validation }) : null;
     const exportBlockedReason = resolveWorkflowExportBlockedReason({ validation });
+    let errorCount = 0;
+    let countedDefaultAgent = false;
+    for (const issue of validation.issues) {
+        if (issue.severity !== 'error') continue;
+        if (isWorkflowDefaultAgentIssue(issue, draft)) {
+            if (countedDefaultAgent) continue;
+            countedDefaultAgent = true;
+        }
+        errorCount++;
+    }
     return {
-        errorCount: validation.issues.filter((issue) => issue.severity === 'error').length,
+        errorCount,
         blockingIssue,
-        blockingIssueBlockId: blockingIssue === null ? null : resolveWorkflowIssueBlockId(draft, blockingIssue),
+        blockingIssueBlockId,
+        blockingIssueStepName: blockingIssueNeedsDefaultAgent || blockingIssueBlock === null ? undefined : workflowBlockCardName(blockingIssueBlock),
+        blockingIssueNeedsDefaultAgent,
         // The announcer and Flow say the issue as the step says it (DESIGN-5 P3).
         blockingIssueText: blockingIssue === null ? null : formatWorkflowIssueText(blockingIssue, draft),
         runBlockedReason, saveBlockedReason, exportBlockedReason,
@@ -780,7 +794,7 @@ function WorkflowEditorIdentity(props: Readonly<{
     // The trigger owner's sentence leads the line, "When you press Run now" included (lab round 1116).
     const trigger = props.summaryTrigger;
     const summary = useWorkflowEditorSelector(props.draftStore, (draft) => props.band ? null : formatWorkflowSummaryLine(draft, { trigger }));
-    const description = joinReadOnlyDescription([summary ?? undefined, ...(props.readOnlyFacts ?? [])]);
+    const description = joinWorkflowMeta([summary ?? undefined, ...(props.readOnlyFacts ?? [])]);
     const title = name.trim().length > 0 ? name : t('workflows.page.untitled');
     const { band, titleEditor } = props;
     const { theme } = useUnistyles();
@@ -898,16 +912,27 @@ function WorkflowEditorFlowContent(props: Readonly<{
     onOpenStep: (target: WorkflowFlowEditTarget) => void;
     /** The desktop Canvas: authoring on the map, read-only for a document this person cannot change. Absent on a phone. */
     canvas?: Omit<React.ComponentProps<typeof WorkflowEditorCanvas>, 'draftStore' | 'projection' | 'definition'
-        | 'selectedBlockId' | 'onSelectBlock' | 'onEditStep' | 'testIDPrefix'>;
+        | 'selectedBlockId' | 'onSelectBlock' | 'onEditStep' | 'issueTexts' | 'stepsMissingDefaultAgent' | 'testIDPrefix'>;
     revealIssues?: boolean;
 }>) {
     const { testIDPrefix } = props;
     const facts = useWorkflowEditorSelector(props.draftStore, (draft) => {
         const validation = props.readValidation(draft);
-        const blockingIssue = firstBlockingWorkflowIssue(validation);
-        return { valid: validation.normalizedDefinition !== undefined,
-            drawn: validation.normalizedDefinition ?? buildWorkflowDefinitionCandidate(draft),
-            blockingIssueText: blockingIssue === null ? '' : formatWorkflowIssueText(blockingIssue, draft) };
+        const issueTexts: Record<string, string> = {};
+        let pageIssueText = '';
+        const stepsMissingDefaultAgent: Record<string, true> = {};
+        for (const issue of validation.issues) {
+            if (issue.severity !== 'error') continue;
+            const blockId = resolveWorkflowIssueBlockId(draft, issue);
+            if (blockId !== null && props.canvas?.onOpenSettings !== undefined && isWorkflowDefaultAgentIssue(issue, draft)) {
+                stepsMissingDefaultAgent[blockId] = true;
+                continue;
+            }
+            const text = formatWorkflowIssueText(issue, draft);
+            if (blockId === null) pageIssueText ||= text;
+            else issueTexts[blockId] ??= text;
+        }
+        return { drawn: validation.normalizedDefinition ?? buildWorkflowDefinitionCandidate(draft), issueTexts, pageIssueText, stepsMissingDefaultAgent };
     }, sameFlowFacts, props.presented);
     // A mid-edit or brand-new draft (a step with no prompt yet) still draws its live candidate map, on the Canvas and on
     // a phone, rather than collapsing to one line about what it needs: the step itself asks for that.
@@ -918,16 +943,27 @@ function WorkflowEditorFlowContent(props: Readonly<{
         () => projectWorkflowFlow(drawn, flowChildren.children, {}, { editableLists, cardNames: true }),
         [drawn, editableLists, flowChildren.children],
     );
-    const blockingIssue = facts.valid || props.revealIssues !== true ? null : (
+    // On the Canvas a card says what stops its own block; only an issue with no card is said for the page.
+    const shownIssue = props.revealIssues !== true ? '' : facts.pageIssueText
+        || (Object.entries(facts.issueTexts).find(([blockId]) => props.canvas === undefined || !flowProjection.nodes.some((node) => node.nodeId === blockId))?.[1] ?? '');
+    const blockingIssue = shownIssue === '' ? null : (
         <Text testID={`${testIDPrefix}-flow-unavailable`} accessibilityRole="alert" style={styles.reason}>
-            {facts.blockingIssueText}
+            {shownIssue}
         </Text>
     );
+    const openSettings = props.canvas?.onOpenSettings;
+    const showDefaultAgent = props.revealIssues === true && openSettings !== undefined
+        && Object.keys(facts.stepsMissingDefaultAgent).length !== 0;
     return (
         <>
             {/* On the Canvas the reason floats in the map's top inset, so revealing it never pushes the map down. */}
-            {props.canvas === undefined || blockingIssue === null ? blockingIssue
-                : <View style={styles.canvasReason} pointerEvents="none">{blockingIssue}</View>}
+            {props.canvas === undefined ? blockingIssue : showDefaultAgent || blockingIssue !== null ? (
+                <View style={styles.canvasReason} pointerEvents={showDefaultAgent ? 'box-none' : 'none'}>
+                    {showDefaultAgent ? <WorkflowStatusReadout testID={`${testIDPrefix}-flow-defaults-repair`} link
+                        text={t('workflows.issue.chooseWorkflowAgent')} onPress={() => openSettings('defaults')} /> : null}
+                    {blockingIssue}
+                </View>
+            ) : null}
             {flowChildren.problem === null ? null : (
                 <View>
                     <Text accessibilityRole="alert" style={styles.reason} testID={`${testIDPrefix}-flow-child-error`}>
@@ -940,6 +976,7 @@ function WorkflowEditorFlowContent(props: Readonly<{
             {props.canvas !== undefined ? (
                 <WorkflowEditorCanvas {...props.canvas} draftStore={props.draftStore} projection={flowProjection}
                     definition={drawn} selectedBlockId={props.selectedBlockId} onSelectBlock={props.onSelectBlock}
+                    {...(props.revealIssues === true ? { issueTexts: facts.issueTexts, stepsMissingDefaultAgent: facts.stepsMissingDefaultAgent } : {})}
                     onEditStep={(target) => {
                         props.onSelectBlock(target.blockId);
                         props.onOpenStep(target);
@@ -964,10 +1001,11 @@ function WorkflowEditorFlowContent(props: Readonly<{
     );
 }
 const sameFlowFacts = (
-    left: Readonly<{ valid: boolean; drawn: unknown; blockingIssueText: string }>,
-    right: Readonly<{ valid: boolean; drawn: unknown; blockingIssueText: string }>,
-) => left.blockingIssueText === right.blockingIssueText
-    && left.valid === right.valid
+    left: Readonly<{ drawn: unknown; issueTexts: unknown; pageIssueText: string; stepsMissingDefaultAgent: unknown }>,
+    right: Readonly<{ drawn: unknown; issueTexts: unknown; pageIssueText: string; stepsMissingDefaultAgent: unknown }>,
+) => left.pageIssueText === right.pageIssueText
+    && retainDeep(left.stepsMissingDefaultAgent, right.stepsMissingDefaultAgent) === left.stepsMissingDefaultAgent
+    && retainDeep(left.issueTexts, right.issueTexts) === left.issueTexts
     && retainDeep(left.drawn, right.drawn) === left.drawn;
 
 /** The save line reads the local draft only to show it beside a conflicting save. */
@@ -1387,12 +1425,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     React.useEffect(() => {
         if (errorCount === 0) setIssuesRevealed(false);
     }, [errorCount]);
-    const focusFirstIssue = React.useCallback(() => {
-        const blockId = blockingIssueBlockId;
-        if (blockId === null) return;
-        props.onSelectBlock(blockId);
-        requestPromptFocus(blockId);
-    }, [blockingIssueBlockId, props.onSelectBlock, requestPromptFocus]);
 
     // The workflow's place, read by a step's Workspace in its options and from its card's chip.
     const stepPlace = React.useMemo<WorkflowStepPlace>(() => ({
@@ -1495,6 +1527,19 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         openInspector(blockId, anchorRef, workflowBlockHasStepTab(kind) ? 'step' : 'settings');
     }, [openInspector, readDraft]);
     const openCanvasStep = React.useCallback((target: WorkflowFlowEditTarget) => openStep(target.blockId, canvasStepAnchorRef), [openStep]);
+    // The List repairs an issue on the step's own card; a map card has nothing to edit, so there it opens the step.
+    const focusFirstIssue = React.useCallback(() => {
+        if (commandFacts.blockingIssueNeedsDefaultAgent) {
+            openSettingsDrawer('defaults');
+            return;
+        }
+        const blockId = blockingIssueBlockId;
+        if (blockId === null) return;
+        props.onSelectBlock(blockId);
+        if (compactLayout || shownView === 'flow') openStep(blockId, canvasStepAnchorRef);
+        else requestPromptFocus(blockId);
+    }, [blockingIssueBlockId, commandFacts.blockingIssueNeedsDefaultAgent, compactLayout, openSettingsDrawer, openStep, props.onSelectBlock, requestPromptFocus, shownView]);
+    const openIssueList = React.useCallback(() => props.onChangeView('steps'), [props.onChangeView]);
     // The overlay's previous and next steps reopen it through the same opener, focus still returning to its first anchor.
     const openStepIoBlock = React.useCallback((blockId: string) => {
         if (settingsPopover !== null) openStep(blockId, settingsPopover.anchorRef);
@@ -1764,15 +1809,19 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <RoundButton testID={`${testIDPrefix}-duplicate`} display="secondary"
             title={t('common.duplicate')} onPress={props.onDuplicate} />
     );
-    // 07 "One validity readout": the line names only what is not ready (§2.3 item 11, no "Ready") — once a
-    // Run or Save has revealed issues, the count that leads to the first one; untouched issues stay silent.
-    const readinessNode = errorCount === 0 && runBlockedReason === null
-        ? null
-        : issuesRevealed ? validityNodeFor() : null;
+    // A single repair can lead directly to its step. Several repairs lead to the List that names them.
+    const validityNode = !issuesRevealed || errorCount === 0
+        || (canvasShown && errorCount === 1 && commandFacts.blockingIssueNeedsDefaultAgent) ? null : (
+        <WorkflowStatusReadout testID={`${testIDPrefix}-validity`} link={errorCount > 1}
+            text={errorCount === 1 ? joinWorkflowMeta([
+                commandFacts.blockingIssueStepName, commandFacts.blockingIssueText ?? undefined,
+            ]) : t('workflows.page.issuesToFix', { count: errorCount, saveBlocked: onSave !== undefined && commandFacts.saveBlockedReason !== null })}
+            onPress={errorCount === 1 ? focusFirstIssue : openIssueList} />
+    );
     // A phone has no line under a band, so its save line itself says a name is missing.
     const saveReadout = compactLayout && nameRequiredReason !== null ? (
         <WorkflowStatusReadout testID={`${testIDPrefix}-name-required`} text={nameRequiredReason} onPress={() => nameInputRef.current?.focus()} />
-    ) : readinessNode;
+    ) : validityNode;
     // Run now is the page's one primary and Save is the status line's own action (07 §3 "One primary per view",
     // lab `editor-E1`), at every width. A phone has no bar of its own: the shell's tab bar keeps the bottom (owner 25).
     // Wide editors with page commands draw the tool band (lab workflow-canvas-v2 `wc-eh`); phones keep the page header.
@@ -1791,11 +1840,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             hideReason={toolBand}
         />
     );
-    function validityNodeFor(): React.ReactElement {
-        return <WorkflowStatusReadout testID={`${testIDPrefix}-validity`}
-            text={t('workflows.page.issuesToFix', { count: errorCount })} onPress={focusFirstIssue} />;
-    }
-    const validityNode = !issuesRevealed || errorCount === 0 ? null : validityNodeFor();
 
     const backToRun = props.onBackToRun === undefined ? null : (
         <HappierPressable

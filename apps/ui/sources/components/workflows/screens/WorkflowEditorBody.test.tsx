@@ -2137,7 +2137,7 @@ describe('workflow editor body', () => {
         expect(promptFocus).not.toHaveBeenCalled();
     });
 
-    it('keeps the Canvas map while a draft is mid-edit and says what it needs above it', async () => {
+    it('keeps the Canvas map while a draft is mid-edit and says on the card what it needs', async () => {
         const harness = await loadHarness();
         const step = (id: string, text: string) => ({
             kind: 'step', id, document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' },
@@ -2161,12 +2161,90 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-flow-slot-root-1')).not.toBeNull();
 
         await act(async () => setDraft(midEdit));
-        // What the draft needs waits for a Run now press; then it reads over the map, which keeps its connections.
-        expect(screen.findByTestId('workflow-editor-flow-unavailable')).toBeNull();
+        // What the draft needs waits for a Run now press; then its card says it, and the map keeps its connections.
+        expect(screen.findByTestId('workflow-editor-flow-node-draft-issue')).toBeNull();
         await screen.pressByTestIdAsync('workflow-editor-run-now');
         expect(screen.findByTestId('workflow-editor-flow-node-fetch')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-flow-slot-root-1')).not.toBeNull();
-        expect(screen.findByTestId('workflow-editor-flow-unavailable')?.props.accessibilityRole).toBe('alert');
+        expect(screen.findByTestId('workflow-editor-flow-node-draft-issue')?.props.accessibilityRole).toBe('alert');
+        expect(screen.findByTestId('workflow-editor-flow-node-fetch-issue')).toBeNull();
+    });
+
+    it.each(['directly in Repeat', 'in a Group inside Repeat'] as const)('names the producer %s when a moved step is blocked and opens its repair', async (producerPlacement) => {
+        const harness = await loadHarness();
+        // The Canvas's own insert gives the second step the first one's result; moving it out of the Repeat breaks that input.
+        const root = { kind: 'root' } as const;
+        const start = harness.setWorkflowDefaultField(harness.createWorkflowEditorDraft({ draftId: 'moved', name: 'Triage', blocks: [] }), 'agentTarget', AGENT_TARGET);
+        const repeat = harness.insertWorkflowEditorBlock(start, { request: { kind: 'loop' }, list: root, index: 0 });
+        const body = { kind: 'loopBody', loopId: repeat.block.id } as const;
+        const [first] = repeat.block.kind === 'loop' ? repeat.block.body : [];
+        const added = harness.insertWorkflowEditorBlock(repeat.draft, { request: { kind: 'step' }, list: body, index: 1 });
+        const write = (draft: WorkflowEditorDraft, id: string, text: string) => harness.updateWorkflowBlock(draft, id, (block) =>
+            block.kind === 'step' ? { ...block, document: { ...block.document, text } } : block);
+        const written = write(write(added.draft, first!.id, 'Check one issue'), added.block.id, 'Sort by owner');
+        const movedOut = harness.moveWorkflowBlockToSlot(written, added.block.id, { list: root, index: 1 });
+        const moved = producerPlacement === 'directly in Repeat' ? movedOut :
+            harness.updateWorkflowBlock(movedOut, repeat.block.id, (block) => block.kind === 'loop' ? {
+                ...block,
+                body: [{ kind: 'group', id: 'check-group', name: 'Check group', body: block.body }],
+            } : block);
+        const ran = vi.fn();
+        let latest = moved;
+        function Host(): React.ReactElement {
+            const [draft, set] = React.useState(moved);
+            const [selected, select] = React.useState<string | null>(null);
+            latest = draft;
+            return React.createElement(harness.WorkflowEditorBody, {
+                draft, onChange: set, machineName: 'Mac Studio', composerScope: MACHINE_COMPOSER_SCOPE,
+                projectTarget: { machineId: 'machine-1', directory: '/Users/me/project' },
+                selectedBlockId: selected, onSelectBlock: select, onCustomizeBlock: () => {},
+                view: 'flow', onChangeView: () => {}, onRunNow: ran, onSave: () => {},
+            } as never);
+        }
+        const screen = await renderScreen(React.createElement(Host));
+        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        expect(ran).not.toHaveBeenCalled();
+        const onCard = `workflow-editor-flow-node-${added.block.id}-issue`;
+        const reason = screen.findByTestId(onCard);
+        expect(reason).not.toBeNull();
+        expect(reason?.props.children).toContain('Check one issue');
+        // The card says it once; the page adds no second copy.
+        expect(screen.findByTestId('workflow-editor-flow-unavailable')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-step-io')).toBeNull();
+
+        await screen.pressByTestIdAsync('workflow-editor-validity');
+        const stepIo = `workflow-editor-step-io-step-${added.block.id}`;
+        expect(screen.findByTestId('workflow-editor-step-io')).not.toBeNull();
+        expect(screen.findByTestId(`${stepIo}-issue`)?.props.children).toBe(reason?.props.children);
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        await chooseDropdownMenuItem(screen, `${stepIo}-input-0-actions`, 'remove');
+        expect(harness.findWorkflowBlock(latest, added.block.id)).toMatchObject({ input: [] });
+        expect(screen.findByTestId(`${stepIo}-issue`)).toBeNull();
+        expect(screen.findByTestId(onCard)).toBeNull();
+    });
+
+    it('sends two steps missing the workflow Agent to one Defaults repair on the Canvas', async () => {
+        const harness = await loadHarness();
+        const draft = harness.createWorkflowEditorDraft({ draftId: 'missing-default', name: 'Triage', blocks: [
+            { kind: 'step', id: 'check', document: { text: 'Check the issue', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+            { kind: 'step', id: 'sort', document: { text: 'Sort by owner', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+        ] });
+        const screen = await renderBody(harness, {
+            draft, view: 'flow', onRunNow: vi.fn(), onSave: vi.fn(),
+            projectTarget: { machineId: 'machine-1', directory: '/Users/me/project' },
+        });
+        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        expect(screen.findHostByTestId('workflow-editor-flow-node-check')).not.toBeNull();
+        const reason = 'workflow-editor-flow-defaults-repair';
+        expect(screen.findHostByTestId(reason)?.props.accessibilityLabel).toBe('workflows.issue.chooseWorkflowAgent');
+        expect(screen.findByTestId('workflow-editor-flow-node-check-issue')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-flow-node-sort-issue')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-flow-node-check-engine')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-flow-node-sort-engine')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-validity')).toBeNull();
+
+        await screen.pressByTestIdAsync(reason);
+        expect(screen.findByTestId('workflow-editor-settings-drawer-how-where-where')).not.toBeNull();
     });
 
     it('opens the evaluator step on its Step tab when its Flow node is pressed', async () => {
@@ -2361,26 +2439,31 @@ describe('workflow editor body', () => {
 
     it('keeps an untouched draft silent and reveals one validity readout after a refused Run', async () => {
         const harness = await loadHarness();
+        viewport.window = { width: 390, height: 844 };
+        paneState.detailsAvailable = false;
         const ran = vi.fn();
-        const onSelectBlock = vi.fn();
+        const draft = harness.updateWorkflowBlock(buildDraft(harness, { text: '' }), 'analyze', (block) => ({
+            ...block, name: 'Review changes',
+        }));
         const screen = await renderBody(harness, {
-            draft: buildDraft(harness, { text: '' }),
+            draft,
             projectTarget: { machineId: 'machine-1', directory: '/Users/me/project' },
             onRunNow: ran,
             onSave: () => {},
-            onSelectBlock,
         });
         expect(screen.findByTestId('workflow-editor-validity')).toBeNull();
 
         await screen.pressByTestIdAsync('workflow-editor-run-now');
         expect(ran).not.toHaveBeenCalled();
-        expect(screen.findByTestId('workflow-editor-validity')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('workflows.page.issuesToFix');
-        // One readout, on the header's status line beside the save state ("Saved · 1 thing to fix").
+        const label = screen.findHostByTestId('workflow-editor-validity')?.props.accessibilityLabel;
+        expect(label).toContain('Review changes');
+        expect(label).toContain('workflows.issue.emptyPrompt');
         const status = screen.findByTestId('workflow-editor-save-status');
         expect(status?.findAll((node) => node.props?.testID === 'workflow-editor-validity').length).toBeGreaterThan(0);
         expect(screen.findAllByTestId('workflow-editor-validity').filter((node) => typeof node.type === 'string').length).toBe(1);
-        expect(onSelectBlock).toHaveBeenCalledWith('analyze');
+
+        await screen.pressByTestIdAsync('workflow-editor-validity');
+        expect(screen.findByTestId('workflow-editor-step-io-step-analyze-issue')).not.toBeNull();
     });
 
     it('counts every issue at once: an unwritten prompt and a blank required Action field (DESIGN-7 P3)', async () => {
@@ -2388,15 +2471,24 @@ describe('workflow editor body', () => {
         const base = buildDraft(harness, { text: '' });
         const draft = { ...base, blocks: [...base.blocks,
             { kind: 'action' as const, id: 'notify', actionId: 'notifications.notify_me', input: { message: { kind: 'literal' as const, value: '' } } }] };
+        const onChangeView = vi.fn();
         const screen = await renderBody(harness, {
             draft,
+            view: 'flow',
+            onChangeView,
             projectTarget: { machineId: 'machine-1', directory: '/Users/me/project' },
             onRunNow: () => {},
             onSave: () => {},
         });
         await screen.pressByTestIdAsync('workflow-editor-run-now');
         // The canonical validator's one pass: the prompt and the Message, not "1" then "1 more".
-        expect(screen.getTextContent()).toContain('workflows.page.issuesToFix:{"count":2}');
+        const readout = 'workflow-editor-validity';
+        const control = screen.findHostByTestId(readout);
+        expect(control?.props.role ?? control?.props.accessibilityRole).toBe('link');
+        expect(screen.getTextContent()).toContain('workflows.page.issuesToFix:{"count":2,"saveBlocked":true}');
+        await screen.pressByTestIdAsync(readout);
+        expect(onChangeView).toHaveBeenCalledWith('steps');
+        expect(screen.findByTestId('workflow-editor-step-io')).toBeNull();
     });
 
     it('says nothing about readiness on a valid draft: the line names only what is not ready (07 §2.3 item 11)', async () => {
@@ -3900,7 +3992,12 @@ describe('workflow editor body', () => {
             executeWorkflowCommand('workflow.save');
             executeWorkflowCommand('workflow.run');
         });
-        expect(screen.getTextContent()).toContain(`workflows.page.issuesToFix:${JSON.stringify({ count: errors.length })}`);
+        const readout = screen.findHostByTestId('workflow-editor-validity')?.props.accessibilityLabel;
+        if (errors.length > 1) {
+            expect(readout).toBe(`workflows.page.issuesToFix:${JSON.stringify({ count: errors.length, saveBlocked: true })}`);
+        } else {
+            expect(readout).toContain('workflows.issue.unsupported_persisted_attachment');
+        }
         expect(onSave).not.toHaveBeenCalled();
         expect(onRunNow).not.toHaveBeenCalled();
         if (text.length === 0) expect(validation.normalizedDefinition).toBeUndefined();

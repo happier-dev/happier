@@ -1,11 +1,21 @@
 import type { WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { resolveWorkflowIssueBlockId } from '@/sync/domains/workflows/workflowAuthoring';
+import { findWorkflowBlock, findWorkflowBlockListRef, workflowListOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { resolveWorkflowIssueBlockId, workflowDefaultsChooseAgent } from '@/sync/domains/workflows/workflowAuthoring';
+import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
 import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
+
+/** An inherited Agent choice is repaired once in Defaults, even when several steps need it. */
+export function isWorkflowDefaultAgentIssue(
+    issue: Pick<WorkflowValidationIssue, 'code' | 'path'>,
+    draft: Pick<WorkflowEditorDraft, 'defaults'>,
+): boolean {
+    return issue.code === 'target_unavailable' && issue.path.endsWith('/execution/agentTarget')
+        && !workflowDefaultsChooseAgent(draft.defaults);
+}
 
 /**
  * One validation issue as a person reads it: the thing to fix, named (DESIGN-4 P3). An empty
@@ -38,6 +48,27 @@ export function formatWorkflowIssueText(
             return issue.code === 'missing_required_input'
                 ? t('workflows.issue.fieldMissing', { field: label })
                 : t('workflows.issue.fieldInvalid', { field: label });
+        }
+    }
+    if (draft !== undefined && (issue.code === 'invalid_reference_scope' || issue.code === 'missing_reference')) {
+        const inputSlot = /\/input\/(0|[1-9]\d*)\/producer\/(?:blockId|scope)$/u.exec(issue.path)?.[1];
+        const consumerId = inputSlot === undefined ? null : resolveWorkflowIssueBlockId(draft, issue);
+        const consumer = consumerId === null ? null : findWorkflowBlock(draft, consumerId);
+        if (consumer?.kind === 'step') {
+            const reference = consumer.input[Number(inputSlot)];
+            if (reference?.kind !== 'result') return t(`workflows.issue.${issue.code}`);
+            let list = findWorkflowBlockListRef(draft, reference.producer.blockId);
+            while (list !== null && list.kind !== 'loopBody') {
+                const ownerId = workflowListOwnerId(list);
+                list = ownerId === undefined ? null : findWorkflowBlockListRef(draft, ownerId);
+            }
+            const repeat = list?.kind === 'loopBody' ? findWorkflowBlock(draft, list.loopId) : null;
+            if (repeat?.kind === 'loop' && findWorkflowBlock({ blocks: repeat.body }, consumer.id) === null) {
+                const source = findWorkflowBlock(draft, reference.producer.blockId);
+                if (source !== null) return t('workflows.issue.resultInsideRepeat', {
+                    step: workflowBlockCardName(source), repeat: workflowBlockCardName(repeat),
+                });
+            }
         }
     }
     return t(`workflows.issue.${issue.code}`);

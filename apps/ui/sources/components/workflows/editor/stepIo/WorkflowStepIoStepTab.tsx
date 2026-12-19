@@ -6,6 +6,7 @@ import {
   findWorkflowBlock,
   updateWorkflowBlock,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { removeWorkflowStepInputV1 } from '@happier-dev/protocol/workflows/workflowComposerDocumentV1';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -37,8 +38,9 @@ import {
 } from '../WorkflowStepInspector';
 import { listWorkflowStepSessionChanges, WorkflowStepEngineChip } from '../WorkflowStepCardChips';
 import { NO_DISCLOSURE, WorkflowInspectorGroup } from '../workflowInspectorGroup';
-import { formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
+import { formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack, WorkflowStepDataEditor } from '../WorkflowStepDataEditor';
 import { WorkflowStepPrompt } from '../WorkflowStepEditor';
+import { formatWorkflowIssueText } from '../workflowIssueText';
 import { workflowEditorStyles } from '../workflowEditorStyles';
 import type { WorkflowAuthoringComposerCustody } from '@/components/sessions/authoring/authoringComposerCustody';
 import {
@@ -158,6 +160,32 @@ function StepTabBody(
             onFocusPrompt={noop}
           />
         </WorkflowStepIoPromptBox>
+        {/* The step's card in the List says the same: the values its prompt gets without naming them, then what to fix. */}
+        <WorkflowStepDataEditor
+          draft={draft}
+          step={step}
+          editable={props.editable}
+          onChangeInput={(input) =>
+            writeStep((current) => ({ ...current, input: [...input] }))
+          }
+          onRemoveInput={(index) =>
+            writeStep((current) => removeWorkflowStepInputV1(current, index))
+          }
+          testIDPrefix={testIDPrefix}
+        />
+        {!props.editable || issues.length === 0 ? null : (
+          <View style={workflowEditorStyles.stepIssues}>
+            {issues.map((issue) => (
+              <Text
+                key={`${issue.code}:${issue.path}`}
+                testID={`${testIDPrefix}-step-${step.id}-issue`}
+                style={workflowEditorStyles.issueText}
+              >
+                {formatWorkflowIssueText(issue, draft)}
+              </Text>
+            ))}
+          </View>
+        )}
       </View>
       <View style={styles.fieldsSection}>
         <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>

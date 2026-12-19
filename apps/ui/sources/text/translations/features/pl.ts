@@ -22040,7 +22040,8 @@ const pl: WorkflowEditorPageTranslations = {
     changedForStep: 'Zmienione dla tego kroku',
     useWorkflowsValue: 'Użyj ustawienia przepływu',
     stepSettingsSubtitle: 'Ustawienia tego kroku. Reszta pochodzi z przepływu pracy.',
-    issuesToFix: ({ count }: { count: number }) => `${count} ${pluralPl(count, 'rzecz', 'rzeczy', 'rzeczy')} do poprawienia przed uruchomieniem`,
+    issuesToFix: ({ count, saveBlocked }: { count: number; saveBlocked: boolean }) =>
+        `${count} ${pluralPl(count, 'rzecz', 'rzeczy', 'rzeczy')} do poprawienia przed ${saveBlocked ? 'zapisaniem lub uruchomieniem' : 'uruchomieniem'}`,
     readyToRun: 'Gotowe',
     saveStatus: {
         notSaved: 'Jeszcze nie zapisano',
@@ -24364,6 +24365,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         unsupported_persisted_attachment: 'Załączone multimedia muszą mieć trwałe odniesienie przed zapisaniem.',
         conversation_workspace_mismatch: 'Tej rozmowy i tego obszaru roboczego nie można kontynuować razem.',
         target_unavailable: 'Wybierz Agenta dla tego przepływu pracy, zanim go uruchomisz.',
+        chooseWorkflowAgent: 'Wybierz Agenta',
+        resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `Używa wyniku kroku ${step}, który znajduje się w ${repeat}.`,
         emptyPrompt: 'Napisz, co ma zrobić ten krok.',
         emptyWaitPrompt: 'Napisz, co masz tu sprawdzić lub zdecydować.',
         fieldMissing: ({ field }) => `${field} jest wymagane.`,

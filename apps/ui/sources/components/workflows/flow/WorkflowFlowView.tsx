@@ -55,6 +55,8 @@ export type WorkflowFlowCanvasEdit = Readonly<{
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
     /** A line under a card's name the editor owns (what runs a step); `null` keeps the map's own line. */
     renderSubtitle?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** Why a card's block can't run yet, under the card. */
+    renderIssue?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The card's ⋯ (Open, Rename, Duplicate, Delete), shown on the cards this draft owns. */
     renderMenu?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The node's mark as the editor holds it (the step's grip), around the map's own mark. */
@@ -175,6 +177,7 @@ export function WorkflowFlowView(props: Readonly<{
     const canvasBindLeading = canvasEdit?.bindLeading;
     const canvasRenderFact = canvasEdit?.renderFact;
     const canvasRenderSubtitle = canvasEdit?.renderSubtitle;
+    const canvasRenderIssue = canvasEdit?.renderIssue;
     const canvasRenderMenu = canvasEdit?.renderMenu;
 
     const slotInputs = React.useMemo(() => projection.nodes.map(node => {
@@ -206,6 +209,7 @@ export function WorkflowFlowView(props: Readonly<{
             bindLeading: canvasBindLeading,
             renderFact: canvasRenderFact,
             renderSubtitle: canvasRenderSubtitle,
+            renderIssue: canvasRenderIssue,
             renderMenu: canvasRenderMenu,
         };
     }), [
@@ -231,6 +235,7 @@ export function WorkflowFlowView(props: Readonly<{
         canvasBindLeading,
         canvasRenderFact,
         canvasRenderSubtitle,
+        canvasRenderIssue,
         canvasRenderMenu,
     ]);
     const nodeSlots = useWorkflowFlowNodeSlots(slotInputs);

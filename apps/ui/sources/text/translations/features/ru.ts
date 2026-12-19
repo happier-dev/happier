@@ -22051,7 +22051,8 @@ const ru: WorkflowEditorPageTranslations = {
     changedForStep: 'Изменено для этого шага',
     useWorkflowsValue: 'Использовать значение процесса',
     stepSettingsSubtitle: 'Настройки этого шага. Остальное берётся из рабочего процесса.',
-    issuesToFix: ({ count }: { count: number }) => `${count} ${pluralRu(count, 'пункт', 'пункта', 'пунктов')} нужно исправить перед запуском`,
+    issuesToFix: ({ count, saveBlocked }: { count: number; saveBlocked: boolean }) =>
+        `${count} ${pluralRu(count, 'пункт', 'пункта', 'пунктов')} нужно исправить перед ${saveBlocked ? 'сохранением или запуском' : 'запуском'}`,
     readyToRun: 'Готово',
     saveStatus: {
         notSaved: 'Ещё не сохранено',
@@ -24375,6 +24376,8 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         unsupported_persisted_attachment: 'У прикреплённых файлов должна быть постоянная ссылка до сохранения.',
         conversation_workspace_mismatch: 'Эту беседу и эту рабочую область нельзя продолжить вместе.',
         target_unavailable: 'Выберите Агента для этого рабочего процесса перед запуском.',
+        chooseWorkflowAgent: 'Выберите Агента',
+        resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `Используется результат шага «${step}», который находится внутри «${repeat}».`,
         emptyPrompt: 'Напишите, что должен сделать этот шаг.',
         emptyWaitPrompt: 'Напишите, что здесь нужно проверить или решить.',
         fieldMissing: ({ field }) => `${field}: обязательное поле.`,

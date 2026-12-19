@@ -21888,7 +21888,8 @@ const zhHans: WorkflowEditorPageTranslations = {
     changedForStep: '已为此步骤更改',
     useWorkflowsValue: '使用工作流的设置',
     stepSettingsSubtitle: '此步骤的设置。其余来自工作流。',
-    issuesToFix: ({ count }: { count: number }) => (count === 1 ? '运行前还有 1 处需要修正' : `运行前还有 ${count} 处需要修正`),
+    issuesToFix: ({ count, saveBlocked }: { count: number; saveBlocked: boolean }) =>
+        `${saveBlocked ? '保存或运行' : '运行'}前还有 ${count} 处需要修正`,
     readyToRun: '就绪',
     saveStatus: {
         notSaved: '尚未保存',
@@ -24212,6 +24213,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         unsupported_persisted_attachment: '附加的媒体文件在保存前必须有持久引用。',
         conversation_workspace_mismatch: '此对话和工作区无法一起继续。',
         target_unavailable: '运行之前，请先为这个工作流选择一个代理。',
+        chooseWorkflowAgent: '选择代理',
+        resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `使用位于「${repeat}」中的「${step}」的结果。`,
         emptyPrompt: '写下这一步要做什么。',
         emptyWaitPrompt: '写下你需要在这里检查或决定什么。',
         fieldMissing: ({ field }) => `${field} 为必填项。`,

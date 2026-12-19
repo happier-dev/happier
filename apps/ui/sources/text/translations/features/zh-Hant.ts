@@ -21908,7 +21908,8 @@ const zhHant: WorkflowEditorPageTranslations = {
     changedForStep: '已為此步驟變更',
     useWorkflowsValue: '使用工作流程的設定',
     stepSettingsSubtitle: '此步驟的設定。其餘來自工作流程。',
-    issuesToFix: ({ count }: { count: number }) => (count === 1 ? '執行前還有 1 處需要修正' : `執行前還有 ${count} 處需要修正`),
+    issuesToFix: ({ count, saveBlocked }: { count: number; saveBlocked: boolean }) =>
+        `${saveBlocked ? '儲存或執行' : '執行'}前還有 ${count} 處需要修正`,
     readyToRun: '就緒',
     saveStatus: {
         notSaved: '尚未儲存',
@@ -24232,6 +24233,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         unsupported_persisted_attachment: '附加的媒體檔案在儲存前必須有持久參照。',
         conversation_workspace_mismatch: '這個對話和工作區無法一起繼續。',
         target_unavailable: '執行之前，請先為這個工作流程選擇一個代理。',
+        chooseWorkflowAgent: '選擇代理程式',
+        resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `使用位於「${repeat}」中的「${step}」的結果。`,
         emptyPrompt: '寫下這一步要做什麼。',
         emptyWaitPrompt: '寫下你需要在這裡檢查或決定什麼。',
         fieldMissing: ({ field }) => `${field} 為必填。`,

@@ -22028,7 +22028,8 @@ const ca: WorkflowEditorPageTranslations = {
     changedForStep: 'Canviat per a aquest pas',
     useWorkflowsValue: 'Usa el del flux',
     stepSettingsSubtitle: "Configuració d'aquest pas. La resta ve del flux de treball.",
-    issuesToFix: ({ count }: { count: number }) => (count === 1 ? '1 cosa per corregir abans de poder executar' : `${count} coses per corregir abans de poder executar`),
+    issuesToFix: ({ count, saveBlocked }: { count: number; saveBlocked: boolean }) =>
+        `${count} ${count === 1 ? 'cosa' : 'coses'} per corregir abans de poder ${saveBlocked ? 'desar-lo o executar-lo' : 'executar-lo'}`,
     readyToRun: 'A punt',
     saveStatus: {
         notSaved: 'Encara no desat',
@@ -24354,6 +24355,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         unsupported_persisted_attachment: 'Els fitxers adjunts han de tenir una referència duradora abans de desar.',
         conversation_workspace_mismatch: 'Aquesta conversa i aquest espai de treball no es poden continuar junts.',
         target_unavailable: 'Tria un Agent per a aquest flux de treball abans d’executar-lo.',
+        chooseWorkflowAgent: 'Tria un Agent',
+        resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `Utilitza el resultat de ${step}, que és dins de ${repeat}.`,
         emptyPrompt: 'Escriu què ha de fer aquest pas.',
         emptyWaitPrompt: 'Escriu què has de comprovar o decidir aquí.',
         fieldMissing: ({ field }) => `${field} és obligatori.`,

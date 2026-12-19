@@ -199,6 +199,8 @@ type FlowNodeInputs = Readonly<{
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The editable Canvas's own line under a node's name (what runs a step); `null` keeps the map's line. */
     renderSubtitle?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** What stops this node's block from running, under its card on the editable Canvas. */
+    renderIssue?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The card's own ⋯ on the editable Canvas, beside the card's press. */
     renderMenu?: (node: WorkflowFlowNode) => React.ReactNode;
 }>;
@@ -347,6 +349,8 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         renderControls: props.renderMenu?.(node) ?? null,
         renderDetail: (() => {
+            const issue = props.renderIssue?.(node) ?? null;
+            if (issue !== null) return issue;
             if (props.loopView !== undefined && props.loopView.items.length > 1) {
                 return (
                     <WorkflowFlowLoopItemSelector
@@ -458,6 +462,7 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'bindLeading',
     'renderFact',
     'renderSubtitle',
+    'renderIssue',
     'renderMenu',
 ];
 

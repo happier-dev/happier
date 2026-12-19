@@ -21950,7 +21950,8 @@ const es: WorkflowEditorPageTranslations = {
     changedForStep: 'Cambiado para este paso',
     useWorkflowsValue: 'Usar el del flujo',
     stepSettingsSubtitle: 'Ajustes de este paso. El resto viene del flujo de trabajo.',
-    issuesToFix: ({ count }: { count: number }) => (count === 1 ? '1 cosa por corregir antes de poder ejecutarlo' : `${count} cosas por corregir antes de poder ejecutarlo`),
+    issuesToFix: ({ count, saveBlocked }: { count: number; saveBlocked: boolean }) =>
+        `${count} ${count === 1 ? 'cosa' : 'cosas'} por corregir antes de poder ${saveBlocked ? 'guardarlo o ejecutarlo' : 'ejecutarlo'}`,
     readyToRun: 'Listo',
     saveStatus: {
         notSaved: 'Aún sin guardar',
@@ -24276,6 +24277,8 @@ const es = translated(workflowValueReferenceTranslations.es, {
         unsupported_persisted_attachment: 'Los archivos adjuntos necesitan una referencia duradera antes de guardar.',
         conversation_workspace_mismatch: 'Esta conversación y este espacio de trabajo no pueden continuar juntos.',
         target_unavailable: 'Elige un Agente para este flujo de trabajo antes de ejecutarlo.',
+        chooseWorkflowAgent: 'Elige un Agente',
+        resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `Usa el resultado de ${step}, que está dentro de ${repeat}.`,
         emptyPrompt: 'Escribe qué debe hacer este paso.',
         emptyWaitPrompt: 'Escribe qué debes comprobar o decidir aquí.',
         fieldMissing: ({ field }) => `${field} es obligatorio.`,
