@@ -357,6 +357,7 @@ export function createDaemonMachineBootstrapRuntime(
       machineId: string;
       requesterCredentials?: StoredCredentials;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+      serverIdentityId?: string;
       machineAdmissionTransport: NonNullable<Parameters<typeof startAutomationWorker>[0]['machineAdmissionTransport']>;
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
     }>) => WorkflowRecovery | Promise<WorkflowRecovery>;
@@ -704,14 +705,17 @@ export function createDaemonMachineBootstrapRuntime(
             const recover = await (recoverWorkflowRuns ??= (async () => {
               // Startup recovery reads this installed Account's storage. Carry
               // that same held identity into the host-private native reader.
+              const serverIdentityId = await params.resolveCurrentServerIdentityId?.() ?? null;
               const requesterWorkAttributionV1 = projectDaemonRequesterWorkAttribution(
                 automationAccountId && automationInstallationId ? { serverId: automationHomeId,
                   custodianAccountId: automationAccountId, machineId: registeredMachine.id,
                   installationId: automationInstallationId } : null,
-                await params.resolveCurrentServerIdentityId?.() ?? null,
+                serverIdentityId,
               );
               return createWorkflowRecovery({
                 machineId: registeredMachine.id,
+                ...(serverIdentityId ? { serverIdentityId } : {}),
+                ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
                 machineAdmissionTransport: async (request, options) =>
                   await apiMachine.enqueueSessionPendingByMachine(request, options),
                 machineActionDirectTargetTransport: {
@@ -1029,6 +1033,7 @@ export function createDaemonMachineBootstrapRuntime(
           try {
             const recover = await params.createWorkflowRecoveryForMachine({ machineId: runtimeMachineId,
               requesterCredentials: requester.credentials, requesterWorkAttributionV1: requester.attribution,
+              ...(homeIdentity ? { serverIdentityId: homeIdentity } : {}),
               machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
               machineActionDirectTargetTransport: transport.transport });
             await recover('control', signal

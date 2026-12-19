@@ -2373,11 +2373,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         return executor.admitContributedSessionReadSet(declaration, input, { ...routing.context, signal });
       },
       resolveReviewServices: async rawContext => {
-        const credentials = await readCurrentCredentials();
-        if (!credentials) return {};
+        const authorization = rawContext?.externalActionExecutionAuthorization;
+        const requester = readRequesterAccountActionContext(authorization);
+        const selected = requester?.credentials ?? await readCurrentCredentials();
+        if (!selected) return {};
+        const credentials = projectInstalledCredentialsForCall(selected, authorization);
         const routing = await resolveInvocationRoutingContext(rawContext, credentials);
         const signal = combineInvocationSignals(invocationSignal, routing.context?.signal);
-        const executor = await resolveExecutor(credentials, undefined, routing);
+        const executor = await resolveExecutor(credentials, undefined, routing, !requester && !params.readCredentials);
         return await executor.resolveReviewServices?.(signal ? { ...routing.context, signal } : routing.context) ?? {};
       },
       observeRecordedApprovalExecution: async args => {

@@ -31,6 +31,11 @@ import { WorkflowDiscussionPublicationUnavailable } from './workflowDiscussionPu
 import { hasRetainedWorkflowActionOperation, LOST_ACTION_OPERATION_CODE } from './actionOperationObservation';
 import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import { WORKFLOW_RECOVERABLE_INVOCATION_LIFECYCLES_V1 as RECOVERABLE_INVOCATION_LIFECYCLES } from '@happier-dev/protocol/workflows';
+import { WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { settleWorkflowReviewRound } from './reviewRoundSettlement';
+
+type WorkflowReviewSettlementContext = Pick<Parameters<typeof settleWorkflowReviewRound>[0],
+  'resolveReviewServices' | 'requesterWorkAttributionV1'>;
 
 function hasActiveWorkflowRunCustody(run: WorkflowRunSummaryV1): boolean {
   return !isTerminalAutomationRunStateV3(run.state) && run.workflowCustodyState === 'pending';
@@ -526,7 +531,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
   };
   return {
     openInvocationRow, readInvocation, readAcceptedSnapshot, resolveFrozenLeaf, actionContractFromResolved,
-    commitFact, commitObservation, resolveFrozenActionContract, refreshRootStepProgress,
+    commitFact, commitObservation, resolveFrozenActionContract, loadProjectionStore, refreshRootStepProgress,
     publishSettledInvocations, failRootPublication,
     getCachedRunBody: () => latestRunBody,
     getCachedRootRow: () => cachedRootRow,
@@ -632,14 +637,14 @@ async function recoverInvocationCustody(params: Readonly<{
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
   onCompletionPending?: (index: WorkflowRunInvocationIndexV1, wait: () => Promise<void>) => void;
-}>): Promise<ReconciledInvocationCustody | null> {
+}> & WorkflowReviewSettlementContext): Promise<ReconciledInvocationCustody | null> {
   const reconciled: ReconciledInvocationTransition[] = [];
   let allResolved = true;
   let cancellationRequested = false;
   const { parentAttempt, ...writerParams } = params;
   const {
     openInvocationRow, readInvocation, resolveFrozenLeaf, actionContractFromResolved,
-    commitObservation, commitFact, refreshRootStepProgress,
+    commitObservation, commitFact, loadProjectionStore, readAcceptedSnapshot, refreshRootStepProgress,
     publishSettledInvocations, failRootPublication, getCachedRunBody, getCachedRootRow,
   } = createWorkflowInvocationRecoveryFactWriter({
     ...writerParams, parentAttempt, ...(params.run.state === 'interrupted' ? { expectedRevision: params.run.revision } : {}),
@@ -830,6 +835,20 @@ async function recoverInvocationCustody(params: Readonly<{
       }
     }
   }
+  if (allResolved && !params.signal?.aborted && (cancellationRequested || params.run.state === 'cancelled')) {
+    const accepted = await readAcceptedSnapshot();
+    if (accepted) {
+      await settleWorkflowReviewRound({ runId: params.run.id, accepted, outcome: 'cancelled',
+        resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
+        signal: params.signal,
+        readInvocations: async () => {
+          const loaded = refreshedLoaded ?? await loadProjectionStore(true);
+          if (!loaded) throw new Error('workflow_root_invocation_missing');
+          return await loaded.store.listByLifecycle({ runId: params.run.id, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 });
+        },
+      });
+    }
+  }
   return allResolved && !params.signal?.aborted
     ? { invocationTransitions: reconciled, cancellationRequested, publicationFailed, prefetchedRunBody: getCachedRunBody() }
     : null;
@@ -934,7 +953,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   reconcileInvocation: Parameters<typeof recoverInvocationCustody>[0]['reconcileInvocation'];
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
-}>): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
+}> & WorkflowReviewSettlementContext): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
   let inFlight: Promise<void> | null = null;
   const requestedRecovery = new Map<string | undefined, Readonly<{ trigger: WorkflowRecoveryTrigger; signal?: AbortSignal }>>();
   const completionWaits = new Set<string>();
@@ -970,6 +989,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
     const reconciledCustody = await recoverInvocationCustody({
       accountId: params.accountId, run, parentAttempt: candidate.parentAttempt, trigger, encryption, storage: params.storage,
       reconcileInvocation: params.reconcileInvocation, ...(signal ? { signal } : {}),
+      resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
       onReviewEntered,
       ...(params.onInvocationSettled ? { onInvocationSettled: params.onInvocationSettled } : {}),
       onCompletionPending: (index, wait) => {

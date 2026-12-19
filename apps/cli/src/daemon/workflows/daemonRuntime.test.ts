@@ -8,7 +8,8 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { ArtifactJsonCreateHttpInputV1Schema, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { ArtifactBodyEnvelopeV1StoredSchema, ArtifactJsonCreateHttpInputV1Schema, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema, openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { PluginAccountStorageMutationRequestV1Schema, PluginAccountStorageMutationResponseV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
@@ -20,7 +21,7 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import * as cliActionExecutorFromCredentialsModule from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
-import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -109,7 +110,7 @@ import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artif
 import { createWorkflowActionContextResolver } from './workflowActionContext';
 import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
-import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
+import { createWorkflowRunStorageClient, WORKFLOW_RUN_STORAGE_HTTP_PATH } from './workflowRunStorageClient';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { admitActionAgentStartV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { prepareWorkflowApprovedOperation } from '@happier-dev/protocol/actions/executor/workflowRunActions';
@@ -798,6 +799,132 @@ it.each(['allowed', 'profile-disabled', 'grant-denied'] as const)
 describe('production daemon retained operation target', () => {
   let releaseHome = () => {};
   afterEach(() => { releaseHome(); vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it.each(['admitted', 'missing', 'foreign-account'] as const)(
+    'recovers Review Stop with the admitted Session requester (%s)', async (stamp) => {
+      const requesterAccountId = 'review-requester', installedAccountId = 'machine-custodian';
+      const machineId = 'shared-review-worker', installationId = 'shared-review-installation';
+      const serverId = 'review-profile', homeId = 'srv_review_requester', home = 'http://review-recovery.test';
+      const runId = '9c776918-ca33-4f2e-8e88-190143a0af79';
+      const rootRecordId = '31ee6ad2-b79d-445c-a0d8-c5a50cae48cc';
+      const sessionId = 'c123456789012345678901234', reviewId = 'stopped-review';
+      const requester = { serverId: homeId, accountId: requesterAccountId };
+      const credentialsFor = (accountId: string) => ({
+        token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+        encryption: null, credentialProvenance: 'stored_session' as const,
+      });
+      const credentials = credentialsFor(requesterAccountId);
+      const requesterBearer = `Bearer ${credentials.token}`;
+      const installedBearer = `Bearer ${credentialsFor(installedAccountId).token}`;
+      const reviewRound = { reviewId, roundOrdinal: 1 };
+      const definition: WorkflowDefinitionV1 = { version: 1, defaults: {},
+        inputs: [{ name: 'reviewRound', valueType: 'json', required: true }],
+        blocks: [{ kind: 'wait', id: 'human', document: { text: 'Continue', references: [], attachments: [] } }],
+      };
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: requesterAccountId, runId },
+        acceptedSnapshot: {
+          startedBy: 'user', definition, authoredDefinition: definition, workDepth: 0, metadata: null, frozenChildren: {},
+          source: { kind: 'inline' }, inputs: { reviewRound }, machineId, executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+          materializedLeaves: [{ sourceKey: '$root', blockId: 'human', kind: 'wait', selection: {},
+            authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' } }],
+          origin: { kind: 'direct', originSessionId: sessionId, actionPolicy: { surface: 'agent', authority: 'account_automation' },
+            actionRequestAttributionV1: { requestRef: runId, requester, persona: { serverId: homeId, sessionId }, origin: null } },
+          authorization: { principal: { kind: 'session', sessionId }, admittedPermissionCeiling: 'default' },
+        },
+      }));
+      const storage = createWorkflowRunStorageTestkit({ accountId: requesterAccountId, runId, machineId,
+        origin: { kind: 'direct' }, acceptedEnvelope });
+      const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+      const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: requesterAccountId, runId },
+        checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
+          frontier: { nextBlockOrdinal: 0, paused: false } },
+      }));
+      const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: requesterAccountId, runId,
+          recordId: rootRecordId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: { blockId: '$root', scope: [] },
+          attempt: '0', logicalInvocationRecordId: rootRecordId },
+      }));
+      await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, parentAttempt: 0,
+        accountCurrentness: witness, checkpointEnvelope, rootInvocation: { id: rootRecordId, contentEnvelope: rootEnvelope } });
+
+      const app = fastify({ rewriteUrl: request => {
+        const account = request.headers.authorization === requesterBearer ? 'requester'
+          : request.headers.authorization === installedBearer ? 'installed' : 'unauthenticated';
+        return `/${account}${request.url}`;
+      } });
+      onTestFinished(() => app.close());
+      const reviewWrites: string[] = [];
+      for (const [prefix, accountId] of [['requester', requesterAccountId], ['installed', installedAccountId]] as const) {
+        app.register(async scope => {
+          registerAccountHomeHttp(scope, { accountId, serverId: homeId, actionHttpBodyAlreadyEnabled: true });
+          const artifacts = registerPlainArtifactRoutes(scope, accountId);
+          artifacts.seed(reviewId,
+            encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: accountId }),
+            encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [{
+              ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['reviewer'], runs: [],
+            }] }) }));
+          scope.addHook('onResponse', async (request, reply) => {
+            if (request.method === 'POST' && request.routeOptions.url?.endsWith('/v1/artifacts/:id')
+              && reply.statusCode < 400) reviewWrites.push(accountId);
+          });
+          if (accountId === requesterAccountId) {
+            scope.post(WORKFLOW_RUN_STORAGE_HTTP_PATH, async request => {
+              const operation = request.body as WorkflowRunStorageTestkitOperation;
+              return operation.operation === 'recovery.list'
+                ? { candidates: [{ run: storage.run(), parentAttempt: 0 }] }
+                : await storage.execute(operation);
+            });
+          }
+        }, { prefix: `/${prefix}` });
+      }
+      await app.ready();
+      const restore = installAxiosFastifyAdapter({ app, origin: home });
+      onTestFinished(restore);
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } })));
+      mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ ...witness, signingKeyFingerprint: null, updatedAt: 1 });
+      onTestFinished(() => { fetchSpy.mockRestore(); mocks.fetchAccountEncryptionCurrentness.mockReset(); });
+      const readRound = async (bearer: string) => {
+        const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${reviewId}`, headers: { authorization: bearer } });
+        expect(response.statusCode).toBe(200);
+        const row = response.json<{ header: string; body: string }>();
+        const header = ReviewArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(row.header));
+        const { body } = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(row.body));
+        return openReviewArtifactV1({ artifactId: reviewId, header, body }).rounds[0];
+      };
+
+      await runWithServerHttpBaseUrl(home, async () => {
+        const stopped = await createWorkflowRunStorageClient({ token: credentials.token, machineId }).execute({
+          operation: 'cancel', runId, expectedRevision: storage.run().revision,
+        });
+        expect(stopped).toMatchObject({ intent: 'cancel_requested' });
+        const runtime = createProductionDaemonWorkflowRuntime({ credentials, accountId: requesterAccountId, serverId });
+        const recover = async () => await runtime.createRecoveryForMachine({
+          machineId, serverIdentityId: homeId,
+          ...(stamp === 'missing' ? {} : { requesterWorkAttributionV1: {
+            serverId: homeId, accountId: stamp === 'admitted' ? requesterAccountId : installedAccountId, machineId, installationId,
+          } }),
+          machineAdmissionTransport: async () => { throw new Error('Stop must not admit new work'); },
+          machineActionDirectTargetTransport: { machineId, invoke: async () => { throw new Error('No native work to recover'); } },
+        })('control', undefined, runId);
+        if (stamp === 'admitted') {
+          await recover();
+          expect(await readRound(requesterBearer)).toMatchObject({ state: 'cancelled', runs: [{ kind: 'workflow', runId }] });
+          expect(storage.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+          expect(reviewWrites).toEqual([requesterAccountId]);
+        } else {
+          await expect(recover()).rejects.toMatchObject({ code: 'project_requester_credentials_unavailable' });
+          expect(await readRound(requesterBearer)).toMatchObject({ state: 'running', runs: [] });
+          expect(storage.run()).toMatchObject({ state: 'running', workflowCustodyState: 'pending' });
+          expect(reviewWrites).toEqual([]);
+        }
+        expect(await readRound(installedBearer)).toMatchObject({ state: 'running', runs: [] });
+      });
+    });
 
   it.each(['local', 'remote', 'foreign-home', 'foreign-account', 'foreign-machine', 'foreign-request', 'foreign-action', 'account-action', 'failed'] as const)
   ('recovers an exact Action after losing its pre-acceptance observer and retains custody until physical settlement (%s)', async match => {

@@ -8,10 +8,12 @@ import {
 } from '@happier-dev/protocol';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { createSessionRecordFixture } from '@/testkit';
 import { createProductionWorkflowRunCoordinator, type WorkflowProductionExecutionDeps } from './production';
 import { resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
+import { createWorkflowRunRecoveryReader } from './recovery';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
@@ -23,10 +25,14 @@ const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: nul
 afterEach(() => vi.restoreAllMocks());
 
 describe('production Review round lifecycle', () => {
-  it.each(['cancelled', 'cancelled_before_prepare', 'failed', 'interrupted', 'outcome_uncertain',
+  it.each(['cancelled', 'cancelled_by_recovery', 'cancelled_with_review_write_failure', 'cancelled_then_recovered',
+    'cancelled_before_prepare', 'failed', 'interrupted', 'outcome_uncertain',
     'partial_interrupted', 'partial_uncertain', 'resume_interrupted', 'resume_paused', 'waiting_for_review', 'session_review'] as const)(
     'settles only terminal Review execution after %s, using the actual prepared round', async state => {
       const records = createInMemoryReviewRecordPortV1();
+      const failedReviewWrite = state === 'cancelled_with_review_write_failure';
+      const recoveryReplay = state === 'cancelled_then_recovered';
+      const retainedSessionCustody = failedReviewWrite || recoveryReplay;
       const partial = state === 'partial_interrupted' || state === 'partial_uncertain';
       const uncertain = state === 'outcome_uncertain' || state === 'partial_uncertain';
       const interrupted = state === 'interrupted' || state === 'partial_interrupted';
@@ -36,9 +42,11 @@ describe('production Review round lifecycle', () => {
       const beforePrepare = state === 'cancelled_before_prepare';
       if (!beforePrepare) await records.settle({ ...first, outcome: 'completed', finishedAt: 2, runs: [],
         reviewerOutcomes: [{ key: 'reviewer', outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' } }] });
-      const prepared = beforePrepare ? first : (await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'comparison',
-        sourceKind: 'workflow', reviewerIds: partial ? ['finished', 'reviewer', 'not-started'] : ['reviewer'], startedAt: 3, newRound: true })).reviewRound;
-      const sessionStep = state === 'failed' || interrupted || uncertain || state === 'resume_interrupted' || state === 'session_review';
+      const preparedRecord = beforePrepare ? undefined : await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'comparison',
+        sourceKind: 'workflow', reviewerIds: partial ? ['finished', 'reviewer', 'not-started'] : ['reviewer'], startedAt: 3, newRound: true });
+      const prepared = preparedRecord?.reviewRound ?? first;
+      const sessionStep = retainedSessionCustody || state === 'failed' || interrupted || uncertain
+        || state === 'resume_interrupted' || state === 'session_review';
       const resultContract = { kind: 'json' as const, schema: zodSchemaToJsonSchemaObject(ReviewStartTerminalValueV1Schema, { target: 'draft-7' }) };
       const definition: WorkflowDefinitionV1 = { version: 1,
         inputs: [{ name: 'reviewRound', valueType: 'json', required: true }], defaults: {}, blocks: [
@@ -90,10 +98,10 @@ describe('production Review round lifecycle', () => {
           parentRecordId: rootRecordId, memberOrdinal: '0', contentEnvelope: serialize('prepare', '1', rootRecordId, '0', {
             kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'prepare', scope: [] }, blockKind: 'action', attempt: '0',
             execution: { kind: 'action', actionId: 'review.prepare_round', localInputId: 'prepare', actionRequestId: 'prepare', input: {} },
-            result: { reviewRound: prepared, retainedExtension: true },
+            result: { reviewRound: prepared, newRoundCostConsent: null, retryFromRuns: {}, retainedExtension: true },
           }) }] });
-      const prepareRow = boundary.rowById('prepare')!;
-      prepareRow.index = { ...prepareRow.index, lifecycle: 'completed' };
+        const prepareRow = boundary.rowById('prepare')!;
+        prepareRow.index = { ...prepareRow.index, lifecycle: 'completed' };
       }
       if (partial) {
         await boundary.execute({ operation: 'invocations.admit', runId, parentAttempt: 0, accountCurrentness: witness,
@@ -128,7 +136,10 @@ describe('production Review round lifecycle', () => {
         failed.index = { ...failed.index, lifecycle: state === 'failed' || interrupted ? 'failed'
           : uncertain ? 'outcome_uncertain' : 'running' };
       }
-      if (state === 'cancelled' || beforePrepare) boundary.requestControl('cancel_requested');
+      if (state === 'cancelled' || state === 'cancelled_by_recovery' || retainedSessionCustody || beforePrepare) {
+        const stopped = await boundary.execute({ operation: 'cancel', runId, expectedRevision: boundary.run().revision });
+        expect(stopped).toMatchObject({ intent: 'cancel_requested' });
+      }
       if (state === 'session_review') {
         const session = createSessionRecordFixture({ id: sessionId, machineId, active: true,
           encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: '/repo',
@@ -160,15 +171,74 @@ describe('production Review round lifecycle', () => {
         execution, resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
         resolveAccountEncryption: async () => ({ kind: 'available', witness }), isAcceptedAuthorizationCurrent: async () => !resume,
         onCommittedTransition: () => {}, onReviewEntered: () => {} });
-      const coordinated = await coordinate({ runId, attempt: 0, expectedRevision: boundary.run().revision,
-        accountCurrentness: witness, acceptedEnvelope, ...(resume ? { workflowResumeRequestedRevision: 1 } : {}) });
-      expect(coordinated, JSON.stringify(coordinated)).toMatchObject({ state: state === 'session_review' ? 'succeeded'
-        : beforePrepare ? 'cancelled' : interrupted || state === 'resume_interrupted' ? 'interrupted'
-        : uncertain ? 'outcome_uncertain' : state === 'resume_paused' ? 'paused' : state });
+      const reviewServices = execution.detachedRun.actionExecutor.resolveReviewServices;
+      const createRecovery = (resolveReviewServices = reviewServices) => createWorkflowRunRecoveryReader({
+        resolveReviewServices, accountId, machineId,
+        storage: { execute: async operation => operation.operation === 'recovery.list'
+          ? { candidates: [{ run: boundary.run(), parentAttempt: 0 }] }
+          : await boundary.execute(operation) },
+        resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+        reconcileInvocation: async () => {
+          if (!retainedSessionCustody) throw new Error('Only Prepare completed before Stop');
+          return { kind: 'cancelled' };
+        },
+      });
+      if (failedReviewWrite) {
+        const root = boundary.rowById(rootRecordId)!.index;
+        await boundary.execute({ operation: 'transition', runId, parentAttempt: 0, accountCurrentness: witness,
+          expectedRevision: boundary.run().revision, state: 'cancelled', checkpointEnvelope, settleCustodyWhenClear: true,
+          invocationTransitions: [{ id: root.id, expectedLifecycle: root.lifecycle,
+            expectedContentRevision: root.contentRevision, lifecycle: 'cancelled' }],
+        });
+        const stopped = boundary.run();
+        expect(stopped).toMatchObject({ state: 'cancelled', workflowCustodyState: 'pending' });
+        const reviewBeforeFailure = await records.read('review');
+        const failingRecords = createReviewRecordPortV1({
+          read: async reviewId => reviewId === prepared.reviewId ? preparedRecord!.updateHandle : null,
+          create: async () => { throw new Error('Recovery cannot create a Review'); },
+          update: async () => ({ ok: false, errorCode: 'version_mismatch' }),
+        });
+        let writeAvailable = false;
+        const recover = createRecovery(async context => {
+          const services = await reviewServices!(context);
+          return { ...services, records: writeAvailable ? records : failingRecords };
+        });
+        await expect(recover('startup', undefined, runId)).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(boundary.run()).toEqual(stopped);
+        expect(await boundary.execute({ operation: 'wait', runId, conditions: ['terminal'] })).toMatchObject({
+          observation: 'terminal', run: { state: 'cancelled', workflowCustodyState: 'pending' },
+        });
+        expect(boundary.rowById('reviewer')?.index.lifecycle).toBe('cancelled');
+        expect(await records.read('review')).toEqual(reviewBeforeFailure);
+        writeAvailable = true;
+        await recover('reconnect', undefined, runId);
+        expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+      } else if (state === 'cancelled_by_recovery') {
+        await createRecovery()('control', undefined, runId);
+        expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+      } else {
+        const coordinated = await coordinate({ runId, attempt: 0, expectedRevision: boundary.run().revision,
+          accountCurrentness: witness, acceptedEnvelope, ...(resume ? { workflowResumeRequestedRevision: 1 } : {}) });
+        expect(coordinated, JSON.stringify(coordinated)).toMatchObject({ state: state === 'session_review' ? 'succeeded'
+          : beforePrepare || recoveryReplay ? 'cancelled' : interrupted || state === 'resume_interrupted' ? 'interrupted'
+          : uncertain ? 'outcome_uncertain' : state === 'resume_paused' ? 'paused' : state });
+        if (recoveryReplay) {
+          expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'pending' });
+          const settledReview = await records.read('review');
+          expect(settledReview?.rounds.at(-1)).toMatchObject({ state: 'cancelled', runs: [{ kind: 'workflow', runId }] });
+          const writesAfterStop = records.readTransportCounts().updates;
+          await createRecovery()('reconnect', undefined, runId);
+          expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+          expect(boundary.rowById('reviewer')?.index.lifecycle).toBe('cancelled');
+          expect(await records.read('review')).toEqual(settledReview);
+          expect(records.readTransportCounts().updates).toBe(writesAfterStop);
+        }
+      }
       const review = await records.read('review');
       const nonterminal = state === 'waiting_for_review' || state === 'session_review' || state === 'resume_paused';
       expect(review?.rounds.map(round => round.state)).toEqual(beforePrepare ? ['cancelled'] : ['completed', nonterminal ? 'running'
-        : partial ? 'partial' : interrupted || uncertain || state === 'resume_interrupted' ? 'failed' : state]);
+        : partial ? 'partial' : interrupted || uncertain || state === 'resume_interrupted' ? 'failed'
+        : state === 'cancelled_by_recovery' || retainedSessionCustody ? 'cancelled' : state]);
       expect(review?.rounds.at(-1)?.runs).toEqual(nonterminal ? [] : [{ kind: 'workflow', runId }]);
       if (state === 'failed' || interrupted || uncertain) {
         expect(review?.rounds.at(-1)?.reviewerOutcomes).toMatchObject([

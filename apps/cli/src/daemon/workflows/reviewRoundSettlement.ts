@@ -1,14 +1,69 @@
+import type { ActionExecutorContext, WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
+import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { collectReviewRoundOutcomes } from '@happier-dev/protocol/actions/executor/review/settlement';
-import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1, type ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { ReviewPreparedRoundV1Schema, ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { CliReviewServices } from '@/session/actions/createCliActionExecutor';
+import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { WorkflowCoordinatorInvocation } from './coordinator';
+import { buildWorkflowActionContext } from './workflowActionContext';
 
 let cachedPreparedRoundSchema: ReturnType<typeof createStoredReadSchema<typeof ReviewPreparedRoundV1Schema>> | undefined;
 function getPreparedRoundSchema() {
   return (cachedPreparedRoundSchema ??= createStoredReadSchema(ReviewPreparedRoundV1Schema));
+}
+
+/** Close the admitted Review when execution ends before its authored settle Action. */
+export async function settleWorkflowReviewRound(input: Readonly<{
+  runId: string;
+  accepted: WorkflowAcceptedSnapshotV1;
+  outcome: 'cancelled' | 'failed';
+  readInvocations: () => Promise<readonly WorkflowCoordinatorInvocation[]>;
+  resolveReviewServices?: (context?: ActionExecutorContext) => Promise<CliReviewServices>;
+  requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  const { accepted, runId } = input;
+  const original = ReviewRoundBindingV1Schema.safeParse(accepted.inputs.reviewRound);
+  if (!original.success && !accepted.materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1)) return;
+
+  const invocations = await input.readInvocations();
+  let binding = original.success ? original.data : undefined;
+  let preparedSequence = -1n;
+  for (const invocation of invocations) {
+    if (invocation.lifecycle !== 'completed' || invocation.execution?.kind !== 'action'
+      || invocation.execution.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) continue;
+    const prepared = getPreparedRoundSchema().safeParse(invocation.result);
+    const sequence = BigInt(invocation.sequence ?? '0');
+    if (prepared.success && sequence > preparedSequence) {
+      binding = prepared.data.reviewRound;
+      preparedSequence = sequence;
+    }
+  }
+  if (!binding) return;
+
+  const context = buildWorkflowActionContext({ ...accepted, runId, signal: input.signal }, input.requesterWorkAttributionV1);
+  const services = await input.resolveReviewServices?.(context);
+  if (!services?.records) throw Object.assign(new Error('review_record_unavailable'), { code: 'review_record_unavailable' });
+  const runs: ReviewRunReferenceV1[] = [{ kind: 'workflow', runId }];
+  const nativeRuns = new Set<string>();
+  for (const invocation of invocations) {
+    const execution = invocation.execution;
+    const machineId = invocation.workspace?.descriptor?.machineId;
+    if (!machineId || !execution) continue;
+    const actual = execution.kind === 'detached_run' ? [{ runId: execution.runId }]
+      : execution.kind === 'action' && execution.actionId === REVIEW_START_ACTION_ID_V1 ? execution.awaitedRuns ?? [] : [];
+    for (const run of actual) {
+      if (nativeRuns.has(run.runId)) continue;
+      nativeRuns.add(run.runId);
+      runs.push({ kind: 'execution', runId: run.runId, machineId });
+    }
+  }
+  await services.records.settle({ ...binding, outcome: input.outcome, signal: input.signal,
+    reviewerOutcomes: collectWorkflowReviewRoundOutcomes(binding, invocations), finishedAt: Date.now(), runs });
 }
 
 /** Recover the same round receipts the authored settle Action consumes, plus
@@ -23,7 +78,7 @@ export function collectWorkflowReviewRoundOutcomes(
   for (const invocation of invocations) {
     if (invocation.lifecycle !== 'failed' && invocation.lifecycle !== 'cancelled'
       && invocation.lifecycle !== 'needs_attention' && invocation.lifecycle !== 'outcome_uncertain') continue;
-    const action = invocation.execution?.kind === 'action' && invocation.execution.actionId === 'review.start'
+    const action = invocation.execution?.kind === 'action' && invocation.execution.actionId === REVIEW_START_ACTION_ID_V1
       ? readRecord(invocation.execution.input) : undefined;
     const values = invocation.input?.input ?? [];
     let key: string | undefined = action && typeof action.reviewReviewerId === 'string' ? action.reviewReviewerId : undefined;

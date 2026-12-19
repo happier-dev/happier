@@ -297,6 +297,17 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     if (serverIdentityId) return candidateHomeId === serverIdentityId || (allowProfileId === true && candidateHomeId === serverId);
     return await isServerProfileHomeIdentity(serverId, candidateHomeId);
   };
+  const readWorkflowRequesterStamp = (input: Readonly<{
+    machineId: string;
+    serverIdentityId?: string;
+    requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+  }>) => {
+    const parsed = RequesterWorkAttributionV1Schema.safeParse(input.requesterWorkAttributionV1);
+    if (!parsed.success) return undefined;
+    const stamp = parsed.data;
+    return (stamp.serverId === serverId || stamp.serverId === input.serverIdentityId)
+      && stamp.accountId === params.accountId && stamp.machineId === input.machineId ? Object.freeze(stamp) : undefined;
+  };
   const operationRpc = async (transport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport,
     operation: ActionCompletionOperation, kind: 'get' | 'cancel' | 'wait', signal?: AbortSignal,
     includeSetupReview?: true, serverIdentityId?: string) => {
@@ -336,10 +347,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       installationIdentity?: Readonly<{ installationId: string; privateKey: import('@/api/externalActionExecutionAuthorization').ExternalActionMachineRequestSigningKey }>;
       serverIdentityId?: string;
     }>) {
-      const parsedStamp = RequesterWorkAttributionV1Schema.safeParse(input.requesterWorkAttributionV1);
-      const stamp = parsedStamp.success ? Object.freeze(parsedStamp.data) : undefined;
-      const requesterWorkAttributionV1 = stamp?.serverId === serverId
-        && stamp.accountId === params.accountId && stamp.machineId === input.machineId ? stamp : undefined;
+      const requesterWorkAttributionV1 = readWorkflowRequesterStamp(input);
       const savedSecretOperationContext = input.savedSecretOperationContext;
       const fallbackActionSettingsProvider = savedSecretOperationContext
         ? null
@@ -670,12 +678,17 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     },
     createRecoveryForMachine(input: Readonly<{
       machineId: string;
+      requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
       machineAdmissionTransport: MachineAdmissionTransport;
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
       /** Home identity for recorded-approval observation; absent fails that observation closed. */
       serverIdentityId?: string;
     }>) {
+      const requesterWorkAttributionV1 = readWorkflowRequesterStamp(input);
+      if (input.requesterWorkAttributionV1 && !requesterWorkAttributionV1) {
+        throw Object.assign(new Error('project_requester_credentials_unavailable'), { code: 'project_requester_credentials_unavailable' });
+      }
       const storage = createWorkflowRunStorageClient({ token: params.credentials.token, machineId: input.machineId });
       const findNativeOperation = async (identity: Readonly<{ actionId: string; requestId: string; machineId: string; key: string }>,
         signal?: AbortSignal) => {
@@ -701,6 +714,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       };
       const actionExecutor = createCliActionExecutorFromCredentials({
         credentials: params.credentials,
+        serverId,
+        serverApiUrl: readBaseUrl(),
+        serverIdentityId: input.serverIdentityId,
         machineId: input.machineId,
         machineAdmissionTransport: input.machineAdmissionTransport,
         machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
@@ -710,6 +726,17 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         machineId: input.machineId,
         serverIdentityId: input.serverIdentityId,
         storage,
+        resolveReviewServices: async context => {
+          const caller = context?.actionCaller;
+          const hasAdmittedRequester = context?.externalActionExecutionAuthorization || context?.actionRequestAttributionV1
+            || (caller?.kind === 'workflowRun' && caller.authenticatedStarterV1);
+          // A recovered requester Review keeps its admitted Account custody.
+          if (!requesterWorkAttributionV1 && (params.machineOwnRuntime !== true || hasAdmittedRequester)) {
+            throw Object.assign(new Error('project_requester_credentials_unavailable'), { code: 'project_requester_credentials_unavailable' });
+          }
+          return await actionExecutor.resolveReviewServices?.(context) ?? {};
+        },
+        requesterWorkAttributionV1,
         onReviewEntered: createWorkflowRunReviewEntryNotificationHandler({
           secretSources: params.secretSources,
           expoPushSender: createWorkflowRunPushNotificationClient(params.credentials),

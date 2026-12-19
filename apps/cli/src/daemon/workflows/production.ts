@@ -59,8 +59,6 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { WorkflowRunEncryptionV1, WorkflowRunRecipientCensusResponseV1, WorkflowCheckpointEnvelopeV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1, WorkflowRunStepProgressV1, TriggerTargetV1, WorkflowDefinitionV1, MaterializeWorkflowAcceptedSnapshotV1Input } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { ReviewRoundBindingV1Schema, type ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ReviewPreparedRoundV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import type { CliReviewServices } from '@/session/actions/createCliActionExecutor';
 import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { createWorkflowInteractionCapacityError } from '@/agent/permissions/interactionPersistenceError';
@@ -101,7 +99,7 @@ import {
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
-import { collectWorkflowReviewRoundOutcomes } from './reviewRoundSettlement';
+import { settleWorkflowReviewRound } from './reviewRoundSettlement';
 import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, selectManagedWorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
 import { bindAutomationWorkflowInputs, isWorkflowJsonObject, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError } from './input';
 import { resolveDeploymentTriggerOccurrence, admitDeploymentTriggerOccurrence } from './deploymentTrigger';
@@ -3629,48 +3627,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         && projectWorkflowTerminalCustodySettlement(result.state) === 'settled';
       if (result.state === 'failed' || result.state === 'cancelled'
         || result.state === 'interrupted' || result.state === 'outcome_uncertain') {
-        const originalRound = ReviewRoundBindingV1Schema.safeParse(accepted.inputs.reviewRound);
-        const preparesRound = accepted.materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === 'review.prepare_round');
-        if (originalRound.success || preparesRound) {
-          const invocations = await durableStore.listByLifecycle({ runId: claim.runId, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 });
-          let binding = originalRound.success ? originalRound.data : undefined;
-          let preparedSequence = -1n;
-          const preparedRoundSchema = createStoredReadSchema(ReviewPreparedRoundV1Schema);
-          for (const invocation of invocations) {
-            if (invocation.lifecycle !== 'completed' || invocation.execution?.kind !== 'action'
-              || invocation.execution.actionId !== 'review.prepare_round') continue;
-            const prepared = preparedRoundSchema.safeParse(invocation.result);
-            const sequence = BigInt(invocation.sequence ?? '0');
-            if (prepared.success && sequence > preparedSequence) {
-              binding = prepared.data.reviewRound;
-              preparedSequence = sequence;
-            }
-          }
-          if (binding) {
-            const context = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
-            const services = await params.execution.detachedRun.actionExecutor.resolveReviewServices?.(context);
-            if (!services?.records) throw Object.assign(new Error('review_record_unavailable'), { code: 'review_record_unavailable' });
-            const runs: ReviewRunReferenceV1[] = [{ kind: 'workflow', runId: claim.runId }];
-            const nativeRuns = new Set<string>();
-            for (const invocation of invocations) {
-              const execution = invocation.execution;
-              const machineId = invocation.workspace?.descriptor?.machineId;
-              if (!machineId || !execution) continue;
-              const actual = execution.kind === 'detached_run' ? [{ runId: execution.runId }]
-                : execution.kind === 'action' && execution.actionId === 'review.start' ? execution.awaitedRuns ?? [] : [];
-              for (const run of actual) {
-                if (nativeRuns.has(run.runId)) continue;
-                nativeRuns.add(run.runId);
-                runs.push({ kind: 'execution', runId: run.runId, machineId });
-              }
-            }
-            // Settle before releasing the Workflow's existing custody so an
-            // Artifact failure stays recoverable. A later Cancel can change
-            // the Workflow label; it cannot reopen the settled Review round.
-            await services.records.settle({ ...binding, outcome: result.state === 'cancelled' ? 'cancelled' : 'failed',
-              reviewerOutcomes: collectWorkflowReviewRoundOutcomes(binding, invocations), finishedAt: Date.now(), runs });
-          }
-        }
+        // A failed Review write leaves the Workflow's existing custody available for recovery.
+        await settleWorkflowReviewRound({ runId: claim.runId, accepted,
+          outcome: result.state === 'cancelled' ? 'cancelled' : 'failed',
+          readInvocations: () => durableStore.listByLifecycle({ runId: claim.runId, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 }),
+          resolveReviewServices: params.execution.detachedRun.actionExecutor.resolveReviewServices,
+          requesterWorkAttributionV1: params.requesterWorkAttributionV1,
+        });
       }
       const transition = {
         operation: 'transition', runId: claim.runId, parentAttempt: claim.attempt,
