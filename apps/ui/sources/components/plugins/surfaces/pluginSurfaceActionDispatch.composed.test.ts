@@ -8319,15 +8319,18 @@ describe('plugin-surface action branch selection', () => {
         const declaration = manifests[0]!.contributes.actions.find(action => action.id === 'actions/read-v1')!;
         if (declaration.execution.target !== 'account') throw new Error('Expected Account Action');
         const { Modal } = await import('@/modal');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const storage = getStorage();
+        const previous = storage.getState();
         const serverId = resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId);
-        const candidate = { projectKey: { id: 'review-project' }, serverId, machineId: 'chosen-review-machine',
-            rootPath: '/review', reachable: true, worktrees: [] };
+        const checkout = { id: 'review-project', serverId, machineId: 'chosen-review-machine',
+            rootPath: '/review', createdAtMs: 1 };
         vi.spyOn(Modal, 'show').mockImplementation(config => {
             if (config.props && 'onResolve' in config.props && typeof config.props.onResolve === 'function') {
                 const resolve = config.props.onResolve;
                 queueMicrotask(() => resolve({
-                    executionTarget: { serverId, machineId: candidate.machineId },
-                    directory: { kind: 'path', path: candidate.rootPath },
+                    executionTarget: { serverId, machineId: checkout.machineId },
+                    directory: { kind: 'path', path: checkout.rootPath },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                 }));
                 return 'review-server-draft';
@@ -8344,8 +8347,10 @@ describe('plugin-surface action branch selection', () => {
             }
             const props = config.props as import('@/components/ui/selectionList').SelectionListProps;
             const section = props.rootStep?.sections[0];
-            if (section?.kind !== 'static') throw new Error('Expected placement picker');
-            queueMicrotask(() => section.options[0]?.onSelect?.());
+            if (section?.kind !== 'dynamic') throw new Error('Expected saved project picker');
+            queueMicrotask(() => {
+                void section.resolve('', new AbortController().signal).then(({ options }) => options[0]?.onSelect?.());
+            });
             return 'review-placement';
         });
         const githubDeclaration = manifests[1]!.contributes.actions.find(action => action.id === 'triage/prepare-github-review-workspace')!;
@@ -8372,7 +8377,7 @@ describe('plugin-surface action branch selection', () => {
             instance: { ...fixtureDraft.instance, instance: { ...fixtureDraft.instance.instance,
                 source: { pluginId: github.id, localId: 'github-forge' } },
                 binding: { purpose: 'github-connected-account', source: 'native', service: nativeService } },
-            workspace: { serverId, machineId: candidate.machineId, rootPath: candidate.rootPath },
+            workspace: { serverId, machineId: checkout.machineId, rootPath: checkout.rootPath },
         });
         const githubAction = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction({ pluginId: github.id, localId: githubDeclaration.id }),
             title: githubDeclaration.title, execution: githubDeclaration.execution,
@@ -8426,9 +8431,9 @@ describe('plugin-surface action branch selection', () => {
                 expect(operation.contributor.occurrenceId).not.toBe(reviewOccurrenceId);
                 if (mode === 'server draft') {
                     await context.ui!.selectActionInput({ hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
-                        draft: { executionTarget: { serverId, machineId: candidate.machineId }, directory: candidate.rootPath } });
+                        draft: { executionTarget: { serverId, machineId: checkout.machineId }, directory: checkout.rootPath } });
                 } else {
-                    await context.ui!.selectActionInput({ hostAction: { action: 'session.spawn_new', projection: 'sessionPlacement' }, candidates: [candidate] });
+                    await context.ui!.selectActionInput({ hostAction: { action: 'session.spawn_new', projection: 'sessionPlacement' }, projectQuery: { kind: 'saved' } });
                 }
                 try {
                     const result = await context.ui!.selectActionInput({ operation, draft: mode === 'invalid draft' ? {} : validDraft });
@@ -8445,6 +8450,8 @@ describe('plugin-surface action branch selection', () => {
             } });
         await activation.composition.unload();
         try {
+            storage.getState().activateProfileScope(lifetime.scope);
+            applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout] });
             await activation.composition.reconcile([activation.activation]);
             const outcome = await dispatchPluginSurfaceAction({ action: { pluginId: triage.id, localId: declaration.id },
                 input: { v: 1 }, pluginUiProjection: activation.projection,
@@ -8458,16 +8465,16 @@ describe('plugin-surface action branch selection', () => {
             } });
             if (mode !== 'invalid draft') {
                 expect(network.requests.filter(request => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE), JSON.stringify(outcome))
-                    .toEqual([expect.objectContaining({ targetId: candidate.machineId, payload: expect.objectContaining({
+                    .toEqual([expect.objectContaining({ targetId: checkout.machineId, payload: expect.objectContaining({
                         expectedContributorOccurrenceId: reviewOccurrenceId, input: validDraft,
                     }) })]);
             }
             expect(chosenProjectionReads).toBeGreaterThan(0);
             expect(network.requests.filter(request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)
-                .map(request => request.targetId)).toEqual([candidate.machineId]);
+                .map(request => request.targetId)).toEqual([checkout.machineId]);
             expect(network.requests.filter(request => request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ)
-                .map(request => request.targetId)).toEqual([candidate.machineId]);
-        } finally { await activation.composition.unload(); lifetime.retire(); }
+                .map(request => request.targetId)).toEqual([checkout.machineId]);
+        } finally { storage.setState(previous); await activation.composition.unload(); lifetime.retire(); }
     });
 
     it('selects an Account Session through a registered Account Action without Machine authority', async () => {
