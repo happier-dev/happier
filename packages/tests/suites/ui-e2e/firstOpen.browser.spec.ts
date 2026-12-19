@@ -7,6 +7,9 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { randomUUID } from 'node:crypto';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { createTestAuth } from '../../src/testkit/auth';
+import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
+import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 import { sessionListOccurrenceId } from '../../src/testkit/uiE2e/sessionListRowTestId';
 import { setUiFeatureToggle } from '../../src/testkit/uiE2e/setUiFeatureToggle';
@@ -707,6 +710,43 @@ test('firstOpen.waveC.legacy | an older Account code opens the current recovery 
         await expect(page.getByTestId('add-phone-panel')).toBeVisible({ timeout: 60_000 });
         await expect(page).toHaveURL(url => url.pathname === '/settings/add-phone');
     });
+});
+
+test('firstOpen.waveC.credentialReturn | cold stored credentials reopen Add Phone and the exact Session sharing destination', async ({ browser }) => {
+    if (!server) throw new Error('Credential return requires an isolated fixture Home');
+    const baseUrl = server.baseUrl;
+    const fixture = await createTestAuth(baseUrl);
+    const { sessionId } = await createSessionWithCiphertexts({
+        baseUrl,
+        token: fixture.token,
+        metadataCiphertextBase64: encryptLegacyBase64({
+            name: 'Cold return witness', path: '/work/cold-return', homeDir: '/work', flavor: 'claude',
+        }, fixture.accountSigningSeed),
+    });
+    const snapshot = buildAuthBootstrapStorageSnapshot({
+        serverUrl: baseUrl, auth: fixture, mode: 'legacy',
+        storageScope: uiEnv.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE,
+        serverIdentityId: await resolveCanonicalServerIdForUi(baseUrl),
+    });
+    for (const destination of [
+        { path: '/settings/add-phone', testId: 'add-phone-panel', finalPath: '/settings/add-phone' },
+        { path: `/session/${sessionId}/sharing`, testId: 'session-collaboration-surface', finalPath: `/session/${sessionId}` },
+    ]) {
+        await test.step(`opening ${destination.testId} in a cold browser`, async () => {
+            const context = await browser.newContext({ reducedMotion: 'reduce' });
+            try {
+                const restored = await context.newPage();
+                await installAuthBootstrapStorageSnapshot(restored, snapshot);
+                await openApp(restored, destination.path);
+                await expect(restored.getByTestId(destination.testId)).toBeVisible({ timeout: 60_000 });
+                await expect(restored).toHaveURL(url => url.pathname === destination.finalPath
+                    || url.pathname.startsWith(`${destination.finalPath}/`));
+                await expect(restored.getByTestId('welcome-decision-panel')).toBeHidden();
+            } finally {
+                await context.close();
+            }
+        });
+    }
 });
 
 test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and phone to the same Home', async ({ page, browser }, testInfo) => {
