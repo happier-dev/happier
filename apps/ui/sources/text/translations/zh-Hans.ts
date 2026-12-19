@@ -1880,6 +1880,8 @@ export const zhHans: TranslationStructure = {
         codeUnsupported: '支持者代码用于自托管的 Home，可在网页版或桌面应用中使用。在 Happier Cloud 上，你可以在此页面获取支持者礼包。',
         thanksTitle: '谢谢你。',
         thanksTitleNamed: ({ name }: { name: string }) => `谢谢你，${name}。`,
+        thanksAgainTitle: '再次感谢你。',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `再次感谢你，${name}。`,
         thanksBody: ({ number }: { number: string }) => `你是第 ${number} 号支持者。礼包永久属于你。`,
         thanksPublicProfileRingHint: '和你一起工作的人可能会在你的头像周围看到一圈低调的光环，公开个人资料上也可能显示。你可以随时关闭它。',
         done: '完成',

@@ -1864,6 +1864,8 @@ export const ja: TranslationStructure = {
         codeUnsupported: 'サポーターコードは、セルフホストのHome向けです。Webアプリまたはデスクトップアプリで使えます。Happier Cloudでは、このページからサポーターパックを入手できます。',
         thanksTitle: 'ありがとうございます。',
         thanksTitleNamed: ({ name }: { name: string }) => `${name}さん、ありがとうございます。`,
+        thanksAgainTitle: 'あらためて、ありがとうございます。',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `${name}さん、あらためてありがとうございます。`,
         thanksBody: ({ number }: { number: string }) => `あなたはサポーター No. ${number} です。パックはずっとあなたのものです。`,
         thanksPublicProfileRingHint: '一緒に働く人や公開プロフィールの閲覧者には、アバターの周りに控えめなリングが表示されることがあります。いつでもオフにできます。',
         done: '完了',

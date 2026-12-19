@@ -1774,6 +1774,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         codeUnsupported: '支持者代碼用於自行託管的 Home，可在網頁版或桌面應用程式中使用。在 Happier Cloud 上，你可以在此頁面取得支持者禮包。',
         thanksTitle: '謝謝你。',
         thanksTitleNamed: ({ name }: { name: string }) => `謝謝你，${name}。`,
+        thanksAgainTitle: '再次感謝你。',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `再次感謝你，${name}。`,
         thanksBody: ({ number }: { number: string }) => `你是第 ${number} 號支持者。禮包永久屬於你。`,
         thanksPublicProfileRingHint: '和你一起工作的人可能會在你的頭像周圍看到一圈低調的光環，公開個人資料上也可能顯示。你可以隨時關閉它。',
         done: '完成',

@@ -1830,6 +1830,8 @@ export const fr: TranslationStructure = {
         codeUnsupported: 'Les codes de soutien sont destinés aux Homes auto-hébergés, dans l’application web ou de bureau. Sur Happier Cloud, tu peux obtenir le pack Soutien sur cette page.',
         thanksTitle: 'Merci.',
         thanksTitleNamed: ({ name }: { name: string }) => `Merci, ${name}.`,
+        thanksAgainTitle: 'Merci, encore.',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `Merci encore, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Ton numéro de soutien est le ${number}. Le pack est à toi pour toujours.`,
         thanksPublicProfileRingHint: 'Un anneau discret peut apparaître autour de ton avatar auprès de tes collègues et sur ton profil public. Tu peux le désactiver à tout moment.',
         done: 'Terminé',

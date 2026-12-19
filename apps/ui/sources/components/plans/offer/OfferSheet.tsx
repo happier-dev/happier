@@ -128,7 +128,7 @@ export function OfferSheet(props: OfferSheetProps) {
     const nextNumber = useAccountPlanValue(selectNextSupporterNumber);
     const joined = supporter?.active === true && supporter.number !== null;
     const enableRingByDefault = useAccountPlanValue(selectFirstRing);
-    const [confirmedFirstSupport, setConfirmedFirstSupport] = React.useState<Readonly<{ enableRingByDefault: boolean }> | null>(null);
+    const [confirmedFirstSupport, setConfirmedFirstSupport] = React.useState<Readonly<{ enableRingByDefault: boolean; returning?: boolean }> | null>(null);
     const pendingCheckout = React.useRef<{
         checkoutId?: string;
         acceptsSupporterCode: boolean;
@@ -177,6 +177,12 @@ export function OfferSheet(props: OfferSheetProps) {
                 return;
             }
             const opened = BillingCheckoutOpenResultV1Schema.parse(result.result);
+            // Someone who already holds a number and buys again in the store is paid and confirmed:
+            // thanked again at once, with the ring left as they set it.
+            if (joinedAtStart && opened.storePurchaseCompleted) {
+                setConfirmedFirstSupport({ enableRingByDefault: false, returning: true });
+                return;
+            }
             if (joinedAtStart && opened.checkoutId === undefined) {
                 onClose();
                 return;
@@ -317,6 +323,7 @@ export function OfferSheet(props: OfferSheetProps) {
             <SupporterThanksForAccount
                 scope={scope}
                 enableRingByDefault={confirmedFirstSupport.enableRingByDefault}
+                returning={confirmedFirstSupport.returning}
                 editionLabel={t('planSurface.passSupporterEdition')}
                 profileName={profileName ?? null}
                 onClose={onClose}

@@ -1916,6 +1916,8 @@ export const pt: TranslationStructure = {
         codeUnsupported: 'Os códigos de apoiador são para Homes auto-hospedados, no app web ou para computador. No Happier Cloud, você pode obter o pacote de Apoiador nesta página.',
         thanksTitle: 'Obrigado.',
         thanksTitleNamed: ({ name }: { name: string }) => `Obrigado, ${name}.`,
+        thanksAgainTitle: 'Obrigado, mais uma vez.',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `Obrigado mais uma vez, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Você é o apoiador Nº ${number}. O pacote é seu para sempre.`,
         thanksPublicProfileRingHint: 'Um anel discreto pode aparecer ao redor do seu avatar para as pessoas com quem você trabalha e no seu perfil público. Você pode desativá-lo quando quiser.',
         done: 'Concluído',

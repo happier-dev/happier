@@ -1660,6 +1660,8 @@ export const de: TranslationStructure = {
         codeUnsupported: 'Unterstützer-Codes sind für selbst gehostete Homes gedacht, in der Web- oder Desktop-App. In der Happier Cloud bekommst du das Unterstützer-Paket auf dieser Seite.',
         thanksTitle: 'Danke.',
         thanksTitleNamed: ({ name }: { name: string }) => `Danke, ${name}.`,
+        thanksAgainTitle: 'Danke, noch einmal.',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `Nochmals danke, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Du bist Unterstützer Nr. ${number}. Das Paket gehört dir.`,
         thanksPublicProfileRingHint: 'Ein dezenter Ring kann um deinen Avatar erscheinen, für Menschen, mit denen du arbeitest, und auf deinem öffentlichen Profil. Du kannst ihn jederzeit ausschalten.',
         done: 'Fertig',

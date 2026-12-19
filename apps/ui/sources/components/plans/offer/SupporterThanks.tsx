@@ -47,6 +47,8 @@ export function SupporterThanks(props: Readonly<{
     editionLabel?: string;
     /** Null keeps the pass blank until the number arrives; it turns over once it has assembled. */
     identity: SupporterPassIdentity | null;
+    /** Someone who already held a number and supports again: thanked again. */
+    returning?: boolean;
     ring: boolean;
     /** The ring also shows on the Account's published public profile, so the hint says so. */
     hasPublishedPublicProfile?: boolean;
@@ -66,7 +68,7 @@ export function SupporterThanks(props: Readonly<{
     const number = props.identity ? formatSupporterNumber(props.identity.number) : '';
     const name = props.identity?.name?.trim() || null;
     const editionLabel = props.editionLabel ?? t('planSurface.passSupporterEdition');
-    const { identity, setChrome, onDone, onOpenAppIcon } = props;
+    const { identity, setChrome, onDone, onOpenAppIcon, returning } = props;
     const moment = React.useMemo(() => (
         <SupporterPassMoment
             editionLabel={editionLabel}
@@ -83,7 +85,9 @@ export function SupporterThanks(props: Readonly<{
             header: 'question',
             headerTop: null,
             screenKey: 'thanks',
-            title: name ? t('planSurface.thanksTitleNamed', { name }) : t('planSurface.thanksTitle'),
+            title: returning
+                ? (name ? t('planSurface.thanksAgainTitleNamed', { name }) : t('planSurface.thanksAgainTitle'))
+                : name ? t('planSurface.thanksTitleNamed', { name }) : t('planSurface.thanksTitle'),
             subtitle: number ? t('planSurface.thanksBody', { number }) : null,
             testID: 'supporter-thanks-sheet',
             scrollHost: 'bounded',
@@ -99,7 +103,7 @@ export function SupporterThanks(props: Readonly<{
                 </ModalCardFooterActions>
             ),
         });
-    }, [moment, name, number, onDone, onOpenAppIcon, rail, setChrome]);
+    }, [moment, name, number, onDone, onOpenAppIcon, rail, returning, setChrome]);
 
     // The rows settle in as the pass turns over to its number. Under reduced motion they only fade; nothing rises.
     const controls = useSharedValue(0);
@@ -147,6 +151,8 @@ type SupporterThanksPurchase = Readonly<{
     profileName: string | null;
     scope: ServerAccountScopeLifetime;
     enableRingByDefault: boolean;
+    /** Already a numbered supporter before this purchase. */
+    returning?: boolean;
 }>;
 
 export function SupporterThanksForAccount(props: SupporterThanksPurchase & Readonly<{
@@ -209,6 +215,7 @@ export function SupporterThanksForAccount(props: SupporterThanksPurchase & Reado
         <SupporterThanks
             editionLabel={props.editionLabel}
             identity={identity}
+            returning={props.returning}
             ring={ring}
             hasPublishedPublicProfile={hasPublishedPublicProfile}
             onRingChange={onRingChange}

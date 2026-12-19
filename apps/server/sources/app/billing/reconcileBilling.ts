@@ -32,7 +32,7 @@ import {
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
-import { combineBillingFacts, deriveRevenueCatFacts, isMonthlyRevenueCatPlanProduct, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
 import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
@@ -369,7 +369,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const subscriber = storeRead?.subscriber ?? null;
         const plans = table.config?.plans ?? [];
         const polar = deriveBillingFacts({ subscriptions, orders, plans });
-        const revenueCat = deriveRevenueCatFacts(subscriber, plans, now);
+        const revenueCat = deriveRevenueCatFacts(subscriber, plans, now, {
+            sandboxEarnsSupporter: readSandboxSupporterRefs(deps.env).has(id),
+        });
         const paidCheckout = deps.paidCheckout && id === refs[0] ? deps.paidCheckout : null;
         const checkoutOrder = paidCheckout ? findAccountPolarCheckoutOrder(paidCheckout, id, orders) : undefined;
         const knownOrderIds = knownPackOrders.get(id) ?? [];

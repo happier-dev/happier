@@ -1880,6 +1880,8 @@ export const it: TranslationStructure = {
         codeUnsupported: 'I codici sostenitore sono per le Home self-hosted, nell’app web o desktop. Su Happier Cloud puoi ottenere il pacchetto Sostenitore da questa pagina.',
         thanksTitle: 'Grazie.',
         thanksTitleNamed: ({ name }: { name: string }) => `Grazie, ${name}.`,
+        thanksAgainTitle: 'Grazie, ancora.',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `Grazie ancora, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Sei il sostenitore N. ${number}. Il pacchetto resta tuo.`,
         thanksPublicProfileRingHint: 'Un anello discreto può apparire attorno al tuo avatar per le persone con cui lavori e sul tuo profilo pubblico. Puoi disattivarlo quando vuoi.',
         done: 'Fatto',

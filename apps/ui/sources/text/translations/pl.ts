@@ -1898,6 +1898,8 @@ export const pl: TranslationStructure = {
         codeUnsupported: 'Kody wspierającego są przeznaczone dla samodzielnie hostowanych Home, w aplikacji webowej lub na komputerze. W Happier Cloud pakiet wspierającego znajdziesz na tej stronie.',
         thanksTitle: 'Dziękujemy.',
         thanksTitleNamed: ({ name }: { name: string }) => `Dziękujemy, ${name}.`,
+        thanksAgainTitle: 'Dziękujemy, ponownie.',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `Dziękujemy ponownie, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Twój numer wspierającego to ${number}. Pakiet zostaje z Tobą.`,
         thanksPublicProfileRingHint: 'Dyskretny pierścień może się pojawić wokół Twojego awatara u osób, z którymi pracujesz, oraz w Twoim profilu publicznym. Możesz go wyłączyć w każdej chwili.',
         done: 'Gotowe',

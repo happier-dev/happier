@@ -1899,6 +1899,8 @@ export const ru: TranslationStructure = {
         codeUnsupported: 'Коды сторонника предназначены для Home на собственном сервере, в веб-версии или приложении для компьютера. В Happier Cloud набор сторонника можно получить на этой странице.',
         thanksTitle: 'Спасибо.',
         thanksTitleNamed: ({ name }: { name: string }) => `Спасибо, ${name}.`,
+        thanksAgainTitle: 'Спасибо ещё раз.',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `Спасибо ещё раз, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Ваш номер сторонника — ${number}. Набор остаётся у вас навсегда.`,
         thanksPublicProfileRingHint: 'Неброское кольцо вокруг вашего аватара может быть видно тем, с кем вы работаете, и в вашем публичном профиле. Его можно отключить в любой момент.',
         done: 'Готово',

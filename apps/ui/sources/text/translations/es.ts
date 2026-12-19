@@ -1881,6 +1881,8 @@ export const es: TranslationStructure = {
         codeUnsupported: 'Los códigos de colaborador son para Homes autoalojados, en la app web o de escritorio. En Happier Cloud, puedes conseguir el pack de Colaborador en esta página.',
         thanksTitle: 'Gracias.',
         thanksTitleNamed: ({ name }: { name: string }) => `Gracias, ${name}.`,
+        thanksAgainTitle: 'Gracias, otra vez.',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `Gracias otra vez, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Eres el colaborador N.º ${number}. El pack es tuyo para siempre.`,
         thanksPublicProfileRingHint: 'Puede aparecer un anillo discreto alrededor de tu avatar para las personas con las que trabajas y en tu perfil público. Puedes desactivarlo cuando quieras.',
         done: 'Listo',

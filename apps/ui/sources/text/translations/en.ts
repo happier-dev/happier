@@ -26719,6 +26719,8 @@ const enPlanSurface = {
         codeUnsupported: 'Supporter codes are for self-hosted Homes, in the web or desktop app. On Happier Cloud, you can get the Supporter pack on this page.',
         thanksTitle: 'Thank you.',
         thanksTitleNamed: ({ name }: { name: string }) => `Thank you, ${name}.`,
+        thanksAgainTitle: 'Thank you, again.',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `Thank you again, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `You’re supporter No. ${number}. The pack is yours to keep.`,
         thanksPublicProfileRingHint: 'A quiet ring can appear around your avatar for people you work with and on your public profile. You can turn it off any time.',
         done: 'Done',

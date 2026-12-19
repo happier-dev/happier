@@ -1848,6 +1848,8 @@ export const ca: TranslationStructure = {
         codeUnsupported: 'Els codis de col·laborador són per a Homes autoallotjats, a l’aplicació web o d’escriptori. A Happier Cloud, pots aconseguir el paquet de Col·laborador des d’aquesta pàgina.',
         thanksTitle: 'Gràcies.',
         thanksTitleNamed: ({ name }: { name: string }) => `Gràcies, ${name}.`,
+        thanksAgainTitle: 'Gràcies, de nou.',
+        thanksAgainTitleNamed: ({ name }: { name: string }) => `Gràcies de nou, ${name}.`,
         thanksBody: ({ number }: { number: string }) => `Ets el col·laborador núm. ${number}. El paquet és teu per sempre.`,
         thanksPublicProfileRingHint: 'Pot aparèixer un anell discret al voltant del teu avatar per a les persones amb qui treballes i al teu perfil públic. El pots desactivar quan vulguis.',
         done: 'Fet',

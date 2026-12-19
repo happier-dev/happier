@@ -419,7 +419,9 @@ describe('OfferSheet', () => {
         expect(checkouts).toEqual([]);
         expect(opened).toEqual([]);
         if (joined) {
-            expect(close).toHaveBeenCalledOnce();
+            // Paid and already numbered: thanked again in place, with nothing left to check.
+            await vi.waitFor(() => expect(screen.findByTestId('supporter-thanks')).toBeTruthy());
+            expect(close).not.toHaveBeenCalled();
             expect(screen.findByTestId('supporter-check-again')).toBeFalsy();
         }
         await screen.unmount();
