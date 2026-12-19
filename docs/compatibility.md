@@ -13142,6 +13142,18 @@ read must match the Source selection and its published Setup revision.
 Matching Protocol, CLI and Home builds are required for this Action.
 Other Actions omit the operand and existing stored records keep their format.
 
+In unreleased 0.3, `session.input.handoff` accepts a supplied PNG in its existing
+`mediaSource` operand. The closed `suppliedImage` arm carries base64 PNG bytes
+and a display name; the App admits it through the existing composer image
+owner when opening a new Session draft or composing in an existing Session.
+The person sends the draft from the composer.
+The previous image-picker and window-capture operands retain their behavior.
+Matching Protocol, generated SDK Action DTOs, Design and App sources reload
+together; older strict readers reject the new arm. No stored format, upload
+path, authority or wire epoch changes. The existing Session composer receipt
+reader is shared through the SDK; App and Design consume that one interpretation
+of admitted, rejected and unknown outcomes.
+
 In unreleased 0.3, the closed `PluginUiContextEnrichmentV1` publication accepts an
 optional `agentEdit`: the words for the last edit an agent made through that
 mount, and the surface's own Action call that reverses it or puts it back. The

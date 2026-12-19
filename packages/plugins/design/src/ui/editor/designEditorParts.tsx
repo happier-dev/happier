@@ -1145,6 +1145,9 @@ export function DesignMarkupLayer(props: {
       svg.removeEventListener('pointermove', move);
       svg.removeEventListener('pointerup', up);
       svg.removeEventListener('pointercancel', up);
+      live?.halo.remove();
+      live?.line.remove();
+      live = null;
     };
   }, [props.active, props.store, props.onStroke]);
   return (
@@ -1194,6 +1197,9 @@ export function DesignMarkupBar(props: {
   onNote: (note: string) => void;
   onClear: () => void;
   onSend?: () => void;
+  pending?: boolean;
+  failure?: string | null;
+  waitingForApproval?: boolean;
 }) {
   return (
     <div className="dce-flt dce-markbar" role="region" aria-label="Markup">
@@ -1204,16 +1210,19 @@ export function DesignMarkupBar(props: {
       <input
         className="dce-prompt"
         value={props.note}
+        disabled={props.pending || props.waitingForApproval}
         placeholder="Say what to change…"
         onChange={(event) => props.onNote(event.target.value)}
       />
-      <button type="button" className="dce-btn ghost" onClick={props.onClear}>
+      <button type="button" className="dce-btn ghost" disabled={props.pending} onClick={props.onClear}>
         Clear
       </button>
-      <button type="button" className="dce-btn primary" disabled={!props.onSend} onClick={props.onSend}>
+      <button type="button" className="dce-btn primary" disabled={!props.onSend || props.pending || props.waitingForApproval} onClick={props.onSend}>
         <DesignIcon name="arrowUp" />
-        Send to {props.target}
+        {props.pending ? 'Sending…' : props.waitingForApproval ? 'Waiting for approval' : props.failure ? 'Retry' : `Send to ${props.target}`}
       </button>
+      {props.failure ? <span role="alert">{props.failure}</span> : null}
+      {props.waitingForApproval ? <span role="status">Waiting for approval before it is sent.</span> : null}
     </div>
   );
 }

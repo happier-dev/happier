@@ -1526,7 +1526,7 @@ export default {
             'Figma JSON exports, as editable layers',
             'Frames, text, shapes, images and components become editable layers',
             'Anything approximated or left out is listed by name',
-            'In 0.3 development builds, draft a redesign request from a URL, image, or desktop window capture and review it in a Session composer.',
+            'In 0.3 development builds, draft a redesign request from a URL, image, or desktop window capture, or send a marked canvas area with its image and note to a Session composer.',
           ],
           pic: { html: IMPORT_HTML, ar: 1.18, w: 560 },
           cap: 'An import receipt: what came in, and the two things that did not translate exactly.',

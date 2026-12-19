@@ -648,7 +648,7 @@ function RedesignFlowSheet({
     setHandoff(undefined);
     void onRedesign(source)
       .then(setHandoff, (error) =>
-        setHandoff({ outcome: errorText(error, 'The request could not be sent.') }),
+        setHandoff({ delivered: false, outcome: errorText(error, 'The request could not be sent.') }),
       )
       .finally(() => setSending(false));
   };

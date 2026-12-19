@@ -26,6 +26,9 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import type { DesignMarkupImage } from '../designWorkIntents.js';
+import type { DesignHandoff } from '../designMessages.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { FloatingWindowResizeEdges, useFloatingWindowPointerGesture, usePublishCurrentUiContext, type FloatingWindowResizeEdge } from '@happier-dev/plugin-ui';
@@ -76,7 +79,7 @@ import {
   type DesignMediaSourceIntakeItem,
   type DesignSvgImportMode,
 } from '../../artifacts/designMediaImport.js';
-import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
+import { rasterizeMountedDesignFrame, rasterizeMountedDesignMarkup } from '../../render/mountedDesignRender.js';
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import { resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
 import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
@@ -226,7 +229,7 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Targeted Mix: picked parts (or none, for whole variants) and the optional prompt. */
   onMix?: (parts: readonly DesignMixPart[], prompt: string) => void;
   /** Markup drawn on the design, in design pixels, with the person's note. */
-  onSendMarkup?: (strokes: readonly DesignMarkupStroke[], note: string) => void;
+  onSendMarkup?: (strokes: readonly DesignMarkupStroke[], note: string, image: DesignMarkupImage) => Promise<DesignHandoff>;
   history?: DesignHistoryActions;
   /** Write a mode's tokens (`tokens/set`); token values are editable only when present. */
   onSetTokens?: (modeId: string, tokens: Readonly<Record<string, string>>) => void;
@@ -607,8 +610,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const studioMenuId = useId();
   const [tokenView, setTokenView] = useState<'list' | 'grid'>('list');
   const [selectedToken, setSelectedToken] = useState<string | null>(null);
-  const [strokes, setStrokes] = useState<readonly DesignMarkupStroke[]>([]);
-  const [markNote, setMarkNote] = useState('');
+  const [markups, setMarkups] = useState<Readonly<Record<string, Readonly<{
+    strokes: readonly DesignMarkupStroke[]; note: string; failure?: string; approvalPending?: true;
+  }>>>>({});
+  const [markupSending, setMarkupSending] = useState(false);
   const [thread, setThread] = useState<{ threadId: string | null; openingThreadId: string | null; frameId: string; nodeId: string; x: number; y: number } | null>(null);
   const [review, setReview] = useState<{ proposalId: string; mode: 'side' | 'slider' } | null>(null);
   const reviewing = review ? props.proposals?.find((proposal) => proposal.id === review.proposalId) ?? null : null;
@@ -619,7 +624,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const openThread = useCallback((threadId: string | null, frameId: string, nodeId: string, at: { x: number; y: number }) => {
     setThread({ threadId, openingThreadId: threadId, frameId, nodeId, x: at.x, y: at.y });
   }, []);
-  const addStroke = useCallback((stroke: DesignMarkupStroke) => setStrokes((current) => [...current, stroke]), []);
 
   const placements = useMemo(
     () => playing && playFrameId
@@ -627,6 +631,33 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       : designFramePlacements(work, nodeId ?? pageId),
     [work, pageId, nodeId, playing, playFrameId],
   );
+  // Use the page/variant root from the existing scene projection, so scene switches retain each local draft.
+  // Frame edits within that scene do not strand its marks under a different placement list.
+  const markupScene = JSON.stringify([pageId, playing ? playFrameId : nodeId ?? pageId, modeId]);
+  const markup = markups[markupScene];
+  const strokes = markup?.strokes ?? [];
+  const markNote = markup?.note ?? '';
+  const markupFailure = markup?.failure;
+  const markupApprovalPending = markup?.approvalPending === true;
+  const updateMarkup = (update: (draft: NonNullable<typeof markup>) => NonNullable<typeof markup>) => {
+    setMarkups(current => ({ ...current, [markupScene]: update(current[markupScene] ?? { strokes: [], note: '' }) }));
+  };
+  const clearMarkup = () => setMarkups(current => {
+    const next = { ...current }; delete next[markupScene]; return next;
+  });
+  const addStroke = useCallback((stroke: DesignMarkupStroke) => setMarkups(current => ({ ...current,
+    [markupScene]: { ...current[markupScene], strokes: [...(current[markupScene]?.strokes ?? []), stroke],
+      note: current[markupScene]?.note ?? '' },
+  })), [markupScene]);
+  const viewPage = useCallback((nextPageId: string) => {
+    setPageId(nextPageId);
+    setNodeId(null);
+    activeFrameRef.current = null;
+    setActiveFrameId(null);
+    viewportRef.current = undefined;
+    setSelectedViewport(undefined);
+    store.setSelection([]);
+  }, [store]);
   const { onPresentedFrames, exportRevision } = props;
   useLayoutEffect(() => {
     onPresentedFrames?.(placements, modeId);
@@ -659,7 +690,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   // The owner resolves with the page it added once the Work shows it: the editor opens that page.
   const createPage = props.onCreatePage && editable ? () => {
     void Promise.resolve(props.onCreatePage?.()).then((added) => {
-      if (added) setPageId(added);
+      if (added) viewPage(added);
     });
   } : undefined;
   const { currentUiContext } = props;
@@ -1275,7 +1306,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       nodeId={activeFrameId === exportPlacement.frameId ? selectedId ?? undefined : undefined}
       renderExports={props.renderExports} onIssue={({ issue, viewportId }) => {
         const ownerPage = work.roots.find(page => frameIdsUnder(work, page).includes(issue.frameId));
-        if (ownerPage && ownerPage !== pageId) setPageId(ownerPage);
+        if (ownerPage && ownerPage !== pageId) viewPage(ownerPage);
         select(issue.frameId, [issue.nodeId], viewportId);
         setInspectorTab('style');
       }} canFixAlt={frameId => canEditWork && !readOnlyFrameIds?.has(frameId)} onFixAlt={canEditWork ? ({ issue }, alt) => {
@@ -1298,7 +1329,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       variant={chrome === 'touch' ? 'sheet' : 'rail'}
       work={work}
       pageId={pageId}
-      onPage={setPageId}
+      onPage={viewPage}
       tab={collaboration ? leftTab : 'layers'}
       onTab={setLeftTab}
       frameId={activeFrameId ?? placements[0]?.frameId ?? null}
@@ -1476,7 +1507,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   ) : null;
   const markupLayer = (
     <>
-      <DesignMarkupLayer store={store} active={tool === 'draw'} strokes={strokes} strokeStyle={strokeStyle} onStroke={addStroke} />
+      <DesignMarkupLayer store={store} active={tool === 'draw' && !markupSending && !markupApprovalPending} strokes={strokes} strokeStyle={strokeStyle} onStroke={addStroke} />
       {tool === 'draw' ? <DesignPencilPill style={strokeStyle} onStyle={setStrokeStyle} onDone={() => store.setTool('select')} /> : null}
     </>
   );
@@ -1486,9 +1517,30 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       count={strokes.length}
       target="session"
       note={markNote}
-      onNote={setMarkNote}
-      onClear={() => { setStrokes([]); setMarkNote(''); }}
-      onSend={sendMarkup && (() => { sendMarkup(strokes, markNote); setStrokes([]); setMarkNote(''); store.setTool('select'); })}
+      pending={markupSending}
+      failure={markupFailure}
+      waitingForApproval={markupApprovalPending}
+      onNote={note => updateMarkup(draft => ({ ...draft, note }))}
+      onClear={clearMarkup}
+      onSend={sendMarkup && (async () => {
+        if (markupSending || markupApprovalPending) return;
+        setMarkupSending(true); updateMarkup(draft => ({ ...draft, failure: undefined }));
+        try {
+          if (exportRevision === undefined) throw new Error('The Work revision is unavailable. Reopen this Work before sending.');
+          const captured = await rasterizeMountedDesignMarkup(document, placements.map(placement => {
+            const frame = work.frames[placement.frameId]!;
+            return { x: placement.x, y: placement.y, frameId: placement.frameId, title: placement.title, frameRevision: frame.frameRevision,
+              scene: { frame, viewport: placement.viewport, tokens, ...props.rasterMedia } };
+          }), strokes.map(stroke => ({ ...stroke, color: stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color })));
+          const result = await sendMarkup(strokes, markNote, { frames: captured.frames, title: props.title, revision: exportRevision,
+            pngBase64: encodeBase64(new Uint8Array(await captured.blob.arrayBuffer()), 'base64') });
+          if (!result.delivered) {
+            updateMarkup(draft => ({ ...draft, approvalPending: result.approvalPending,
+              failure: result.approvalPending ? undefined : result.outcome }));
+          }
+        } catch (error) { updateMarkup(draft => ({ ...draft, failure: errorMessage(error, 'The markup could not be sent.') })); }
+        finally { setMarkupSending(false); }
+      })}
     />
   ) : null;
   const variantInView = nav?.variants.find((variant) => variant.frameId === navFrameId) ?? null;

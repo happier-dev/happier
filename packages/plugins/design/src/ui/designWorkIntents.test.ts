@@ -1,3 +1,4 @@
+import { readDesignHandoff } from './designMessages.js';
 import { describe, expect, it } from 'vitest';
 
 import { importDesignHtml } from '../artifacts/designMarkup.js';
@@ -69,6 +70,9 @@ describe('Draw → Send', () => {
       title: 'Launch card',
       artifactId: 'work-1',
       note: ' Make the headline bigger ',
+      redesignSessionId: 'preferred-redesign',
+      image: { pngBase64: 'iVBORw0KGgo=', title: 'Launch card', revision: 7,
+        frames: [{ frameId: 'hero', title: 'Hero', frameRevision: 3 }] },
       strokes: [
         {
           points: [
@@ -85,8 +89,10 @@ describe('Draw → Send', () => {
       v: 1,
       sessionChoice: { kind: 'configured' },
       delivery: 'configured',
+      defaults: { destination: { kind: 'existing', session: 'preferred-redesign' }, delivery: 'compose' },
       input: {
-        text: 'Change "Launch card" (Design Work work-1): Make the headline bigger\nMarked areas (x,y width×height in design pixels): 10,20 100×40.',
+        text: 'Change "Launch card" (Design Work work-1), revision 7: Make the headline bigger\nFrames: Hero (hero, revision 3).\nMarked areas (x,y width×height in design pixels): 10,20 100×40.',
+        mediaSource: { kind: 'suppliedImage', pngBase64: 'iVBORw0KGgo=', name: expect.stringContaining('revision 7') },
       },
     });
   });
@@ -163,5 +169,18 @@ describe('Send to Social', () => {
       ]),
     ).toBeNull();
     expect(designSocialLaunch([])).toBeNull();
+  });
+});
+
+describe('Design handoff custody and new draft presentation', () => {
+  it.each([
+    [{ kind: 'authoringResult', result: { kind: 'opened', draftId: 'new-design', destination: 'newSession' } }, true, true],
+    [{ kind: 'authoringResult', result: { kind: 'browser_tab_handoff_opened' } }, true, false],
+    [{ kind: 'composed', destination: { kind: 'existing', session: { serverId: 'home', sessionId: 'existing' } } }, true, false],
+    [{ kind: 'sendResult', session: { serverId: 'home', sessionId: 'existing' }, result: { status: 'accepted', localId: 'accepted' } }, true, false],
+  ])('separates input custody from new-draft-opened for %j', (receipt, delivered, newDraftOpened) => {
+    const result = readDesignHandoff(receipt);
+    expect(result.delivered).toBe(delivered);
+    expect(result.newDraftOpened === true).toBe(newDraftOpened);
   });
 });

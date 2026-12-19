@@ -1,4 +1,5 @@
-import { SessionInputHandoffResultV1Schema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { readSessionComposerMessageAdmission, SessionInputHandoffResultV1Schema, type SessionInputHandoffResultV1, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { isPluginError, type PluginError } from '@happier-dev/plugin-sdk/errors';
 import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -50,28 +51,50 @@ export async function failureText(error: unknown, fallback: string, presentFailu
 }
 
 /** What a Session handoff (`session.input.handoff`) did, in words, and the Session it reached when it reached one. */
-export type DesignHandoff = Readonly<{ outcome: string; session?: ActionSessionAddressV1 }>;
+export type DesignHandoff = Readonly<{ outcome: string; delivered: boolean; session?: ActionSessionAddressV1;
+    newDraftOpened?: true; approvalPending?: true;
+    failure?: Extract<SessionInputHandoffResultV1, { kind: 'failed' }>['failure'];
+    sendResult?: Extract<SessionInputHandoffResultV1, { kind: 'sendResult' }>['result'] }>;
 
 /** Reads the handoff's typed result once; a shape the schema refuses is reported as not sent, never guessed. */
 export function readDesignHandoff(result: unknown): DesignHandoff {
+    if (isPluginActionApprovalRequestCreated(result)) return { delivered: false, approvalPending: true, outcome: 'Waiting for approval before it is sent.' };
     const parsed = SessionInputHandoffResultV1Schema.safeParse(result);
-    if (!parsed.success) return { outcome: 'The request could not be sent.' };
+    if (!parsed.success) return { delivered: false, outcome: 'The request could not be sent.' };
     const handoff = parsed.data;
     switch (handoff.kind) {
-        case 'sendResult': return { outcome: 'Sent to your Session.', session: handoff.session };
+        case 'sendResult': {
+            const admission = readSessionComposerMessageAdmission(handoff.result);
+            if (admission.kind === 'unaccepted') return { delivered: false, sendResult: handoff.result,
+                outcome: 'status' in handoff.result && handoff.result.status === 'outcomeUnknown'
+                    ? 'Delivery could not be confirmed. Check your Session before retrying.'
+                    : 'This Session could not accept the request.' };
+            return { delivered: true, outcome: handoff.result.status === 'held' ? 'Waiting in your Session.'
+                : handoff.result.status === 'failed' && handoff.result.code === 'resume_failed'
+                    ? 'Waiting in your Session; it could not resume.' : 'Sent to your Session.',
+                session: handoff.session, sendResult: handoff.result };
+        }
         case 'composed': return {
+            delivered: true,
             outcome: 'Ready in the composer; send it when you are.',
             ...(handoff.destination.kind === 'existing' ? { session: handoff.destination.session } : {}),
         };
-        case 'creationResult': return { outcome: 'Sent to a new Session.' };
+        // The destination owner returns this arm only for failed birth; successful birth
+        // continues to composed/sendResult (runSessionInputHandoffV1). The wire union is wider.
+        case 'creationResult': return { delivered: false, outcome: 'A new Session could not be opened for this request.' };
         case 'authoringResult':
-            // The new Session's composer either opened, or said why it could not (a retired host, an unusable seed).
-            return { outcome: handoff.result.kind === 'opened' || handoff.result.kind === 'browser_tab_handoff_opened'
-                ? 'Opened for you to finish and send.' : 'A new Session could not be opened for this request.' };
-        case 'approvalPending': return { outcome: 'Waiting for approval before it is sent.' };
-        case 'selectionRequired': return { outcome: 'Choose where to send it.' };
-        case 'cancelled': return { outcome: 'Not sent.' };
-        case 'unavailable': return { outcome: 'No Session can take this request right now.' };
-        case 'failed': return { outcome: readableDesignMessage(handoff.failure.error) ?? 'The request could not be sent.' };
+            // Only the ordinary new-Session composer receipt proves an editable draft opened.
+            return handoff.result.kind === 'opened'
+                ? { delivered: true, newDraftOpened: true, outcome: 'Opened for you to finish and send.' }
+                : { delivered: handoff.result.kind === 'browser_tab_handoff_opened', outcome: handoff.result.kind === 'browser_tab_handoff_opened'
+                    ? 'Opened in your browser.' : 'A new Session could not be opened for this request.' };
+        case 'approvalPending': return { delivered: false, approvalPending: true, outcome: 'Waiting for approval before it is sent.' };
+        case 'selectionRequired': return { delivered: false, outcome: 'Choose where to send it.' };
+        case 'cancelled': return { delivered: false, outcome: 'Not sent.' };
+        case 'unavailable': return { delivered: false, outcome: 'No Session can take this request right now.' };
+        case 'failed': return { delivered: false, failure: handoff.failure,
+            outcome: handoff.failure.errorCode === 'attachment_too_large'
+                ? 'The marked image exceeds your attachment size limit. Draw a smaller area and try again.'
+                : readableDesignMessage(handoff.failure.error) ?? 'The request could not be sent.' };
     }
 }

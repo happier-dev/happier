@@ -6,6 +6,7 @@ import { DESIGN_FRAME_PRESETS } from '../artifacts/designFramePresets.js';
 import type { DesignLintIssueV1 } from '../artifacts/designLint.js';
 import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { inlineDesignCascade } from '../artifacts/designCode.js';
+import type { DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import type { DesignMarkupStroke } from './editor/designEditorParts.js';
 
 /**
@@ -112,6 +113,19 @@ export function designToggledViewports(
   return [...work.viewports, { id: presetId, name, width, height }];
 }
 
+/** Redesign and Draw use the same source-owned destination and delivery defaults. */
+export function designHandoffDefaults(redesignSessionId?: string) {
+  return { destination: redesignSessionId ? { kind: 'existing' as const, session: redesignSessionId }
+    : { kind: 'new' as const, seed: {} }, delivery: 'compose' as const };
+}
+
+export type DesignMarkupImage = Readonly<{
+  pngBase64: string;
+  title: string;
+  revision: number | DesignRepoSaveBasis;
+  frames: readonly Readonly<{ frameId: string; title: string; frameRevision: number }>[];
+}>;
+
 /** Draw → Send: the person's note and the marked regions (design pixels) as one Session handoff for this Work. */
 export function designMarkupHandoff(
   input: Readonly<{
@@ -119,6 +133,8 @@ export function designMarkupHandoff(
     artifactId?: string;
     note: string;
     strokes: readonly DesignMarkupStroke[];
+    image: DesignMarkupImage;
+    redesignSessionId?: string;
   }>,
 ): Readonly<{
   actionId: typeof SESSION_INPUT_HANDOFF_ACTION_ID_V1;
@@ -138,7 +154,8 @@ export function designMarkupHandoff(
     ? `"${input.title}" (Design Work ${input.artifactId})`
     : `"${input.title}"`;
   const text = [
-    `Change ${work}: ${input.note.trim() || 'see the marked areas.'}`,
+    `Change ${work}, revision ${typeof input.image.revision === 'number' ? input.image.revision : JSON.stringify(input.image.revision)}: ${input.note.trim() || 'see the marked areas.'}`,
+    `Frames: ${input.image.frames.map(frame => `${frame.title} (${frame.frameId}, revision ${frame.frameRevision})`).join('; ')}.`,
     ...(regions.length
       ? [
           `Marked areas (x,y width×height in design pixels): ${regions.join('; ')}.`,
@@ -151,7 +168,9 @@ export function designMarkupHandoff(
       v: 1,
       sessionChoice: { kind: 'configured' },
       delivery: 'configured',
-      input: { text },
+      defaults: designHandoffDefaults(input.redesignSessionId),
+      input: { text, mediaSource: { kind: 'suppliedImage', pngBase64: input.image.pngBase64,
+        name: `${input.title} — ${input.image.frames.map(frame => frame.title).join(', ')} — revision ${typeof input.image.revision === 'number' ? input.image.revision : input.image.revision.manifestHash}.png` } },
       idempotencyKey: `design-markup:${globalThis.crypto.randomUUID()}`,
     },
   };

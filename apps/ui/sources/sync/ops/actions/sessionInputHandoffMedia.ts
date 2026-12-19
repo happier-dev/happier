@@ -1,3 +1,5 @@
+import { admitBase64ImageAttachmentDraft } from '@/components/sessions/attachments/attachmentDraftAdmission';
+import { readAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { SessionInputHandoffStagedMediaV1 } from '@happier-dev/protocol/sessions/messages/runSessionInputHandoffV1';
@@ -89,7 +91,12 @@ export const prepareSessionInputHandoffMedia: NonNullable<ActionExecutorDeps['se
     let captureRef: string | undefined;
     try {
         let content: ComposerDraftAppendContent;
-        if (source === 'image') {
+        if (typeof source === 'object') {
+            const draft = admitBase64ImageAttachmentDraft({ base64: source.pngBase64, name: source.name,
+                maxFileBytes: readAttachmentsUploadConfig().maxFileBytes });
+            if (!draft) return failure('attachment_too_large');
+            content = { items: [{ kind: 'image', source: draft.source, draft }] };
+        } else if (source === 'image') {
             const [selected] = await nativePickFiles({ multiple: false, type: 'image/*' });
             if (!selected) return { kind: 'cancelled' };
             const mimeType = selected.kind === 'web' ? selected.file.type : selected.mimeType;

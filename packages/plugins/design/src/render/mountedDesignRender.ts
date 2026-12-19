@@ -14,6 +14,8 @@ import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import { inspectDesignParameterBindings } from '../artifacts/designParameters.js';
+import { serializeDesignAttributes } from '../artifacts/designCode.js';
+import type { DesignMarkupStroke } from '../ui/editor/designEditorParts.js';
 import { compileDesignRenderSvg } from './compileDesignRenderDocument.js';
 import { attachDesignFrameRenderer, type DesignFontFace } from './renderDesignFrame.js';
 import { resolveDesignRenderScene } from './resolveDesignRenderScene.js';
@@ -39,6 +41,34 @@ export async function rasterizeMountedDesignFrame(
     const svg = compileDesignRenderSvg({ ...scene, frame });
     return drawDesignRaster(document, svg, Math.round(scene.viewport.width * options.scale),
         Math.round(scene.viewport.height * options.scale), options.mime, options.signal, options.quality);
+}
+
+/** Rasterize the marked canvas area with its intersecting frames, using the existing frame compiler and encoder. */
+export async function rasterizeMountedDesignMarkup(document: Document,
+    frames: readonly Readonly<{ x: number; y: number; scene: Parameters<typeof compileDesignRenderSvg>[0];
+        frameId: string; title: string; frameRevision: number }>[],
+    strokes: readonly (DesignMarkupStroke & Readonly<{ color: string }>)[],
+): Promise<Readonly<{ blob: Blob; frames: readonly Readonly<{ frameId: string; title: string; frameRevision: number }>[] }>> {
+    const points = strokes.flatMap(stroke => stroke.points.map(([x, y]) => ({ x, y, radius: stroke.width * 1.2 })));
+    if (!points.length) throw new Error('Draw an area before sending it.');
+    const left = Math.floor(Math.min(...points.map(point => point.x - point.radius)));
+    const top = Math.floor(Math.min(...points.map(point => point.y - point.radius)));
+    const right = Math.ceil(Math.max(...points.map(point => point.x + point.radius)));
+    const bottom = Math.ceil(Math.max(...points.map(point => point.y + point.radius)));
+    const marked = frames.filter(({ x, y, scene }) => x <= right && x + scene.viewport.width >= left
+        && y <= bottom && y + scene.viewport.height >= top);
+    const width = right - left;
+    const height = bottom - top;
+    const content = marked.map(({ x, y, scene }) => compileDesignRenderSvg(scene).replace('<svg ', `<svg x="${x}" y="${y}" `)).join('');
+    const marks = strokes.map(stroke => {
+        const d = stroke.points.map(([x, y], index) => `${index ? 'L' : 'M'}${x} ${y}`).join('');
+        const attributes = { d, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
+        return `<path${serializeDesignAttributes({ ...attributes, stroke: '#fff', 'stroke-width': String(stroke.width * 2.4) })}/>`
+            + `<path${serializeDesignAttributes({ ...attributes, stroke: stroke.color, 'stroke-width': String(stroke.width) })}/>`;
+    }).join('');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${left} ${top} ${width} ${height}">${content}${marks}</svg>`;
+    return { blob: await drawDesignRaster(document, svg, width, height, 'image/png'),
+        frames: marked.map(({ frameId, title, frameRevision }) => ({ frameId, title, frameRevision })) };
 }
 
 /** Also runs as a standalone function inside the managed Chromium carrier. */

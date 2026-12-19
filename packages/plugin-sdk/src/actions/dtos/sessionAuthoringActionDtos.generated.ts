@@ -39,7 +39,11 @@ export type SessionAuthoringActionInputById = {
             text: string;
             attachments?: ActionDtoShape_15ed383c6f06b429;
             forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
-            mediaSource?: 'image' | 'window' | undefined;
+            mediaSource?: 'image' | 'window' | Readonly<{
+                kind: 'suppliedImage';
+                pngBase64: string;
+                name: string;
+            }> | undefined;
         }>;
         readonly idempotencyKey: string;
     };

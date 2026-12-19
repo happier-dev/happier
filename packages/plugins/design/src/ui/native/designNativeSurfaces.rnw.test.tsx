@@ -861,23 +861,34 @@ describe('Design Home (native)', () => {
     expect(view.text()).toContain('Opened for you to finish and send.');
   });
 
-  it('reports a sent Redesign in its sheet and opens that Session from it', async () => {
+  it.each([
+    [{ status: 'accepted', localId: 'redesign' }, 'Sent to your Session.'],
+    [{ status: 'failed', localId: 'redesign', code: 'session_input_turn_failed' }, 'Sent to your Session.'],
+    [{ status: 'held', localId: 'redesign', code: 'autonomous_check_in' }, 'Waiting in your Session.'],
+    [{ status: 'failed', localId: 'redesign', code: 'resume_failed', admissionResult: { status: 'accepted', localId: 'redesign' } },
+      'Waiting in your Session; it could not resume.'],
+  ] as const)('reports an admitted Redesign in its sheet and opens that Session from it: %s', async (receipt, outcome) => {
     const view = await mount(renderHome, (id, input) => {
       if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
       if (id === 'session.input.handoff')
-        return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'launch-posts' }, result: { status: 'accepted', localId: 'redesign' } };
+        return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'launch-posts' }, result: receipt };
       return catalog(id, input);
     });
     await view.press('New design');
     await view.pressStarting('Redesign a live page', 'menuitem');
     await view.type('design.home.redesign.url', 'acme.dev/pricing');
     await view.press('Redesign');
-    expect(document.querySelector('[data-testid="design.home.redesign.outcome"]')?.textContent).toBe('Sent to your Session.');
+    expect(document.querySelector('[data-testid="design.home.redesign.outcome"]')?.textContent).toBe(outcome);
     await view.press('Open Session');
     expect(view.sideChats).toEqual([{ kind: 'existing', serverId: 'home', sessionId: 'launch-posts' }]);
   });
 
   it.each([
+    ['a refused message', { kind: 'sendResult', session: { serverId: 'home', sessionId: 'launch-posts' },
+      result: { status: 'rejected', code: 'session_input_target_unavailable' } }, 'This Session could not accept the request.'],
+    ['an unknown admission', { kind: 'sendResult', session: { serverId: 'home', sessionId: 'launch-posts' },
+      result: { status: 'outcomeUnknown', localId: 'redesign', code: 'session_input_outcome_unknown' } },
+      'Delivery could not be confirmed. Check your Session before retrying.'],
     // A sendResult without its message receipt is not a send.
     ['a receipt the handoff schema refuses', { kind: 'sendResult', session: { serverId: 'home', sessionId: 'launch-posts' } },
       'The request could not be sent.'],
@@ -896,6 +907,7 @@ describe('Design Home (native)', () => {
     await view.press('Redesign');
     expect(document.querySelector('[data-testid="design.home.redesign.outcome"]')?.textContent).toBe(outcome);
     expect((await view.page.getAllByRole('button')).some((button) => button.name === 'Open Session')).toBe(false);
+    expect(document.querySelector('[data-testid="design.home.redesign.url"] input, input[data-testid="design.home.redesign.url"], [data-testid="design.home.redesign.url"] textarea')).toHaveProperty('value', 'acme.dev/pricing');
   });
 
   describe('your folders', () => {

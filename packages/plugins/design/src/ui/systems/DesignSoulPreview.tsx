@@ -12,7 +12,7 @@ import type { DesignAspectV1 } from '../../sources/designEvidenceV1.js';
 import { DesignIcon } from '../editor/designIcons.js';
 import { DesignForm } from '../DesignForm.js';
 import { SourceMark } from './SourceMark.js';
-import { errorMessage, failureText, type PresentDesignFailure } from '../designMessages.js';
+import { errorMessage, failureText, type PresentDesignFailure, type DesignHandoff } from '../designMessages.js';
 import { readBlendResult, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { SpecimenApp, SpecimenKit, SpecimenLadder, SpecimenMarketing, SpecimenPhone, SpecimenType } from './designSystemSpecimens.js';
 import { blendPlanRows, designMarkdownSections, specimenPalette, specimenTokens, swapBlendChoice, type DesignBlendOffer } from './designSystemsModel.js';
@@ -40,17 +40,17 @@ export type DesignSoulPreviewProps = Readonly<{
     /** Absent for a saved system, which the preview only shows. */
     onSave?(outcome: DesignBlendOutcome): Promise<void>;
     /**
-     * Ask an agent to adjust the soul, through the host's Session handoff; resolves to what happened, in words.
+     * Ask an agent to adjust the soul, through the host's Session handoff; returns the owner’s delivery result so refused input remains editable.
      * Absent where no handoff is offered: the composer is not drawn.
      */
-    onRefine?(request: string): Promise<string>;
+    onRefine?(request: string): Promise<DesignHandoff>;
 }>;
 
 const PREVIEW_TARGETS = [['app', 'App'], ['marketing', 'Marketing page'], ['phone', 'Phone']] as const;
 const REFINE_SUGGESTIONS = ['Warmer', 'More spacious', 'Softer corners'] as const;
 
 /** The refine composer: one-press suggestions fill it, Send hands the request over once. */
-function RefineComposer({ onRefine }: { onRefine: (request: string) => Promise<string> }) {
+function RefineComposer({ onRefine }: { onRefine: (request: string) => Promise<DesignHandoff> }) {
     const [draft, setDraft] = useState('');
     const [sending, setSending] = useState(false);
     const [status, setStatus] = useState<string>();
@@ -60,15 +60,15 @@ function RefineComposer({ onRefine }: { onRefine: (request: string) => Promise<s
         setSending(true);
         setStatus(undefined);
         void onRefine(request).then(
-            (result) => { setStatus(result); setDraft(''); },
+            (result) => { setStatus(result.outcome); if (result.delivered) setDraft(''); },
             (error: unknown) => setStatus(errorMessage(error, 'The request could not be sent.')),
         ).finally(() => setSending(false));
     };
     return (
         <div className="dss-ask">
-            <div className="sg">{REFINE_SUGGESTIONS.map(suggestion => <button key={suggestion} type="button" onClick={() => setDraft(suggestion)}>{suggestion}</button>)}</div>
+            <div className="sg">{REFINE_SUGGESTIONS.map(suggestion => <button key={suggestion} type="button" disabled={sending} onClick={() => setDraft(suggestion)}>{suggestion}</button>)}</div>
             <DesignForm onSubmit={send}>
-                <input aria-label="Ask an agent to adjust the soul" placeholder="Ask an agent to adjust the soul…" value={draft} onChange={event => setDraft(event.target.value)} />
+                <input disabled={sending} aria-label="Ask an agent to adjust the soul" placeholder="Ask an agent to adjust the soul…" value={draft} onChange={event => setDraft(event.target.value)} />
                 <button type="submit" className="send" aria-label="Send" disabled={!draft.trim() || sending}><DesignIcon name="arrowUp" size={15} /></button>
             </DesignForm>
             {status ? <span className="st" role="status">{status}</span> : null}

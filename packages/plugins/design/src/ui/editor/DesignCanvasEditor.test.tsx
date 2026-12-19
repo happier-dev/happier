@@ -17,6 +17,7 @@ import {
 } from './DesignCanvasEditor.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { addDesignProgressiveBlur, designMaskFadeOf, designProgressiveBlurOf } from './designEffects.js';
+import { designFramePlacements } from './designWorkProjection.js';
 import { parseDesignCssLines } from './designEditorParts.js';
 
 beforeAll(() => {
@@ -192,6 +193,96 @@ describe('DesignCanvasEditor', () => {
       await act(async () => send.click());
       expect(editor.container.querySelector('[role="region"][aria-label="Markup"]')?.textContent).toContain('1 mark');
     } finally { await editor.unmount(); }
+  });
+
+  it('keeps canvas markup with its source variant while another variant is shown', async () => {
+    const editor = await mount({ work: createCheckoutFlowResult(), chrome: 'details', showLevels: true,
+      focusNodeId: 'payment-error-card-declined-v1', initialSelection: null });
+    try {
+      await act(async () => editor.button('Draw')!.click());
+      const svg = editor.container.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
+      Object.defineProperty(svg, 'setPointerCapture', { value: () => {}, configurable: true });
+      await act(async () => {
+        for (const [type, x, y] of [['pointerdown', 100, 100], ['pointermove', 140, 160], ['pointerup', 140, 160]] as const) {
+          const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 });
+          Object.defineProperty(event, 'pointerId', { value: 7 }); svg.dispatchEvent(event);
+        }
+      });
+      const input = editor.container.querySelector<HTMLInputElement>('.dce-markbar input')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Only the single column');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const variant = (name: string) => Array.from(editor.container.querySelectorAll<HTMLButtonElement>('.dce-vseg [role=tab]'))
+        .find(tab => tab.textContent === name)!;
+      await act(async () => variant('#2 Summary').click());
+      expect(editor.container.querySelector('.dce-markbar')).toBeNull();
+      expect(editor.container.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
+      await act(async () => variant('#1 Single column').click());
+      expect(editor.container.querySelector('.dce-markbar input')).toHaveProperty('value', 'Only the single column');
+      expect(editor.container.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+    } finally { await editor.unmount(); }
+  });
+
+  it('keeps canvas markup on the selected page after a focused variant, cancels the unfinished stroke, and sends that page frame', async () => {
+    // Compose two real Work fixture producers at the published Work-schema boundary.
+    const flow = createCheckoutFlowResult();
+    const pages = createPricingWork();
+    const work = DesignWorkV1Schema.parse({ ...flow, roots: [...flow.roots, 'onboarding'],
+      nodes: { ...flow.nodes, onboarding: pages.nodes.onboarding, welcome: pages.nodes.welcome, connect: pages.nodes.connect },
+      frames: { ...flow.frames, welcome: pages.frames.welcome, connect: pages.frames.connect },
+      viewports: [...flow.viewports, ...pages.viewports.filter(viewport => !flow.viewports.some(existing => existing.id === viewport.id))],
+    });
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='), character => character.charCodeAt(0));
+    const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
+    const previousDecode = image.decode;
+    image.decode = async () => {};
+    let renderedSvg = '';
+    // Browser decoding and PNG encoding are genuine boundaries; scene projection and crop remain real.
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: (value: HTMLImageElement) => { renderedSvg = decodeURIComponent(value.src); },
+    } as unknown as CanvasRenderingContext2D);
+    const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done, mime) => {
+      done(Object.assign(new Blob([png], { type: mime }), { arrayBuffer: async () => png.buffer }));
+    });
+    const onSendMarkup = vi.fn<NonNullable<DesignCanvasEditorProps['onSendMarkup']>>(async () => ({ delivered: false, outcome: 'Keep this draft' }));
+    const editor = await mount({ work, chrome: 'details', showLevels: true, exportRevision: 9, onSendMarkup,
+      focusNodeId: 'payment-error-card-declined-v1', initialSelection: null });
+    const pointer = (type: string, wx: number, wy: number) => {
+      const svg = editor.container.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
+      Object.defineProperty(svg, 'setPointerCapture', { value: () => {}, configurable: true });
+      const camera = /translate\(([-\d.]+) ([-\d.]+)\) scale\(([-\d.]+)\)/u.exec(svg.querySelector('g')!.getAttribute('transform')!)!;
+      const [x, y, zoom] = camera.slice(1).map(Number) as [number, number, number];
+      const event = new MouseEvent(type, { bubbles: true, clientX: x + wx * zoom, clientY: y + wy * zoom, button: 0 });
+      Object.defineProperty(event, 'pointerId', { value: 21 }); svg.dispatchEvent(event);
+    };
+    try {
+      await act(async () => editor.button('Draw')!.click());
+      await act(async () => { pointer('pointerdown', 10, 10); pointer('pointermove', 20, 20); });
+      expect(editor.container.querySelector('svg[aria-label="Markup"] path.mark')).not.toBeNull();
+      await act(async () => editor.button('Layers')!.click());
+      const page = Array.from(editor.container.querySelectorAll<HTMLButtonElement>('.dce-pg'))
+        .find(button => button.querySelector('.t')?.textContent === 'Onboarding')!;
+      await act(async () => page.click());
+      expect(editor.container.querySelector('svg[aria-label="Markup"] path.mark')).toBeNull();
+      expect(editor.container.querySelector('svg[aria-label="Markup"] path.halo')).toBeNull();
+      await act(async () => pointer('pointerup', 20, 20));
+      expect(editor.container.querySelector('.dce-markbar')).toBeNull();
+      const target = designFramePlacements(work, 'onboarding').find(placement => placement.frameId === 'welcome')!;
+      await act(async () => {
+        pointer('pointerdown', target.x + 10, target.y + 10);
+        pointer('pointermove', target.x + 40, target.y + 40);
+        pointer('pointerup', target.x + 40, target.y + 40);
+      });
+      await act(async () => editor.button('Send to session')!.click());
+      expect(onSendMarkup).toHaveBeenCalledOnce();
+      expect(onSendMarkup.mock.calls[0]?.[2].frames.map(frame => frame.frameId)).toEqual(['welcome']);
+      expect(renderedSvg).toContain('Welcome');
+      expect(renderedSvg).not.toContain('Try again');
+    } finally {
+      await editor.unmount(); context.mockRestore(); encode.mockRestore();
+      if (previousDecode) image.decode = previousDecode; else delete image.decode;
+    }
   });
 
   it('Details on a multi-level result: crumbs with case counts, position, and the variant switch', async () => {

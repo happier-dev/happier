@@ -43,6 +43,7 @@ import type { NativeCaptureSnapshot } from '@/desktop/capture/nativeCapture';
 import { createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHost';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
@@ -122,11 +123,17 @@ const lifetime = () => {
 describe('session.authoring.open: one owner reads and presents the result', () => {
   it.each([
     { source: 'url', text: 'Redesign https://example.com/pricing as editable frames.', draftName: undefined },
+    { source: 'supplied', text: 'Change Work work-1, frame pricing-page, revision 7.', draftName: 'design-markup.png' },
+    { source: 'supplied', text: 'Change this Work in a new draft.', draftName: 'design-markup.png', newDraft: true },
+    { source: 'supplied', text: 'Oversize marked Work', draftName: 'design-markup.png', overLimit: true },
+    { source: 'supplied', text: 'Pending marked Work', draftName: 'design-markup.png', approval: true },
     { source: 'image', text: 'Redesign this image as editable frames.', draftName: 'mockup.png' },
     { source: 'window', text: 'Redesign this captured app window as editable frames.', draftName: 'window.png' },
     { source: 'image', text: 'Redesign this image in a new draft.', draftName: 'mockup.png', newDraft: true },
-  ])('delivers $text to the configured Session composer', async ({ source, text, draftName, newDraft }) => {
-    const pixelBytes = [137, 80, 78, 71, 13, 10, 26, 10];
+  ])('delivers $text to the configured Session composer', async ({ source, text, draftName, newDraft, overLimit, approval }) => {
+    // A real 1×1 RGBA PNG (standard IHDR/IDAT/IEND with CRCs); the larger image adds a valid tEXt chunk.
+    const pixelBytes = [...decodeBase64(overLimit ? 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAECHRFWHRDb21tZW50AHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHj1yE+LAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==' : 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==')];
+    if (overLimit) storage.setState(state => ({ settings: { ...state.settings, attachmentsUploadsMaxFileBytes: 1024 } }));
     const capture = { captureRef: 'capture-redesign', kind: 'still', path: '/captures/window.png', mimeType: 'image/png',
       byteSize: pixelBytes.length, pixelSize: { width: 1, height: 1 }, scale: null, origin: null, source: null, windowTextRef: null };
     media.pick.mockReset().mockResolvedValue({
@@ -170,13 +177,49 @@ describe('session.authoring.open: one owner reads and presents the result', () =
       commitDocumentEmitsChange: true,
     });
     onTestFinished(release);
-    const outcome = await createFrontDoorActionExecute()('session.input.handoff', {
+    const suppliedBase64 = encodeBase64(new Uint8Array(pixelBytes));
+    // Observe the active native allocation boundary, including runtimes that prefer Uint8Array.fromBase64.
+    const nativeBytes = Uint8Array as typeof Uint8Array & { fromBase64?: (input: string) => Uint8Array<ArrayBuffer> };
+    const nativeDecoder = typeof nativeBytes.fromBase64 === 'function';
+    const decodeAllocations = !overLimit ? undefined : nativeDecoder
+      ? vi.spyOn(nativeBytes, 'fromBase64') : vi.spyOn(Buffer, 'from');
+    if (decodeAllocations) onTestFinished(() => decodeAllocations.mockRestore());
+    const composerAttachmentKey = sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope({
+      ...scope, sessionId: ref.sessionId,
+    }));
+    const presentUserActionConfirmation = approval ? vi.fn(async () => {
+      expect(existing.read().document.text).toBe('Prior notes');
+      expect(existing.read().document.structuredInputMentions).toEqual([]);
+      expect(getAttachmentDraftsSnapshotForKey(composerAttachmentKey)).toEqual([]);
+      return false;
+    }) : undefined;
+    if (approval) await homes.requireUiApproval(scope.serverId, ['session.input.handoff']);
+    const execute = createFrontDoorActionExecute(undefined, { presentUserActionConfirmation });
+    const outcome = await execute('session.input.handoff', {
       v: 1, sessionChoice: { kind: 'configured' }, delivery: 'configured',
       defaults: { destination: newDraft ? { kind: 'new', seed: {} } : { kind: 'existing', session: ref.sessionId }, delivery: 'compose' },
-      input: { text, ...(source === 'url' ? {} : { mediaSource: source }) },
+      input: { text, ...(source === 'url' ? {} : { mediaSource: source === 'supplied'
+        ? { kind: 'suppliedImage', pngBase64: suppliedBase64, name: 'design-markup.png' } : source }) },
       idempotencyKey: `redesign:${source}`,
     }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
-    if (!outcome.ok) throw new Error(JSON.stringify(outcome));
+    if (presentUserActionConfirmation) {
+      expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+      expect(presentUserActionConfirmation).toHaveBeenCalledOnce();
+      expect(existing.read().document.text).toBe('Prior notes');
+      expect(existing.read().document.structuredInputMentions).toEqual([]);
+      expect(getAttachmentDraftsSnapshotForKey(composerAttachmentKey)).toEqual([]);
+      return;
+    }
+    expect(outcome).toMatchObject({ ok: true });
+    if (!outcome.ok) return;
+    if (overLimit) {
+      expect(outcome.result).toMatchObject({ kind: 'failed', phase: 'compose', failure: { errorCode: 'attachment_too_large' } });
+      expect(decodeAllocations?.mock.calls).not.toContainEqual(nativeDecoder ? [suppliedBase64] : [suppliedBase64, 'base64']);
+      expect(existing.read().document.text).toBe('Prior notes');
+      expect(existing.read().document.structuredInputMentions).toEqual([]);
+      expect(getAttachmentDraftsSnapshotForKey(composerAttachmentKey)).toEqual([]);
+      return;
+    }
     const readDraft = () => {
       if (newDraft) {
         expect(outcome.result).toMatchObject({ kind: 'authoringResult', result: { kind: 'opened', draftId: expect.any(String) } });

@@ -40,6 +40,7 @@ import { isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesign
   type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentActions.js';
 import { PERSONAL_DESIGN_LIBRARY_TITLE, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
+import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
 import { DesignLintResultV1Schema } from '../artifacts/designLint.js';
 import {
   decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
@@ -2404,12 +2405,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Draw → Send: the note and the marked areas go to the person's Session through the one Session handoff. */
-  function sendMarkup(strokes: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onSendMarkup']>>[0], note: string) {
-    const handoff = designMarkupHandoff({ title, ...(artifact ? { artifactId: artifact.ref.artifactId } : {}), note, strokes });
-    void input.executeAction(handoff.actionId, handoff.input, options).then(
-      result => { if (root && !input.signal.aborted) input.onStatus(readDesignHandoff(result).outcome); },
-      error => { if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The markup could not be sent.')); },
-    );
+  async function sendMarkup(...[strokes, note, image]: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onSendMarkup']>>) {
+    const settings = await input.executeAction(DESIGN_ACTION_IDS.settings, {}, options);
+    input.signal.throwIfAborted();
+    const { redesignSessionId } = DesignPreferencesSchema.parse(isRecord(settings) ? settings.preferences : undefined);
+    const handoff = designMarkupHandoff({ title: image.title, artifactId: recordId, note, strokes, image, redesignSessionId });
+    const result = readDesignHandoff(await input.executeAction(handoff.actionId, handoff.input, options));
+    if (root && !input.signal.aborted) input.onStatus(result.outcome);
+    return result;
   }
 
   /** Name and Project are header facts of the Work: one `work/update` through the same write queue as every edit. */

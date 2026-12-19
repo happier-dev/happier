@@ -11,6 +11,9 @@ import {
   type ProjectSourceV1,
 } from '@happier-dev/plugin-sdk/actions';
 
+import { DesignPreferencesSchema } from '../../actions/designWorkBreakpoints.js';
+import { isRecord } from '@happier-dev/plugin-sdk';
+import { designHandoffDefaults } from '../designWorkIntents.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { chooseDesignArtifactFolder, fileDesignArtifact, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
@@ -230,8 +233,11 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           }
           onBack={() => setView(start)}
           onSave={save}
-          onRefine={async (request) =>
-            readDesignHandoff(
+          onRefine={async (request) => {
+            const settings = await executeAction(DESIGN_ACTION_IDS.settings, {}, options);
+            signal.throwIfAborted();
+            const { redesignSessionId } = DesignPreferencesSchema.parse(isRecord(settings) ? settings.preferences : undefined);
+            return readDesignHandoff(
               await executeAction(
                 SESSION_INPUT_HANDOFF_ACTION_ID_V1,
                 {
@@ -241,12 +247,13 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
                   input: {
                     text: `Adjust the ${title}${projectName ? ` for ${projectName}` : ''}: ${request}`,
                   },
+                  defaults: designHandoffDefaults(redesignSessionId),
                   idempotencyKey: `design-refine:${globalThis.crypto.randomUUID()}`,
                 },
                 options,
               ),
-            ).outcome
-          }
+            );
+          }}
         />
       ) : view.kind === 'registry' ? (
         <DesignRegistryBrowser
