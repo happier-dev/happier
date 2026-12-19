@@ -5,6 +5,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HappierFilterChip, HappierPageRowFieldLayoutContext, resolveHappierFocusRingVisible, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
+import { GlassBackedInkContext, glassQuietThemeInks, resolveGlassPictureInk } from '@/components/ui/glass/glassBackedInk';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -75,6 +76,12 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
     // An on/off chip that is on is an ink slab with paper text, as a checked box is (lab presets-crews-final `pc9-fil`);
     // off, it is the bordered chip with quieter ink.
     const toggledOn = toggleable && filter.selected === true;
+    // On the slab every ink inverts: a caller's glyph in a theme ink reads in the paper colour, as text on a
+    // picture plane that took the page colour does.
+    const slabInk = React.useMemo(() => resolveGlassPictureInk({
+        primary: theme.colors.text.primary, page: theme.colors.surface.base,
+        themeSecondary: theme.colors.text.secondary, themeQuietInks: glassQuietThemeInks(theme.colors), pictureInk: 'page',
+    }), [theme.colors]);
     const testID = filter.testID ?? `selection-list-filter:${filter.id}`;
 
     const { onChange } = filter;
@@ -116,8 +123,8 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
 
     const suffix = !filter.valueQualifier && !filter.note ? null : (
         <>
-            {filter.valueQualifier ? <Text style={[styles.label, filter.muted ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null, styles.qualifier]} numberOfLines={1}>{`· ${filter.valueQualifier}`}</Text> : null}
-            {filter.note ? <Text style={[styles.label, styles.labelMuted, styles.note]} numberOfLines={1}>{filter.note}</Text> : null}
+            {filter.valueQualifier ? <Text style={[styles.label, filter.muted ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null, styles.qualifier, toggledOn ? styles.labelOnInk : null]} numberOfLines={1}>{`· ${filter.valueQualifier}`}</Text> : null}
+            {filter.note ? <Text style={[styles.label, styles.labelMuted, styles.note, toggledOn ? styles.quietOnInk : null]} numberOfLines={1}>{filter.note}</Text> : null}
         </>
     );
     return (
@@ -156,9 +163,9 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                         }),
                     ]}
                 >
-                    {leading}
+                    {toggledOn && leading !== null ? <GlassBackedInkContext.Provider value={slabInk}>{leading}</GlassBackedInkContext.Provider> : leading}
                     {iconOnly ? null : <>
-                    {filter.showLabel ? <Text style={[styles.label, styles.labelMuted, styles.name]} numberOfLines={1}>{filter.label}</Text> : null}
+                    {filter.showLabel ? <Text style={[styles.label, styles.labelMuted, styles.name, toggledOn ? styles.quietOnInk : null]} numberOfLines={1}>{filter.label}</Text> : null}
                     <Text style={[styles.label, filter.muted || (toggleable && !toggledOn) ? styles.labelMuted : null, filter.active ? { color: theme.colors.text.link } : null, toggledOn ? styles.labelOnInk : null]} numberOfLines={1}>{shownValueLabel}</Text>
                     {compactSuffix === undefined || suffix === null ? suffix : compactSuffix.compact ? null : (
                         <View ref={compactSuffix.suffixRef} collapsable={false} style={{
@@ -168,7 +175,7 @@ export const SelectionListFilterChip = React.memo(function SelectionListFilterCh
                         }}>{suffix}</View>
                     )}
                     {filter.count !== undefined || filter.reserveCount
-                        ? <Text style={[styles.label, styles.labelMuted, styles.count, toggledOn ? styles.countOnInk : null]}>{filter.reserveCount ? reserveCountSlot(filter.count ?? '') : filter.count}</Text> : null}
+                        ? <Text style={[styles.label, styles.labelMuted, styles.count, toggledOn ? styles.quietOnInk : null]}>{filter.reserveCount ? reserveCountSlot(filter.count ?? '') : filter.count}</Text> : null}
                     </>}
                     {filter.presence || filter.reservePresence ? (
                         <View
@@ -381,8 +388,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     labelOnInk: {
         color: theme.colors.surface.base,
     },
-    // The count on an ink chip is the chip's own paper, a step quieter (lab `pc9-fil i`).
-    countOnInk: {
+    // The quiet parts of an ink chip (its name, note and count) are the chip's own paper, a step quieter (lab `pc9-fil i`).
+    quietOnInk: {
         color: theme.colors.surface.base,
         opacity: 0.65,
     },

@@ -182,6 +182,10 @@ describe('SessionItem loading identity', () => {
         const session = createSessionListRenderableSessionFixture({
             id: 'sess_awaiting_title',
             metadata: { path: '/work/workspace-is-not-the-title' },
+            active: true,
+            activeAt: Date.now(),
+            thinking: true,
+            thinkingAt: Date.now(),
         });
         const item = { type: 'session', sessionId: session.id, serverId: 'server_a',
             storageKind: 'persisted', groupKind: 'date', groupKey: 'date' } satisfies SessionListIndexItem;
@@ -204,6 +208,7 @@ describe('SessionItem loading identity', () => {
             />,
         );
 
+        expect(rowViewModel.sessionStatus.bucket).toBe('working');
         expect(screen.findByTestId('session-list-title-loading-sess_awaiting_title')).toBeTruthy();
         expect(screen.findByTestId('session-list-avatar-loading-sess_awaiting_title')).toBeNull();
     });
@@ -246,6 +251,39 @@ describe('SessionItem loading identity', () => {
         expect(screen.findByTestId('session-list-title-loading-sess_waiting_permission')).toBeNull();
         expect(screen.getTextContent()).toContain('session.untitled');
         expect(screen.getTextContent()).not.toContain('workspace-is-not-the-title');
+    });
+
+    it('names an untitled Session that stopped before it got a title instead of loading forever', async () => {
+        const { buildSessionListRowViewModels } = await import('./sessionListRowViewModels');
+        const { SessionItem } = await import('./SessionItem');
+        const session = createSessionListRenderableSessionFixture({
+            id: 'sess_stopped_untitled',
+            metadata: { path: '/work/workspace-is-not-the-title', lifecycleState: 'stopped' },
+        });
+        const item = { type: 'session', sessionId: session.id, serverId: 'server_a',
+            storageKind: 'persisted', groupKind: 'date', groupKey: 'date' } satisfies SessionListIndexItem;
+        const [rowViewModel] = buildSessionListRowViewModels({
+            listItems: [item],
+            reachableSessionDisplayById: new Map(),
+            rowRenderableByKey: new Map([[sessionAddressKey({ serverId: 'server_a', sessionId: session.id }), session]]),
+            pinnedSessionKeys: new Set(), sessionTags: {}, selectedSessionId: null,
+            showServerBadge: false, showPinnedServerBadge: false,
+        });
+        if (!rowViewModel) throw new Error('Expected the projected Session row');
+        expect(rowViewModel.sessionStatus.bucket).not.toBe('working');
+        const screen = await renderScreen(
+            <SessionItem
+                session={session}
+                rowViewModel={rowViewModel}
+                serverId="server_a"
+                pinned={false}
+                selected={false}
+                compact={false}
+            />,
+        );
+
+        expect(screen.findByTestId('session-list-title-loading-sess_stopped_untitled')).toBeNull();
+        expect(screen.getTextContent()).toContain('session.untitled');
     });
 
     it('renders settled unknown identity instead of placeholders when metadata is unavailable', async () => {

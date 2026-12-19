@@ -523,6 +523,9 @@ describe('inline executable participant selection', () => {
     const { t } = await import('@/text');
     const agentsHeading = t('session.collaboration.discussion.participants.agentsGroup');
     expect(screen.findAll(node => typeof node.type === 'string' && node.props.children === agentsHeading)).toHaveLength(0);
+    // The note the group's heading carried still says how each agent works.
+    const agentsNote = t('session.collaboration.discussion.participants.agentsNote');
+    expect(screen.findAll(node => typeof node.type === 'string' && node.props.children === agentsNote)).toHaveLength(1);
     await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull());
     expect(screen.findByTestId('contextual-start-add-agent-button')).toBeNull();
     const peer = () => screen.findAllByType(ListOptionPressable).find(node => node.props.testID === 'second-opinion.reviewer:tab-peer');
