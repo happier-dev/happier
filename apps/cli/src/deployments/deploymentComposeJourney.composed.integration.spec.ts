@@ -1356,7 +1356,13 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                             await daemon.reconnectMachineTransport();
                         }
                     } else {
-                        expect(await cancel(first.revision)).toMatchObject({ ok: true,
+                        const active = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+                            ...address, deploymentId: first.id,
+                        }));
+                        expect(active).toMatchObject({ ok: true, cancellable: true,
+                            deployment: { id: first.id, state: 'running', revision: first.revision } });
+                        if (!active.ok) throw new Error(active.error);
+                        expect(await cancel(active.deployment.revision)).toMatchObject({ ok: true,
                             result: { ok: true, deploymentId: first.id } });
                         expect(await cancel(first.revision)).toMatchObject({ ok: true,
                             result: { ok: true, deploymentId: first.id } });
@@ -1397,6 +1403,37 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             };
             if (sourceKind === 'stored-pulling') {
                 await stopDuring(approval, ['image', 'pull'], held => docker.holdPullReply(held ? image.registryReference : undefined));
+                const nextApproval = await requestDeploymentReview();
+                await docker.holdActivationReply(true);
+                const { deploying, reportEarlySettlement } = deployBeforeHold(nextApproval);
+                try {
+                    await docker.waitForActivationReplyHeld().catch(reportEarlySettlement);
+                    const address = { serverId: home.serverId, environmentId: environment.environmentId };
+                    const page = DeploymentReceiptListResultV1Schema.parse(await invoke('deployments.receipts.list', address));
+                    if (!page.ok) throw new Error(page.error);
+                    const committing = page.items.find(row => row.state === 'running');
+                    if (!committing) throw new Error('Expected the rollout receipt for the active Compose child');
+                    const active = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+                        ...address, deploymentId: committing.id,
+                    }));
+                    if (!active.ok) throw new Error(active.error);
+                    expect(await requestCancel({
+                        ...address, deploymentId: committing.id, expectedReceiptRevision: active.deployment.revision,
+                    })).toMatchObject({ ok: false, errorCode: 'deployment_cancel_too_late' });
+                    expect(active).toMatchObject({ cancellable: false,
+                        deployment: { id: committing.id, state: 'running', revision: committing.revision } });
+                    for (const projection of ['previewHead', 'previewStatus'] as const) {
+                        const preview = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+                            ...address, deploymentId: committing.id, projection,
+                        }));
+                        expect(preview).toMatchObject({ ok: true, deployment: { id: committing.id, revision: committing.revision } });
+                        expect(preview).not.toHaveProperty('cancellable');
+                    }
+                } finally {
+                    await docker.holdActivationReply(false);
+                    await deploying.catch(() => undefined);
+                }
+                expect(await deploying).toMatchObject({ ok: true, result: { ok: true, state: 'succeeded' } });
             }
             if (isRailpack) {
                 const readReview = (artifactId: string) => invoke('approval.request.get', { artifactId });

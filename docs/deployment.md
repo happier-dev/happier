@@ -2302,11 +2302,13 @@ preparation authority; a fresh root checks current requester authority again. Pu
 uses the existing custody and Artifact audience readers, without a second
 requester permission decision.
 
-The admitted `deployments.receipts.get` read also supplies optional
-`cancellable`, forwarded unchanged to the opened receipt/controller. The server
-uses the existing Source deploy permission and receipt transition rule; an
-already requested cancellation or settled receipt is not offered again. An
-older response without this field is unknown, not a client-derived permission.
+Home supplies optional `cancellable` based on Source deploy permission and the
+receipt transition rule. Already requested cancellations and settled receipts
+are excluded. For a native Deploy, the opened receipt and the controller's
+Cancel admission use the same signed activation step. Once activation starts,
+the opened receipt reports `cancellable: false` and an online Cancel is refused
+with `deployment_cancel_too_late`. An older response without the field leaves
+cancellability unknown. The preview-only projections omit `cancellable`.
 The existing `deployments.cancel` Action takes the exact receipt revision and
 retains mutation admission. It stops future deploy stages; a Machine Service's
 desired-stop control is a different operation and is not a deploy-cancel alias.

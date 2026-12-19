@@ -197,6 +197,32 @@ describe('receipt facts', () => {
             { deploymentId: deployment.id }, async () => unavailable)).toEqual(unavailable);
     });
 
+    it('stops advertising Cancel on the running native receipt when signed activation starts', async () => {
+        const receipt = createDeploymentReceiptDetailV1();
+        const deployment = { ...receipt.deployment, state: 'running' as const, revision: 10, startedAtMs: 2 };
+        const read = () => readDeploymentReceiptActionFactsV1({ ok: true, deployment, cancellable: true },
+            { deploymentId: deployment.id }, async () => ({ deployment, content: receipt.content }));
+
+        expect(await read()).toMatchObject({ ok: true, deployment: { state: 'running', revision: 10 }, cancellable: true });
+
+        const { sourceIntent } = receipt.content;
+        if (sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+        receipt.content.ownServer = {
+            approvedInputBasis: {
+                v: 1, environmentId: deployment.environmentId, environmentRevision: 1,
+                targetLinkId: deployment.targetLinkId, targetLinkRevision: 1, sourceIntent,
+                manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+                services: ['app'], profiles: [], members: [{ machineId: 'machine-a', installationId: 'installation-a' }],
+                bindings: [], images: [],
+            },
+            stageLogs: [{
+                machineId: 'machine-a', installationId: 'installation-a', relativePath: '.happier/deploy.log',
+                steps: [{ ref: 'activate', range: { start: 0, end: null } }],
+            }],
+        };
+        expect(await read()).toMatchObject({ ok: true, deployment: { state: 'running', revision: 10 }, cancellable: false });
+    });
+
     it('only carries provider cancellation once the active deployment has an exact provider handle', async () => {
         const { DeploymentPlatformContentV1Schema } = await import('@happier-dev/deployments/contracts/v1');
         const deployment = createDeploymentReceiptDetailV1().deployment;

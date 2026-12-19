@@ -177,9 +177,9 @@ export function readProviderDeploymentCancellationIdV1(content: DeploymentReceip
 
 export function projectDeploymentReceiptCancellableV1(receipt: Pick<DeploymentReceiptDetailV1, 'deployment' | 'content'>,
     admittedCancellable: boolean | undefined): boolean | undefined {
-    return admittedCancellable && receipt.deployment.operation === 'deploy' && receipt.content.platform !== undefined
-        ? readProviderDeploymentCancellationIdV1(receipt.content) !== undefined
-        : admittedCancellable;
+    if (!admittedCancellable || receipt.deployment.operation !== 'deploy') return admittedCancellable;
+    if (receipt.content.platform !== undefined) return readProviderDeploymentCancellationIdV1(receipt.content) !== undefined;
+    return !hasNativeDeploymentCommitStartedV1(receipt.content);
 }
 
 /** One private-content projection for UI and agent reads; it grants no cancellation authority. */

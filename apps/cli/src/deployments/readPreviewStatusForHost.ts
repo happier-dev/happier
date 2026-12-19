@@ -83,7 +83,7 @@ function findDeploymentPreviewReceiptRuntimeLinkV1(
 
 /** Native Account storage reads the exact private documents and returns only the serving preview head. */
 export async function readDeploymentPreviewHeadForHost(
-    detail: Receipt,
+    { cancellable: _cancellable, ...detail }: Receipt,
     context: ActionExecutorContext,
     host: Parameters<typeof openDeploymentReceiptForHost>[2] & Readonly<{
         readEnvironment(environmentId: string): ReturnType<typeof readDeploymentEnvironmentForHost>;
@@ -159,7 +159,7 @@ export async function readDeploymentEnvironmentListPreviewHeadsForHost(
 /** Native Account storage reads the exact private documents and returns only publication facts. */
 export async function readDeploymentPreviewStatusForHost(
     address: Readonly<{ serverId: string; deploymentId: string; environmentId?: string }>,
-    detail: Receipt,
+    { cancellable: _cancellable, ...detail }: Receipt,
     context: ActionExecutorContext,
     host: Parameters<typeof openDeploymentReceiptForHost>[2] & Readonly<{
         readEnvironment(environmentId: string): ReturnType<typeof readDeploymentEnvironmentForHost>;
