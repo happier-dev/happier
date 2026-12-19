@@ -4,6 +4,23 @@ set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 seat_slice=happier-qa.slice
+seat_memory_high=$((24 * 1024 * 1024 * 1024))
+seat_memory_max=$((32 * 1024 * 1024 * 1024))
+
+seat_headroom() {
+  local cgroup current=0 high=$seat_memory_high max=$seat_memory_max
+  cgroup=$(systemctl --user show "$seat_slice" -p ControlGroup --value)
+  if [[ -z "$cgroup" && ${1-} == active ]]; then fail "$seat_slice has no active cgroup"; fi
+  if [[ -n "$cgroup" ]]; then
+    read -r current < "/sys/fs/cgroup$cgroup/memory.current"
+    read -r high < "/sys/fs/cgroup$cgroup/memory.high"
+    read -r max < "/sys/fs/cgroup$cgroup/memory.max"
+    [[ $max =~ ^[0-9]+$ && $max -le $seat_memory_max ]] || fail "$seat_slice has no effective seat memory cap"
+    if [[ $high == max || $high -gt $seat_memory_high ]]; then high=$seat_memory_high; fi
+    if (( max < high )); then high=$max; fi
+  fi
+  printf '%s\n' "$(( (high - current) / 1024 ))"
+}
 seat_unit() {
   local role=metro
   if [[ $2 == home ]]; then role=server; fi
@@ -17,21 +34,19 @@ require_owner() {
 }
 
 prepare_slice() {
-  local state=$1 dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" file tmp cgroup cap
+  local state=$1 dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" file tmp
   file="$dir/$seat_slice"
   mkdir -p "$dir"
   (
     flock 7
     if [[ ! -f "$file" ]]; then
       tmp=$(mktemp "$dir/.$seat_slice.XXXXXX")
-      printf '[Unit]\nDescription=Disposable Happier QA seats\n[Slice]\nMemoryHigh=24G\nMemoryMax=32G\n' > "$tmp"
+      printf '[Unit]\nDescription=Disposable Happier QA seats\n[Slice]\nMemoryHigh=%s\nMemoryMax=%s\n' "$seat_memory_high" "$seat_memory_max" > "$tmp"
       mv "$tmp" "$file"
       systemctl --user daemon-reload
     fi
     systemctl --user start "$seat_slice"
-    cgroup=$(systemctl --user show "$seat_slice" -p ControlGroup --value)
-    [[ -n "$cgroup" ]] && read -r cap < "/sys/fs/cgroup$cgroup/memory.max" &&
-      [[ $cap =~ ^[0-9]+$ && $cap -le 34359738368 ]] || fail "$seat_slice has no effective seat memory cap"
+    seat_headroom active >/dev/null
   ) 7>"$state/slice.lock"
 }
 
@@ -83,7 +98,8 @@ list_seats() {
 
 stop_seat() {
   local state="$1/app-seats" owner=$2 label=$3 mode unit port backend config
-  local seat="$state/$label"
+  local seat="$state/$label" stack="app-seat-$label"
+  local storage="$1/stack-state"
   require_owner "$seat" "$owner"
   mode=$(sed -n '2p' "$seat/owner")
   unit=$(seat_unit "$label" "$mode")
@@ -107,6 +123,17 @@ stop_seat() {
           rules[0][1].Handlers["/"]?.Proxy === "http://127.0.0.1:" + backend ? 0 : 1);
       ' "$config" "$port" "$backend"; then
         sudo -n tailscale serve --bg "--https=$port" off >&2
+      fi
+      if [[ $mode == home && -d "$storage/$stack" ]]; then
+        cd "$seat/checkout"
+        export HAPPIER_STACK_STORAGE_DIR="$storage"
+        node apps/stack/scripts/repo_local.mjs stack env "$stack" unset HAPPIER_STACK_SERVER_PORT >&2
+        node --input-type=module -e '
+          import { releaseStackServicePortReservations } from "./apps/stack/scripts/utils/stack/runtime_ports.mjs";
+          await releaseStackServicePortReservations({
+            stackStorageDir: process.env.HAPPIER_STACK_STORAGE_DIR, stackName: process.argv[1],
+          });
+        ' "$stack"
       fi
     ) 9>"$state/port-$port.lock"
   fi
@@ -190,11 +217,16 @@ launch() {
 
   # Hold the selected pair until Metro has bound and Serve has claimed HTTPS.
   # Each lane can prepare independently and only contends for a candidate pair.
-  local serve_config
+  local serve_config reserved_ports
+  reserved_ports=$(node --input-type=module -e '
+    import { collectReservedStackPorts } from "./apps/stack/scripts/stack/port_reservation.mjs";
+    console.log([...await collectReservedStackPorts()].join(" "));
+  ')
   # The pair range is only an ingress namespace; each candidate is checked for a
   # listener and an existing Serve claim, so a wider range cannot collide.
   for https_port in {9480..9599}; do
     metro_port=$((https_port + 10000))
+    [[ " $reserved_ports " != *" $metro_port "* ]] || continue
     exec 9>"$target_home/app-seats/port-$https_port.lock"
     flock -n 9 || continue
     [[ -z $(ss -ltnH "( sport = :$https_port or sport = :$metro_port )") ]] || continue
@@ -221,7 +253,8 @@ launch() {
       "--port=$metro_port" --no-copy-auth --non-interactive >&2
     node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=source \
       "HAPPIER_PUBLIC_SERVER_URL=$url" "HAPPIER_WEBAPP_URL=${peer_origin/#self/$url}" "$@" >&2
-    service_args=(--loopback "--server-public-url=$url")
+    # The exact Home has a single reserved loopback port and does not reload.
+    service_args=(--no-proxy --loopback "--server-public-url=$url")
     if [[ $home_ui == false ]]; then service_args+=(--no-ui); fi
     status_route="http://127.0.0.1:$metro_port/health"
   else
@@ -265,6 +298,7 @@ launch() {
 }
 
 case "$1" in
+  headroom) seat_headroom ;;
   prepare) shift; prepare "$@" ;;
   fetch-base) shift; fetch_base "$@" ;;
   start) shift; launch "$@" ;;

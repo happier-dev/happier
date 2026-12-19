@@ -90,8 +90,10 @@ bash apps/stack/scripts/qa/app-seat.sh list --owner=<lane>
 bash apps/stack/scripts/qa/app-seat.sh stop --owner=<lane> --target=<target> <label>
 ```
 
-Placement chooses the eligible nl3 or nl1 worker with the most available memory.
-It checks nl4 only when neither worker is eligible. Use `--target=<target>` to
+Placement chooses the eligible nl3 or nl1 worker with the most room for another
+seat, using both the host's available memory and the QA slice's remaining room
+below its soft throttle. A measured Metro seat uses about 4 GiB, so placement
+requires that much room. It checks nl4 only when neither worker is eligible. Use `--target=<target>` to
 pin a seat to a registered native Linux worker or to restrict listing to that
 worker. For a combined Home and web seat, use `home --with-ui` and the peer origin
 `self`. Pass `--home-env=HAPPIER_FEATURE_NAME=VALUE` for each lane fixture setting.
@@ -108,8 +110,8 @@ seat's checkout and installation. Each label owns its own service and route.
 The worker limits its disposable seat installers, Metro and Home server units
 together in `happier-qa.slice` with `MemoryHigh=24G` and `MemoryMax=32G`.
 List reports time since the most recent service journal entry or `unknown`.
-Stop checks the recorded lane and removes the seat's own route and units.
-It retains the checkout and install log for diagnosis. On the returned target,
+Stop checks the recorded lane, removes the seat's own route and units, and
+releases its Home port reservation. It retains the checkout and install log for diagnosis. On the returned target,
 use `journalctl --user -u app-seat-<label>-metro.service -n 100 --no-pager` for App
 or the corresponding `app-seat-<label>-server.service` for Home. Existing seats
 launched before owner metadata was recorded still need their lane to verify

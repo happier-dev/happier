@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { loadDevTargetExecutionConfig } from '../utils/dev_targets/config.mjs';
@@ -8,6 +9,9 @@ import { resolveRepoStackIdentity } from '../utils/stack/repo_stack_identity.mjs
 const exec = promisify(execFile);
 const workerNames = ['nl3', 'nl1'];
 const fallbackName = 'nl4';
+// P03's Dec 19 sample measured 86 GB for 21 Metro seats.
+const minimumSeatHeadroomKiB = 4 * 1024 * 1024;
+const worker = readFileSync(new URL('./app-seat-worker.sh', import.meta.url), 'utf8');
 const [operation, targetName, reuse] = process.argv.slice(2);
 const commonDir = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim();
 const { stackName } = resolveRepoStackIdentity({ repoRoot: dirname(commonDir) });
@@ -37,15 +41,19 @@ async function probe(target) {
       'systemctl --user show -p Version >/dev/null',
       ...(reuse && reuse !== '-' ? [`test -d ${quote(target.cliHomeDir + '/app-seats/' + reuse + '/checkout')}`] : []),
       `sudo -n tailscale status --json | node -e 'let s="";process.stdin.on("data",v=>s+=v).on("end",()=>console.log(JSON.parse(s).Self.DNSName))'`,
+      `bash -c ${quote(worker)} app-seat headroom`,
     ].join('\n')]);
-    const [platform, total, available, dns] = stdout.trim().split('\n');
+    const [platform, total, available, dns, seatAvailable] = stdout.trim().split('\n');
     if (platform !== 'linux' || !Number.isSafeInteger(Number(total)) || !Number.isSafeInteger(Number(available))
       || Number(total) <= 32 * 1024 * 1024 || Number(available) <= 0
-      || Number(available) < (target.autoHostMemoryFloorKiB ?? 0)
       || !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(dns ?? '')) {
-      throw new Error('ineligible host, invalid memory/DNS observation, or below the configured memory floor');
+      throw new Error('ineligible host or invalid memory/DNS observation');
     }
-    return { target, available: Number(available), dns: dns.replace(/\.$/, '') };
+    const headroom = Math.min(Number(available) - (target.autoHostMemoryFloorKiB ?? 0), Number(seatAvailable));
+    if (!Number.isSafeInteger(headroom) || headroom < minimumSeatHeadroomKiB) {
+      throw new Error('insufficient QA seat headroom');
+    }
+    return { target, available: Number(available), headroom, dns: dns.replace(/\.$/, '') };
   } catch (error) {
     console.error(`App seat target ${target.name} unavailable: ${error.stderr?.trim() || error.message}`);
     return null;
@@ -56,7 +64,7 @@ if (operation === 'configured') {
   for (const target of targets) console.log(fields(target).join('\t'));
 } else {
   let selected = (await Promise.all(targets.filter(target => targetName || target.name !== fallbackName).map(probe)))
-    .filter(Boolean).sort((a, b) => b.available - a.available)[0];
+    .filter(Boolean).sort((a, b) => b.headroom - a.headroom || b.available - a.available)[0];
   const fallback = targets.find(target => target.name === fallbackName);
   if (!selected && !targetName && fallback) selected = await probe(fallback);
   if (!selected) throw new Error('No eligible App seat worker');
