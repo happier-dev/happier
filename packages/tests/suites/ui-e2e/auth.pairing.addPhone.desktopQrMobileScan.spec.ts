@@ -3,8 +3,10 @@ import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { parseHomeQrInviteV2Payload } from '@happier-dev/protocol';
+import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
-import { createTestAuth, type TestAuth } from '../../src/testkit/auth';
+import { createTestAccountRecoveryAuth, createTestAuth, type TestAuth } from '../../src/testkit/auth';
+import type { EnvOverrides } from '../../src/testkit/env';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
@@ -12,7 +14,7 @@ import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/build
 import { installAuthBootstrapStorageSnapshot, type AuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
-import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { canonicalizeServerUrlForUiWeb, scopedUiStorageId } from '../../src/testkit/uiE2e/uiWebStorageContract';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
 
@@ -25,6 +27,7 @@ type HomeFixture = Readonly<{
   server: StartedServer;
   auth: TestAuth;
   serverIdentityId: string;
+  descriptor: HomeConnectionDescriptorV1;
   credentialKind: CredentialKind;
 }>;
 type BrowserHomeState = Readonly<{
@@ -179,6 +182,7 @@ async function openAuthenticatedPage(params: Readonly<{
     mode: params.home.credentialKind,
     storageScope,
     serverIdentityId: params.home.serverIdentityId,
+    homeConnectionDescriptor: params.home.descriptor,
   });
   await installAuthBootstrapStorageSnapshot(
     params.page,
@@ -281,7 +285,14 @@ async function produceTrustedHomeQrInviteLink(params: Readonly<{
   uiBaseUrl: string;
   home: HomeFixture;
 }>): Promise<string> {
-  const browserDiagnostics = await openAuthenticatedPage({ page: params.page, uiBaseUrl: params.uiBaseUrl, home: params.home });
+  const browserDiagnostics = await openAuthenticatedPage(params);
+  const pairingPosts = new Map<string, number>();
+  const homeOrigin = new URL(params.home.server.baseUrl).origin;
+  params.page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.origin !== homeOrigin || request.method() !== 'POST' || !url.pathname.startsWith('/v1/auth/pairing/')) return;
+    pairingPosts.set(url.pathname, (pairingPosts.get(url.pathname) ?? 0) + 1);
+  });
   await gotoDomContentLoadedWithRetries(params.page, `${params.uiBaseUrl}/settings`, 180_000);
   await expect(params.page.getByTestId('settings-add-your-phone-shortcut')).toHaveCount(1, { timeout: 120_000 });
   await params.page.getByTestId('settings-add-your-phone-shortcut').click();
@@ -294,31 +305,29 @@ async function produceTrustedHomeQrInviteLink(params: Readonly<{
   } catch (error) {
     throw new Error([
       'Home B never produced a ready V2 pairing invite.',
+      `Home B pairing POST paths and counts: ${JSON.stringify(Object.fromEntries(pairingPosts))}`,
+      `Pairing panel: ${(await params.page.getByTestId('add-phone-invalid-request').allTextContents()).join(' / ')}`,
       `Browser diagnostics (pairing material redacted):\n${browserDiagnostics()}`,
     ].join('\n'), { cause: error });
   }
   await pairingLinkDisclosure.click();
   const pairingLink = params.page.getByTestId('add-phone-pairing-link-value');
   await expect(pairingLink).toHaveCount(1, { timeout: 30_000 });
-  const pairingLinkRaw = (await pairingLink.innerText()).trim();
+  const pairingLinkRaw = (await pairingLink.inputValue()).trim();
 
   const pairingUrl = new URL(pairingLinkRaw);
   expect(pairingUrl.protocol.startsWith('happier')).toBe(true);
   expect(pairingUrl.pathname).toBe('/pair');
-  expect(pairingUrl.hash).toBe('');
+  expect(pairingUrl.hash === '').toBe(true);
   expect([...pairingUrl.searchParams.keys()].sort()).toEqual(['payload', 'v']);
   expect(pairingUrl.searchParams.get('v')).toBe('2');
-  expect(pairingUrl.searchParams.has('pairId')).toBe(false);
-  expect(pairingUrl.searchParams.has('secret')).toBe(false);
   const invite = parseHomeQrInviteV2Payload(pairingUrl.searchParams.get('payload') ?? '', { nowMs: Date.now() });
-  const canonicalServerUrl = canonicalizeServerUrlForUiWeb(params.home.server.baseUrl);
-  expect(invite).toMatchObject({
-    v: 2,
-    intent: 'home_device',
-    home: { homeServerIdentityId: params.home.serverIdentityId, canonicalServerUrl },
-  });
-  expect(invite?.home.endpoints).toContainEqual({ kind: 'https', url: canonicalServerUrl });
-  expect(Buffer.from(invite?.qrSecretBase64Url ?? '', 'base64url')).toHaveLength(32);
+  if (!invite) throw new Error('Home B produced an invalid V2 invite');
+  expect(invite.intent).toBe('home_device');
+  expect(invite.home.homeServerIdentityId).toBe(params.home.descriptor.homeServerIdentityId);
+  expect(invite.home.canonicalServerUrl).toBe(params.home.descriptor.canonicalServerUrl);
+  expect(invite.home.endpoints).toContainEqual({ kind: 'https', url: params.home.descriptor.canonicalServerUrl });
+  expect(Buffer.from(invite.qrSecretBase64Url, 'base64url')).toHaveLength(32);
   return pairingLinkRaw;
 }
 
@@ -495,26 +504,45 @@ async function runWelcomeEntryScenario(params: Readonly<{
       `${params.uiBaseUrl}/restore?entryIntent=enter_home`,
       180_000,
     );
-    const pairingLinkDisclosure = joiningPage.getByTestId('restore-pairing-link-details');
-    await expect(pairingLinkDisclosure).toHaveCount(1, { timeout: 120_000 });
-    await pairingLinkDisclosure.click();
-    await joiningPage.getByTestId('restore-enter-pairing-link').click();
-    await expect(joiningPage.getByTestId('pairing-link-entry-form')).toHaveCount(1, { timeout: 30_000 });
-    await joiningPage.getByTestId('restore-pairing-link-input').fill(pairingLinkRaw);
-    await joiningPage.getByTestId('restore-pairing-link-submit').click();
+    const openPaste = joiningPage.getByTestId('restore-enter-pairing-link');
+    await expect(openPaste).toBeEnabled({ timeout: 60_000 });
+    await openPaste.click();
+    await expect(joiningPage.getByTestId('pairing-link-entry-form')).toBeVisible({ timeout: 30_000 });
 
-    await expect(joiningPage).toHaveURL(/\/restore\?pairingHandoff=[A-Za-z0-9_-]+&entryIntent=enter_home/u, {
-      timeout: 30_000,
-    });
-    const handoffRoute = new URL(joiningPage.url());
-    expect(handoffRoute.searchParams.has('pairingHandoff')).toBe(true);
-    expect(handoffRoute.searchParams.has('pairingLink')).toBe(false);
-    expect(handoffRoute.searchParams.has('qrSecretBase64Url')).toBe(false);
-    expect(joiningPage.url()).not.toContain(pairingLinkRaw);
     const pairingPayload = new URL(pairingLinkRaw).searchParams.get('payload') ?? '';
-    const pairingInvite = parseHomeQrInviteV2Payload(pairingPayload, { nowMs: Date.now() });
-    expect(pairingInvite).not.toBeNull();
-    expect(joiningPage.url()).not.toContain(pairingInvite?.qrSecretBase64Url ?? 'missing-qr-secret');
+    const invite = parseHomeQrInviteV2Payload(pairingPayload, { nowMs: Date.now() });
+    if (!invite) throw new Error('The joining phone expected the Home B invite');
+    const leaksPairingMaterial = (href: string) => {
+      const url = new URL(href);
+      return url.searchParams.has('pairingLink') || url.searchParams.has('qrSecretBase64Url')
+        || href.includes(pairingPayload) || href.includes(invite.qrSecretBase64Url);
+    };
+    let leakedPairingMaterial = false;
+    joiningPage.on('framenavigated', frame => {
+      if (frame === joiningPage.mainFrame() && leaksPairingMaterial(frame.url())) leakedPairingMaterial = true;
+    });
+
+    const homeBOrigin = new URL(params.homeB.descriptor.canonicalServerUrl).origin;
+    const registered = joiningPage.waitForResponse(response => {
+      const url = new URL(response.url());
+      return canonicalizeServerUrlForUiWeb(url.origin) === canonicalizeServerUrlForUiWeb(homeBOrigin)
+        && url.pathname === '/v1/auth/pairing/request' && response.request().method() === 'POST';
+    }, { timeout: 60_000 });
+    void registered.catch(() => {});
+    try {
+      const input = joiningPage.getByTestId('restore-pairing-link-input');
+      await input.pressSequentially(pairingLinkRaw.slice(0, 1));
+      await input.fill(pairingLinkRaw);
+      await joiningPage.getByTestId('restore-pairing-link-submit').click();
+    } catch {
+      throw new Error('The fresh phone could not submit its Home B link');
+    }
+    const registration = await registered;
+    expect(registration.status()).toBe(200);
+    expect(registration.request().postDataJSON().homeServerIdentityId === params.homeB.serverIdentityId).toBe(true);
+    await trustedHomeBPage.bringToFront();
+    await expect(trustedHomeBPage.getByTestId('add-phone-complete')).toBeVisible({ timeout: 60_000 });
+    await joiningPage.bringToFront();
 
     try {
       await expect.poll(
@@ -563,19 +591,11 @@ async function runWelcomeEntryScenario(params: Readonly<{
       expect(homeState.activeServerId).toBe(bLocalId);
       expect(homeState.activeProfile).toMatchObject({ serverIdentityId: params.homeB.serverIdentityId });
 
-      // The authenticated shell opened focused on Home B. The joining page is
-      // phone-sized, so accept the responsive header action as well as the
-      // desktop sidebar action.
-      await expect.poll(async () => {
-        for (const testId of [
-          'tabbar-start-new-session',
-          'home-header-start-new-session',
-          'session-list-new-session:header',
-        ] as const) {
-          if (await joiningPage.getByTestId(testId).first().isVisible().catch(() => false)) return true;
-        }
-        return false;
-      }, { timeout: 120_000 }).toBe(true);
+      await expect.poll(() => new URL(joiningPage.url()).pathname, { timeout: 60_000 }).toBe('/');
+      await joiningPage.getByTestId('phone-launcher-button').filter({ visible: true }).click();
+      await joiningPage.getByTestId('phone-launcher-home').click();
+      await expect(joiningPage.getByTestId('hub-composer').filter({ visible: true })).toBeVisible({ timeout: 60_000 });
+      expect(leakedPairingMaterial || leaksPairingMaterial(joiningPage.url())).toBe(false);
 
       // Destination binding: every enrollment request — including the trusted completer's —
       // targeted Home B. The build's configured default endpoint received no enrollment
@@ -583,9 +603,8 @@ async function runWelcomeEntryScenario(params: Readonly<{
       await expect.poll(() => enrollmentRequests.map((url) => url.pathname), { timeout: 30_000 })
         .toEqual(expect.arrayContaining([...REQUIRED_ENROLLMENT_PATHS]));
       expect(enrollmentRequests.map((url) => url.pathname)).not.toContain('/v1/auth/pairing/consume');
-      const canonicalHomeBUrl = canonicalizeServerUrlForUiWeb(params.homeB.server.baseUrl);
       for (const requestUrl of enrollmentRequests) {
-        expect(requestUrl.origin).toBe(canonicalHomeBUrl);
+        expect(canonicalizeServerUrlForUiWeb(requestUrl.origin)).toBe(canonicalizeServerUrlForUiWeb(homeBOrigin));
       }
       const foreignScopeFragment = credentialStorageScopeFragment(params.foreignHome.serverIdentityId);
       for (const key of Object.keys(homeState.credentialsByKey)) {
@@ -664,6 +683,32 @@ async function runReleasedV1UpdateRequiredScenario(params: Readonly<{
   }
 }
 
+async function startPairingFixtureServer(testDir: string, extraEnv: EnvOverrides = {}): Promise<StartedServer> {
+  const port = await reserveAvailablePort();
+  return await startServerLight({
+    testDir,
+    port,
+    dbProvider: 'sqlite',
+    extraEnv: {
+      HAPPIER_PUBLIC_SERVER_URL: `http://127.0.0.1:${port}`,
+      HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
+      HAPPIER_FEATURE_AUTH_PAIRING__DESKTOP_QR_MOBILE_SCAN_ENABLED: '1',
+      ...extraEnv,
+    },
+  });
+}
+
+async function provisionHomeFixture(server: StartedServer, credentialKind: CredentialKind): Promise<HomeFixture> {
+  const auth = await createTestAccountRecoveryAuth(server.baseUrl, await createTestAuth(server.baseUrl));
+  const features = await fetch(new URL('/v1/features/authenticated', server.baseUrl), {
+    headers: { authorization: `Bearer ${auth.token}` },
+  });
+  if (!features.ok) throw new Error(`The fixture Home returned HTTP ${features.status} for authenticated features`);
+  const descriptor = HomeConnectionDescriptorV1Schema.parse((await features.json()).homeConnectionDescriptor);
+  expect(new URL(descriptor.canonicalServerUrl).origin).toBe(new URL(server.baseUrl).origin);
+  return { server, auth, descriptor, serverIdentityId: descriptor.homeServerIdentityId, credentialKind };
+}
+
 test.describe('ui e2e: direct Home QR enrollment through production callers', () => {
   test.describe.configure({ mode: 'serial' });
   const suiteDir = run.testDir('auth-pairing-add-phone-suite');
@@ -691,46 +736,22 @@ test.describe('ui e2e: direct Home QR enrollment through production callers', ()
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiEnv) + 240_000);
     await mkdir(suiteDir, { recursive: true });
 
-    homeAServer = await startServerLight({
-      testDir: resolve(join(suiteDir, 'home-a')),
-      dbProvider: 'sqlite',
-      extraEnv: {
-        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
-        HAPPIER_FEATURE_AUTH_PAIRING__DESKTOP_QR_MOBILE_SCAN_ENABLED: '1',
-      },
+    homeAServer = await startPairingFixtureServer(resolve(join(suiteDir, 'home-a')));
+    plainHomeBServer = await startPairingFixtureServer(resolve(join(suiteDir, 'home-b-plain')), {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
     });
-    plainHomeBServer = await startServerLight({
-      testDir: resolve(join(suiteDir, 'home-b-plain')),
-      dbProvider: 'sqlite',
-      extraEnv: {
-        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
-        HAPPIER_FEATURE_AUTH_PAIRING__DESKTOP_QR_MOBILE_SCAN_ENABLED: '1',
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
-      },
-    });
-    e2eeHomeBServer = await startServerLight({
-      testDir: resolve(join(suiteDir, 'home-b-e2ee')),
-      dbProvider: 'sqlite',
-      extraEnv: {
-        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
-        HAPPIER_FEATURE_AUTH_PAIRING__DESKTOP_QR_MOBILE_SCAN_ENABLED: '1',
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'required',
-        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
-      },
+    e2eeHomeBServer = await startPairingFixtureServer(resolve(join(suiteDir, 'home-b-e2ee')), {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'required',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
     });
 
-    const [homeAAuth, plainAuth, e2eeAuth, homeAIdentity, plainIdentity, e2eeIdentity] = await Promise.all([
-      createTestAuth(homeAServer.baseUrl),
-      createTestAuth(plainHomeBServer.baseUrl),
-      createTestAuth(e2eeHomeBServer.baseUrl),
-      resolveCanonicalServerIdForUi(homeAServer.baseUrl),
-      resolveCanonicalServerIdForUi(plainHomeBServer.baseUrl),
-      resolveCanonicalServerIdForUi(e2eeHomeBServer.baseUrl),
+    [homeA, plainHomeB, e2eeHomeB] = await Promise.all([
+      provisionHomeFixture(homeAServer, 'dataKey'),
+      provisionHomeFixture(plainHomeBServer, 'tokenOnly'),
+      provisionHomeFixture(e2eeHomeBServer, 'dataKey'),
     ]);
-    homeA = { server: homeAServer, auth: homeAAuth, serverIdentityId: homeAIdentity, credentialKind: 'dataKey' };
-    plainHomeB = { server: plainHomeBServer, auth: plainAuth, serverIdentityId: plainIdentity, credentialKind: 'tokenOnly' };
-    e2eeHomeB = { server: e2eeHomeBServer, auth: e2eeAuth, serverIdentityId: e2eeIdentity, credentialKind: 'dataKey' };
+    expect(new Set([homeA.serverIdentityId, plainHomeB.serverIdentityId, e2eeHomeB.serverIdentityId]).size).toBe(3);
 
     ui = await startUiWeb({
       testDir: suiteDir,
