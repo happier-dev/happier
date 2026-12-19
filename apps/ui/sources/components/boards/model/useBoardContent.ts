@@ -25,7 +25,8 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import type { SessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { compileSessionListRowLocalFilter, compileWorkflowRunSessionListFilter, resolveWorkflowRunHomeCoverage } from '@/sync/domains/session/listing/sessionListWorkFilter';
-import { getStorage, useStorage, useWorkspaceRefs, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkflowRunRows, useMachineListByServerId } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useWorkspaceRefs, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionListRowsByServerId, useWorkflowRunRows } from '@/sync/domains/state/storage';
+import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
@@ -88,16 +89,26 @@ function areBoardUndeterminedEqual(left: BoardUndeterminedMembership, right: Boa
 /** The open Add surface consumes each library's real lifecycle, independently of its current rows. */
 export function useBoardAddSources(homes: BoardHomes): {
     rowsByServerId: ReturnType<typeof useSessionListRowsByServerId>;
-    machineLists: ReturnType<typeof useMachineListByServerId>;
+    machineLists: Record<string, Machine[] | null>;
     library: ReturnType<typeof useWorkflowDefinitionLibrary>;
     runs: ReturnType<typeof useWorkflowRunWindow>;
     loading: { sessions: boolean; workflows: boolean; runs: boolean; machines: boolean };
 } {
     const rowsByServerId = useSessionListRowsByServerId(homes.mountedServerIds);
-    const machineLists = useMachineListByServerId();
+    const homeKeys = React.useMemo(() => resolveSessionListHomeSubscriptionKeys(homes.mountedServerIds), [homes.mountedServerIds]);
+    const machineListsScope = React.useMemo(() => ({ machineListByServerId: homeKeys, profileScope: true as const }), [homeKeys]);
+    const machineInventoryOwner = machineInventoryPresentation(getStorage());
+    const machineLists = useStorage(useShallow((state) => {
+        const result: Record<string, Machine[] | null> = {};
+        for (const key of homeKeys) {
+            if (Object.hasOwn(state.machineListByServerId, key)) {
+                result[key] = machineInventoryOwner.home(state, key, 'launch');
+            }
+        }
+        return result;
+    }), machineListsScope);
     const library = useWorkflowDefinitionLibrary();
     const runs = useWorkflowRunWindow('all');
-    const homeKeys = React.useMemo(() => resolveSessionListHomeSubscriptionKeys(homes.mountedServerIds), [homes.mountedServerIds]);
     const openingScope = React.useMemo(() => ({ concurrentSessionListCacheByServerId: homeKeys }), [homeKeys]);
     const machinesLoadingScope = React.useMemo(() => ({ machineListByServerId: homeKeys, machineListStatusByServerId: homeKeys }), [homeKeys]);
     const sessionsOpening = useStorage(state => homes.mountedServerIds.some(serverId => isSessionListHomeOpening(state, serverId)), openingScope);

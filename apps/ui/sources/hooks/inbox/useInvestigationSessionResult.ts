@@ -9,6 +9,10 @@ import { isConfidentialSecretApprovalAction, readConfidentialActionInputsApprova
 import { readTranscriptOperationsProducedResults } from '@/components/sessions/transcript/references/transcriptOperationsProducedResults';
 import { EMPTY_OPERATIONS_RUN_PRODUCED_RESULTS } from '@/sync/domains/workflows/operationsRunOutcome';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageState } from '@/sync/store/types';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import { readSessionTurnCompletedAt } from '@/sync/domains/session/sessionLifecycleProjection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { failureInvestigationSubjectKey, type createAccountNoticeInvestigation,
     type FailureInvestigationExecutionOptions } from './accountNoticeInvestigation';
@@ -17,6 +21,19 @@ import { useInboxReadySessionResult } from './useInboxReadySessionResult';
 type Owner = ReturnType<typeof createAccountNoticeInvestigation>;
 // Keep decided requests available as historical links; their Artifact owns current status.
 const settledApprovalPresentations = Object.freeze([() => true]);
+const NO_SESSION_IDS: readonly string[] = Object.freeze([]);
+
+function areInvestigationSessionResultInputsEqual(previous: Session, next: Session): boolean {
+    return previous.id === next.id
+        && previous.serverId === next.serverId
+        && previous.encryptionMode === next.encryptionMode
+        && readSessionContentAvailability(previous) === readSessionContentAvailability(next)
+        && previous.access?.capabilities.readTranscript === next.access?.capabilities.readTranscript
+        && previous.latestTurnId === next.latestTurnId
+        && previous.viewer?.follow.onceDelivery?.turnId === next.viewer?.follow.onceDelivery?.turnId
+        && readSessionTurnCompletedAt(previous) === readSessionTurnCompletedAt(next)
+        && previous.sessionTurns === next.sessionTurns;
+}
 
 /** One addressed Triage relationship, then the existing exact-Session content owner.
  * Admission completion refreshes the link; Session completion arrives by push. */
@@ -43,10 +60,27 @@ export function useInvestigationSessionResult(
     }, [owner, key, acquisition, externalActionTarget]);
     const address = read?.owner === owner && read.key === key ? read.session : null;
     const sessionId = address?.sessionId ?? '';
-    const session = useStorage(state => {
-        const value = state.sessions[sessionId];
-        return address && value && areServerProfileIdentifiersEquivalent(value.serverId, address.serverId) ? value : null;
-    }, { sessions: address ? [sessionId] : [] });
+    const sessionScope = React.useMemo(
+        () => ({ sessions: address ? [sessionId] : NO_SESSION_IDS }),
+        [address, sessionId],
+    );
+    const selectSession = React.useMemo(() => {
+        let held: Session | null = null;
+        return (state: StorageState): Session | null => {
+            const value = address ? state.sessions[sessionId] : undefined;
+            const matched = address && value && areServerProfileIdentifiersEquivalent(value.serverId, address.serverId) ? value : null;
+            if (!matched) {
+                held = null;
+                return null;
+            }
+            if (held && areInvestigationSessionResultInputsEqual(held, matched)) {
+                return held;
+            }
+            held = matched;
+            return matched;
+        };
+    }, [address, sessionId]);
+    const session = useStorage(selectSession, sessionScope);
     const candidate = React.useMemo(() => session ? buildSessionActivityAttention({ session }) : null, [session]);
     const result = useInboxReadySessionResult(candidate, { transcriptAddress: address, selection: 'latestTurn' });
     const readable = Boolean(candidate && readInboxReadySessionTurn(candidate, session?.sessionTurns));

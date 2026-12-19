@@ -1,4 +1,5 @@
 import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
+import { WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { settleMountedWidgetAreaLayoutDeletion } from '../../domains/widgets/widgetAreaLayoutSelection';
 import type { DecryptedArtifact } from '../../domains/artifacts/artifactTypes';
 import type { ArtifactInventoryPublication, ArtifactInventorySelection } from '../../domains/artifacts/artifactInventory';
@@ -206,6 +207,7 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
   let browser = state.artifactBrowserArtifacts;
   let prompts = state.artifactPromptLibraryArtifacts;
   let themes = state.artifactThemeLibraryArtifacts;
+  let workBoards = state.artifactWorkBoardArtifacts;
   let sessionApprovals = state.artifactApprovalArtifactsBySessionId;
   let discussionApprovals = state.artifactApprovalArtifactsByDiscussionId;
   const removedSessionGroups = new Set<string>();
@@ -222,6 +224,7 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
   const changedBrowser: string[] = [];
   const changedPrompts: string[] = [];
   const changedThemes: string[] = [];
+  const changedWorkBoards: string[] = [];
   for (const id of changedIds) {
     const artifact = artifacts[id];
     const hasContent = Boolean(artifact && !artifact.draft && (artifact.body !== undefined || artifact.provenance !== undefined));
@@ -298,6 +301,18 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
       else delete themes[id];
       changedThemes.push(id);
     }
+    const workBoardRow = artifact?.header?.kind === WORK_BOARD_ARTIFACT_KIND_V1 ? artifact : null;
+    const previousWorkBoard = workBoards[id];
+    const sameWorkBoardRevision = previousWorkBoard && workBoardRow
+      && previousWorkBoard.header === workBoardRow.header
+      && previousWorkBoard.rawHeader === workBoardRow.rawHeader
+      && previousWorkBoard.headerVersion === workBoardRow.headerVersion
+      && previousWorkBoard.bodyVersion === workBoardRow.bodyVersion;
+    if (!sameWorkBoardRevision && (workBoardRow || previousWorkBoard)) {
+      if (workBoards === state.artifactWorkBoardArtifacts) workBoards = { ...workBoards };
+      if (workBoardRow) workBoards[id] = workBoardRow; else delete workBoards[id];
+      changedWorkBoards.push(id);
+    }
     const beforeRunId = readWorkflowPublicationApprovalRunId(state.artifacts[id]);
     const runId = readWorkflowPublicationApprovalRunId(artifact);
     workflowApprovals = patchApprovalArtifactGroups(workflowApprovals, state.artifactWorkflowPublicationArtifactsByRunId, id,
@@ -340,6 +355,7 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
   if (browser !== state.artifactBrowserArtifacts) markChangedStorageKeys(browser, state.artifactBrowserArtifacts, changedBrowser);
   if (prompts !== state.artifactPromptLibraryArtifacts) markChangedStorageKeys(prompts, state.artifactPromptLibraryArtifacts, changedPrompts);
   if (themes !== state.artifactThemeLibraryArtifacts) markChangedStorageKeys(themes, state.artifactThemeLibraryArtifacts, changedThemes);
+  if (workBoards !== state.artifactWorkBoardArtifacts) markChangedStorageKeys(workBoards, state.artifactWorkBoardArtifacts, changedWorkBoards);
   return { artifactSkillRevisions: revisions, artifactInventoryUnreadyCount: unreadyCount, artifactBrowserLoaded: browserLoaded,
     artifactRetainedContentIds: retainedContentIds ?? state.artifactRetainedContentIds,
     artifactInventoryIndex: projectArtifactInventoryIndex(state.artifactInventoryIndex, state.artifacts, artifacts, changedIds),
@@ -351,6 +367,7 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
     artifactListedOpenApprovals: listedApprovals,
     artifactDiscussionAttentionEntries: discussionAttention, artifactIncompleteInboxArtifacts: incompleteInbox,
     artifactBrowserArtifacts: browser, artifactPromptLibraryArtifacts: prompts, artifactThemeLibraryArtifacts: themes,
+    artifactWorkBoardArtifacts: workBoards,
     artifactWorkflowPublicationArtifactsByRunId: workflowApprovals,
     artifactUnclassifiedWorkflowPublicationArtifacts: unclassifiedWorkflowApprovals };
 }
@@ -369,6 +386,8 @@ export type ArtifactsDomain = {
   artifactPromptLibraryArtifacts: Record<string, DecryptedArtifact>;
   /** Theme headers only; body hydration retains this list input identity. */
   artifactThemeLibraryArtifacts: Record<string, DecryptedArtifact>;
+  /** Work board artifacts only; unrelated artifact mutations retain this input identity. */
+  artifactWorkBoardArtifacts: Record<string, DecryptedArtifact>;
   artifactInboxEntries: Record<string, InboxArtifactEntry>;
   /** The same entries newest first, merged per applied page; retained entries are never re-sorted. */
   artifactInboxOrder: readonly InboxArtifactEntry[];
@@ -427,6 +446,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
     artifactBrowserArtifacts: {},
     artifactPromptLibraryArtifacts: {},
     artifactThemeLibraryArtifacts: {},
+    artifactWorkBoardArtifacts: {},
     artifactInboxEntries: {},
     artifactInboxOrder: [],
     artifactOpenApprovalEntries: {},

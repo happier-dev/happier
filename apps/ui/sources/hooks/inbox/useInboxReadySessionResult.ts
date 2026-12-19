@@ -14,6 +14,7 @@ import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
 
 const NO_ADDRESSES: readonly SessionAddress[] = [];
 const NO_SESSION_IDS: readonly string[] = [];
+const PROFILE_SCOPE = Object.freeze({ profileScope: true } as const);
 const UNAVAILABLE_RESULT: InboxReadySessionResult = Object.freeze({ preview: Object.freeze({ state: 'unavailable' }),
     workflowInvocation: null, completedAt: null });
 
@@ -40,11 +41,15 @@ export function useInboxReadySessionResult(
         tag: 'inbox.hydrateReadySessionRow', hydrate: 'unsettled', active,
         resultTurnId,
     });
+    const turnsScope = React.useMemo(
+        () => ({ sessions: candidate ? [sessionId] : NO_SESSION_IDS }),
+        [candidate, sessionId],
+    );
     const turns = useStorage(state => {
         if (!active || !candidate) return null;
         const session = state.sessions[sessionId];
         return session && areServerProfileIdentifiersEquivalent(session.serverId, serverId) ? session.sessionTurns : null;
-    }, { sessions: candidate ? [sessionId] : NO_SESSION_IDS });
+    }, turnsScope);
     const turn = candidate ? readInboxReadySessionTurn(candidate, turns, options.selection) : null;
     const selectMessage = React.useMemo(() => {
         let ids: readonly string[] | undefined;
@@ -63,8 +68,12 @@ export function useInboxReadySessionResult(
             return selected;
         };
     }, [active, turn, sessionId]);
-    const message = useStorage(selectMessage, { sessionMessages: active && turn ? [sessionId] : NO_SESSION_IDS });
-    const profileScope = useStorage(state => state.profileScope);
+    const messagesScope = React.useMemo(
+        () => ({ sessionMessages: active && turn ? [sessionId] : NO_SESSION_IDS }),
+        [active, turn, sessionId],
+    );
+    const message = useStorage(selectMessage, messagesScope);
+    const profileScope = useStorage(state => state.profileScope, PROFILE_SCOPE);
     const scope = selectActiveServerAccountScopeForServer(profileScope, serverId);
     const run = useWorkflowRun(turn?.workflowInvocation?.runId, { enabled: active && scope !== null, scope });
     return React.useMemo(() => candidate ? buildInboxReadySessionResult({ candidate, turns, selection: options.selection,

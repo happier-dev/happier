@@ -4037,6 +4037,7 @@ class Sync {
             artifactApprovalArtifactsByDiscussionId: {},
             artifactBrowserArtifacts: {},
             artifactPromptLibraryArtifacts: {},
+            artifactWorkBoardArtifacts: {},
             artifactInboxEntries: {},
             artifactInboxOrder: [],
             artifactOpenApprovalEntries: {},
