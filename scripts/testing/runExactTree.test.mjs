@@ -1343,6 +1343,8 @@ workerTest('named CLI tests prepare host helpers and include target helpers only
     ['apps/cli', ['src/unit.test.ts', 'src/attached.integration.test.ts'], 'host-native'],
     ['apps/cli/src', ['unit.test.ts', 'subprocess/supervision/sessionHolder.target.test.ts'], 'all'],
     ['apps/cli/src', ['unit.test.ts'], 'host-native'],
+    ['apps/cli', ['src/unit.test.ts'], 'host-native'],
+    ['apps/cli', ['src/unit.test.ts', 'src/database.test.ts'], 'host-native'],
     ['apps/cli', ['src/alias.test.ts'], 'all'],
     ['apps/cli', ['src/legacy.test.ts'], 'all', true],
     ['apps/cli', ['src/unknown'], 'all'],
@@ -1351,6 +1353,12 @@ workerTest('named CLI tests prepare host helpers and include target helpers only
       component, tests,
       setupSource(repo) {
         prepareCliWorkerFixture(repo);
+        writeFileSync(join(repo, 'apps/stack/scripts/utils/proc/pm.mjs'), `
+          import { writeFileSync } from 'node:fs';
+          export async function ensureServerGeneratedProviderOutputs(_dir, root) {
+            writeFileSync(root + '/fixture-client', 'generated');
+          }
+        `);
         for (const file of tests) {
           mkdirSync(join(repo, component, file, '..'), { recursive: true });
           if (file === 'src/alias.test.ts') {
@@ -1358,7 +1366,8 @@ workerTest('named CLI tests prepare host helpers and include target helpers only
             mkdirSync(join(repo, component, 'src', target, '..'), { recursive: true });
             writeFileSync(join(repo, component, 'src', target), '');
             symlinkSync(target, join(repo, component, file));
-          } else writeFileSync(join(repo, component, file), '');
+          } else writeFileSync(join(repo, component, file), file === 'src/database.test.ts'
+            ? "import { createLightSqliteHarness } from '../../server/sources/testkit/sqlite';" : '');
         }
         // The worker loads the preparation entry point shipped by the selected tree.
         const directory = join(repo, 'apps/stack/scripts/utils/dev_targets');
@@ -1376,6 +1385,7 @@ workerTest('named CLI tests prepare host helpers and include target helpers only
     const result = await start([process.execPath, '-e', `
       const fs = require('node:fs');
       const args = process.argv.slice(1);
+      console.log('CLIENT=' + fs.existsSync('${relative(component, '.').replaceAll('\\', '/')}/fixture-client'));
       process.exitCode = fs.readFileSync('value', 'utf8') === 'red\\n' ? 1 : 0;
       fs.writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
         testResults: args.filter(arg => ${JSON.stringify(tests)}.includes(arg)).map(name => ({
@@ -1384,6 +1394,8 @@ workerTest('named CLI tests prepare host helpers and include target helpers only
       }));
     `, '--', ...tests], undefined, data => { output += data; });
     assert.equal(result.status, 0, output);
+    const independent = component === 'apps/cli' && tests.length === 1 && ['src/unit.test.ts', 'src/legacy.test.ts'].includes(tests[0]);
+    assert.deepEqual([...new Set(output.match(/^CLIENT=.+$/gmu))], ['CLIENT=' + !independent]);
     assert.deepEqual(output.match(/^NATIVE_TOOLS=.+$/gmu), Array(2).fill('NATIVE_TOOLS=go:' + expected));
   });
 });

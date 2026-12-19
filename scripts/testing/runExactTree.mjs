@@ -214,11 +214,13 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
     const { clone, materialize, policies } = await prepareExactGateWorktree({ repo: repository, state: source, ref: revision, tree, signal });
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`
       + ` clone=${seconds(clone)}s materialize=${seconds(materialize)}s policies=${seconds(policies)}s`);
+    const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native');
+    const unitFiles = flags.includes('--regular-tests') && groups.length === 1 && !groups[0].integration
+      ? tests : undefined;
     await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
-      serverSource, retainGeneratedClients: name === 'RED' && !scoped, signal }, async ({ borrowed, env, installIdentity }) => {
+      serverSource, unitFiles, retainGeneratedClients: name === 'RED' && !scoped, signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
-      const groups = vitestCommands(component, tests, command, admittedPreparationScope === 'host-native');
       const commandPolicy = join(source, 'apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
       let uiAssetPreparation;
       if (preparationComponent === 'apps/ui' && component === preparationComponent

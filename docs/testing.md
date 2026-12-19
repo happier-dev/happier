@@ -2565,6 +2565,11 @@ checked against the judged trees' static Server unit exclusions before worker
 admission. For a Server integration file, pass `-- pnpm exec vitest run --config vitest.integration.config.ts "$test"`
 with `$test` relative to `apps/server`.
 
+Named CLI unit tests skip Prisma generation unless the selection includes a
+composed test or a detected Server dependency. For indirect or dynamic Server
+setup, pass `--server-source` explicitly. CLI integration and raw commands keep
+their existing preparation.
+
 For a UI test that imports Server sources, such as a test using the real SQLite
 harness, add `--server-source` before `--test` or the command separator `--`.
 The runner prepares Prisma clients alongside the usual UI assets in each

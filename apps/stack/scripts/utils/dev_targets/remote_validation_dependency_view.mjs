@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { mountRevisionWorkspaceDependencies, REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision_install.mjs';
-import { prepareExactServerClients, prepareRunLocalServerClients } from '../../build/server_generated_clients.mjs';
+import { prepareExactServerClients, prepareRunLocalServerClients, usesServerSources } from '../../build/server_generated_clients.mjs';
 import { withBasisDependencyInstall } from './basis_dependency_install.mjs';
 import { admitWorkerDiskBudget } from './worker_disk_budget.mjs';
 import {
@@ -69,14 +69,25 @@ export async function assertValidationPackagesAvailable({ repoDir, componentRela
 // Server's run-local clients (2026-12-14: three exact runs stopped on
 // '.prisma/client/default').
 const SERVER_SOURCE_COMPONENTS = ['apps/server', 'apps/cli', 'packages/tests'];
-function runsServerSource(componentRelativeDir) {
+async function runsServerSource(componentRelativeDir, worktree, unitFiles) {
   const component = String(componentRelativeDir ?? '').replaceAll('\\', '/');
+  // Only a regular, named CLI unit selection can narrow the default.
+  if (component === 'apps/cli' && unitFiles?.length) {
+    const serverRoot = join(worktree, 'apps/server');
+    for (const name of unitFiles) {
+      if (name.includes('.composed.')) return true;
+      const file = join(component, name);
+      const source = await readFile(join(worktree, file), 'utf8');
+      if (await usesServerSources({ worktree, file, source, serverRoot })) return true;
+    }
+    return false;
+  }
   return SERVER_SOURCE_COMPONENTS.some(root => component === root || component.startsWith(`${root}/`));
 }
 
 /** Hold the worker publication and the replica's dependency mutation custody through the finite payload. */
 export async function withRemoteValidationDependencies({
-  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, retainGeneratedClients = false, localTooling = false,
+  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, unitFiles, retainGeneratedClients = false, localTooling = false,
   env = process.env, signal, log = message => console.error(message),
 }, runValidation) {
   const install = reason => {
@@ -123,7 +134,7 @@ export async function withRemoteValidationDependencies({
     }, async () => {
       // Borrowed validation skips the install bootstrap. Server schema outputs
       // still belong to this replica, and need to exist before source imports.
-      if (serverSource || runsServerSource(componentRelativeDir)) {
+      if (serverSource || await runsServerSource(componentRelativeDir, repoDir, unitFiles)) {
         const componentDir = join(repoDir, 'apps/server');
         if (workerRepoDir) {
           const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');

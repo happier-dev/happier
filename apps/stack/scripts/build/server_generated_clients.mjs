@@ -2,11 +2,36 @@ import { createHash } from 'node:crypto';
 import { constants, existsSync, lstatSync } from 'node:fs';
 import { cp, readFile, rename } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join, relative } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveServerPrismaInstallLayout } from '../../../server/scripts/prismaInstallLayout.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { runCommand } from '../utils/proc/proc.mjs';
+
+export async function usesServerSources({ worktree, file, source, serverRoot, visited = new Set() }) {
+  // Some CLI tests dynamically import a Server path held in a variable.
+  if (source.includes('server/sources/')) return true;
+  const { cliDistBuildManifest } = await import('../utils/cli/cliDistBuildManifestLoader.mjs');
+  for (const specifier of cliDistBuildManifest.extractModuleSpecifiers(source)) {
+    if (specifier === '@happier-dev/server' || specifier.startsWith('@happier-dev/server/')) return true;
+    if (!specifier.startsWith('./') && !specifier.startsWith('../')) continue;
+    const target = resolve(worktree, dirname(file), specifier);
+    if (target.startsWith(join(serverRoot, 'sources') + sep)) return true;
+    // Composed suites also import shared testkits that own their Server setup.
+    if (!/\.testkit(?:\.[cm]?[jt]sx?)?$/u.test(specifier) || !target.startsWith(worktree + sep)) continue;
+    for (const path of [target, `${target}.ts`]) {
+      if (visited.has(path)) continue;
+      visited.add(path);
+      const contents = await readFile(path, 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      if (contents !== null && await usesServerSources({ worktree, file: relative(worktree, path),
+        source: contents, serverRoot, visited })) return true;
+    }
+  }
+  return false;
+}
 
 /** The server's Prisma generator (apps/server/scripts/generateClients.ts) writes
  * each client from one schema and stamps it with the sha256 of that schema. */
