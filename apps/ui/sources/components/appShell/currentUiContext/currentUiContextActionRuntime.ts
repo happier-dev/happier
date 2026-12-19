@@ -4,7 +4,7 @@ import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugin
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { createPluginSurfaceActionFailureError, projectPluginActionFailure } from '@/components/plugins/surfaces/actionFailure';
-import { withActionAutomationNoticesV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionExecuteFailure, withActionAutomationNoticesV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import type { CurrentUiContextVoiceToolPort, CurrentUiContextVoiceInvocationOutcome } from './currentUiContextVoiceToolPort';
 import type { PluginSurfaceActionInvocationSurface, PluginSurfaceHostActionBinding } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
@@ -32,6 +32,7 @@ export function projectActionResultForCurrentUiCommand(outcome: ActionExecuteRes
             ...projectPluginActionFailure({ ...outcome, code: outcome.errorCode, message: outcome.error,
                 details: details.success ? details.data : undefined }),
             errorCode: outcome.errorCode,
+            actionFailure: projectActionExecuteFailure(outcome),
             automationNotices: outcome.automationNotices,
         };
     }
@@ -239,6 +240,7 @@ export function projectCurrentUiContextActionOutcome(
     fallbackErrorCode = 'contributed_action_unavailable',
 ): ActionExecuteResult {
     if (outcome.ok) return withActionAutomationNoticesV1({ ok: true as const, result: outcome.result ?? null }, outcome.automationNotices);
+    if (outcome.actionFailure) return outcome.actionFailure;
     const errorCode = outcome.code === 'outcome_unknown' ? PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE
         : outcome.errorCode ?? (outcome.code === 'denied' ? 'permission_denied' : fallbackErrorCode);
     const failure = normalizeActionExecutorThrownError(createPluginSurfaceActionFailureError({

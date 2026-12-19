@@ -1,3 +1,20 @@
+import { installedSessionExternalActionStorage } from '../../../../../server/sources/app/api/testkit/installedSessionExternalActionStorage';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '../../../../../cli/src/testkit/actionTransportDeps';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { auth } from '../../../../../server/sources/app/auth/auth';
+import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
+import { registerExternalActionRoutes } from '../../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
+import { installAxiosFastifyAdapter } from '../../../../../cli/src/testkit/http/axiosAdapter';
+import { createAccountEncryptionCurrentnessFixture } from '../../../../../cli/src/testkit/backends/sessionFixtures';
+import { createRequesterCurrentnessSocketHarness } from '../../../../../cli/src/testkit/backends/requesterCurrentnessSocketHarness';
+import { readOrCreateInstallationIdentity } from '../../../../../cli/src/daemon/identity/store';
+import { configuration } from '../../../../../cli/src/configuration';
+import { ApiMachineClient } from '../../../../../cli/src/api/apiMachine';
+import { createApiSessionSocketStub } from '../../../../../cli/src/testkit/backends/apiSessionSocketHarness';
+import { createDaemonSessionAccountActionExecutor } from '../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
+import { createDaemonSessionAccountActionAuthorizationPreparer } from '../../../../../cli/src/daemon/startup/createDaemonSessionAccountActionAuthorizationPreparer';
+import { prepareRequesterSessionBootstrap } from '../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
+import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '../../../../../cli/src/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import * as React from 'react';
 import { Dimensions } from 'react-native';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -23,7 +40,7 @@ import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, Wid
     WIDGET_SURFACE_ARTIFACT_KIND_V1, type WidgetAreaLayoutV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { renderScreen, standardCleanup, flushHookEffects, findAllHostTestInstances, pressTestInstanceAsync } from '@/dev/testkit';
 import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { allowRealServerSocketBoundary, configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { serveProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -92,11 +109,17 @@ import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { ClientActionReverseRuntime } from '@/components/appShell/runtime/ClientActionReverseRuntime';
 import { createMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { ANSWERING_CLIENT_RPC_PREFIX_V1, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { Socket } from 'socket.io-client';
-import { currentUiContextCommandClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { currentUiContextCommandClientRpcMethod, currentUiContextReadClientRpcMethod, UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+
+// Only database I/O is substituted for the Session's real Home authorization issuer.
+vi.mock('../../../../../server/sources/storage/db', async importOriginal => ({
+    ...await importOriginal<typeof import('../../../../../server/sources/storage/db')>(),
+    db: (await import('../../../../../server/sources/app/api/testkit/installedSessionExternalActionStorage')).installedSessionExternalActionStorage.db,
+}));
 
 /** The reasons the page header's Details opened, one entry per line. */
 function openedHeaderReasons(screen: Pick<Awaited<ReturnType<typeof renderScreen>>, 'findAll'>): readonly string[] {
@@ -149,7 +172,7 @@ let socketBoundary: ReturnType<typeof installDisconnectedServerSocketBoundary> |
 
 // Existing filter journeys keep all cards in their measured viewport; viewport admission has its own journey below.
 async function renderMeasuredPage(element: React.ReactElement, width = 1000) {
-    const contentGeometry = { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, 0, width, 300) };
+    const contentGeometry = { focus: () => undefined, measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, 0, width, 300) };
     const scrollGeometry = { getInnerViewRef: () => contentGeometry };
     const screen = await renderScreen(element, {
         createNodeMock: (node: Readonly<{ props: Record<string, unknown> }>) =>
@@ -3667,7 +3690,7 @@ describe('mounted Usage page scope commands', () => {
         expect(screen.findByType(WidgetAreaLayoutBar).props.selectedId).toBe('coach');
     });
 
-    it('applies mounted view Action admission to the Capacity Plans link and preserves nested layout refusals', async () => {
+    it('applies mounted view Action admission to the Capacity Plans link and preserves the layout refusal', async () => {
         onTestFinished(currentRoute.reset);
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-capacity-plans.test', accountId: 'account-a' }],
             route: request => request.path === '/v1/features' || request.path === '/v1/features/authenticated'
@@ -3716,7 +3739,7 @@ describe('mounted Usage page scope commands', () => {
             expect(await createDefaultActionExecutor().execute('ui.current_context.command.invoke',
                 { commandId: plansCommand!.id }, { surface: 'agent', authority: 'account_automation' })).toMatchObject({
                 ok: false, errorCode: 'action_disabled', requestId: expect.any(String),
-                details: { details: { actionId: 'widgets.area.layout.select', reason: 'disabled_by_settings', surface: 'agent' } },
+                details: { actionId: 'widgets.area.layout.select', reason: 'disabled_by_settings', surface: 'agent' },
             });
         });
         expect(selectedView()).toBe('overview');
@@ -3725,6 +3748,227 @@ describe('mounted Usage page scope commands', () => {
         await screen.pressByTestIdAsync(plansLinkId);
         await waitForHomeGovernance(() => expect(selectedView()).toBe('plans'));
     });
+    it.each(['selected', 'select-refused', 'create-refused'] as const)('reports a %s destination after saving a named Usage view', async disposition => {
+        const { state, account, otherAccount } = installedSessionExternalActionStorage;
+        const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { encodePlainMachineStoredContent } = await import('@happier-dev/protocol/machines/machineStoredContent');
+        vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
+        vi.stubEnv('HANDY_MASTER_SECRET', 'usage-named-view-test-secret');
+        vi.stubEnv('AUTH_REQUIRED_LOGIN_PROVIDERS', '');
+        onTestFinished(() => vi.unstubAllEnvs());
+        await auth.init();
+        const installation = await readOrCreateInstallationIdentity();
+        state.installationId = installation.installationId;
+        state.publicKey = decodeBase64(installation.publicKey, 'base64url');
+        const previousMetadata = state.metadata;
+        state.metadata = encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
+            homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' });
+
+        const sessionId = 'c123456789012345678901230';
+        const foreignSessionId = 'c123456789012345678901231';
+        const sessionDetail = (id: string) => {
+            const session = createSessionFixture({ id, active: true });
+            return createPlainSessionByIdResponseFixture({ ...session,
+                metadata: session.metadata ? { ...session.metadata, machineId: state.machineId } : null });
+        };
+        state.sessionId = sessionId;
+        state.sessionIds.add(foreignSessionId);
+        state.sessionAccessKeyIds.add(foreignSessionId);
+        state.sessionOwners.set(foreignSessionId, otherAccount.id);
+        state.accountGrants.push({ accountId: otherAccount.id, accessLevel: 'admin', account: otherAccount });
+        onTestFinished(() => {
+            state.sessionIds.delete(foreignSessionId);
+            state.sessionAccessKeyIds.delete(foreignSessionId);
+            state.sessionOwners.delete(foreignSessionId);
+            state.accountGrants.pop();
+            state.metadata = previousMetadata;
+        });
+        const issueToken = (accountId: string) => auth.createToken(accountId, undefined,
+            { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+        const ownerToken = await issueToken(account.id);
+        const foreignToken = await issueToken(otherAccount.id);
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => account.id, encryptionMode: 'plain' });
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-named-view.test',
+            serverIdentityId: state.homeId, accountId: account.id, credentials: { token: ownerToken } }],
+            route: request => request.path === '/v1/features' || request.path === '/v1/features/authenticated'
+                ? Response.json(createRootLayoutFeaturesResponse())
+                : request.path === `/v2/sessions/${sessionId}` ? Response.json(sessionDetail(sessionId))
+                : request.path === '/v2/usage/query' ? Response.json(accounting)
+                : artifacts.handle(request.path + request.url.search, { method: request.method, headers: request.headers,
+                    body: request.body === undefined ? undefined : JSON.stringify(request.body) })
+                    ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined });
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        const ownsSession = (accountId: string, id: string) =>
+            id === sessionId && accountId === account.id || id === foreignSessionId && accountId === otherAccount.id;
+        // The socket discovery boundary reports the publisher of each actual fixture Session.
+        app.decorate('resolveCurrentSessionMachine', async (publisher: { accountId: string; sessionId: string }) =>
+            ownsSession(publisher.accountId, publisher.sessionId) ? state.machineId : null);
+        registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Expected the mounted App to execute'); } });
+        app.get('/v1/account/profile', { preHandler: app.authenticate }, async request => ({ id: request.userId }));
+        app.get('/v1/account/encryption/currentness', { preHandler: app.authenticate }, async () => createAccountEncryptionCurrentnessFixture());
+        app.get('/v2/account/settings', { preHandler: app.authenticate }, async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+        app.get<{ Params: { sessionId: string } }>('/v2/sessions/:sessionId', { preHandler: app.authenticate }, async (request, reply) => {
+            const id = request.params.sessionId;
+            if (!ownsSession(request.userId, id)) {
+                return reply.code(404).send({ error: 'session-not-found' });
+            }
+            return sessionDetail(id);
+        });
+        const restoreHttp = installAxiosFastifyAdapter({ app, origin: home.homes.a!.serverUrl });
+        onTestFinished(async () => { restoreHttp(); await app.close(); });
+        const requesterUpdates = await createRequesterCurrentnessSocketHarness();
+        const loopback = allowRealServerSocketBoundary(requesterUpdates.serverUrl);
+        onTestFinished(async () => { loopback.dispose(); await requesterUpdates.close(); });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { ModalProvider } = await import('@/modal/ModalProvider');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><ModalProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <CurrentContextPort /><RoutedUsagePage />
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></ModalProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        const { sync } = await import('@/sync/sync');
+        await sync.awaitBootstrapForegroundAcquisition();
+        const scope = { serverId: server.id, accountId: account.id };
+        const { settings, settingsVersion, applySettingsForScope } = getStorage().getState();
+        await act(async () => applySettingsForScope(scope, { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+            v: 1, approvalWaivedSurfaces: { 'widgets.area.layout.create': ['ui', 'agent'] },
+            ...(disposition === 'select-refused' ? { actions: { 'widgets.area.layout.select': { disabledSurfaces: ['agent'] } } } : {}),
+            ...(disposition === 'create-refused' ? { actions: { 'widgets.area.layout.create': { disabledSurfaces: ['agent'] } } } : {}),
+        }) }, (settingsVersion ?? 0) + 1));
+        const bar = () => screen.findByType(WidgetAreaLayoutBar).props;
+        await waitForHomeGovernance(() => {
+            expect(bar().selectedId).toBe('overview');
+            expect(bar().onCreate).toBeTypeOf('function');
+        });
+        await act(async () => { bar().onCreate!(); });
+        const confirmation = () => reader?.readCurrentUiContext()?.commands.find(row => row.title === t('usage.board.page.newViewCreate'));
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('web-prompt-input')).toBeTruthy();
+            expect(confirmation()).toBeDefined();
+        });
+        const name = 'Disposable view from Overview';
+        await act(async () => { screen.findByTestId('web-prompt-input')!.props.onChangeText(name); });
+        const command = confirmation()!;
+        const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
+        const receive = createUiClientActionReverseHandler({ ...scope, isCurrent: () => true });
+        const { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID: actionId } = await import('@happier-dev/protocol/actions/actionIds');
+        const requestId = 'named-view-confirmation';
+        const actionLifetime = new AbortController();
+        onTestFinished(() => actionLifetime.abort());
+        const signal = actionLifetime.signal;
+        const machine = new ApiMachineClient(ownerToken, { id: state.machineId, encryptionMode: 'plain',
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+        const delivered: Array<Pick<ReturnType<typeof UiActionDispatchRequestV1Schema.parse>['context'],
+            'actionRequestId' | 'defaultSessionId' | 'actionCaller'>> = [];
+        const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
+            expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
+            expect(payload).toMatchObject({ method: `${state.machineId}:${ANSWERING_CLIENT_RPC_PREFIX_V1}${currentUiContextReadClientRpcMethod()}` });
+            const raw = JSON.parse(JSON.stringify(payload)).params;
+            const { context: accepted } = UiActionDispatchRequestV1Schema.parse(raw);
+            delivered.push({ actionRequestId: accepted.actionRequestId, defaultSessionId: accepted.defaultSessionId, actionCaller: accepted.actionCaller });
+            return { ok: true, result: await receive(raw, { signal }) };
+        } });
+        // Only Socket.IO delivery is replaced. ApiMachineClient still owns the
+        // installed Account check, and the App owns the mounted command result.
+        Reflect.set(machine, 'socket', socket);
+        const reverseCall = vi.spyOn(machine, 'callConnectedClientRpc');
+        const invoke = async (requester: typeof account, token: string, requesterSessionId: string) => {
+            const isCurrent = async () => !signal.aborted;
+            const prepared = await prepareRequesterSessionBootstrap({
+                credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+                attribution: { accountId: requester.id, serverId: server.id, machineId: state.machineId, installationId: installation.installationId },
+                homeServerIdentityId: state.homeId, boundSessionId: requesterSessionId,
+                boundary: { serverId: server.id, serverHttpBaseUrl: server.serverUrl, happyHomeDir: configuration.happyHomeDir },
+                verifyMachineAdmissionCurrent: isCurrent, signal,
+            });
+            if (!prepared) throw new Error('Expected a credentialed Session bootstrap from Home');
+            const bootstrap = prepared.admitted;
+            const requesterRuntime = { bootstrap, isCurrent: bootstrap.isCurrent,
+                readAccountSettingsSnapshot: () => bootstrap.savedSecretOperationContext.readSnapshot()! };
+            try {
+                const execute = createDaemonSessionAccountActionExecutor({
+                    serverId: server.id, serverHttpBaseUrl: server.serverUrl, token: bootstrap.credentials.token,
+                    credentials: bootstrap.credentials, requesterRuntime, machineId: state.machineId,
+                    anotherAccountSession: requester.id !== account.id,
+                    readAccountEncryptionMode: async () => bootstrap.accountEncryptionMode,
+                    createExecutor: () => createActionExecutor({ ...createUnavailableActionTransportDeps(),
+                        actionAutomations: createEmptyActionAutomationPort(requester.id),
+                        clientActionExecute: createClientActionReverseDispatcher(() => machine) }),
+                    prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer({
+                        credentials: bootstrap.credentials, requesterRuntime, serverId: server.id, serverHttpBaseUrl: server.serverUrl,
+                        machineId: state.machineId, externalActionAccountId: account.id,
+                        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: state.machineId, serverIdentityId: state.homeId }),
+                        isSessionCallerCurrent: isCurrent, isRuntimeCurrent: () => !signal.aborted,
+                        readTrackedSessionAttribution: () => bootstrap.attribution,
+                    }),
+                });
+                const inputId = 'input';
+                const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({
+                    requestRef: inputId, persona: { serverId: state.homeId, sessionId: requesterSessionId },
+                    messageRole: 'user', origin: null,
+                    inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: requester.id,
+                        sessionRelationship: 'owner' },
+                });
+                return await execute({
+                    kind: 'action.execute', actionId, input: { commandId: command.id },
+                    requestId: requester === account ? requestId : 'foreign-named-view-confirmation',
+                    witness: projectAgentRuntimeDaemonServiceTurnWitnessV1({ turnId: 'turn', inputId,
+                        userMessageSeq: 1, userMessageSeqs: [1], callerPermissionMode: 'default', actionRequestAttributionV1,
+                        agentStartCaller: {
+                            kind: 'session', sessionId: requesterSessionId, starterDepth: 0, turnDepth: 0,
+                        } }),
+                }, { sessionId: requesterSessionId, isCurrent: bootstrap.isCurrent, signal });
+            } finally { await bootstrap.dispose(); }
+        };
+        const savedViews = () => artifacts.list().filter(row => row.kindHint === WIDGET_SURFACE_ARTIFACT_KIND_V1);
+        if (disposition === 'selected') {
+            await act(async () => {
+                const refusal = await invoke(otherAccount, foreignToken, foreignSessionId);
+                expect(refusal, JSON.stringify(refusal)).toMatchObject({ ok: false, errorCode: 'unavailable' });
+            });
+            expect(reverseCall).toHaveBeenLastCalledWith(currentUiContextReadClientRpcMethod(), expect.anything(),
+                expect.objectContaining({ principalAccountId: otherAccount.id }));
+            expect(delivered).toEqual([]);
+            expect(savedViews()).toHaveLength(0);
+            expect(confirmation()?.id).toBe(command.id);
+        }
+        let outcome: Awaited<ReturnType<typeof invoke>>;
+        await act(async () => { outcome = await invoke(account, ownerToken, sessionId); });
+        expect(delivered, JSON.stringify(outcome!)).toEqual([{ actionRequestId: requestId, defaultSessionId: sessionId,
+            actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }]);
+        const disabled = (blockedActionId: 'widgets.area.layout.create' | 'widgets.area.layout.select') => ({
+            ok: false, errorCode: 'action_disabled', error: 'action_disabled', requestId,
+            details: { actionId: blockedActionId, reason: 'disabled_by_settings', surface: 'agent', available: false },
+        });
+        if (disposition === 'create-refused') {
+            expect(savedViews()).toHaveLength(0);
+            expect(bar().selectedId).toBe('overview');
+            expect(outcome!).toMatchObject(disabled('widgets.area.layout.create'));
+            expect(outcome).not.toHaveProperty('failureCause');
+            return;
+        }
+        const [created] = savedViews();
+        expect(created).toBeDefined();
+        const saved = WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(created!.id)!));
+        expect(saved.name).toBe(name);
+        if (saved.surface.owner.kind !== 'corePage' || !saved.surface.owner.layoutId) throw new Error('Named view was not persisted');
+        const layoutId = saved.surface.owner.layoutId;
+        await waitForHomeGovernance(() => expect(bar().layouts).toContainEqual(expect.objectContaining({ id: layoutId, name })));
+        if (disposition === 'select-refused') {
+            expect(outcome!).toMatchObject(disabled('widgets.area.layout.select'));
+            expect(outcome).not.toHaveProperty('failureCause');
+            expect(bar().selectedId).toBe('overview');
+        } else {
+            expect(outcome!).toMatchObject({ ok: true, result: { value: { status: 'changed' } } });
+            expect(bar().selectedId).toBe(layoutId);
+        }
+    });
+
     it.each(['overview', 'work'])('admits the personalized %s once and selects from a closing menu across a page republish', async layoutId => {
         socketBoundary = installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary, {
             serverUrl: 'https://usage-page-layout-link.test', token: createServedHomeAccountToken('account-a'),

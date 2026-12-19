@@ -8,7 +8,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@ha
 import type { MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountHomeContinuationInputV1 } from '@happier-dev/protocol/actions';
 import { voiceDictationOperation, type VoiceDictationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
@@ -79,7 +79,9 @@ export type CurrentUiContextVoiceInvocationOutcome = Pick<ActionExecuteResult, '
         details?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['details'];
         requestId?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['requestId'];
         effectAttempted?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['effectAttempted'];
-        failureCause?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['failureCause'] }>);
+        failureCause?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>['failureCause'];
+        /** Host-local Actions already settled in the public failure contract. */
+        actionFailure?: ActionExecuteFailure }>);
 
 export type CurrentUiContextVoiceCommandInvocationInput = Readonly<{
     commandId: string;

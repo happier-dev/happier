@@ -35,7 +35,7 @@ export type ProjectDashboardsState = Readonly<{
 export type ProjectDashboardMutation = Readonly<
   | { ok: true; approvalPending?: false; dashboard?: WidgetAreaLayoutSummaryV1 }
   | { ok: true; approvalPending: true; dashboard?: never }
-  | { ok: false; errorCode: string; error?: string; details?: unknown }
+  | ActionExecuteFailure
 >;
 
 const LOADING_INVENTORY: ProjectDashboardsState = { status: 'loading', dashboards: [] };
@@ -224,12 +224,12 @@ export function useWidgetAreaLayouts(
     }, { serverIds: [scope.serverId], reconnect: 'refresh' });
   }, [load, scope]);
 
-  const reportFailure = React.useCallback((result: ActionExecuteResult, retry?: () => void): ProjectDashboardMutation => {
+  const reportFailure = React.useCallback((result: ActionExecuteFailure, retry?: () => void): ActionExecuteFailure => {
     if (isCurrent()) publishPresentationNotice({ key: 'widget-area-layout:outcome', severity: 'error',
       message: resolveActionExecutionFailureMessage(result, t('errors.operationFailed')) ?? t('errors.operationFailed'),
-      ...(retry && !result.ok && !isWidgetAreaLayoutOutcomeUnknown(result.errorCode)
+      ...(retry && !isWidgetAreaLayoutOutcomeUnknown(result.errorCode)
         ? { undo: { label: t('common.retry'), run: () => { if (isCurrent()) retry(); } } } : {}) });
-    return !result.ok ? result : { ok: false, errorCode: 'invalid_action_output' };
+    return result;
   }, [isCurrent]);
 
   const select = React.useCallback(async (dashboard: Pick<WidgetAreaLayoutSummaryV1, 'surface'>, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult> => {
@@ -253,8 +253,8 @@ export function useWidgetAreaLayouts(
       confirmed?: true,
       callerContext?: ActionExecutorContext,
     ): Promise<ProjectDashboardMutation> => {
-      const refusal = (result: ActionExecuteResult) => reportFailure(result, retry);
-      if (!scope || !isCurrent()) return { ok: false, errorCode: 'widget_area_scope_unavailable' };
+      const refusal = (result: ActionExecuteFailure) => reportFailure(result, retry);
+      if (!scope || !isCurrent()) return { ok: false, errorCode: 'widget_area_scope_unavailable', error: t('errors.operationFailed') };
       let outcome: ActionExecuteResult;
       try {
         outcome = await resumeActionExecutionResult({ result: await run(actionId, args, confirmed, callerContext), actionId, actionInput: args,
@@ -267,7 +267,7 @@ export function useWidgetAreaLayouts(
         return refusal({ ok: false, errorCode: error instanceof Error && 'code' in error && typeof error.code === 'string'
           ? error.code : 'widget_area_unavailable', error: t('errors.operationFailed') });
       }
-      if (!isCurrent()) return { ok: false, errorCode: 'widget_area_scope_unavailable' };
+      if (!isCurrent()) return { ok: false, errorCode: 'widget_area_scope_unavailable', error: t('errors.operationFailed') };
       if (!outcome.ok) { await load(callerContext); return refusal(outcome); }
       const parsed = getActionSpec(actionId).outputSchema?.safeParse(outcome.result);
       if (!parsed?.success) return refusal({ ok: false, errorCode: 'invalid_action_output', error: t('errors.operationFailed') });
@@ -310,6 +310,7 @@ export function useWidgetAreaLayouts(
           : Promise.resolve({
               ok: false as const,
               errorCode: 'widget_area_scope_unavailable',
+              error: t('errors.operationFailed'),
             }),
       rename: (dashboard: Pick<WidgetAreaLayoutSummaryV1, 'surface' | 'revision'>, name: string, retry?: () => void, callerContext?: ActionExecutorContext) =>
         mutate('widgets.area.layout.rename', {
