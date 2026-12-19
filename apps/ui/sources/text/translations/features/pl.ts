@@ -3151,6 +3151,7 @@ const pl: Copy = {
     enableEncryptionConfirmSummary: "Zawartość Twojego konta zostanie zaszyfrowana. Zachowaj klucz odzyskiwania, aby otwierać zaszyfrowane treści na innym urządzeniu.",
     enableEncryptionRecoveryKeyRequired: "Wpisz klucz odzyskiwania, aby włączyć szyfrowanie od końca do końca. Klucz pozostaje na tym urządzeniu.",
     rotatedE2eeReenableUnavailable: "Nie możesz jeszcze ponownie włączyć szyfrowania od końca do końca na tym koncie.",
+    encryptionUpdateRequired: "Zaktualizuj Happier na tym urządzeniu i ponownie włącz szyfrowanie end-to-end.",
     encryptionSetupRequiredForSharedReaders: "Szyfrowanie end-to-end jest włączone. Niektóre osoby muszą dokończyć konfigurację szyfrowania, zanim będą mogły otworzyć udostępnione treści.",
     encryptionConversionLinksRetained: "Szyfrowanie nie zostało zmienione. Unieważnij linki w ustawieniach udostępniania każdego artefaktu i spróbuj ponownie. Twoja zawartość pozostaje bez zmian. Po konwersji utwórz nowe linki.",
     recoverAutomationTemplates: 'Odzyskaj starsze wyzwalacze',

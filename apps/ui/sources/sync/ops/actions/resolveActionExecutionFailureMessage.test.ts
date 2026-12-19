@@ -50,6 +50,11 @@ describe('Action failure presentation', () => {
         expect(project('encryption_setup_required')).toContain(t('errors.clientRequired'));
         expect(project('encryption_inconsistent')).not.toContain(t('navigation.restoreWithSecretKey'));
     });
+    it('tells the person to update when the Account recipient key cannot be prepared by this version', () => {
+        expect(resolveActionExecutionFailureMessage({ ok: false,
+            ...normalizeActionExecutorThrownError(new AccountRecipientKeyUnavailableError('update_required')) }, 'fallback'))
+            .toBe(t('settingsAccount.encryptionUpdateRequired'));
+    });
     it('guides a refused in-session model change to a new session', () => {
         const activeSelection = {
             agentTargetKey: 'agent:happier.agent.ohmypi/ohmypi',

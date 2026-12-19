@@ -1549,13 +1549,20 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
 
                 let targetRecipient: VerifiedOtherResourceRecipientV1 | undefined;
                 let firstKeyEnrollment: AccountPqEnrollmentV1 | null = null;
+                // A keyed Plain Account with no PQ enrollment is enrolled by this conversion, like a keyless one.
+                let firstPqEnrollmentPending = false;
                 if (toMode === "e2ee" && !isFirstKeyEnrollment) {
                     const proof = await readAccountPqModeConversionBindingInTx(tx, userId, migrationRequest.targetAccountRecipient);
-                    if (!proof) return {
+                    if (proof) {
+                        targetRecipient = projectVerifiedOtherResourceRecipientV1(proof.binding);
+                    } else if (migrationRequest.targetAccountRecipient && (await tx.account.findUniqueOrThrow({
+                        where: { id: userId }, select: { pqSigningPublicKey: true },
+                    })).pqSigningPublicKey === null) {
+                        firstPqEnrollmentPending = true;
+                    } else return {
                         type: "invalid-params" as const,
                         reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.recipient_key_unavailable,
                     };
-                    targetRecipient = projectVerifiedOtherResourceRecipientV1(proof.binding);
                 }
 
                 const protocolRequestDigest = createAccountEncryptionMigrateRequestBindingDigestV1({
@@ -1684,7 +1691,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         throw new MigrationAccountProofRejected("key_proof_required");
                     }
                 }
-                if (isFirstKeyEnrollment) {
+                if (isFirstKeyEnrollment || firstPqEnrollmentPending) {
                     if (publicKeyHexUpdate) {
                         firstKeyEnrollment = await admitFirstAccountPqEnrollmentForModeConversionInTx(tx, {
                             accountId: userId, verifiedAccountPublicKeyHex: publicKeyHexUpdate,

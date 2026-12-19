@@ -3034,6 +3034,7 @@ const es: Copy = {
     enableEncryptionConfirmSummary: "Se cifrará el contenido de tu cuenta. Guarda la clave de recuperación para abrir el contenido cifrado en otro dispositivo.",
     enableEncryptionRecoveryKeyRequired: "Introduce tu clave de recuperación para activar el cifrado de extremo a extremo. La clave permanece en este dispositivo.",
     rotatedE2eeReenableUnavailable: "Aún no puedes volver a activar el cifrado de extremo a extremo en esta cuenta.",
+    encryptionUpdateRequired: "Actualiza Happier en este dispositivo y vuelve a activar el cifrado de extremo a extremo.",
     encryptionSetupRequiredForSharedReaders: "El cifrado de extremo a extremo está activado. Algunas personas deben terminar de configurar el cifrado para poder abrir el contenido compartido.",
     encryptionConversionLinksRetained: "No se ha cambiado el cifrado. Revoca los enlaces en los controles para compartir de cada artefacto y vuelve a intentarlo. Tu contenido no ha cambiado. Crea enlaces nuevos después de la conversión.",
     recoverAutomationTemplates: 'Recuperar disparadores anteriores',

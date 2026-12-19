@@ -3152,6 +3152,7 @@ const de: Copy = {
     enableEncryptionConfirmSummary: "Die Inhalte deines Kontos werden verschlüsselt. Bewahre deinen Wiederherstellungsschlüssel auf, um verschlüsselte Inhalte auf einem anderen Gerät zu öffnen.",
     enableEncryptionRecoveryKeyRequired: "Gib deinen Wiederherstellungsschlüssel ein, um die Ende-zu-Ende-Verschlüsselung zu aktivieren. Der Schlüssel bleibt auf diesem Gerät.",
     rotatedE2eeReenableUnavailable: "Du kannst die Ende-zu-Ende-Verschlüsselung für dieses Konto noch nicht wieder aktivieren.",
+    encryptionUpdateRequired: "Aktualisiere Happier auf diesem Gerät und aktiviere die Ende-zu-Ende-Verschlüsselung dann erneut.",
     encryptionSetupRequiredForSharedReaders: "Die Ende-zu-Ende-Verschlüsselung ist aktiv. Manche Personen müssen die Verschlüsselung noch einrichten, bevor sie geteilte Inhalte öffnen können.",
     encryptionConversionLinksRetained: "Die Verschlüsselung wurde nicht geändert. Widerrufe die Links in den Freigabeeinstellungen jedes Artefakts und versuche es erneut. Deine Inhalte sind unverändert. Erstelle nach der Umstellung neue Links.",
     recoverAutomationTemplates: 'Ältere Auslöser wiederherstellen',

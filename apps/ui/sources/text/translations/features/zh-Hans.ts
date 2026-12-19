@@ -3042,6 +3042,7 @@ const zhHans: Copy = {
     enableEncryptionConfirmSummary: "你的账户内容将被加密。请保管好恢复密钥，以便在其他设备上打开加密内容。",
     enableEncryptionRecoveryKeyRequired: "输入恢复密钥以开启端到端加密。密钥会保留在此设备上。",
     rotatedE2eeReenableUnavailable: "此账户暂时无法重新开启端到端加密。",
+    encryptionUpdateRequired: "请先在此设备上更新 Happier，然后重新开启端到端加密。",
     encryptionSetupRequiredForSharedReaders: "端到端加密已开启。部分共享对象需要先完成加密设置，才能打开共享内容。",
     encryptionConversionLinksRetained: "加密设置未更改。请在每个 Artifact 的共享设置中撤销链接，然后重试。你的内容保持不变。转换后请创建新链接。",
     recoverAutomationTemplates: '恢复旧触发器',

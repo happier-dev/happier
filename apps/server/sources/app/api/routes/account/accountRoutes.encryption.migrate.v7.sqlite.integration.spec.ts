@@ -2045,6 +2045,65 @@ describe("account encryption migration .7 SQLite matrix", () => {
         } finally { await app.close(); }
     });
 
+    it("enrolls a keyed Plain Account that was created without a PQ enrollment as part of its first E2EE conversion", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+        });
+        const keys = createRetainedAccountKeys();
+        const binding = createSignedContentKeyBinding(keys.signing.secretKey);
+        const identity = { publicKey: privacyKit.encodeHex(keys.signing.publicKey),
+            contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey),
+            contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig) };
+        const account = await db.account.create({ data: { encryptionMode: "plain", settingsVersion: 0, ...identity },
+            select: { id: true, seq: true } });
+        const homeId = await getOrCreateServerIdentityId();
+        const enrollmentFor = async (recoverySecret: Uint8Array) => createFirstAccountPqEnrollmentFromRecoverySecretV1({
+            accountId: account.id, homeId, recoverySecret, randomBytes: keys.randomBytes });
+        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(identity);
+        const requestFor = (targetAccountRecipient: AccountPqEnrollmentV1) => signPlainToE2eeRequest({
+            accountId: account.id, signingSecretKey: keys.signing.secretKey,
+            request: { toMode: "e2ee", expectedAccountVersion: account.seq,
+                expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+                expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                expectedSettingsVersion: 0, settingsContent: null,
+                connectedServices: { action: "assert_empty" }, automations: { action: "assert_empty" },
+                machines: { action: "assert_empty" }, todos: { action: "assert_empty" },
+                artifacts: { action: "assert_empty" }, sessions: { action: "assert_empty" },
+                ...EMPTY_AMENDMENT9_DIRECTIVES, targetAccountRecipient,
+                keyProof: { v: 1, publicKey: privacyKit.encodeBase64(keys.signing.publicKey), ...binding } },
+        });
+        const readState = () => db.account.findUniqueOrThrow({ where: { id: account.id },
+            select: { encryptionMode: true, pqSigningPublicKey: true, xWingContentPublicKey: true } });
+        const app = createTestApp();
+        await app.ready();
+        try {
+            const post = (payload: AccountEncryptionMigrateRequest) => app.inject({ method: "POST",
+                url: "/v1/account/encryption/migrate",
+                headers: { "content-type": "application/json", "x-test-user-id": account.id, ...currentCompatibilityHeaders() }, payload });
+            // A candidate proven by another key never enrolls the Account.
+            const foreign = await post(requestFor(await enrollmentFor(createRetainedAccountKeys().recoverySecret)));
+            expect(foreign.statusCode, foreign.body).toBe(400);
+            expect(await readState()).toEqual({ encryptionMode: "plain", pqSigningPublicKey: null, xWingContentPublicKey: null });
+            // A predecessor reader cannot be enrolled by a first-time proof that omits it.
+            const predecessor = await db.machine.create({ data: { id: `predecessor-${account.id}`, accountId: account.id,
+                metadata: "opaque", active: false, installationKeyIsPredecessor: true } });
+            const withReader = await post(requestFor(await enrollmentFor(keys.recoverySecret)));
+            expect(withReader.statusCode, withReader.body).toBe(400);
+            expect(await readState()).toEqual({ encryptionMode: "plain", pqSigningPublicKey: null, xWingContentPublicKey: null });
+            await db.machine.delete({ where: { id: predecessor.id } });
+            const enrollment = await enrollmentFor(keys.recoverySecret);
+            const response = await post(requestFor(enrollment));
+            expect(response.statusCode, response.body).toBe(200);
+            expect(AccountEncryptionMigrateSuccessResponseSchema.parse(response.json()).mode).toBe("e2ee");
+            expect(await readState()).toEqual({ encryptionMode: "e2ee",
+                pqSigningPublicKey: privacyKit.decodeBase64(enrollment.binding.mlDsa65Pk, "base64url"),
+                xWingContentPublicKey: privacyKit.decodeBase64(enrollment.binding.xWingDraft11Pk, "base64url") });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("migrates the complete active and archived layout-1 Session inventory before the Account mode", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",

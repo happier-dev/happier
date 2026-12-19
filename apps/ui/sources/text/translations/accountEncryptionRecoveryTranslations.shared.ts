@@ -10,6 +10,7 @@ export const en = {
     enableEncryptionConfirmSummary: "Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device.",
     enableEncryptionRecoveryKeyRequired: "Enter your recovery key to turn on end-to-end encryption. The key stays on this device.",
     rotatedE2eeReenableUnavailable: "You can't turn end-to-end encryption back on for this Account yet.",
+    encryptionUpdateRequired: "Update Happier on this device, then turn on end-to-end encryption again.",
     encryptionSetupRequiredForSharedReaders: "End-to-end encryption is on. Some people need to finish encryption setup before they can open shared content.",
     encryptionConversionLinksRetained: "Encryption was not changed. Revoke the links in each Artifact’s sharing controls, then try again. Your content is unchanged. Create new links after conversion.",
     recoverAutomationTemplates: 'Recover older triggers',

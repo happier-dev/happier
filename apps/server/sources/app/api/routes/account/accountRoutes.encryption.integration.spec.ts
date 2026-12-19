@@ -447,13 +447,28 @@ describe("accountRoutes (encryption mode integration)", () => {
         });
     });
 
-    it("refuses an unenrolled Plain Account with retained keys", async () => {
-        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "plain" } });
+    it("prepares an unenrolled Plain Account with retained keys but never enrolls it outside a mode conversion", async () => {
+        const incumbent = tweetnacl.sign.keyPair();
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const account = await db.account.create({ data: {
+            publicKey: Buffer.from(incumbent.publicKey).toString("hex"), encryptionMode: "plain", contentPublicKey,
+            contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey }),
+        } });
+        const homeId = await getOrCreateServerIdentityId();
         await withAuthenticatedTestApp(accountRoutes, async app => {
             const prepare = await app.inject({ method: "PATCH", url: "/v1/account/encryption",
                 headers: { "x-test-user-id": account.id }, payload: { operation: "prepare_pq_enrollment" } });
-            expect(prepare.statusCode, prepare.body).toBe(409);
-            expect(prepare.json()).toEqual({ error: "account_pq_enrollment_conflict" });
+            expect(prepare.statusCode, prepare.body).toBe(200);
+            expect(prepare.json()).toMatchObject({ status: "ready", homeId, accountId: account.id,
+                ed25519Pk: encodeBase64(incumbent.publicKey, "base64url"), predecessorInstallations: [] });
+            const enroll = await app.inject({ method: "PATCH", url: "/v1/account/encryption",
+                headers: { "x-test-user-id": account.id }, payload: {
+                    operation: "enroll_pq", mlDsa65Pk: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES), "base64url"),
+                    xWingDraft11Pk: encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), "base64url"),
+                    incumbentSignature: encodeBase64(new Uint8Array(64), "base64url"),
+                    possessionSignature: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES), "base64url") } });
+            expect(enroll.statusCode, enroll.body).toBe(409);
+            expect(enroll.json()).toEqual({ error: "account_pq_enrollment_conflict" });
             expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(account);
         });
     });

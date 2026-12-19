@@ -164,27 +164,40 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     scope: { serverId: string; accountId: string };
     credentials: AuthCredentials;
     request: ReturnType<typeof createServerFetchAtEndpoint>;
-}>) => Promise<void>, signIn: 'recovery' | 'rotated' | 'data-key' | 'linked-device' = 'recovery',
+}>) => Promise<void>, signIn: 'recovery' | 'rotated' | 'data-key' | 'linked-device' | 'plain-created' = 'recovery',
     beforeRotation?: (fixture: CurrentAccount) => Promise<void>, secret = nacl.randomBytes(32)) {
     browser.activate();
     setRuntimeFetch(homeFetch);
     migrations.length = 0;
     migrationRootExposure.length = 0;
     homeRequests.length = 0;
-    const { token } = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId,
-        serverIdentityId: homeId, secret, requireKeyChallengeV2: true });
+    // A Home whose default is Plain creates the Account through its ordinary sign-up with no PQ enrollment.
+    const homeDefaultMode = process.env.HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE;
+    if (signIn === 'plain-created') process.env.HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE = 'plain';
+    let token: string;
+    try {
+        ({ token } = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId,
+            serverIdentityId: homeId, secret, requireKeyChallengeV2: true }));
+    } finally {
+        if (homeDefaultMode === undefined) delete process.env.HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE;
+        else process.env.HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE = homeDefaultMode;
+    }
     const principal = await serverAuth.verifyToken(token);
     if (!principal) throw new Error('Home did not create an Account');
     const accountId = principal.userId;
-    let credentials: AuthCredentials = { token, secret: encodeBase64(secret, 'base64url') };
+    let credentials: AuthCredentials = signIn === 'plain-created'
+        ? { token, secret: encodeBase64(secret, 'base64url'), custody: 'historical' }
+        : { token, secret: encodeBase64(secret, 'base64url') };
     const restore = (credentials: AuthCredentials) => restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId,
         accountId, credentials, request: homeFetch, configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness });
     let account = await restore(credentials);
     const requestFor = (credentials: AuthCredentials) => createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: account.serverId, credentials });
     try {
         storage.setState({ isDataReady: true });
-        expect(await enrollCreatedAccountPq({ endpointUrl: homeUrl, canonicalServerUrl: homeUrl,
-            serverId: account.serverId, serverIdentityId: homeId }, token)).toBe(true);
+        if (signIn !== 'plain-created') {
+            expect(await enrollCreatedAccountPq({ endpointUrl: homeUrl, canonicalServerUrl: homeUrl,
+                serverId: account.serverId, serverIdentityId: homeId }, token)).toBe(true);
+        }
         if (signIn === 'data-key' || signIn === 'linked-device') {
             const scope = { serverId: account.serverId, accountId };
             expect(await readConnectedAccountCatalog(scope, 'purposes')).toMatchObject({ status: 'ready' });
@@ -220,6 +233,11 @@ async function withCurrentAccount(run: (fixture: Readonly<{
         storage.setState({ isDataReady: true });
         const request = requestFor(credentials);
         const currentness = await fetchAccountEncryptionCurrentness(credentials, { request });
+        if (signIn === 'plain-created') {
+            expect(currentness.mode).toBe('plain');
+            await run({ scope: { serverId: account.serverId, accountId }, credentials, request });
+            return;
+        }
         expect(currentness).toMatchObject({ mode: 'e2ee', signedXWingRecipient: expect.any(Object), accountScopedWriteV2At: expect.any(Number) });
         if (signIn === 'rotated') expect(currentness.rotatedContentKeyFingerprint).toEqual(expect.any(String));
         await run({ scope: { serverId: account.serverId, accountId }, credentials, request });
@@ -1043,6 +1061,19 @@ it.each([
             } finally { resetVoiceSessionStoreForTests(); }
         });
     }, 'rotated');
+});
+
+it('turns encryption on from Settings for an Account created Plain on a Home that defaults to Plain', async () => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async toggle => {
+            await toggle(true);
+            expect(migrations).toEqual([200]);
+            const converted = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: fixture.scope.serverId });
+            if (!converted) throw new Error('Conversion did not retain the device credential');
+            await expect(fetchAccountEncryptionCurrentness(converted, { request: fixture.request })).resolves.toMatchObject({
+                mode: 'e2ee', signedXWingRecipient: expect.any(Object), accountScopedWriteV2At: expect.any(Number) });
+        });
+    }, 'plain-created');
 });
 
 it('shows the re-enable limitation for a rotated Plain Account without prompting for recovery or offering reset', async () => {

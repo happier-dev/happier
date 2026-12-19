@@ -38,7 +38,7 @@ import type { MachineInstallationRecipientV1 } from '@happier-dev/protocol/machi
 import { encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 
-import { isTrulyKeylessPlainAccountRow, resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import type { Tx } from "@/storage/inTx";
 import { LRUTtlMap } from "@/utils/collections/lru";
 import { publishAccountEncryptionCurrentnessAfterTx } from './accountEncryptionCurrentness';
@@ -515,13 +515,17 @@ export async function admitFirstAccountPqEnrollmentForModeConversionInTx(tx: Tx,
         pqRecoveryHistoryCapsule: true, accountScopedWriteV2At: true,
     } });
     const homeId = await readCurrentServerIdentityId(process.env, tx);
-    if (!account || !homeId || !isTrulyKeylessPlainAccountRow(account)
+    const mode = account ? resolveEffectiveAccountEncryptionModeFromAccountRow(account) : null;
+    if (!account || !homeId || mode?.status !== "ready" || mode.mode !== "plain"
         || account.pqRecoveryHistoryCapsule !== null || account.accountScopedWriteV2At !== null) return null;
     const state = await readAccountPqEnrollmentState({
         account: { ...account, publicKey: verifiedAccountPublicKeyHex }, homeId, accountId,
     });
-    // A truly keyless Plain Account has no E2EE predecessor installation cohort.
-    if (state?.status !== 'unenrolled' || candidate.binding.predecessorInstallations.length !== 0) return null;
+    if (state?.status !== 'unenrolled') return null;
+    // The first enrollment of a Plain Account admits no predecessor reader: that needs the full enrollment path.
+    const { readMachinePredecessorInstallationsInTx } = await import('@/app/machines/machinePredecessorInstallations');
+    if (candidate.binding.predecessorInstallations.length !== 0
+        || (await readMachinePredecessorInstallationsInTx(tx, accountId)).length !== 0) return null;
     const enrollment = await verifyAccountPqEnrollmentV1(candidate, state.expected);
     if (!enrollment) return null;
     await writeAccountPqEnrollmentInTx(tx, accountId, enrollment);
@@ -548,9 +552,11 @@ export async function admitAccountPqEnrollmentInTx(
     const { expected } = state;
     const admitted = state.status === "enrolled" ? await verifyAccountPqEnrollmentV1(state.enrollment, expected) : null;
     if (state.mode === "plain") {
-        return request.operation === "prepare_pq_enrollment" && admitted
-            ? { status: "enrolled", enrollment: admitted }
-            : { status: "conflict" };
+        // A Plain Account never enrolls on its own: its first enrollment is part of the E2EE conversion that
+        // admits it. Prepare still reports the facts that conversion will pin for an unenrolled Account.
+        if (request.operation !== "prepare_pq_enrollment") return { status: "conflict" };
+        if (admitted) return { status: "enrolled", enrollment: admitted };
+        if (state.status !== "unenrolled") return { status: "conflict" };
     }
     if (admitted) {
         if (request.operation === "enroll_pq") {
