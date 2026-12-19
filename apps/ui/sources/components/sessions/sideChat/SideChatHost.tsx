@@ -12,7 +12,7 @@ import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiC
 import { AppShellTailSlot } from '@/components/navigation/shell/appShellTail';
 import { DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX } from '@/components/navigation/shell/desktopChrome/desktopChromeMetrics';
 import { useComposerKeyboardLayout } from '@/components/sessions/keyboardAvoidance';
-import { ReportComposerBottomSheetHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
+import { ReportComposerBandHeightContext, ReportComposerBottomSheetHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { useSideChatBodyTakenOver } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -61,7 +61,8 @@ import {
 } from './sideChatLauncherReserve';
 import { SideChatFloatingFrame } from './SideChatFloatingFrame';
 import { SideChatAgentEditStrip } from './SideChatAgentEditStrip';
-import { SideChatContextChip, SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle, type SideChatDraftIdentity, type SideChatPinTitle } from './SideChatWindowChrome';
+import { resolveSideChatFloatingMinHeight } from './sideChatFloatingMinHeight';
+import { SIDE_CHAT_CONTEXT_CHIP_MIN_HEIGHT, SideChatContextChip, SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle, type SideChatDraftIdentity, type SideChatPinTitle } from './SideChatWindowChrome';
 import { SIDE_CHAT_SHEET_LARGE as SHEET_LARGE, SIDE_CHAT_SHEET_MEDIUM as SHEET_MEDIUM, type SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
@@ -727,6 +728,7 @@ const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFr
     chatRect: FrameRect | undefined;
     staggerSlot: number;
     headerHeight: number;
+    minHeight: number;
     order: number;
     focused: boolean;
     withdrawn?: boolean;
@@ -751,7 +753,7 @@ const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFr
         };
     }, [expandedHeaderHeight, staggerSlot, theme.space.s8, theme.space.s12, theme.space.s16, theme.space.s24, viewport.height, viewport.width, viewport.x, viewport.y]);
     return <SideChatFloatingFrame rect={chatRect ?? defaultRect} viewport={viewport} order={props.order} withdrawn={props.withdrawn}
-        minWidth={DEFAULT_SESSION_MIN_PX} minHeight={expandedHeaderHeight * 4} headerHeight={headerHeight}
+        minWidth={DEFAULT_SESSION_MIN_PX} minHeight={props.minHeight} headerHeight={headerHeight}
         dragRegionRef={props.dragRegionRef} onFocus={props.onFocus} onCommit={props.onCommit}>
         <SideChatWindowSurface shape="window" focused={props.focused} testID="side-chat-window">
             {props.children}
@@ -1040,6 +1042,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         focus();
         return false;
     }, [focus]);
+    const [composerBandHeight, setComposerBandHeight] = React.useState(0);
     const [composerBottomSheetHeight, setComposerBottomSheetHeight] = React.useState(0);
     const [draftBodyHost, setDraftBodyHost] = React.useState<HTMLElement | null>(null);
     const attachDraftBody = React.useCallback((node: unknown) => setDraftBodyHost(node as HTMLElement | null), []);
@@ -1103,8 +1106,14 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         const hidden = Boolean(props.withdrawn) || collapsed;
         let frameWindow: React.ReactNode = null;
         if (framed && floating) {
+            // The smallest window holds its header, the chip row, the composer band the body measured (its notice
+            // included) and, for a draft, the foot padding its composer stands on.
+            const minHeight = resolveSideChatFloatingMinHeight({
+                headerHeight, chipHeight: SIDE_CHAT_CONTEXT_CHIP_MIN_HEIGHT, chipRowGap: theme.space.s8,
+                composerBandHeight, footPadding: isDraft ? theme.space.s12 : 0, sessionBody: !isDraft,
+            });
             frameWindow = <SideChatFloatingWindowFrame chatRect={frame.rect} staggerSlot={frame.stagger}
-                headerHeight={headerHeight} order={frame.zOrder} focused={focused}
+                headerHeight={headerHeight} minHeight={minHeight} order={frame.zOrder} focused={focused}
                 dragRegionRef={anchor} onFocus={focus} onCommit={commit} withdrawn={hidden}>
                 {inBar ? null : header}{contextChip}{body}
             </SideChatFloatingWindowFrame>;
@@ -1119,12 +1128,14 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         }
         window = <>{bar}{frameWindow}</>;
     }
-    return <ReportComposerBottomSheetHeightContext.Provider value={desktop ? null : setComposerBottomSheetHeight}>
+    return <ReportComposerBandHeightContext.Provider value={floating ? setComposerBandHeight : null}>
+    <ReportComposerBottomSheetHeightContext.Provider value={desktop ? null : setComposerBottomSheetHeight}>
         {window}
         {portalDraft ? <EntityDragDropLayerProvider layer={floating ? sideChatFloatingDragLayer(frame.zOrder) : 0}>
             <AppShellTailSlot host={draftBodyHost}>{props.draft?.content}</AppShellTailSlot>
         </EntityDragDropLayerProvider> : null}
-    </ReportComposerBottomSheetHeightContext.Provider>;
+    </ReportComposerBottomSheetHeightContext.Provider>
+    </ReportComposerBandHeightContext.Provider>;
 });
 
 const SideChatReclaimButton = React.memo(function SideChatReclaimButton({ address, reclaim }: { address: SideChatTarget; reclaim: () => void | Promise<void> }) {

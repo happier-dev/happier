@@ -13,6 +13,7 @@ import {
   EmbeddedSessionControllerClaimsScope,
   EmbeddedSessionPartsProvider,
   EmbeddedSessionStandardLayout,
+  resolveEmbeddedSessionArrangedMinimum,
 } from './EmbeddedSessionParts';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
@@ -128,4 +129,13 @@ it('fills a roomy host exactly, with the composer pinned at its foot', async () 
   expect(
     Math.abs(transcript.height - (600 - COMPOSER_HEIGHT)),
   ).toBeLessThanOrEqual(1);
+});
+
+it('at the minimum a floating Session derives from its composer, the composer is inside the host and the transcript is not empty', async () => {
+  const layout = await renderInHost(resolveEmbeddedSessionArrangedMinimum(COMPOSER_HEIGHT));
+  const hostRect = layout.rect('probe-host');
+  const transcript = layout.rect('agent-content-scroll-region');
+  const composer = layout.rect('probe-composer');
+  expect(composer.bottom).toBeLessThanOrEqual(hostRect.bottom + 1);
+  expect(transcript.height).toBeGreaterThanOrEqual(COMPOSER_HEIGHT - 1);
 });

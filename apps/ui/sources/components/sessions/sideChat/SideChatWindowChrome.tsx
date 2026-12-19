@@ -519,6 +519,9 @@ export const SideChatSheetGrabber = React.memo(function SideChatSheetGrabber(
   );
 });
 
+/** The context chip's own height; a floating window's minimum size adds it to its header, composer and the row's gap. */
+export const SIDE_CHAT_CONTEXT_CHIP_MIN_HEIGHT = 26;
+
 const styles = StyleSheet.create((theme) => ({
   fill: { flex: 1, minHeight: 0, minWidth: 0 },
   clip: { overflow: 'hidden' },
@@ -541,7 +544,7 @@ const styles = StyleSheet.create((theme) => ({
   contextRow: { flexDirection: 'row', columnGap: theme.space.s8, paddingHorizontal: theme.space.s12, paddingBottom: theme.space.s8 },
   contextChip: {
     flexDirection: 'row', alignItems: 'center', gap: theme.space.s6,
-    minWidth: 0, flexShrink: 1, minHeight: 26, borderRadius: 13,
+    minWidth: 0, flexShrink: 1, minHeight: SIDE_CHAT_CONTEXT_CHIP_MIN_HEIGHT, borderRadius: 13,
     paddingHorizontal: theme.space.s8, backgroundColor: theme.colors.surface.selected,
   },
   pinnedChip: { backgroundColor: theme.colors.surface.selectedFocused },

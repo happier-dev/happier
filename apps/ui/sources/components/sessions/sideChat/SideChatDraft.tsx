@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 
 import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
+import { ReportComposerBandHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
 import { NewSessionEmbeddedHostProvider, type NewSessionEmbeddedHost, type NewSessionHostParams } from '@/components/sessions/new/navigation/newSessionHost';
 import { useNewSessionEmbeddedHostState } from '@/components/sessions/new/navigation/useNewSessionEmbeddedHostState';
@@ -25,6 +26,10 @@ export function SideChatDraft(props: Readonly<{
         spawnServerId: scope.serverId, ...props.params, draftServerId: scope.serverId, draftAccountId: scope.accountId,
     }), [props.params, scope]);
     const { host: embedded } = useNewSessionEmbeddedHostState(initial);
+    // The composer and its notices stand at the foot at their natural height; a floating window's minimum holds them.
+    const reportComposerBandHeight = React.useContext(ReportComposerBandHeightContext);
+    const measureComposerBand = React.useCallback((event: LayoutChangeEvent) => reportComposerBandHeight?.(event.nativeEvent.layout.height),
+        [reportComposerBandHeight]);
     const handoff = React.useCallback<NewSessionEmbeddedHost['onHandedOff']>((href) => {
         const route = typeof href === 'string' ? matchWorkspaceDestinationRoute(href.split(/[?#]/, 1)[0]!) : null;
         const id = typeof href === 'object' && href.pathname === '/session/[id]' ? href.params?.id
@@ -45,7 +50,7 @@ export function SideChatDraft(props: Readonly<{
     return <View style={styles.root} testID="side-chat-new">
         {/* Nothing has been said yet: the composer stands at the foot, where the chat it becomes keeps it
             (side-chats-anywhere-1206, every docked and sheet scene), over the empty transcript region. */}
-        <View>
+        <View onLayout={measureComposerBand}>
             <PluginSurfaceFocusEligibilityProvider active={!props.withdrawn} presentationActive={!props.withdrawn} currentUiContextActive={false}>
                 <NewSessionEmbeddedHostProvider host={host}>
                     <React.Suspense fallback={null}><NewSessionScreenEntry presentation="embedded" /></React.Suspense>

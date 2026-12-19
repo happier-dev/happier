@@ -24,6 +24,9 @@ const ComposerKeyboardContext = React.createContext<ComposerKeyboardLayout | nul
 /** When the host lifts a floating composer frame, the frame owns clearance above its bottom sheet. */
 export const ReportComposerBottomSheetHeightContext = React.createContext<((height: number) => void) | null>(null);
 
+/** A host whose frame must fit its composer (a floating Side Chat's minimum size) receives the composer's measured height. */
+export const ReportComposerBandHeightContext = React.createContext<((height: number) => void) | null>(null);
+
 /**
  * Whether one of the composer's own overlays (the prompt picker) spans the bottom of the transcript.
  * Transcript controls floating there step aside while it is open; only their small leaves read it.
