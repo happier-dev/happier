@@ -1,4 +1,5 @@
 import type { BackendTargetRefV1, ExecutionRunRetentionPolicy, ReviewFinding } from '@happier-dev/protocol';
+import { hasOwn, isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { ReviewAssumptionSchema } from '@happier-dev/protocol/reviews/ReviewAssumption';
 import { ReviewFindingSchema } from '@happier-dev/protocol/reviews/ReviewFinding';
 import { ReviewQuestionSchema } from '@happier-dev/protocol/reviews/ReviewQuestion';
@@ -59,14 +60,36 @@ const ReviewFindingsContentV2Schema = z.extend(z.omit(ReviewFindingsV2Schema, { 
 });
 export type ReviewFindingsContentV2 = z.infer<typeof ReviewFindingsContentV2Schema>;
 
+const ReviewOutputValueEnvelopeSchema = z.strictObject({
+  $schema: z.literal('http://json-schema.org/draft-07/schema#'),
+  type: z.literal('object'),
+  properties: z.record(z.string(), z.unknown()),
+  required: z.array(z.string()),
+});
+
+function readReviewOutputRecord(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value)) return null;
+  if (!hasOwn(value, '$schema')) return value;
+  // Some model replies retain the prompt's schema envelope and put the actual Review values in properties.
+  const envelope = ReviewOutputValueEnvelopeSchema.safeParse(value);
+  return envelope.success ? envelope.data.properties : value;
+}
+
 /** Normalize actual review content independently of the executing run or Session. */
 export function normalizeParsedReviewContent(params: Readonly<{
   value: unknown;
   intentInput?: unknown;
   generatedAtMs: number;
 }>): ReviewFindingsContentV2 | null {
-  const parsedRecord = params.value && typeof params.value === 'object' && !Array.isArray(params.value)
-    ? params.value as Record<string, unknown> : null;
+  return normalizeReviewContent({ ...params, parsedRecord: readReviewOutputRecord(params.value) });
+}
+
+function normalizeReviewContent(params: Readonly<{
+  parsedRecord: Record<string, unknown> | null;
+  intentInput?: unknown;
+  generatedAtMs: number;
+}>): ReviewFindingsContentV2 | null {
+  const { parsedRecord } = params;
   const summaryRaw = parsedRecord?.summary;
   const overviewMarkdownRaw = parsedRecord?.overviewMarkdown;
   const findingsRaw = parsedRecord?.findings;
@@ -163,19 +186,13 @@ export function normalizeStrictJsonReviewOutput(params: Readonly<{
   retentionPolicy?: ExecutionRunRetentionPolicy;
 }>): ExecutionRunProfileBoundedCompleteResult {
   const trimmed = params.rawText.trim();
-  const parsedJson: unknown = parseTrailingJsonObject(trimmed);
-
-  const parsedRecord =
-    parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)
-      ? (parsedJson as Record<string, unknown>)
-      : null;
-
-  const answerMarkdownRaw = parsedRecord ? parsedRecord.answerMarkdown : null;
-  const updatedFindingsRaw = parsedRecord ? parsedRecord.updatedFindings : null;
-  const questionsRaw = parsedRecord ? parsedRecord.questions : null;
-  const assumptionsRaw = parsedRecord ? parsedRecord.assumptions : null;
+  const parsedRecord = readReviewOutputRecord(parseTrailingJsonObject(trimmed));
   const followUpIntent = ReviewFollowUpIntentInputSchema.safeParse(params.intentInput);
   if (followUpIntent.success) {
+    const answerMarkdownRaw = parsedRecord?.answerMarkdown;
+    const updatedFindingsRaw = parsedRecord?.updatedFindings;
+    const questionsRaw = parsedRecord?.questions;
+    const assumptionsRaw = parsedRecord?.assumptions;
     const input = params.intentInput && typeof params.intentInput === 'object' && !Array.isArray(params.intentInput)
       ? params.intentInput as Record<string, unknown> : {};
     const admittedComparison = readAdmittedReviewComparison(input);
@@ -255,8 +272,8 @@ export function normalizeStrictJsonReviewOutput(params: Readonly<{
     };
   }
 
-  const content = normalizeParsedReviewContent({
-    value: parsedJson, intentInput: params.intentInput, generatedAtMs: params.finishedAtMs,
+  const content = normalizeReviewContent({
+    parsedRecord, intentInput: params.intentInput, generatedAtMs: params.finishedAtMs,
   });
   if (!content) {
     const summary = 'Invalid review output (expected strict JSON).';

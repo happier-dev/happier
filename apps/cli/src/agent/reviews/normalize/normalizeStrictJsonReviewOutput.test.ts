@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ScmComparisonSchema, type BackendTargetRefV1 } from '@happier-dev/protocol';
 
+import { buildNativeReviewOutputSchema } from './nativeReviewOutputSchema';
 import { normalizeParsedReviewContent, normalizeStrictJsonReviewOutput } from './normalizeStrictJsonReviewOutput';
 
 describe('normalizeParsedReviewContent', () => {
@@ -26,6 +27,25 @@ describe('normalizeParsedReviewContent', () => {
       expect(normalizeParsedReviewContent({ value, generatedAtMs: 1 })).toBeNull();
     },
   );
+
+  it('rejects schema declarations while preserving direct Review values with schema annotations', () => {
+    const schema = buildNativeReviewOutputSchema(undefined);
+    const { $schema, type, properties, required } = schema;
+    const schemaEcho = { $schema, type, properties, required };
+    for (const invalid of [schema, schemaEcho]) {
+      expect(normalizeParsedReviewContent({ value: invalid, generatedAtMs: 1 })).toBeNull();
+    }
+    const root = { summary: 'Root review.', reviewOutcome: 'complete', findings: [] };
+    const value = { ...schemaEcho, properties: { ...root, summary: 'Nested review.' }, ...root };
+    expect(normalizeParsedReviewContent({ value, generatedAtMs: 1 })).toMatchObject(root);
+  });
+
+  it('still rejects invalid findings under an echoed Review schema', () => {
+    const schema = buildNativeReviewOutputSchema(undefined);
+    const properties = { summary: 'Reviewed.', reviewOutcome: 'complete', findings: [{ id: 'f1', severity: 'invented' }] };
+    const value = { $schema: schema.$schema, type: 'object', properties, required: Object.keys(properties) };
+    expect(normalizeParsedReviewContent({ value, generatedAtMs: 1 })).toBeNull();
+  });
 
   it('retains an admitted model score and drops malformed scores without losing findings', () => {
     const value = { summary: 'Reviewed.', reviewOutcome: 'complete', findings: [] };
@@ -148,9 +168,20 @@ describe('normalizeStrictJsonReviewOutput', () => {
     expect(res.structuredMeta).toMatchObject({ kind: 'review_findings.v2', payload: { reviewOutcome: outcome, findings: [] } });
   });
 
-  it.each([false, true])('omits absent optional model finding fields without losing findings (follow-up: %s)', (followUp) => {
+  it.each([
+    { followUp: false, envelope: false }, { followUp: true, envelope: false }, { followUp: true, envelope: true },
+  ])('omits absent optional model finding fields (follow-up: $followUp, schema envelope: $envelope)', ({ followUp, envelope }) => {
     const finding = { id: 'f1', title: 'Issue', severity: 'high', category: 'correctness', summary: 'Check this.' };
     const retainedFinding = { ...finding, id: 'f2', patch: '+fixed', confidence: 0.8 };
+    const properties = {
+      [followUp ? 'answerMarkdown' : 'summary']: followUp ? 'Explained.' : 'Reviewed.',
+      [followUp ? 'updatedFindings' : 'findings']: [{
+        ...finding, filePath: null, startLine: null, endLine: null, whyItMatters: null, evidence: null,
+        confidence: null, suggestion: null, patch: '', attributionConfidence: null,
+      }, retainedFinding],
+    };
+    const output = envelope ? { $schema: buildNativeReviewOutputSchema(undefined).$schema,
+      type: 'object', properties, required: Object.keys(properties) } : properties;
     const res = normalizeStrictJsonReviewOutput({
       runId: 'review', callId: 'review-call', sidechainId: 'review-sidechain', backendId: 'claude',
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, startedAtMs: 1, finishedAtMs: 2,
@@ -158,13 +189,7 @@ describe('normalizeStrictJsonReviewOutput', () => {
         kind: 'review_follow_up.v1', parentRunRef: { runId: 'parent', callId: 'parent-call', backendId: 'claude' },
         threadId: 'thread', messageMarkdown: 'Explain', summary: 'Original', overviewMarkdown: 'Original',
       } } : {}),
-      rawText: JSON.stringify({
-        summary: 'Reviewed.', answerMarkdown: 'Explained.',
-        [followUp ? 'updatedFindings' : 'findings']: [{
-          ...finding, filePath: null, startLine: null, endLine: null, whyItMatters: null, evidence: null,
-          confidence: null, suggestion: null, patch: '', attributionConfidence: null,
-        }, retainedFinding],
-      }),
+      rawText: JSON.stringify(output),
     });
 
     expect(res.status).toBe('succeeded');

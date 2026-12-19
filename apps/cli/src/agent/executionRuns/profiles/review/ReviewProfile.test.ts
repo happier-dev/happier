@@ -776,6 +776,14 @@ describe('ReviewProfile', () => {
     expect(
       ReviewProfile.computeSidechainStreamText?.({ fullText: 'Review prose\n{"summary":"Ok","findings":[]}' }),
     ).toBe('Review prose');
+
+    const project = createExecutionRunSidechainStreamText(ReviewProfile);
+    const prefix = 'Review prose\n';
+    const header = `${prefix}{"$schema":"http://json-schema.org/draft-07/schema#",`;
+    const fullText = `${header}"type":"object","properties":{"summary":"Reviewed.","findings":[]},"required":["summary","findings"]}`;
+    expect(project(header)).toBe('Review prose');
+    expect(project(fullText, header.length)).toBe('Review prose');
+    expect(ReviewProfile.computeSidechainStreamText?.({ fullText })).toBe('Review prose');
     });
   });
 });

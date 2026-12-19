@@ -40,7 +40,7 @@ function readIntentInputRecord(value: unknown): Record<string, unknown> {
 
 const REVIEW_OUTPUT_KEYS = [
   'reviewOutcome', 'status', 'summary', 'overviewMarkdown', 'findings', 'answerMarkdown',
-  'updatedFindings', 'questions', 'assumptions', 'proposedComments', 'limits',
+  'updatedFindings', 'questions', 'assumptions', 'proposedComments', 'limits', '$schema',
   ...Object.keys(ScmDiffSummaryModelOutputSchema.shape),
 ];
 

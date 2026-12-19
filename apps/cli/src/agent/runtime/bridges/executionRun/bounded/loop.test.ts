@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
+import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
 import type { FinishExecutionRun } from '../executionRunFinishRun';
 import type { ExecutionRunHostRuntime } from '../executionRunHostRuntime';
 import type { ExecutionRunState } from '../executionRunTypes';
@@ -71,10 +74,17 @@ function createRuntime(params: Partial<ExecutionRunHostRuntime>): ExecutionRunHo
 }
 
 describe('executeBoundedBackendRun', () => {
-    it.each([true, false])('repairs prose through the native Session boundary (native schema supported=%s)', async selectedModelSupportsStructuredOutput => {
+    it.each([
+      { selectedModelSupportsStructuredOutput: true, returnsSchemaEcho: false },
+      { selectedModelSupportsStructuredOutput: false, returnsSchemaEcho: false },
+      { selectedModelSupportsStructuredOutput: false, returnsSchemaEcho: true },
+    ])('settles native Review output (native schema=$selectedModelSupportsStructuredOutput, schema echo=$returnsSchemaEcho)', async ({
+      selectedModelSupportsStructuredOutput, returnsSchemaEcho,
+    }) => {
       const boundary = createNativeSessionBoundary();
+      const sessionId = 'review-schema-session';
       const state: ExecutionRunState = {
-        runId: 'review-schema-run', callId: 'review-schema-call', sidechainId: 'review-schema-side', sessionId: null,
+        runId: 'review-schema-run', callId: 'review-schema-call', sidechainId: 'review-schema-side', sessionId,
         depth: 0, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
         instructions: 'Review the changed code', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
         runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 0,
@@ -93,6 +103,18 @@ describe('executeBoundedBackendRun', () => {
       const ctrl = createController(host, runtimeId);
       const runs = new Map([[state.runId, state]]);
       const controllers = new Map([[state.runId, ctrl]]);
+      // Substitute the Home batch transport and keep finding materialization real.
+      const createBatch: NonNullable<ReviewCommentActionExecutor['createBatch']> = async items => items.map(({ input }) => {
+        const { eventEnvelope, clientMutationId, authorIntent, appearance, ...content } = input;
+        const id = `saved-${content.findingId}`;
+        return { ok: true, replayed: false, comment: ReviewCommentV1Schema.parse({ ...content, v: 1, id, threadId: id,
+          accountId: 'review-account', bodyVersion: 1, author: { kind: 'agent', agentId: 'codex', sessionId },
+          state: 'proposed', flags: {}, dispositions: {}, edits: [], transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 }) };
+      });
+      const reviewComments = createReviewRunCommentService({ cwd: process.cwd(),
+        scope: { workspace: { machineId: 'review-machine', path: process.cwd() } },
+        execute: Object.assign(async () => { throw new Error('Expected batched Review comment publication'); }, { createBatch }),
+      });
       const unsubscribe = host.subscribeMessages(createExecutionRunControllerMessageHandler({
         ctrl, runId: state.runId, sidechainId: state.sidechainId, ioMode: state.ioMode,
         computeSidechainStreamText: text => text, sendAcp: async () => {}, parentProvider: 'codex', runs,
@@ -104,7 +126,7 @@ describe('executeBoundedBackendRun', () => {
         finishRun: async (runId, next, toolResult, structuredMeta) => {
           await finishExecutionRun({ runId, next, toolResult, structuredMeta, runs, controllers, budgetRegistry: null,
             parentProvider: 'codex', sendAcp: async () => {}, terminalMarkerWritePromises: new Map(),
-            enqueueMarkerWrite: async () => {} });
+            enqueueMarkerWrite: async () => {}, reviewComments });
         },
       });
       try {
@@ -122,6 +144,34 @@ describe('executeBoundedBackendRun', () => {
         } else {
           expect(input).not.toHaveProperty('outputSchema');
         }
+        if (returnsSchemaEcho) {
+          // Captured from OpenCode 2.6.4 with MiMo-V2.6-Flash Free. The outer
+          // object is copied from the prompt, but its properties are Review values.
+          const properties = {
+            reviewOutcome: 'complete', quality: { score: 1, rationale: 'The result is always zero.' },
+            summary: 'The changed function always returns zero.',
+            overviewMarkdown: 'The previous implementation multiplied quantity by unit price.',
+            findings: [{ id: 'f1', title: 'The result always returns zero', severity: 'blocker', category: 'correctness',
+              filePath: 'j6_line_total.py', startLine: 3, endLine: 3, summary: 'Nonzero inputs still return zero.',
+              whyItMatters: 'Ordinary prices are wrong.', evidence: 'The function returns zero.',
+              confidence: 0.99, suggestion: 'Multiply the inputs.', patch: '-    return 0\n+    return quantity * unit_price' }],
+            questions: [], assumptions: [{ id: 'a1', text: 'Inputs are integers.', findingIds: ['f1'] },
+              { id: 'a2', text: 'The function contract still applies.', findingIds: ['f1'] }],
+          };
+          const capturedResponse = JSON.stringify({ $schema: 'http://json-schema.org/draft-07/schema#', type: 'object',
+            properties, required: Object.keys(properties) });
+          boundary.complete(capturedResponse);
+          await Promise.race([boundary.waitForInputs(2), run]);
+          // The live repair returned the same envelope. Settle that turn in the
+          // regression too so the status, rather than a timeout, distinguishes RED.
+          if (boundary.inputs.length === 2) boundary.complete(capturedResponse);
+          await run;
+          expect(runs.get(state.runId)).toMatchObject({ status: 'succeeded',
+            structuredMeta: { kind: 'review_findings.v2', payload: { ...properties, commentIds: ['saved-f1'] } } });
+          expect(boundary.inputs).toHaveLength(1);
+          return;
+        }
+
         boundary.complete('I inspected the code.');
         await Promise.race([boundary.waitForInputs(2), run]);
         expect(boundary.inputs).toHaveLength(2);
