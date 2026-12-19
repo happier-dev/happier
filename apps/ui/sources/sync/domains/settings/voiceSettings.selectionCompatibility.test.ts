@@ -858,6 +858,43 @@ describe('0.2 `voice` data through the read path', () => {
         expect(settingsParse(persisted).voice.assistantLanguage).toBe(captured.assistantLanguage);
     });
 
+    it.each(['plain', 'e2ee'] as const)('keeps a captured released BYOK %s selection, settings and saved-secret reference without carrying the key inline', (mode) => {
+        const captured = capturedPredecessorVoice(mode);
+        const elevenLabsId = 'happier.voice.elevenlabs/realtime-elevenlabs';
+        const predecessorKey = ((captured.adapters as Record<string, Record<string, Record<string, unknown>>>).realtime_elevenlabs!.byo!).apiKey;
+        const parsed = settingsParse({ voice: captured });
+
+        // BYOK stays the selected billing path: the released choice is never reset to the hosted default.
+        expect(parsed.voice.providerId).toBe(elevenLabsId);
+        expect(parsed.voice.assistantLanguage).toBe('de');
+        expect(parsed.voice.providers[elevenLabsId]?.config).toMatchObject({
+            billingMode: 'byo',
+            agentId: 'agent-real',
+            tts: { voiceId: 'EST9Ui6982FZPSi7gCHi' },
+        });
+
+        // The key becomes one saved secret plus a reference; the current settings never hold it inline.
+        expect(parsed.secrets).toHaveLength(1);
+        expect(parsed.secrets[0]).toMatchObject({ id: 'voice:realtime_elevenlabs:api_key', encryptedValue: predecessorKey });
+        expect(parsed.voiceSettingsV1.credentialBindings).toEqual([{
+            contribution: { pluginId: 'happier.voice.elevenlabs', localId: 'realtime-elevenlabs' },
+            credentialSlotId: 'api_key',
+            credentialSource: { kind: 'savedSecret' },
+            credentialBindings: { account: { api_key: 'voice:realtime_elevenlabs:api_key' } },
+        }]);
+        const keyMaterial = mode === 'plain' ? 'xi-plain' : 'cipher-eleven';
+        expect(JSON.stringify(parsed.voice.providers)).not.toContain(keyMaterial);
+        expect(JSON.stringify(parsed.voiceSettingsV1)).not.toContain(keyMaterial);
+
+        // The persisted current shape reads back to the same BYOK selection and reference.
+        const persisted = normalizeVoiceSettingsServerDelta(parsed) as Record<string, unknown>;
+        expect(JSON.stringify(persisted.voiceSettingsV1)).not.toContain(keyMaterial);
+        const restored = settingsParse({ ...persisted, secrets: parsed.secrets });
+        expect(restored.voice.providerId).toBe(elevenLabsId);
+        expect(restored.voice.providers[elevenLabsId]?.config).toMatchObject({ billingMode: 'byo', agentId: 'agent-real' });
+        expect(restored.voiceSettingsV1.credentialBindings).toEqual(parsed.voiceSettingsV1.credentialBindings);
+    });
+
     it('keeps canonical-only fields when a 0.2 whole-object write sits beside the canonical root', () => {
         const persisted = canonicalAccount();
         expect(persisted).not.toHaveProperty('voice');
