@@ -38,6 +38,9 @@ export type ReviewReadsActionInputById = {
         workflowId: string;
         reviewId: string;
     };
+    readonly "review.creation_audience.preview": {
+        projectSourceId: string;
+    };
 };
 export type ReviewReadsActionResultById = {
     readonly "reviews.list": {
@@ -119,6 +122,14 @@ export type ReviewReadsActionResultById = {
             previousAppearances: ActionDtoShape_75d60449a6358807[];
             newSincePrevious: boolean | null;
             openReviewCount: number;
+        }[];
+    };
+    readonly "review.creation_audience.preview": {
+        teams: {
+            teamId: string;
+            name: string;
+            accessLevel: 'admin' | 'edit' | 'view';
+            requiredByTeamPolicy: boolean;
         }[];
     };
 };

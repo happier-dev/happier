@@ -108,7 +108,8 @@ function selectSchemaRows(protocol, keys, readSource) {
       return found ? property(found.path, found.node, key) : null;
     }
     if (ts.isCallExpression(node) && node.expression.getText(source(path)) === 'Object.freeze') return property(path, node.arguments[0], key, bindings);
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'lazyDefinition') {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+      && (node.expression.text === 'lazyDefinition' || node.expression.text === 'lazyActionSpecRecord')) {
       const create = node.arguments[0];
       if (create && ts.isArrowFunction(create) && !ts.isBlock(create.body)) return property(path, create.body, key, bindings);
     }

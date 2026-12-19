@@ -94,6 +94,21 @@ test('managed machine Action DTO maps retain every complete readonly result with
   assert.ok(retainedRoots.every(field => field.questionToken), 'retained transport remains optional');
 });
 
+test('Workflow Store adoption derives concrete input and receipt DTOs from the canonical Action schemas', () => {
+  const derived = deriveActionDtoBindings({
+    repoRoot: process.cwd(),
+    keys: ['workflow.store.adopt'],
+    bindings: [
+      ['actions/actionSpecs.ts', 'PluginActionInputById', 'WorkflowStoreInputs', true],
+      ['actions/actionSpecs.ts', 'PluginActionResultById', 'WorkflowStoreResults', false],
+    ],
+  });
+  const input = derived.declarations.find(([name]) => name === 'WorkflowStoreInputs')?.[1];
+  const result = derived.declarations.find(([name]) => name === 'WorkflowStoreResults')?.[1];
+  assert.match(input, /\bsource: /u);
+  assert.match(result, /\bdefinitionId: string\b/u);
+});
+
 test('Action DTO derivation retains native SCM refusal and per-file results', () => {
   const derived = deriveActionDtoBindings({
     repoRoot: process.cwd(),
