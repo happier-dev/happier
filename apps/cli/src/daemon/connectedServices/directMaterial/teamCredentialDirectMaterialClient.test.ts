@@ -8,11 +8,8 @@ import {
   createTeamCredentialDirectMaterialStoredV1,
 } from '@happier-dev/protocol/teams';
 
-import {
-  createHttpTeamCredentialDirectMaterialClient,
-  createRequesterTeamCredentialDirectMaterialClient,
-  createTeamCredentialDirectMaterialClient,
-} from './teamCredentialDirectMaterialClient';
+import { createHttpTeamCredentialDirectMaterialClient, createRequesterTeamCredentialDirectMaterialClient } from './teamCredentialDirectMaterialClient';
+import { createTeamCredentialDirectMaterialClient } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import {
   fetchTeamCredentialDirectMaterial,
   TeamCredentialDirectMaterialHttpContractError,

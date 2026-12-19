@@ -3985,7 +3985,8 @@ describe("external Action execution authorization", () => {
 
     describe('a post-quantum person starts a Session on another person\'s Full Machine', () => {
         const spawnAction = 'session.spawn_new';
-        async function sharedFullMachine(custodianMode: 'plain' | 'classic E2EE' | 'post-quantum E2EE', via: 'account' | 'team' = 'account', level: 'view' | 'admin' = 'view') {
+        async function sharedFullMachine(custodianMode: 'plain' | 'classic E2EE' | 'post-quantum E2EE', via: 'account' | 'team' = 'account', level: 'view' | 'admin' = 'view',
+            machineSide: Readonly<{ daemonTransport?: ExternalActionDaemonDispatcher; configure?: (routes: Parameters<typeof artifactsRoutes>[0]) => void }> = {}) {
             const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
             const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
             const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
@@ -4055,11 +4056,12 @@ describe("external Action execution authorization", () => {
             const room = getAccountSessionSocketRoom(requester.accountId, sessionId);
             const io = createSocketRoomDiscoveryHarness(async candidate => candidate === room ? [publisher] : []);
             const { app } = await createApp(fixture.team.id, false, input => resolveCurrentSessionMachineFromServer({ io, presence, ...input }),
-                undefined, false, routes => {
+                machineSide.daemonTransport, false, routes => {
                     registerSessionCreateOrLoadRoute(routes);
                     accessKeysRoutes(routes);
                     artifactsRoutes(routes);
                     registerSessionSecretGrantRoutes(routes);
+                    machineSide.configure?.(routes);
                 }, true);
             /** The requester's Agent runs on the requester's own Machine. */
             const startAgentSession = async () => {
@@ -4210,6 +4212,68 @@ describe("external Action execution authorization", () => {
                 expect(granted.json(), granted.body).toEqual({ ok: true, grants: [connectedGrant] });
                 expect(await db.machineSecretGrant.count({ where: { sessionId, connectedAccountId: 'work' } })).toBe(1);
 
+                // A Team credential goes the same way. The Machine's birth named no pick, so the person's own request records it.
+                const { computeSessionSecretGrantRequestDigestV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
+                const { createTeamDirectActionMaterialFixture } = await import('@/app/teams/credentials/directActionMaterial.testkit');
+                const credentialTeam = await createTeamDirectActionMaterialFixture({ recipientAccountId: requester.accountId, homeServerIdentityId: homeId });
+                const { resource } = credentialTeam;
+                expect(await db.teamMembership.count({ where: { teamId: credentialTeam.team.id, accountId: fixture.account.id } })).toBe(0);
+                const teamSubject = { v: 1 as const, kind: 'session' as const, sessionId, machineId, installationId,
+                    credential: { kind: 'teamCredential' as const, teamId: credentialTeam.team.id, resourceId: resource.id, resourceRevision: resource.revision } };
+                const teamGrant = await sealMachineSessionSecretGrantV1({ randomBytes, issuer: { homeId, accountId: requester.accountId },
+                    installationXWingPublicKey: shared.installation.publicKey, subject: teamSubject,
+                    content: { kind: 'teamCredential', payload: credentialTeam.payload } });
+                const pick = { v: 1, slot: credentialTeam.input.slot, resourceId: resource.id, expectedResourceRevision: resource.revision,
+                    deliveryMode: 'direct', teamId: credentialTeam.team.id };
+                const grantsPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
+                const send = (payload: Record<string, unknown>, proof: string | null = authorization.token) =>
+                    app.inject({ method: 'POST', url: grantsPath, payload: { sessionId, machineId, installationId, ...payload },
+                        headers: { authorization: `Bearer ${bearer}`, ...(proof ? { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: proof } : {}) } });
+                const picks = () => db.sessionTeamCredentialBinding.findMany({ where: { sessionId }, select: { slotKind: true, resourceId: true, resourceRevision: true } });
+                expect((await send({ operation: 'set', grants: [teamGrant] })).json()).toEqual({ ok: false, error: 'grant_invalid', reason: 'binding_missing' });
+                expect((await send({ operation: 'pick', teamCredentialBindings: [{ ...pick, deliveryMode: 'brokered' }] })).json())
+                    .toEqual({ ok: false, error: 'grant_invalid' });
+                expect((await send({ operation: 'pick', teamCredentialBindings: [pick] }, null)).json()).toEqual({ ok: false, error: 'machine_unavailable' });
+                // The Machine's owner can't record it: their installation may only read this Session's grants.
+                const installedPick = { operation: 'pick', sessionId, machineId, installationId, teamCredentialBindings: [pick] };
+                const pickedByMachine = await app.inject({ method: 'POST', url: grantsPath, payload: installedPick, headers: {
+                    authorization: `Bearer ${installedBearer}`, ...machineHeaders({ authorizationToken: authorization.token,
+                        effectActionId: spawnAction, method: 'POST', path: grantsPath, body: installedPick, privateKey: fixture.keyPair.secretKey }) } });
+                expect(pickedByMachine.statusCode, pickedByMachine.body).toBe(403);
+                expect(pickedByMachine.json()).toMatchObject({ error: 'credential_scope_denied' });
+                // Nor does a start this Home signed for the person's other Session, or the same start signed for someone else.
+                const otherStart = ExternalActionExecutionAuthorizationV1Schema.parse((await shared.mint(spawnAction, shared.spawnInput)).response.json());
+                expect(otherStart.binding).toMatchObject({ accountId: requester.accountId, sessionCredentialGrants: true });
+                const { custodianAccountId: _custodian, installationId: _installation, accountEncryptionMode: _mode, custodianDisplayName: _name,
+                    restrictedTarget: _restricted, sessionCredentialGrants: _grants, ...samePlace } = authorization.binding;
+                const othersStart = await auth.mintExternalActionExecutionAuthorization({ ...samePlace, accountId: classic.id } as never);
+                expect(othersStart.binding).toMatchObject({ accountId: classic.id, machineId, sessionCredentialGrants: true });
+                for (const { token } of [otherStart, othersStart]) {
+                    expect((await send({ operation: 'pick', teamCredentialBindings: [pick] }, token)).json()).toEqual({ ok: false, error: 'machine_unavailable' });
+                }
+                expect(await picks()).toEqual([]);
+                const picked = await send({ operation: 'pick', teamCredentialBindings: [pick] });
+                expect(picked.json(), picked.body).toEqual({ ok: true, grants: [] });
+                expect(await picks()).toEqual([{ slotKind: 'connected_service_purpose:direct', resourceId: resource.id, resourceRevision: resource.revision }]);
+                const teamGranted = await send({ operation: 'set', grants: [teamGrant] });
+                expect(teamGranted.json(), teamGranted.body).toEqual({ ok: true, grants: [teamGrant] });
+
+                // The Machine's owner is outside that Team; the read answers for the person who started the Session.
+                const readTeam = async () => {
+                    const body = { operation: 'read' as const, sessionId, machineId, installationId };
+                    const signedRead = { ...body, proof: signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
+                        payload: { version: 1, accountId: fixture.account.id, machineId, installationId,
+                            sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } } }) };
+                    return (await app.inject({ method: 'POST', url: grantsPath, payload: signedRead, headers: {
+                        authorization: `Bearer ${installedBearer}`, ...machineHeaders({ authorizationToken: authorization.token,
+                            effectActionId: spawnAction, method: 'POST', path: grantsPath, body: signedRead, privateKey: fixture.keyPair.secretKey }) } })).json();
+                };
+                const released = await readTeam();
+                expect(released).toMatchObject({ ok: true, grants: expect.arrayContaining([teamGrant, connectedGrant]) });
+                expect(released).not.toHaveProperty('withheld');
+                await db.teamMembership.delete({ where: { id: credentialTeam.membership.id } });
+                expect(await readTeam()).toEqual({ ok: true, grants: [connectedGrant], withheld: [{ subject: teamSubject, reason: 'access_removed' }] });
+
                 // Another person with Use on the same Machine reaches neither the Session nor its grants.
                 const other = await auth.createToken(classic.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
                 expect((await publish(other, authorization.token)).json()).toEqual({ ok: false, error: 'session_unavailable' });
@@ -4222,6 +4286,321 @@ describe("external Action execution authorization", () => {
                     headers: { authorization: `Bearer ${other}` } })).statusCode).toBe(404);
             } finally { await app.close(); }
         });
+
+        /**
+         * The whole Team pick journey on a teammate's Full Machine: the member's real CLI sender, the real Home,
+         * and the real Machine ingress and Restricted launch in one process. Substituted boundaries: the Home→daemon
+         * network hop (forwardRpc), the Home→Machine readiness socket (an onResponse hook after each grant `set`),
+         * the custodian's live source read (its fixture snapshot feeds the real direct-material reconcile), and the
+         * connected-account plugin runtime (writes the credential it is handed into env). Spawning the Agent child
+         * stays out: the env the real Session grant owner materializes is the "agent gets it" boundary.
+         */
+        async function startWithTeamPick(variant: 'direct' | 'member removed before the pick' | 'member removed after publication' | 'brokered') {
+            const { readOrCreateInstallationIdentity } = await import('../../../../../../cli/src/daemon/identity/store');
+            const { readInstallationXWingPublicKey } = await import('../../../../../../cli/src/daemon/identity/readInstallationXWingPublicKey');
+            const { createHostActionOperationRuntime } = await import('../../../../../../cli/src/daemon/actionOperations/createHostActionOperationRuntime');
+            const { commitDaemonLaunchSession } = await import('../../../../../../cli/src/daemon/spawn/commitDaemonLaunchSession');
+            const { resolveScopedSessionCredentialRefusal } = await import('../../../../../../cli/src/daemon/spawn/scopedSessionLaunch');
+            const { resolveSessionStartupTimeoutMs } = await import('../../../../../../cli/src/daemon/spawn/waitForSessionWebhook');
+            const { createSessionGrantConnectedAccounts } = await import('../../../../../../cli/src/daemon/connectedServices/sessionGrants/sessionGrantConnectedAccounts');
+            const { reconcileTeamCredentialDirectMaterial } = await import('../../../../../../cli/src/daemon/connectedServices/directMaterial/reconcileTeamCredentialDirectMaterial');
+            const { SessionSpawnNewActionInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+            const { TeamCredentialDirectMaterialPreparationResponseV1Schema, TeamCredentialDirectMaterialUpsertResponseV1Schema } = await import('@happier-dev/protocol/teams');
+            const { PluginConnectedAccountDescriptorContributionV2Schema } = await import('@happier-dev/protocol/connect/plugin-connected-account-authentication-v2');
+            const { registerTeamCredentialResourceRoutes } = await import('@/app/teams/credentials/registerTeamCredentialResourceRoutes');
+            const { createTeamDirectActionMaterialFixture } = await import('@/app/teams/credentials/directActionMaterial.testkit');
+            type Launch = Awaited<ReturnType<typeof commitDaemonLaunchSession>>;
+            const teamsEnv = { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1' };
+            vi.stubEnv('HAPPIER_FEATURE_TEAMS__ENABLED', '1');
+            vi.stubEnv('HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED', '1');
+            const grantsPathPattern = /^\/v1\/sessions\/([^/]+)\/machine-secret-grants$/;
+            const readiness = new Map<string, Set<(source: 'publication') => void>>();
+            const events: Array<Readonly<{ operation: string; sessionId: string; grantsBefore?: number }>> = [];
+            const materialOpens: Array<Readonly<{ method: string; userId: string | undefined; url: string }>> = [];
+            const launches: Launch[] = [];
+            let credentialTeam: Awaited<ReturnType<typeof createTeamDirectActionMaterialFixture>> | undefined;
+            let machineSide: ((request: ExternalActionDaemonDispatchRequest, machineAdmission: unknown) => Promise<unknown>) | undefined;
+            const daemonTransport = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
+                forwardRpc: async ({ callParams, machineAdmission }) => {
+                    if (!machineSide) throw new Error('The Machine is not installed yet');
+                    return { ok: true, result: await machineSide(callParams as ExternalActionDaemonDispatchRequest, machineAdmission) as never };
+                } });
+            const shared = await sharedFullMachine('plain', 'account', 'view', { daemonTransport, configure: routes => {
+                registerTeamCredentialResourceRoutes(routes, { ...process.env, ...teamsEnv });
+                routes.addHook('preHandler', async (request: FastifyRequest) => {
+                    const sessionId = grantsPathPattern.exec(request.url.split('?')[0]!)?.[1];
+                    const operation = sessionId && request.method === 'POST' ? Reflect.get(Object(request.body), 'operation') : undefined;
+                    // The member leaves the Team after the Machine created the Session, before their pick is recorded.
+                    if (operation === 'pick' && variant === 'member removed before the pick' && credentialTeam) {
+                        await db.teamMembership.delete({ where: { id: credentialTeam.membership.id } });
+                    }
+                    if (sessionId && operation === 'set') {
+                        events.push({ operation, sessionId, grantsBefore: await db.machineSecretGrant.count({ where: { sessionId } }) });
+                    }
+                });
+                routes.addHook('onResponse', async (request: FastifyRequest) => {
+                    if (request.url.includes('/direct-material')) {
+                        materialOpens.push({ method: request.method, userId: request.userId, url: request.url });
+                    }
+                    const sessionId = grantsPathPattern.exec(request.url.split('?')[0]!)?.[1];
+                    const operation = sessionId && request.method === 'POST' ? Reflect.get(Object(request.body), 'operation') : undefined;
+                    if (!sessionId || typeof operation !== 'string' || operation === 'read') return;
+                    if (operation !== 'set') events.push({ operation, sessionId });
+                    if (operation !== 'set') return;
+                    // The member leaves the Team after the grant was published, before the Machine reads it.
+                    if (variant === 'member removed after publication' && credentialTeam) {
+                        await db.teamMembership.delete({ where: { id: credentialTeam.membership.id } });
+                    }
+                    // Home tells the installed Machine a grant was published (its socket, substituted here).
+                    for (const listener of readiness.get(sessionId) ?? []) listener('publication');
+                });
+            } });
+            const { app, fixture, requester, machineId, homeId } = shared;
+            const envBefore = snapshotEnv();
+            const machineHome = await mkdtemp(join(tmpdir(), 'happier-team-pick-machine-'));
+            try {
+                const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+                // The teammate's Full Machine: its own CLI home, installation keys and registration, installed for its owner.
+                const machineServerId = 'team-pick-machine';
+                applyEnvValues({ HAPPIER_HOME_DIR: machineHome, HAPPIER_ACTIVE_SERVER_ID: machineServerId, HAPPIER_SERVER_URL: serverHttpBaseUrl });
+                reloadConfiguration();
+                const installation = await readOrCreateInstallationIdentity();
+                const installationPrivateKey = new Uint8Array(Buffer.from(installation.privateKey, 'base64url'));
+                await db.machine.update({ where: { id: machineId }, data: { installationId: installation.installationId,
+                    installationPublicKey: new Uint8Array(Buffer.from(installation.publicKey, 'base64url')),
+                    installationXWingPublicKey: Buffer.from(await readInstallationXWingPublicKey(installation), 'base64url'),
+                    lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 2, operationProtocolCapabilities: {
+                        requesterExecutionIsolation: { protocolVersions: [1] }, externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+                await updateMachineRegistration(current => ({ ...current, accountId: fixture.account.id, machineId, confirmedByServer: true }));
+                const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
+                await db.machine.update({ where: { id: machineId }, data: { signInId: signIn.id } });
+                const machineCredentials = { token: await auth.createToken(fixture.account.id, undefined,
+                    { kind: 'terminal', authority: 'account_automation', signIn: { existing: signIn.id } }), encryption: null };
+                const operations = createHostActionOperationRuntime({ serverId: homeId, machineId,
+                    resolveAccountId: async () => fixture.account.id, generateOperationId: () => crypto.randomUUID() });
+                const spawnFailure = (result: Readonly<{ errorCode: string; errorDetail?: Readonly<{ kind: string; code?: string }> }>) =>
+                    ({ ok: false as const, errorCode: result.errorCode,
+                        error: result.errorDetail?.kind === 'launch_error' && result.errorDetail.code ? result.errorDetail.code : result.errorCode });
+                const executor = { execute: async (actionId: string, actionInput: unknown, context?: Parameters<Parameters<typeof executeExternalAction>[0]['executor']['execute']>[2]) => {
+                    if (actionId !== spawnAction) throw new Error(`Unexpected Machine Action ${actionId}`);
+                    const authorization = context?.externalActionExecutionAuthorization;
+                    if (!authorization) throw new Error('The Machine received no admitted start');
+                    const spawn = SessionSpawnNewActionInputV2Schema.parse(actionInput);
+                    // The installed launch's one admission of the credentials a scoped start names.
+                    const refusal = await resolveScopedSessionCredentialRefusal({ agentId: 'codex',
+                        registry: { contributes: { agentDefinitionsById: new Map() }, acquireAgentCatalogEntry: async () => undefined } as never,
+                        connectedServices: spawn.connectedServices as never, environmentVariables: {}, grantedSecrets: undefined,
+                        sessionCredentialGrants: authorization.binding.sessionCredentialGrants === true,
+                        teamCredentialBindings: spawn.teamCredentialBindings as never });
+                    if (refusal) return spawnFailure(refusal);
+                    return await operations.observeExecution({ actionId: spawnAction, input: { ...Object(actionInput), observeSessionCommit: true },
+                        execute: async operation => {
+                            // Nothing will be published for a refused pick, so that launch ends with its own startup time.
+                            const startupDeadline = Date.now() + (variant === 'member removed before the pick' ? 20_000 : resolveSessionStartupTimeoutMs());
+                            const launch = await commitDaemonLaunchSession({
+                                api: { getOrCreateSession: async () => { throw new Error('An installed birth must use the exact signed POST'); } },
+                                credentials: machineCredentials, directory: '/workspace',
+                                onRestrictedBirthReadiness: (sessionId, listener) => {
+                                    const listeners = readiness.get(sessionId) ?? new Set();
+                                    listeners.add(listener);
+                                    readiness.set(sessionId, listeners);
+                                    return () => { listeners.delete(listener); };
+                                },
+                                options: { directory: '/workspace', connectedServices: spawn.connectedServices,
+                                    teamCredentialBindings: spawn.teamCredentialBindings,
+                                    projectSetupOperation: { ...operation, remainingStartupMs: () => Math.max(0, startupDeadline - Date.now()) },
+                                    spawnActionContext: { externalActionExecutionAuthorization: authorization } } as never });
+                            launches.push(launch);
+                            // The Agent child launch is outside this journey.
+                            return launch.ok ? { ok: false, errorCode: 'fixture_launch_boundary', error: 'fixture_launch_boundary' }
+                                : spawnFailure(launch.result);
+                        } });
+                } };
+                machineSide = async (request, machineAdmission) => {
+                    const result = await executeExternalAction({ actionId: request.actionId, envelope: request.envelope,
+                        principal: request.principal, executionAuthorization: request.executionAuthorization,
+                        currentMachineId: machineId, currentInstallationId: installation.installationId,
+                        currentAccountId: fixture.account.id, currentServerId: machineServerId, currentServerHttpBaseUrl: serverHttpBaseUrl,
+                        externalActionMachineRequestPrivateKey: installationPrivateKey,
+                        ...(machineAdmission ? { machineAdmission: machineAdmission as never } : {}),
+                        verifyExecutionAuthorization: proof => verifyExternalActionExecutionAuthorizationCurrent({ ...proof,
+                            privateKey: installationPrivateKey, installationId: installation.installationId, serverHttpBaseUrl }),
+                        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: machineCredentials, serverApiUrl: serverHttpBaseUrl }),
+                        executor: executor as never });
+                    if (result.kind !== 'response') throw new Error(`The Machine ingress refused: ${JSON.stringify(result)}`);
+                    return createExternalActionDaemonDispatchResponse(result.prepared);
+                };
+
+                // The Team the member belongs to and the Machine's owner does not; its custodian shares a connected account.
+                credentialTeam = await createTeamDirectActionMaterialFixture({ recipientAccountId: requester.accountId, homeServerIdentityId: homeId,
+                    deliveryMode: variant === 'brokered' ? 'brokered' : 'direct' });
+                const { resource, sourceAccount, purpose } = credentialTeam;
+                expect(await db.teamMembership.count({ where: { teamId: credentialTeam.team.id, accountId: fixture.account.id } })).toBe(0);
+                expect(new Set([requester.accountId, fixture.account.id, credentialTeam.custodian.id]).size).toBe(3);
+                if (variant !== 'brokered') {
+                    // The custodian's own device seals the shared account to each member through the real reconcile.
+                    const custodianToken = await auth.createToken(credentialTeam.custodian.id, undefined,
+                        { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                    const materialUrl = `${serverHttpBaseUrl}/v2/teams/${credentialTeam.team.id}/credential-resources/${resource.id}/direct-material`;
+                    const custodianHeaders = { Authorization: `Bearer ${custodianToken}`, 'Content-Type': 'application/json' };
+                    const reconciled = await reconcileTeamCredentialDirectMaterial({ teamId: credentialTeam.team.id, resourceId: resource.id,
+                        sourceMemberKey: credentialTeam.sourceMemberKey,
+                        fetchPreparation: async ({ cursor }) => TeamCredentialDirectMaterialPreparationResponseV1Schema.parse(await (await fetch(
+                            `${materialUrl}?view=preparation&sourceMemberKey=${credentialTeam!.sourceMemberKey}${cursor ? `&cursor=${cursor}` : ''}`,
+                            { headers: custodianHeaders })).json()),
+                        resolveSourceSnapshot: async () => ({ currentness: { sourceMember: credentialTeam!.payload.sourceMember,
+                            sourceVersion: credentialTeam!.sourceVersion, isCurrent: async () => true }, material: credentialTeam!.payload.material }) as never,
+                        upsert: async body => TeamCredentialDirectMaterialUpsertResponseV1Schema.parse(await (await fetch(materialUrl,
+                            { method: 'PUT', headers: custodianHeaders, body: JSON.stringify(body) })).json()),
+                        withdrawPublication: async body => ({ ok: (await fetch(materialUrl,
+                            { method: 'DELETE', headers: custodianHeaders, body: JSON.stringify(body) })).ok }) });
+                    expect(reconciled, JSON.stringify(reconciled)).toMatchObject({ ok: true });
+                    materialOpens.length = 0;
+                }
+
+                // The member starts on the teammate's Machine from their own CLI, picking the Team account for its purpose.
+                // It asks for the accepted receipt, as the composer and a Workflow start do; the launch is read from the Machine.
+                const placement = { serverId: homeId, machineId };
+                const serviceId = `${sourceAccount.service.pluginId}/${sourceAccount.service.localId}`;
+                const input = { creationKey: crypto.randomUUID(), executionTarget: placement, sessionPlacement: { kind: 'machine', target: placement },
+                    directory: { kind: 'path', path: '/workspace' }, permissionMode: 'default', observeSessionCommit: true,
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    connectedServices: { v: 2, bindingsByServiceId: { [serviceId]: variant === 'brokered'
+                        ? { source: 'team_resource', resourceId: resource.id, deliveryMode: 'brokered' }
+                        : { source: 'team_resource', resourceId: resource.id, deliveryMode: 'direct', disclosedMember: sourceAccount } } },
+                    teamCredentialBindings: [{ v: 1, slot: { kind: 'connected_service_purpose', purpose }, resourceId: resource.id,
+                        expectedResourceRevision: resource.revision, deliveryMode: variant === 'brokered' ? 'brokered' : 'direct',
+                        teamId: credentialTeam.team.id }] };
+                expect(SessionSpawnNewActionInputV2Schema.safeParse(input).success, JSON.stringify(SessionSpawnNewActionInputV2Schema.safeParse(input).error)).toBe(true);
+                const requesterBearer = await auth.createToken(requester.accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                const picksBefore = await db.sessionTeamCredentialBinding.count();
+                const grantsBefore = await db.machineSecretGrant.count();
+                const started = await dispatchOriginalAccountAction({ actionId: spawnAction, requestId: crypto.randomUUID(), input,
+                    target: { kind: 'machine', machineId }, serverHttpBaseUrl, serverIdentityId: homeId, authority: 'present_user',
+                    restrictedSpawnBeforeActionSelection: [], credentials: { token: requesterBearer, credentialProvenance: 'stored_session',
+                        encryption: { type: 'dataKey', publicKey: requester.retiredContent.publicKey,
+                            machineKey: requester.retiredContent.secretKey, contentRoot: requester.rotatedRoot } } });
+                // The Machine's launch settles after the member's publication; wait for that one launch.
+                if (variant === 'member removed before the pick' || started && 'ok' in started && started.ok) await vi.waitFor(() => expect(launches).toHaveLength(1), { timeout: 60_000 });
+                const sessions = await db.session.findMany({ where: { accountId: requester.accountId }, select: { id: true } });
+                return { shared, credentialTeam, started, launches, events, materialOpens, sessions,
+                    picks: await db.sessionTeamCredentialBinding.findMany({ where: { sessionId: { in: sessions.map(({ id }) => id) } },
+                        select: { sessionId: true, slotKind: true, resourceId: true, resourceRevision: true } }),
+                    picksAdded: await db.sessionTeamCredentialBinding.count() - picksBefore,
+                    grantsAdded: await db.machineSecretGrant.count() - grantsBefore,
+                    /** The Session grant owner the launch hands the opened grants to, with a fixture plugin runtime writing what it is handed into env. */
+                    materialize: async (launch: Extract<Launch, { ok: true }>) => {
+                        const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({ id: sourceAccount.service.localId, title: 'Cloud',
+                            authentication: { defaultModeId: 'api-key', modes: [{ id: 'api-key', kind: 'manual', outcomeReconciliation: 'none',
+                                fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }] }] } });
+                        const registry = {
+                            resolveConnectedAccountRuntime: async () => ({ ref: sourceAccount.service, occurrenceId: 'cloud:1',
+                                sourceCustody: { kind: 'host' }, descriptor, runtime: {}, isCurrent: () => true }),
+                            connectedAccountRuntimeInvoker: {
+                                invokeAuthentication: async () => { throw new Error('Unexpected authentication'); },
+                                invokeEstablished: async (call: { context: { credentials: { get(key: string): Promise<string | null> } } }) =>
+                                    ({ kind: 'environment', env: { CLOUD_TOKEN: String(await call.context.credentials.get('token')) } }),
+                            },
+                        };
+                        const { owner } = createSessionGrantConnectedAccounts({
+                            grants: launch.session.restrictedConnectedServices ?? new Map(),
+                            ...(launch.session.restrictedTeamCredentials ? { teamCredentials: launch.session.restrictedTeamCredentials } : {}),
+                            reloadController: { acquireRuntimeRegistry: async () => ({ registry: registry as never, release: async () => {} }),
+                                isRuntimeRegistryCurrent: () => true } });
+                        const lease = owner.activateSessionPurposeBindings({ sessionId: launch.session.sessionId, purposes: [purpose],
+                            bindings: [{ purpose, target: { kind: 'account', account: sourceAccount } }],
+                            directMaterialOrigins: [{ purpose, teamId: credentialTeam!.team.id, resourceId: resource.id, disclosedMember: sourceAccount }] });
+                        try {
+                            return await owner.materialize({ purpose, serviceRefs: [sourceAccount.service], assertGenerationCurrent: () => undefined,
+                                sessionId: launch.session.sessionId, signal: new AbortController().signal,
+                                request: { kind: 'environment', keys: ['CLOUD_TOKEN'] } });
+                        } finally { lease.dispose(); }
+                    },
+                    close: async () => {
+                        try { await app.close(); } finally {
+                            vi.unstubAllEnvs();
+                            restoreEnv(envBefore);
+                            reloadConfiguration();
+                            await rm(machineHome, { recursive: true, force: true });
+                        }
+                    } };
+            } catch (error) {
+                try { await app.close(); } finally {
+                    vi.unstubAllEnvs();
+                    restoreEnv(envBefore);
+                    reloadConfiguration();
+                    await rm(machineHome, { recursive: true, force: true });
+                }
+                throw error;
+            }
+        }
+
+        it('delivers a member\'s direct Team pick from their CLI to the Agent environment on a teammate\'s Full Machine', async () => {
+            const journey = await startWithTeamPick('direct');
+            try {
+                const { started, launches, credentialTeam, shared, sessions } = journey;
+                const diagnostics = JSON.stringify({ started, launches: launches.map(launch => launch.ok ? { ok: true } : launch.result),
+                    events: journey.events, materialOpens: journey.materialOpens });
+                expect(started, diagnostics).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted' } });
+                const sessionId = (started as { result: { sessionId: string } }).result.sessionId;
+                expect(sessions.map(({ id }) => id)).toEqual([sessionId]);
+                // Home created the pick row from the member's own request, then held the grant until the set.
+                expect(journey.picks, diagnostics).toEqual([{ sessionId, slotKind: 'connected_service_purpose:direct',
+                    resourceId: credentialTeam.resource.id, resourceRevision: credentialTeam.resource.revision }]);
+                expect(journey.picksAdded).toBe(1);
+                expect(journey.events.map(({ operation }) => operation), diagnostics).toEqual(['pick', 'set']);
+                expect(journey.events.find(({ operation }) => operation === 'set')?.grantsBefore).toBe(0);
+                expect(journey.grantsAdded).toBe(1);
+                // Only the member opened the Team material; the Machine's owner, outside the Team, never did.
+                expect(journey.materialOpens.length, diagnostics).toBeGreaterThan(0);
+                expect(journey.materialOpens.every(({ userId }) => userId === shared.requester.accountId), diagnostics).toBe(true);
+                const launch = launches[0];
+                if (!launch?.ok) throw new Error(`The Machine refused the launch: ${diagnostics}`);
+                expect(launch.session.sessionId).toBe(sessionId);
+                expect(launch.session.restrictedTeamCredentials, diagnostics).toEqual([expect.objectContaining({
+                    pick: expect.objectContaining({ resourceId: credentialTeam.resource.id, deliveryMode: 'direct' }),
+                    disclosedMember: credentialTeam.sourceAccount })]);
+                await expect(journey.materialize(launch)).resolves.toEqual({ kind: 'environment', env: { CLOUD_TOKEN: 'shared-token' } });
+            } finally { await journey.close(); }
+        }, 180_000);
+
+        it('tells the member the Team\'s reason when Home refuses their pick, and delivers nothing', async () => {
+            const journey = await startWithTeamPick('member removed before the pick');
+            try {
+                const { started, launches } = journey;
+                const diagnostics = JSON.stringify({ started, launches: launches.map(launch => launch.ok ? { ok: true } : launch.result),
+                    events: journey.events });
+                expect(started, diagnostics).toMatchObject({ ok: false, failureCause: { errorCode: 'team_credential_access_removed' } });
+                expect(journey.events.map(({ operation }) => operation), diagnostics).toEqual(['pick']);
+                expect({ picksAdded: journey.picksAdded, grantsAdded: journey.grantsAdded }).toEqual({ picksAdded: 0, grantsAdded: 0 });
+                expect(launches, diagnostics).toMatchObject([{ ok: false }]);
+            } finally { await journey.close(); }
+        }, 180_000);
+
+        it('refuses the launch with the Team\'s reason when the member leaves the Team after publishing the pick', async () => {
+            const journey = await startWithTeamPick('member removed after publication');
+            try {
+                const { started, launches } = journey;
+                const diagnostics = JSON.stringify({ started, launches: launches.map(launch => launch.ok ? { ok: true } : launch.result),
+                    events: journey.events });
+                expect(started, diagnostics).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted' } });
+                expect(journey.picksAdded, diagnostics).toBe(1);
+                expect(launches, diagnostics).toEqual([{ ok: false, result: expect.objectContaining({
+                    errorDetail: expect.objectContaining({ code: 'team_credential_access_removed' }) }) }]);
+            } finally { await journey.close(); }
+        }, 180_000);
+
+        it('refuses a brokered Team pick before the Machine creates or seals anything', async () => {
+            const journey = await startWithTeamPick('brokered');
+            try {
+                const diagnostics = JSON.stringify({ started: journey.started, events: journey.events });
+                expect(journey.started, diagnostics).toMatchObject({ ok: false });
+                expect(journey.sessions).toEqual([]);
+                expect(journey.launches).toEqual([]);
+                expect(journey.events).toEqual([]);
+                expect({ picksAdded: journey.picksAdded, grantsAdded: journey.grantsAdded }).toEqual({ picksAdded: 0, grantsAdded: 0 });
+            } finally { await journey.close(); }
+        }, 180_000);
 
         it('refuses a Full installation whose custodian signature does not match its registered keys', async () => {
             const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
@@ -4750,6 +5129,14 @@ describe("external Action execution authorization", () => {
                 payload: { type: 'machine-session-birth-published', sessionId },
             }]);
             await expect(notices[0]?.committed).resolves.toBe(1);
+            // This start was signed without credential grants, so the person's own request can't record a Team pick either.
+            const { createTeamDirectActionMaterialFixture } = await import('@/app/teams/credentials/directActionMaterial.testkit');
+            const picked = await createTeamDirectActionMaterialFixture({ recipientAccountId: requester.id, homeServerIdentityId: homeId });
+            const unsignedPick = await app.inject({ method: 'POST', url: grantPath, headers: publicationProof, payload: { operation: 'pick', ...target,
+                teamCredentialBindings: [{ v: 1, slot: picked.input.slot, resourceId: picked.resource.id,
+                    expectedResourceRevision: picked.resource.revision, deliveryMode: 'direct', teamId: picked.team.id }] } });
+            expect(unsignedPick.json(), unsignedPick.body).toEqual({ ok: false, error: 'grant_invalid' });
+            expect(await db.sessionTeamCredentialBinding.count({ where: { sessionId } })).toBe(0);
 
             const grantRead = (id: string, signingAccountId = fixture.account.id) => {
                 const body = { operation: 'read' as const, sessionId: id, machineId, installationId };

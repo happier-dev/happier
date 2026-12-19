@@ -5,6 +5,7 @@ import { beginDaemonSessionStarting, type DaemonSessionStarting } from './daemon
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { pickDefinedSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 
 import type { ApiClient } from '@/api/api';
@@ -39,7 +40,7 @@ import { isScopedSessionLaunch } from './scopedSessionLaunch';
 import { readRestrictedDaemonSessionEnvironment, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
 import { resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
-  readRestrictedSpawnSavedSecretSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+  readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 
@@ -62,6 +63,8 @@ export type CommittedDaemonLaunchSession = Readonly<{
   restrictedEnvironment?: Readonly<Record<string, string>>;
   /** Each picked connected account's credential, opened from this Session's own grant; never read from an Account. */
   restrictedConnectedServices?: RestrictedDaemonSessionGrants['connectedServices'];
+  /** Each direct Team pick's material, opened by the member's device and sealed to this Session; never read from an Account. */
+  restrictedTeamCredentials?: RestrictedDaemonSessionGrants['teamCredentials'];
 }>;
 
 /**
@@ -118,9 +121,14 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const connectedSelection = connectedServices.success
       ? readRestrictedSpawnConnectedServiceSelectionV1({ binding: authorization.binding, connectedServices: connectedServices.data })
       : null;
-    if (!authority || !selection || !connectedSelection) return refuse();
+    const teamSelection = connectedServices.success
+      ? readRestrictedSpawnTeamDirectSelectionV1({ binding: authorization.binding, connectedServices: connectedServices.data,
+        teamCredentialBindings: options.teamCredentialBindings })
+      : null;
+    if (!authority || !selection || !connectedSelection || !teamSelection) return refuse();
     // A picked connected account materializes under this new Session's own identity, as an ordinary birth's does.
-    const mintedIdentity = connectedSelection.length > 0 ? resolveConnectedServiceMaterializationIdentityForSpawn({ options }) : undefined;
+    const mintedIdentity = connectedSelection.length > 0 || teamSelection.length > 0
+      ? resolveConnectedServiceMaterializationIdentityForSpawn({ options }) : undefined;
     const birth = await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
       metadata: buildCommittedLaunchMetadata({ options, directory: input.directory,
         agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
@@ -135,10 +143,12 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     offerBirthReceipt(birth.sessionId);
     await bindingWork;
     const grants = await readRestrictedDaemonSessionEnvironment({
-      sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, signal,
+      sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
     if (grants === null) return refuse();
+    // The Team owner's reason passes through as the refusal, so the member sees why their pick was not delivered.
+    if ('withheld' in grants) return { ok: false as const, result: projectSpawnValidationFailure(teamCredentialRefusalCodeV1(grants.withheld)) };
     const attach = await resolveRestrictedDaemonSessionAttach({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
     });
@@ -157,6 +167,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       sessionId: birth.sessionId, created: birth.created, sessionCreationOutcome: creationOutcome,
       restrictedEnvironment: grants.environment,
       ...(grants.connectedServices.size > 0 ? { restrictedConnectedServices: grants.connectedServices } : {}),
+      ...(grants.teamCredentials.length > 0 ? { restrictedTeamCredentials: grants.teamCredentials } : {}),
       attachPayload: { ...attach.attachPayload,
         restrictedSessionRuntime: { sessionId: birth.sessionId, machineId: authorization.binding.machineId,
           accountId: authorization.binding.accountId, serverId: authority.projection.serverId,

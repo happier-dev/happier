@@ -11,6 +11,7 @@ import {
     listSessionRefreshImportsInTx,
     settleSessionRefreshImportInTx,
 } from "@/app/session/secretGrants/sessionSecretGrants";
+import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
 import { isNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
@@ -35,6 +36,7 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         const proof = request.headers[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER];
         const actor = { accountId: request.userId, presentUserIssuer: isNonMachinePresentUserSignIn(request),
             ...(typeof proof === 'string' ? { restrictedSpawnPublicationProof: proof } : {}),
+            ...(request.body.operation === "pick" ? { authentication: readSessionAccessAuthenticationFromRequest(request) } : {}),
             ...(restricted?.kind === "selected_grants" ? { installedReaderAccountId: restricted.custodianAccountId } : {}) };
         const access = (tx: Parameters<typeof accessSessionSecretGrantsInTx>[0]) =>
             accessSessionSecretGrantsInTx(tx, actor, request.body);

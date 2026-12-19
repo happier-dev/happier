@@ -664,7 +664,11 @@ describe('captured Account Action response decoding', () => {
         expect(asked()).toEqual([`/v1/actions/${onMachine[0]}/execution-authorization`, '/v1/actions/session.goal.set/execution-authorization']);
     });
 
-    it.each(['caller', 'composer', 'Account retirement', 'caller cancellation'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+        const teamPick = caller === 'Team pick' || caller === 'refused Team pick';
+        const { composeConnectedServiceTeamCredentialBindingIntents } = await import('@/components/sessions/new/modules/connectedServicesNewSessionBindings');
+        const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1 } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
         const { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
         const { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
@@ -717,6 +721,7 @@ describe('captured Account Action response decoding', () => {
             if (!restrictedSpawnBeforeActionSelection) return { status: 403, body: { error: 'credential_scope_denied' } };
             return { body: { v: 1, token: 'home-restricted-birth', binding: { ...root, machineId, installationId,
                 custodianAccountId: recipient.accountId, accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection,
+                ...(teamPick ? { sessionCredentialGrants: true as const } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding, custodianRecipient } } };
         } });
@@ -755,9 +760,55 @@ describe('captured Account Action response decoding', () => {
             return { body: { success: true } };
         } });
         const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
-        homes.answer(serverId, `POST ${grantPath}`, { select: body => {
+        // A Team account shared with this person directly, picked in New Session through the app's own pick owner.
+        const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const disclosedMember = { service, accountId: 'team-account' };
+        const selection = { source: 'team_resource' as const, resourceId: 'team-resource', deliveryMode: 'direct' as const, disclosedMember };
+        const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selection } };
+        const teamCredentialBindings = composeConnectedServiceTeamCredentialBindingIntents({ consumer: agent,
+            declarations: [{ purpose: 'model-inference', service }], bindings: connectedServices, resources: [{
+                id: 'team-resource', teamId: 'team', displayName: { content: { t: 'plain', v: 'Team' }, recipientEnvelope: null, legacyPlaintext: true },
+                sourceOwnerDisplayName: null, resourceRevision: 5, readiness: { kind: 'available' }, accessLevel: 'use_direct',
+                connectedServiceSelections: [selection] } as never] });
+        const payload = { v: 1 as const, domain: 'happier.team-credential-direct-material' as const, homeServerIdentityId: homeId, teamId: 'team',
+            resourceId: 'team-resource', resourceRevision: 5, recipientAccountId: binding.accountId,
+            sourceMember: { kind: 'connected_account' as const, service, connectedAccountId: 'team-account' }, sourceVersion: 'source-version',
+            material: { kind: 'qualified_connected_account' as const, credential: { v: 1 as const, values: { accessToken: 'team-value' } },
+                configuration: null, authenticationModeId: 'chatgpt' } };
+        const requester = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(requesterSecret)));
+        const published: string[] = [];
+        const materialPath = '/v2/teams/team/credential-resources/team-resource/direct-material';
+        homes.answer(serverId, `POST ${materialPath}`, { select: body => {
+            published.push('open');
+            expect(body).toEqual({ consumer: { kind: 'session', sessionId }, resourceId: 'team-resource',
+                slot: teamCredentialBindings[0]?.slot, disclosedMember });
+            return { body: { status: 'ready', recipientMode: 'e2ee',
+                stored: createTeamCredentialDirectMaterialOtherV1({ payload, recipientPublicKey: requester.publicKey, kem: installedKem, randomBytes: getRandomBytes }),
+                expected: { homeServerIdentityId: homeId, teamId: 'team', resourceId: 'team-resource', resourceRevision: 5,
+                    recipientAccountId: binding.accountId, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(payload.sourceMember),
+                    sourceVersion: 'source-version' } } };
+        } });
+        homes.answer(serverId, `POST ${grantPath}`, { select: async body => {
             expect(homes.requestsFor(accessPath)).toHaveLength(1);
-            expect(body).toEqual({ operation: 'set', machineId, installationId, sessionId, grants: [] });
+            const grantRequest = SessionSecretGrantRequestV1Schema.parse(body);
+            published.push(grantRequest.operation);
+            if (grantRequest.operation === 'pick') {
+                expect(grantRequest).toEqual({ operation: 'pick', machineId, installationId, sessionId, teamCredentialBindings });
+                return caller === 'refused Team pick' ? { status: 400, body: { ok: false, error: 'grant_invalid', reason: 'access_removed' } }
+                    : { body: { ok: true, grants: [] } };
+            }
+            if (!teamPick) {
+                expect(body).toEqual({ operation: 'set', machineId, installationId, sessionId, grants: [] });
+                return { body: { ok: true, grants: [] } };
+            }
+            if (grantRequest.operation !== 'set') throw new Error('Expected the sealed Team grant');
+            expect(grantRequest.grants.map(grant => grant.credential)).toEqual([
+                { kind: 'teamCredential', teamId: 'team', resourceId: 'team-resource', resourceRevision: 5 }]);
+            // Only the installed Machine opens it, and it gets exactly the Team's payload.
+            await expect(openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, grant: grantRequest.grants[0]!,
+                machineId, installationId, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) }))
+                .resolves.toEqual({ kind: 'teamCredential', payload });
             return { body: { ok: true, grants: [] } };
         } });
         const cancellation = new AbortController();
@@ -782,12 +833,27 @@ describe('captured Account Action response decoding', () => {
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    ...(teamPick ? { connectedServices, teamCredentialBindings } : {}),
                 })), ...(caller === 'composer' ? { observeSessionCommit: true } : {}) } });
-            if (cancelsCaller) await expect(result).rejects.toMatchObject({ name: 'AbortError' });
-            else await expect(result).resolves.toMatchObject(retiresAccount
-                ? { ok: false, errorCode: 'action_account_scope_changed' }
-                : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
-            expect(homes.requestsFor(grantPath)).toHaveLength(retiresAccount || cancelsCaller ? 0 : 1);
+            if (caller === 'refused Team pick') {
+
+                const refusal = await result;
+                // The person reads the Team's own reason, and nothing was opened or delivered.
+                expect(refusal).toMatchObject({ ok: false, errorCode: 'outcome_unknown', failureCause: { errorCode: 'team_credential_access_removed' } });
+                const { resolveSessionSpawnNewActionFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
+                if (!refusal || refusal.ok) throw new Error('Expected the refused pick');
+                // Home had already accepted the start, so the message says the Session exists.
+                expect(resolveSessionSpawnNewActionFailureMessage(refusal)).toBe([t('session.startFailure.teamCredentialSessionCreated'),
+                    t('session.startFailure.teamCredentialBinding.access_removed')].join(' '));
+            } else if (cancelsCaller) {
+                await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+            } else {
+                await expect(result).resolves.toMatchObject(retiresAccount
+                    ? { ok: false, errorCode: 'action_account_scope_changed' }
+                    : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
+            }
+            expect(published).toEqual(retiresAccount || cancelsCaller ? [] : caller === 'Team pick' ? ['pick', 'open', 'set']
+                : caller === 'refused Team pick' ? ['pick'] : ['set']);
         } finally { installHomeGovernanceBoundaries(homes); }
     }, 25_000);
 

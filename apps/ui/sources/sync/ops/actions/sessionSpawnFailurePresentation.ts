@@ -9,6 +9,7 @@ import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approva
 import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { SessionCreationCurrentnessFailureV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 
+import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
 import { presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -152,6 +153,15 @@ export function resolveSessionSpawnNewActionFailureMessage(
     if (machineUnsupported) return machineUnsupported;
     const refusal = readSessionSpawnNewFailure(result);
     if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal, result.requestId, codePlacement);
+
+    // Home accepted this start, then refused the person's Team credential for it: the Session exists.
+    const cause = result.failureCause;
+    if (cause && !('kind' in cause) && cause.phase === 'external_action.session_birth.publish'
+        && cause.errorCode?.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)) {
+        const reason = readTeamCredentialRefusalCodeV1(cause.errorCode);
+        return [t('session.startFailure.teamCredentialSessionCreated'),
+            reason ? presentSessionTeamCredentialBindingRejection(reason) : t('session.startFailure.teamCredentialTryAgain')].join(' ');
+    }
 
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
     const message = presentSessionCreationRefusal(result.errorCode) ?? t(key);

@@ -18,12 +18,14 @@ import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/au
 import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectConnectedServiceSessionGrantContentV1, publishRestrictedSpawnSessionV1,
-    readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1,
+    readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -73,6 +75,7 @@ import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sy
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
+import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
 import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
 import { readUiAccountConnectedServiceDeclarations } from '@/sync/domains/connectedServices/accountDeclarations';
 import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
@@ -630,6 +633,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let spawnAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
     let restrictedSessionDataKey: Uint8Array | undefined;
     const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
+    const teamDirectPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamDirectSelectionV1>> = [];
     const invalid = params.invalidResponseCode ?? 'invalid_action_output';
     const custody = params.machineCustody;
     const receivingMachineId = binding.target.kind === 'machine' ? binding.target.machineId : custody?.sessionReceiverMachineId;
@@ -947,6 +951,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const { content } = lent;
                     lentConnectedServices.push({ credential, open: async () => content });
                 }
+                const teamPicks = readRestrictedSpawnTeamDirectSelectionV1({ binding: root, connectedServices: spawnInput.connectedServices,
+                    teamCredentialBindings: spawnInput.teamCredentialBindings });
+                if (!teamPicks) return failure('invalid_parameters');
+                teamDirectPicks.push(...teamPicks);
             }
         }
         let executionAuthorization = signedAuthorization;
@@ -1160,12 +1168,22 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     authorization, installation, sessionId,
                     dataKey: restrictedSessionDataKey, randomBytes: getRandomBytes,
                     checkCurrent: () => { current.assertCurrent(); publishSignal?.throwIfAborted(); },
+                    teamCredentialBindings: teamDirectPicks.map(({ pick }) => pick),
                     selected: [...selection.map(({ ref, credential }) => ({ credential, open: async () => {
                         const revision = credential.resourceRevision;
                         const material = await readSavedSecretReferenceInContext(current, ref, publishSignal,
                             { expectedRevision: revision, requireManage: false });
                         return material.ok && material.revision === revision ? { kind: 'savedSecret' as const, value: material.value } : null;
-                    } })), ...lentConnectedServices],
+                    } })), ...lentConnectedServices, ...teamDirectPicks.map(({ pick, disclosedMember, credential }) => ({ credential, open: async () => {
+                        const teamMaterial = createUiTeamDirectMaterialClient({ request: current.request, readOwnerMaterial: async () =>
+                            (await resolveActionAccountOwnerCrypto(current, publishSignal, 'fresh-authority')).material });
+                        const opened = await teamMaterial.open({ teamId: credential.teamId, resourceId: credential.resourceId,
+                            consumer: { kind: 'session' as const, sessionId }, slot: pick.slot, disclosedMember,
+                            ...(publishSignal ? { signal: publishSignal } : {}) });
+                        if (opened.ok) return { kind: 'teamCredential' as const, payload: opened.payload };
+                        throw new PluginError({ code: 'operationError' in opened ? opened.operationError.error : teamCredentialRefusalCodeV1(opened.reason),
+                            message: 'Shared credential material is unavailable' });
+                    } }))],
                     request: async (method, path, body, publicationHeaders) => {
                         const response = await current.request(path, { method, headers: { ...headers, ...publicationHeaders },
                             body: JSON.stringify(body), signal: publishSignal }, { includeAuth: true, retry: 'none' });

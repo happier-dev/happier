@@ -9720,6 +9720,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       },
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `Ten zespół zezwala dla tego modelu tylko na poziomy ${allowed}, a ten agent obsługuje ${runnable}.`,
+      teamCredentialSessionCreated: "Sesja została utworzona, ale nie udało się jej uruchomić z udostępnionymi danymi logowania zespołu.",
+      teamCredentialTryAgain: "Spróbuj ponownie za chwilę albo rozpocznij nową sesję z innymi danymi logowania.",
       teamCredentialBinding: {
         invalid_input: "Nie udało się odczytać modelu zespołu wybranego dla tej sesji. Wybierz model zespołu ponownie.",
         feature_disabled: "Ten Home nie oferuje modeli zespołu. Wybierz inny model.",

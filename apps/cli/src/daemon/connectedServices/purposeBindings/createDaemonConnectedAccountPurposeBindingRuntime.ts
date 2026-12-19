@@ -36,7 +36,7 @@ import type { PluginAccessSelection } from '@/plugins/store/install/accessScopeR
 import { logger } from '@/ui/logger';
 import { createPurposeTargetResolver } from './resolveTarget';
 import { createCoordinatorInventory } from './coordinatorInventory';
-import { createActionPurposeBindingAdmission, teamDirectMaterialFailure, teamDirectMaterialOperationFailure, type ExecuteTeamCredentialBrokerAction } from './teamDirectMaterialAdmission';
+import { createActionPurposeBindingAdmission, materializeOpenedTeamDirectMaterial, teamDirectMaterialFailure, teamDirectMaterialOperationFailure, type ExecuteTeamCredentialBrokerAction } from './teamDirectMaterialAdmission';
 
 import {
   createActiveAccountSettingsConnectedAccountPurposeBindingStore,
@@ -807,23 +807,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         if ('operationError' in opened) throw teamDirectMaterialOperationFailure(opened.operationError);
         throw teamDirectMaterialFailure(opened.reason, input.account.service);
       }
-      if (
-        opened.payload.material.kind !== 'qualified_connected_account'
-        || opened.payload.sourceMember.kind !== 'connected_account'
-        || opened.payload.sourceMember.connectedAccountId !== input.account.accountId
-        || opened.payload.sourceMember.service.pluginId !== input.account.service.pluginId
-        || opened.payload.sourceMember.service.localId !== input.account.service.localId
-      ) {
-        throw teamDirectMaterialFailure('invalid_material', input.account.service);
-      }
-      const materialization = await params.establishedRuntimeOwner.invokeDirectMaterial({
-        account: input.account,
-        sourceVersion: opened.payload.sourceVersion,
-        material: opened.payload.material,
-        operation: Object.freeze({ kind: 'materialize', request: input.request,
-          ...(input.existingFiles ? { existingFiles: input.existingFiles } : {}) }),
-        ...(input.observeMaterializationSecretValues
-          ? { observeMaterializationSecretValues: input.observeMaterializationSecretValues } : {}),
+      return await materializeOpenedTeamDirectMaterial({ establishedRuntimeOwner: params.establishedRuntimeOwner, input, opened,
         isCurrent: async () => {
           // Finite platform work keeps its admission until completion or local cancel.
           if (input.consumer.kind === 'platform_operation' || input.consumer.kind === 'action_operation') {
@@ -837,17 +821,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
           }
           return true;
         },
-        signal: input.signal,
       });
-      input.credentialRevisionBasis?.captureCredentialRevision(
-        input.origin.resourceId as ConnectedServiceCredentialRevisionV1,
-      );
-      input.captureAdmittedResource?.({
-        teamId: opened.payload.teamId,
-        displayName: opened.admittedResource?.displayName ?? null,
-        resourceRevision: opened.payload.resourceRevision,
-      });
-      return materialization;
     },
     projectTargetAccounts,
     assertTargetAccountMaterializable,

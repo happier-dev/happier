@@ -19,7 +19,7 @@ import {
   resolveProviderCredentialPlaintextAsync,
   type ProviderProbeHostCredentialReference,
 } from './credentials';
-import { TeamCredentialDirectMaterialOperationError } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
+import { TeamCredentialDirectMaterialOperationError } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import { createProviderRedactionLease } from './redaction';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import type { SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';

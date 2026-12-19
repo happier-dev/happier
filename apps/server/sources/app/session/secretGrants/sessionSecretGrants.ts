@@ -8,6 +8,7 @@ import {
     type SessionRefreshImportV1,
     type SessionSecretGrantRequestV1,
     type SessionSecretGrantResultV1,
+    type SessionSecretGrantWithheldV1,
 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -22,24 +23,30 @@ import { acquireAccountAndSessionFencesInTx } from '@/app/encryption/accountSess
 import { auth } from '@/app/auth/auth';
 import { verifyCurrentExternalActionPrincipalInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { eventRouter } from '@/app/events/eventRouter';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { validateSessionDirectTeamCredentialGrantInTx, writeSessionTeamCredentialBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 
 type GrantRow = NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUnique']>>>;
 
-function failure(error: Extract<SessionSecretGrantResultV1, { ok: false }>['error']): SessionSecretGrantResultV1 {
-    return { ok: false, error };
+type GrantFailure = Extract<SessionSecretGrantResultV1, { ok: false }>;
+
+function failure(error: GrantFailure['error'], reason?: GrantFailure['reason']): SessionSecretGrantResultV1 {
+    return { ok: false, error, ...(reason ? { reason } : {}) };
 }
 
 function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
     const parsed = MachineSessionSecretGrantV1Schema.safeParse({
         v: 1, kind: row.kind, machineId: row.machineId, installationId: row.installationId, sessionId: row.sessionId,
-        credential: row.connectedAccountId === null
-            ? { kind: 'savedSecret', resourceId: row.resourceId, resourceRevision: row.resourceRevision }
-            : { kind: 'connectedService', service: { pluginId: row.providerPluginId, localId: row.providerLocalId },
-                accountId: row.connectedAccountId },
+        credential: row.teamCredentialResourceId !== null
+            ? { kind: 'teamCredential', teamId: row.teamId, resourceId: row.teamCredentialResourceId, resourceRevision: row.resourceRevision }
+            : row.connectedAccountId === null
+                ? { kind: 'savedSecret', resourceId: row.resourceId, resourceRevision: row.resourceRevision }
+                : { kind: 'connectedService', service: { pluginId: row.providerPluginId, localId: row.providerLocalId },
+                    accountId: row.connectedAccountId },
         sealedContent: row.contentEnvelope,
     });
     return parsed.success && machineSecretGrantStorageKey(parsed.data) === row.subjectKey ? parsed.data : null;
@@ -49,26 +56,29 @@ function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
 export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     accountId: string; presentUserIssuer: boolean; installedReaderAccountId?: string;
     restrictedSpawnPublicationProof?: string;
+    /** The issuer's own sign-in; a `pick` is admitted under it. */
+    authentication?: SessionAccessAuthentication;
 }>,
     request: SessionSecretGrantRequestV1,
 ): Promise<SessionSecretGrantResultV1> {
     const actorAccountId = actor.accountId;
-    if (request.operation === 'set') {
+    const issued = request.operation === 'set' ? request.grants : [];
+    if (request.operation === 'set' || request.operation === 'pick') {
         if (!actor.presentUserIssuer) return failure('machine_unavailable');
         await acquireAccountAndSessionFencesInTx(tx, {
             accountIds: [actorAccountId], sessionIds: [request.sessionId],
             // Saved Secret revision writes hold the serializing Account fence before retiring old grants.
-            intent: request.grants.some(grant => grant.credential.kind === 'savedSecret') ? 'serializing' : 'content',
+            intent: issued.some(grant => grant.credential.kind === 'savedSecret') ? 'serializing' : 'content',
         });
     }
-    const publicationProof = request.operation === 'set' ? actor.restrictedSpawnPublicationProof : undefined;
+    const publicationProof = request.operation !== 'read' && request.operation !== 'refresh' ? actor.restrictedSpawnPublicationProof : undefined;
     const session = await tx.session.findUnique({ where: { id: request.sessionId }, select: { id: true, accountId: true, archivedAt: true,
         ...(publicationProof ? { tag: true, encryptionMode: true, runtimeMachineTarget: true } : {}) } });
     if (!session || session.accountId !== actorAccountId || session.archivedAt) return failure('session_unavailable');
     const target = { sessionId: request.sessionId, machineId: request.machineId, installationId: request.installationId };
     const exactTarget = (grant: MachineSessionSecretGrantV1) => grant.sessionId === target.sessionId
         && grant.machineId === target.machineId && grant.installationId === target.installationId;
-    if (request.operation === 'set') {
+    if (request.operation === 'set' || request.operation === 'pick') {
         const admission = await readCurrentAttachedRunMachineAdmissionInTx({ tx, accountId: actorAccountId,
             sessionId: target.sessionId, machineId: target.machineId, lockAuthority: true });
         if (admission?.installationId !== target.installationId) return failure('machine_unavailable');
@@ -78,7 +88,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (recipient.status !== 'available'
             || recipient.recipient.installationId !== target.installationId
             || recipient.recipient.accountId !== admission.custodianAccountId) return failure('machine_unavailable');
-        if (request.grants.some(grant => !exactTarget(grant))) return failure('grant_invalid');
+        if (issued.some(grant => !exactTarget(grant))) return failure('grant_invalid');
 
         let signedPublication = false;
         let credentialGrants = admission.custodianAccountId === actorAccountId;
@@ -109,9 +119,19 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         // On a Full Machine only the signed Session birth may receive grants.
         if (machine?.accessClass !== 'restricted' && !signedPublication) return failure('machine_unavailable');
         // On another person's Machine only a start the Home signed as Full on both sides takes more than Saved Secrets.
-        if (!credentialGrants && request.grants.some(grant => grant.credential.kind !== 'savedSecret')) return failure('grant_invalid');
+        if (!credentialGrants && issued.some(grant => grant.credential.kind !== 'savedSecret')) return failure('grant_invalid');
+        if (request.operation === 'pick') {
+            // Another person's Machine sends the birth, so the member's own request records their direct Team picks.
+            // It publishes nothing: the member's device opens each one for this Session, then `set` carries the grants.
+            if (!credentialGrants || request.teamCredentialBindings.some(pick => pick.resourceId === null
+                || pick.deliveryMode !== 'direct' || pick.teamId === undefined
+            || pick.slot.kind !== 'connected_service_purpose')) return failure('grant_invalid');
+            const picked = await writeSessionTeamCredentialBindingsInTx(tx, { sessionId: target.sessionId,
+                accountId: actorAccountId, intents: request.teamCredentialBindings, authentication: actor.authentication });
+            return picked.ok ? { ok: true, grants: [] } : failure('grant_invalid', picked.reason);
+        }
 
-        const credentials = request.grants.map(grant => grant.credential);
+        const credentials = issued.map(grant => grant.credential);
         const saved = credentials.filter(credential => credential.kind === 'savedSecret');
         if (!await areSavedSecretRevisionsCurrentInTx(tx, saved.map(credential => ({ ...credential, ownerAccountId: actorAccountId })))) {
             return failure('grant_invalid');
@@ -121,12 +141,19 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             accountId: actorAccountId, ref: { service, accountId },
         })));
         if (sources.some(source => source?.status !== 'connected')) return failure('grant_invalid');
+        for (const credential of credentials) {
+            if (credential.kind !== 'teamCredential') continue;
+            const retained = await validateSessionDirectTeamCredentialGrantInTx(tx, { sessionId: target.sessionId,
+                accountId: actorAccountId, teamId: credential.teamId, resourceId: credential.resourceId,
+                resourceRevision: credential.resourceRevision });
+            if (!retained.ok) return failure('grant_invalid', retained.reason);
+        }
 
-        if (request.grants.length > 0) {
+        if (issued.length > 0) {
             // Last-write-wins per subjectKey matches sequential upsert while collapsing
             // fresh Session birth inserts into 1 key lookup + 1 batched createMany.
             const latestBySubjectKey = new Map<string, MachineSessionSecretGrantV1>();
-            for (const grant of request.grants) {
+            for (const grant of issued) {
                 latestBySubjectKey.set(machineSecretGrantStorageKey(grant), grant);
             }
             const subjectKeys = [...latestBySubjectKey.keys()];
@@ -146,6 +173,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 installationId: string;
                 resourceId?: string;
                 resourceRevision?: number;
+                teamId?: string;
+                teamCredentialResourceId?: string;
                 providerPluginId?: string;
                 providerLocalId?: string;
                 connectedAccountId?: string;
@@ -157,17 +186,21 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                     toUpdate.push({ subjectKey, contentEnvelope: grant.sealedContent });
                 } else {
                     const { credential } = grant;
+                    // Exactly one locator per row: the Protocol arm decides which.
                     const locator = credential.kind === 'savedSecret'
                         ? { resourceId: credential.resourceId, resourceRevision: credential.resourceRevision }
-                        : { providerPluginId: credential.service.pluginId, providerLocalId: credential.service.localId,
-                            connectedAccountId: credential.accountId };
+                        : credential.kind === 'teamCredential'
+                            ? { teamId: credential.teamId, teamCredentialResourceId: credential.resourceId,
+                                resourceRevision: credential.resourceRevision }
+                            : { providerPluginId: credential.service.pluginId, providerLocalId: credential.service.localId,
+                                connectedAccountId: credential.accountId };
                     toCreate.push({
                         subjectKey, kind: 'session', ...target, ...locator, contentEnvelope: grant.sealedContent,
                     });
                 }
             }
             if (toCreate.length > 0) {
-                for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 10, fixedBindings: 0 })) {
+                for (const chunk of portableQueryChunks({ values: toCreate, bindingsPerValue: 13, fixedBindings: 0 })) {
                     await tx.machineSecretGrant.createMany({ data: [...chunk] });
                 }
             }
@@ -203,7 +236,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (signedPublication) {
             afterTx(tx, () => eventRouter.emitRestrictedSessionBirthPublished({ ...target, custodianAccountId: admission.custodianAccountId }));
         }
-        return { ok: true, grants: request.grants };
+        return { ok: true, grants: issued };
     }
     // Home attributes the birth to the requester and authenticates the installed reader as its separate custodian.
     const installationAccountId = request.operation === 'read' ? actor.installedReaderAccountId ?? actorAccountId : actorAccountId;
@@ -227,7 +260,23 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     if (request.operation === 'read') {
         const rows = await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target,
             ...(credentialGrants ? {} : { resourceId: { not: null } }) }, orderBy: { subjectKey: 'asc' } });
-        return { ok: true, grants: rows.flatMap(row => storedSessionGrant(row) ?? []) };
+        const grants: MachineSessionSecretGrantV1[] = [];
+        const withheld: SessionSecretGrantWithheldV1[] = [];
+        for (const grant of rows.flatMap(row => storedSessionGrant(row) ?? [])) {
+            if (grant.credential.kind === 'teamCredential') {
+                // The Session owner's retained check, never the Machine reader's.
+                const { teamId, resourceId, resourceRevision } = grant.credential;
+                const current = await validateSessionDirectTeamCredentialGrantInTx(tx, { sessionId: target.sessionId,
+                    accountId: actorAccountId, teamId, resourceId, resourceRevision });
+                if (!current.ok) {
+                    const { sealedContent: _sealed, ...subject } = grant;
+                    withheld.push({ subject, reason: current.reason });
+                    continue;
+                }
+            }
+            grants.push(grant);
+        }
+        return { ok: true, grants, ...(withheld.length > 0 ? { withheld } : {}) };
     }
 
     const grant = MachineSessionSecretGrantV1Schema.safeParse(request.grant);

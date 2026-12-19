@@ -97,7 +97,10 @@ describe('Provider credential team-direct materialization', () => {
     });
   });
 
-  it('preserves Team authentication operation errors through Provider materialization', async () => {
+  it.each([
+    [{ ok: false, operationError: { error: 'team_authentication_required' } }, 'team_authentication_required'],
+    [{ ok: false, reason: 'team_seat_required' }, 'team_seat_required'],
+  ] as const)('preserves Team refusal %# through Provider materialization', async (refusal, code) => {
     await expect(resolveProviderCredentialPlaintextAsync({
       reference: {
         kind: 'team_direct', teamId: 'team-1', resourceId: 'resource-1',
@@ -105,10 +108,7 @@ describe('Provider credential team-direct materialization', () => {
       },
       savedSecretMaterializer: null,
       accountSettings: {}, settingsSecretsReadKeys: [], connectionId: 'connection-1', machineId: 'machine-1',
-      openTeamDirect: vi.fn(async () => ({
-        ok: false as const,
-        operationError: { error: 'team_authentication_required' as const },
-      })),
-    })).rejects.toMatchObject({ code: 'team_authentication_required' });
+      openTeamDirect: async () => refusal,
+    })).rejects.toMatchObject({ code });
   });
 });

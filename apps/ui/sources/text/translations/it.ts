@@ -10109,6 +10109,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       },
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `Per questo modello, il team consente solo i livelli di impegno ${allowed} e questo agente supporta ${runnable}.`,
+      teamCredentialSessionCreated: "La sessione è stata creata, ma non è stato possibile avviarla con la credenziale condivisa del team.",
+      teamCredentialTryAgain: "Riprova tra un momento o avvia una nuova sessione con un’altra credenziale.",
       teamCredentialBinding: {
         invalid_input: "Non è stato possibile leggere il modello del team scelto per questa sessione. Scegli di nuovo il modello del team.",
         feature_disabled: "Questo Home non offre modelli del team. Scegli un altro modello.",

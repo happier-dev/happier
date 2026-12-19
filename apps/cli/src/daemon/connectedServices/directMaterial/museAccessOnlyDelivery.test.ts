@@ -8,7 +8,7 @@ import {
 import type { QualifiedConnectedAccountMaterialSnapshot } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createConnectedAccountTeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
 
-import { createTeamCredentialDirectMaterialClient } from './teamCredentialDirectMaterialClient';
+import { createTeamCredentialDirectMaterialClient } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import { reconcileTeamCredentialDirectMaterial } from './reconcileTeamCredentialDirectMaterial';
 import { createTeamCredentialDirectMaterialRecipientFixture } from './teamCredentialDirectMaterialRecipient.testkit';
 

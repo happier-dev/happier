@@ -578,7 +578,7 @@ import { createDaemonManagedServiceEndpointReadOwner } from '@/plugins/runtime/i
 import { authorizeRunnerManagedProviderServerSupervision, authorizeRunnerManagedServiceSupervision } from '@/plugins/runtime/invocation/services/runnerManagedServiceSupervisionAuthorization';
 import { resolveRunnerManagedServiceDeclaredSecret } from '@/plugins/runtime/invocation/services/runnerManagedServiceDeclaredSecretAuthority';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
-import { TeamCredentialDirectMaterialOperationError } from '../connectedServices/directMaterial/teamCredentialDirectMaterialClient';
+import { TeamCredentialDirectMaterialOperationError } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 
 import type { TrackedSession } from '../types';
 import {

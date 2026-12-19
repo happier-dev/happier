@@ -46,7 +46,7 @@ import {
   type RunnerDaemonPluginServiceOperationV1,
 } from './agentRuntimeDaemonPluginServicesProtocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { TeamCredentialDirectMaterialOperationError } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
+import { TeamCredentialDirectMaterialOperationError } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import { isProvenPreDispatchConnectionFailure, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { DaemonLocallyPersistedStateSchema } from '@/persistence';
 import { readMcpRequestAuthDiagnosticCode } from '@/mcp/runtime/mcpRequestAuth';

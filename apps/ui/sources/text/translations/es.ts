@@ -9880,6 +9880,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       },
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `Este equipo solo permite los niveles de esfuerzo ${allowed} para este modelo, y este agente admite ${runnable}.`,
+      teamCredentialSessionCreated: "La sesión se creó, pero no pudo iniciarse con la credencial compartida del equipo.",
+      teamCredentialTryAgain: "Vuelve a intentarlo en un momento o inicia una sesión nueva con otra credencial.",
       teamCredentialBinding: {
         invalid_input: "No se pudo leer el modelo del equipo elegido para esta sesión. Vuelve a elegir el modelo del equipo.",
         feature_disabled: "Este Home no ofrece modelos de equipo. Elige otro modelo.",

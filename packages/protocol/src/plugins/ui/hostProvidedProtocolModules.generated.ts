@@ -3223,6 +3223,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/teams/credentials/actionsV1': () => import('../../teams/credentials/actionsV1.js'),
     '@happier-dev/protocol/teams/credentials/deliveryV1': () => import('../../teams/credentials/deliveryV1.js'),
     '@happier-dev/protocol/teams/credentials/directMaterialCensusV1': () => import('../../teams/credentials/directMaterialCensusV1.js'),
+    '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1': () => import('../../teams/credentials/directMaterialOpenerV1.js'),
     '@happier-dev/protocol/teams/credentials/directMaterialReconcileV1': () => import('../../teams/credentials/directMaterialReconcileV1.js'),
     '@happier-dev/protocol/teams/credentials/directMaterialUseV1': () => import('../../teams/credentials/directMaterialUseV1.js'),
     '@happier-dev/protocol/teams/credentials/directMaterialV1': () => import('../../teams/credentials/directMaterialV1.js'),

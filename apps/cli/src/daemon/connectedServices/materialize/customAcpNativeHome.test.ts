@@ -101,7 +101,8 @@ describe("custom Agent in another person's Session", () => {
 
     const launch = async (sessionId: string, environmentVariables: Record<string, string>) => {
       await expect(resolveScopedSessionCredentialRefusal({ agentId, registry: runtime.registry,
-        connectedServices: undefined, environmentVariables, grantedSecrets: undefined, sessionCredentialGrants: false })).resolves.toBeNull();
+        connectedServices: undefined, environmentVariables, grantedSecrets: undefined, sessionCredentialGrants: false,
+        teamCredentialBindings: undefined })).resolves.toBeNull();
       const options = { directory: root, existingSessionId: sessionId,
         backendTarget: { kind: 'backend' as const, backendId: agentId, configuredBackendId: 'alpha', sourceKind: 'configured' as const } };
       const prepared = await prepareDaemonConnectedServices({

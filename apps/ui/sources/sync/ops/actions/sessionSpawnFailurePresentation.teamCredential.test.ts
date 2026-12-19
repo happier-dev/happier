@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
@@ -13,6 +16,7 @@ const {
 } = await import('@/text');
 const {
   resolveSessionSpawnErrorDetailFailureMessage,
+  resolveSessionSpawnNewActionFailureMessage,
   resolveSessionSpawnNewOperationFailureMessage,
   resolveSessionSpawnNewResultFailureMessage,
 } = await import('./sessionSpawnFailurePresentation');
@@ -32,6 +36,30 @@ function refusal(reason: (typeof REASONS)[number]) {
 }
 
 describe('a refused Team credential binding, said once for New Session and Fork', () => {
+  it('never shows the bare code when the shared material itself could not be opened for a created Session', async () => {
+    await preloadTranslations('en');
+    setPreferredLanguageFromSettings('en');
+    expect(resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
+      failureCause: projectActionFailureCauseV1(new PluginError({ code: teamCredentialRefusalCodeV1('preparing'), message: 'Unavailable' }),
+        'external_action.session_birth.publish') }))
+      .toBe([t('session.startFailure.teamCredentialSessionCreated'), t('session.startFailure.teamCredentialTryAgain')].join(' '));
+  });
+
+  it('says the same when the Machine\'s launch finds the Team credential refused, and leaves other Team codes alone', async () => {
+    await preloadTranslations('en');
+    setPreferredLanguageFromSettings('en');
+    const launch = (code: string) => {
+      const parsed = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: false,
+        launchError: { kind: 'launch_error', code, message: code } });
+      if (parsed.type !== 'error') throw new Error('Expected a failed launch');
+      return resolveSessionSpawnNewResultFailureMessage(parsed);
+    };
+    for (const reason of ['access_removed', 'resource_missing'] as const) {
+      expect(launch(teamCredentialRefusalCodeV1(reason))).toContain(t(`session.startFailure.teamCredentialBinding.${reason}`));
+    }
+    expect(launch('team_credential_provider_binding_unavailable')).toContain(t('session.startFailure.cause.teamCredential'));
+  });
+
   it('uses the Session access sign-in recovery for a refused restricted Team attachment', async () => {
     await preloadTranslations('en');
     setPreferredLanguageFromSettings('en');

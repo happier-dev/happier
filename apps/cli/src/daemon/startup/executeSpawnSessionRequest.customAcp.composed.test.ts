@@ -47,6 +47,7 @@ import { createSpawnHappyCliEnvScope } from '@/testkit/process/spawnHappyCliHarn
 import { SESSION_REQUESTED_DIRECTORY_ENV } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { resolveSessionAttachBaseDir } from '@/agent/runtime/sessionAttachPaths';
 import { createConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   commitActiveAcpCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -4729,7 +4730,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
   // A member starts on this Full Machine and picks their own Anthropic account.
   // The Machine owner has a sign-in for the same service. Every value is synthetic.
   const memberKey = 'sk-ant-member-picked-account';
-  async function launchWithPickedAccount(input: Readonly<{ sessionCredentialGrants: boolean; grant: 'served' | 'missing' }>) {
+  // Or they pick their Team's shared Anthropic account: the material their own device opened.
+  const teamKey = 'sk-ant-team-shared-work';
+  async function launchWithPickedAccount(input: Readonly<{ sessionCredentialGrants: boolean; grant: 'served' | 'missing' | 'withheld';
+    pick?: 'account' | 'team direct' | 'team brokered' }>) {
     const sessionId = 'cmemberpickedaccount00001';
     const homeId = 'srv_df38_owner';
     const machineId = 'df38-machine';
@@ -4783,6 +4787,34 @@ describe('Custom ACP fresh daemon launch composition', () => {
       content: { kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
         payload: { v: 1, values: { token: memberKey } } }, randomBytes });
 
+    // A Team pick names the shared member account and the purpose the Claude Agent declares for its
+    // Anthropic service, derived by the daemon's own launch projection from this plugin registry.
+    const anthropic = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+    const team = { teamId: 'team-shared', resourceId: 'team-anthropic-key', resourceRevision: 3 };
+    const deliveryMode = input.pick === 'team brokered' ? 'brokered' as const : 'direct' as const;
+    const teamSelection = deliveryMode === 'direct'
+      ? { source: 'team_resource' as const, resourceId: team.resourceId, deliveryMode,
+        disclosedMember: { service: anthropic, accountId: 'shared-work' } }
+      : { source: 'team_resource' as const, resourceId: team.resourceId, deliveryMode };
+    const declared = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId: 'claude', purposeDemand: 'agent',
+      bindings: { v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': { source: 'team_resource', resourceId: team.resourceId,
+        deliveryMode: 'direct', disclosedMember: { service: anthropic, accountId: 'shared-work' } } } },
+      contributions: runtime.registry.contributes, catalogEntry: await runtime.registry.acquireAgentCatalogEntry?.('claude') ?? null });
+    const [declaredOrigin] = declared?.directMaterialOrigins ?? [];
+    if (!declaredOrigin) throw new Error('Expected the Claude Agent to declare a purpose for its Anthropic service');
+    const teamSubject = { v: 1 as const, kind: 'session' as const, sessionId, machineId, installationId: identity.installationId,
+      credential: { kind: 'teamCredential' as const, ...team } };
+    const teamGrant = await sealMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, subject: teamSubject,
+      installationXWingPublicKey: decodeBase64(installationXWingPk, 'base64url'),
+      content: { kind: 'teamCredential', payload: { v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: homeId,
+        ...team, recipientAccountId: binding.accountId,
+        sourceMember: { kind: 'connected_account', service: anthropic, connectedAccountId: 'shared-work' }, sourceVersion: 'source-version-1',
+        material: { kind: 'qualified_connected_account', credential: { v: 1, values: { token: teamKey } }, configuration: null,
+          authenticationModeId: 'api-key' } } }, randomBytes });
+    const teamPick = input.pick === 'team direct' || input.pick === 'team brokered';
+    const grantRead = input.grant === 'withheld' ? { ok: true, grants: [], withheld: [{ subject: teamSubject, reason: 'access_removed' }] }
+      : { ok: true, grants: input.grant === 'missing' ? [] : [teamPick ? teamGrant : grant] };
+
     const claude = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
     const executable = await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: '#!/bin/sh\necho 2.1.322\n' });
     let bornSession: ReturnType<typeof createSessionRecordFixture> | undefined;
@@ -4800,7 +4832,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       }
       if (path === `/v1/sessions/${sessionId}/machine-secret-grants`) {
         homeCalls.push('grant read');
-        return homeResponse({ ok: true, grants: input.grant === 'served' ? [grant] : [] });
+        return homeResponse(grantRead);
       }
       return await writeHome(url, body, config);
     });
@@ -4836,8 +4868,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
         // The Machine owner's own Anthropic sign-in on this computer.
         processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'sk-ant-machine-owner' },
         options: { ...prepared.options, agentTarget: claude, terminal: { mode: 'plain' },
-          connectedServices: { v: 2, bindingsByServiceId: {
-            'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'member-work' } } },
+          connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': teamPick ? teamSelection
+            : { source: 'connected', selection: 'profile', profileId: 'member-work' } } },
+          ...(teamPick ? { teamCredentialBindings: [{ v: 1 as const, slot: { kind: 'connected_service_purpose' as const, purpose: declaredOrigin.purpose },
+            resourceId: team.resourceId, expectedResourceRevision: team.resourceRevision, deliveryMode, teamId: team.teamId }] } : {}),
           spawnActionContext: { externalActionExecutionAuthorization: authorization } },
       });
       return { result, launched, homeCalls, ownerReads };
@@ -4865,6 +4899,29 @@ describe('Custom ACP fresh daemon launch composition', () => {
 
   it("refuses a picked account before birth when the Home did not sign the start for the person's credentials", async () => {
     const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: false, grant: 'served' });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', ...unusableCredential });
+    expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: [], ownerReads: [] });
+  });
+
+  it("launches a member's Session with their direct Team pick, never the Machine owner's account", async () => {
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served', pick: 'team direct' });
+    expect(launched?.ANTHROPIC_API_KEY, JSON.stringify(result)).toBe(teamKey);
+    expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
+    // The grant read carries the Team material; nothing reads the Machine owner's Account.
+    expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach'], ownerReads: [] });
+  });
+
+  it("refuses a member's direct Team pick with the Team's reason when the Home withholds it", async () => {
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'withheld', pick: 'team direct' });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'team_credential_access_removed' } });
+    expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: ['birth', 'grant read'], ownerReads: [] });
+  });
+
+  it.each([
+    { label: 'a brokered Team pick', pick: 'team brokered' as const, sessionCredentialGrants: true },
+    { label: 'a direct Team pick the Home did not sign for the person\'s credentials', pick: 'team direct' as const, sessionCredentialGrants: false },
+  ])('refuses $label before birth', async ({ pick, sessionCredentialGrants }) => {
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants, grant: 'served', pick });
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', ...unusableCredential });
     expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: [], ownerReads: [] });
   });

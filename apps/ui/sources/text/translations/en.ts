@@ -10718,6 +10718,9 @@ const enSession = {
     /** Why a Team credential binding was refused, by its closed reason; the reused reasons keep the start-failure cause. */
     teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
       `This Team allows only ${allowed} effort for this model, and this Agent can run ${runnable}.`,
+    /** After Home accepted the start: the Session exists. A reason from teamCredentialBinding follows, or the second sentence. */
+    teamCredentialSessionCreated: "The session was created, but it couldn’t start with the shared Team credential.",
+    teamCredentialTryAgain: "Try again in a moment, or start a new session with another credential.",
     teamCredentialBinding: {
       invalid_input: "This session’s Team model choice couldn’t be read. Choose the Team model again.",
       feature_disabled: "This Home doesn’t offer Team models. Choose another model.",

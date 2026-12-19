@@ -9911,6 +9911,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           },
           teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
             `Dieses Team erlaubt für dieses Modell nur ${allowed}. Dieser Agent unterstützt ${runnable}.`,
+          teamCredentialSessionCreated: "Die Sitzung wurde erstellt, konnte aber mit den geteilten Team-Zugangsdaten nicht starten.",
+          teamCredentialTryAgain: "Versuche es gleich noch einmal oder starte eine neue Sitzung mit anderen Zugangsdaten.",
           teamCredentialBinding: {
             invalid_input: "Die Team-Modellauswahl dieser Sitzung konnte nicht gelesen werden. Wähle das Team-Modell erneut.",
             feature_disabled: "Dieses Home bietet keine Team-Modelle an. Wähle ein anderes Modell.",

@@ -9720,6 +9720,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       },
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `Cette équipe autorise uniquement les niveaux d’effort ${allowed} pour ce modèle, et cet agent prend en charge ${runnable}.`,
+      teamCredentialSessionCreated: "La session a été créée, mais elle n’a pas pu démarrer avec l’identifiant partagé de l’équipe.",
+      teamCredentialTryAgain: "Réessayez dans un instant ou démarrez une nouvelle session avec un autre identifiant.",
       teamCredentialBinding: {
         invalid_input: "Le modèle d’équipe choisi pour cette session n’a pas pu être lu. Choisissez à nouveau le modèle d’équipe.",
         feature_disabled: "Ce Home ne propose pas de modèles d’équipe. Choisissez un autre modèle.",

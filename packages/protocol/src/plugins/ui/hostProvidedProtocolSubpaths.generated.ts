@@ -3221,6 +3221,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/teams/credentials/actionsV1',
     '@happier-dev/protocol/teams/credentials/deliveryV1',
     '@happier-dev/protocol/teams/credentials/directMaterialCensusV1',
+    '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1',
     '@happier-dev/protocol/teams/credentials/directMaterialReconcileV1',
     '@happier-dev/protocol/teams/credentials/directMaterialUseV1',
     '@happier-dev/protocol/teams/credentials/directMaterialV1',

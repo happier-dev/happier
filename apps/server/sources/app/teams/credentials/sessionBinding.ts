@@ -1488,6 +1488,19 @@ async function readAdmittedDeploymentBrokerEntitlementInTx(
     };
 }
 
+/**
+ * A fresh admission qualifies the presented sign-in and fails closed without
+ * one. An already-admitted operation's retained check was qualified when it was
+ * admitted (Team sign-in policy changes apply to new admissions only), so it
+ * needs no sign-in at all.
+ */
+type SessionTeamCredentialQualificationInput = Readonly<{
+    /** This operation's credential was qualified when the operation was
+     * admitted; Team sign-in policy changes apply to new admissions only. */
+    qualifiedAtAdmission?: true;
+    authentication?: SessionAccessAuthentication;
+}>;
+
 async function validateAdmittedSessionTeamCredentialResourceInTx(
     tx: Tx,
     input: Readonly<{
@@ -1496,15 +1509,11 @@ async function validateAdmittedSessionTeamCredentialResourceInTx(
         expectedResourceRevision?: number;
         expectedBrokerMachineId?: string;
         brokerSelection?: TeamCredentialBrokerPlacementSelection;
-        /** This operation's credential was qualified when the operation was
-         * admitted; Team sign-in policy changes apply to new admissions only. */
-        qualifiedAtAdmission?: true;
         /** Active admitted deployment verified by Home's signed execution owner (never observe roots). */
         acceptedDeployment?: Readonly<{ deploymentId: string; environmentId: string }>;
         deliveryMode: TeamCredentialRouteV1;
         policy: SessionTeamCredentialPolicyContext;
-        authentication: SessionAccessAuthentication;
-    }>,
+    }> & SessionTeamCredentialQualificationInput,
 ): Promise<SessionTeamCredentialResourceValidationResult> {
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
@@ -1558,6 +1567,7 @@ async function validateLoadedSessionTeamCredentialResourceInTx(
     // 10-29 next-boundary rule; ORCH 2026-10-30 22:00Z). Entitlement,
     // Session-use policy, source and Machine checks below still apply.
     if (!input.qualifiedAtAdmission) {
+        if (!input.authentication) return { ok: false, reason: "authentication_required" };
         const qualification = preloaded?.qualification ?? await qualifySessionTeamAuthenticationInTx(tx, {
             accountId: input.accountId,
             team: { id: resource.teamId, authenticationPolicy: resource.team.authenticationPolicy },
@@ -1787,12 +1797,8 @@ export async function validateExistingSessionTeamCredentialResourceInTx(
         expectedResourceRevision?: number;
         expectedBrokerMachineId?: string;
         brokerSelection?: TeamCredentialBrokerPlacementSelection;
-        /** This operation's credential was qualified when the operation was
-         * admitted; Team sign-in policy changes apply to new admissions only. */
-        qualifiedAtAdmission?: true;
         deliveryMode: TeamCredentialRouteV1;
-        authentication: SessionAccessAuthentication;
-    }>,
+    }> & SessionTeamCredentialQualificationInput,
     observedSession?: SessionCredentialOwnerRow,
 ): Promise<SessionTeamCredentialResourceValidationResult> {
     const session = await admitSessionBindingOwnerInTx(tx, input, observedSession);
@@ -1801,6 +1807,34 @@ export async function validateExistingSessionTeamCredentialResourceInTx(
         ...input,
         policy: existingSessionCredentialPolicy(tx, input.sessionId, input.detachedTeamId ?? session.primaryTeamId),
     });
+}
+
+/**
+ * The retained check for a Team credential the Session's owner seals to a
+ * Machine for this Session (a teammate's Full Machine). It reads the Session's
+ * own direct binding row at this revision, which is what the member picked, so
+ * a brokered or vendor-native pick has no row and is refused. Then the owner's
+ * retained resource check runs for the Session's owner (never the Machine's
+ * reader): membership, direct receipt, revision, Session-use policy and source.
+ * Home runs it when the grant is set and again whenever the Machine reads it,
+ * because leaving the Team or a resource change deletes no grant row.
+ */
+export async function validateSessionDirectTeamCredentialGrantInTx(
+    tx: Tx,
+    input: Readonly<{ sessionId: string; accountId: string; teamId: string; resourceId: string; resourceRevision: number }>,
+): Promise<SessionTeamCredentialAdmissionResult> {
+    const picked = await tx.sessionTeamCredentialBinding.findFirst({
+        where: { sessionId: input.sessionId, resourceId: input.resourceId, resourceRevision: input.resourceRevision,
+            slotKind: { endsWith: `:${"direct" satisfies TeamCredentialRouteV1}` } },
+        select: { sessionId: true },
+    });
+    if (!picked) return { ok: false, reason: "binding_missing" };
+    const admitted = await validateExistingSessionTeamCredentialResourceInTx(tx, {
+        sessionId: input.sessionId, accountId: input.accountId, resourceId: input.resourceId,
+        expectedResourceRevision: input.resourceRevision, deliveryMode: "direct", qualifiedAtAdmission: true,
+    });
+    if (admitted.ok && admitted.binding.teamId !== input.teamId) return { ok: false, reason: "binding_missing" };
+    return admitted;
 }
 
 export type SessionTeamCredentialBindingConsequence = SessionTeamCredentialBindingConsequenceV1;

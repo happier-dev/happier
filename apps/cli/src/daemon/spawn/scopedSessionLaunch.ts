@@ -5,6 +5,7 @@ import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/par
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
+import { readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 type ScopedLaunchRefusal = Extract<SpawnSessionResult, { type: 'error' }>;
 
@@ -58,11 +59,20 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   grantedSecrets: SpawnSessionOptions['secretReferenceOverlay'];
   /** The Home signed this birth as Full on both sides, so the person's one picked account per service arrives as its own grant. */
   sessionCredentialGrants: boolean;
+  /** The member's Team picks; a direct pick for a purpose arrives as its own grant, sealed by the member's device. */
+  teamCredentialBindings: SpawnSessionOptions['teamCredentialBindings'];
 }>): Promise<ScopedLaunchRefusal | null> {
   const bindings = ConnectedServicesBindingsIngressSchema.safeParse(input.connectedServices);
   if (!bindings.success) return projectSpawnValidationFailure('connected_service_bindings_invalid');
   const picked = Object.values(bindings.data?.bindingsByServiceId ?? {}).filter(binding => binding.source !== 'native');
-  if (picked.some(binding => !input.sessionCredentialGrants || binding.source !== 'connected' || binding.selection !== 'profile')) {
+  const teamPicks = input.teamCredentialBindings?.filter(binding => binding.resourceId !== null) ?? [];
+  const granted = input.sessionCredentialGrants ? readRestrictedSpawnTeamDirectSelectionV1({ binding: { sessionCredentialGrants: true },
+    connectedServices: bindings.data, teamCredentialBindings: input.teamCredentialBindings }) : [];
+  const grantedResources = new Set(granted?.map(({ pick }) => pick.resourceId));
+  // Brokered and Provider-model Team picks need the Home to act for the member here, which this Machine cannot.
+  if (!granted || granted.length !== teamPicks.length || picked.some(binding => !input.sessionCredentialGrants || !(
+    (binding.source === 'connected' && binding.selection === 'profile')
+    || (binding.source === 'team_resource' && binding.deliveryMode === 'direct' && grantedResources.has(binding.resourceId))))) {
     return refuseScopedSessionCredential();
   }
   // The picked connected account is the Agent's sign-in.

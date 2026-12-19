@@ -10189,6 +10189,8 @@ localTailscale: {
       },
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `このモデルでチームが許可する推論レベルは ${allowed} のみです。このエージェントは ${runnable} に対応しています。`,
+      teamCredentialSessionCreated: "セッションは作成されましたが、Team の共有認証情報では開始できませんでした。",
+      teamCredentialTryAgain: "しばらくしてからもう一度試すか、別の認証情報で新しいセッションを開始してください。",
       teamCredentialBinding: {
         invalid_input: "このセッションで選んだ Team モデルを読み取れませんでした。Team モデルをもう一度選んでください。",
         feature_disabled: "この Home では Team モデルを利用できません。別のモデルを選んでください。",

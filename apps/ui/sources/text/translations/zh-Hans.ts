@@ -9567,6 +9567,8 @@ export const zhHans: TranslationStructure = {
       },
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `此团队只允许该模型使用 ${allowed} 推理级别，而此智能体支持 ${runnable}。`,
+      teamCredentialSessionCreated: "会话已创建，但无法使用 Team 的共享凭据启动。",
+      teamCredentialTryAgain: "请稍后重试，或使用其他凭据开始新的会话。",
       teamCredentialBinding: {
         invalid_input: "无法读取此会话选择的 Team 模型。请重新选择 Team 模型。",
         feature_disabled: "此 Home 不提供 Team 模型。请选择其他模型。",

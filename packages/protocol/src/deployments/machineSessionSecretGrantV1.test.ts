@@ -30,6 +30,22 @@ const connected = { kind: 'connectedService' as const, service: { pluginId: 'exa
 const subjectFor = (sessionId: string, credential: MachineSessionSecretGrantSubjectV1['credential']): MachineSessionSecretGrantSubjectV1 =>
     ({ ...recipientIds, kind: 'session', sessionId, credential });
 
+const teamCredential = { kind: 'teamCredential' as const, teamId: 'team-1', resourceId: 'team-resource-1', resourceRevision: 0 };
+const teamPayload = {
+    v: 1 as const,
+    domain: 'happier.team-credential-direct-material' as const,
+    homeServerIdentityId: issuer.homeId,
+    teamId: 'team-1',
+    resourceId: 'team-resource-1',
+    resourceRevision: 0,
+    recipientAccountId: issuer.accountId,
+    sourceMember: { kind: 'connected_account' as const, service: { pluginId: 'happier.provider', localId: 'claude' },
+        connectedAccountId: 'source-account-1' },
+    sourceVersion: 'source-version-1',
+    material: { kind: 'qualified_connected_account' as const, credential: { v: 1 as const, values: { token: 'team-sentinel' } },
+        configuration: null, authenticationModeId: 'api-key' },
+};
+
 describe('Session-scoped Machine secret grants', () => {
     it('opens only for the exact Session it names on the admitted installation', async () => {
         const installation = await recipientKeys();
@@ -64,6 +80,45 @@ describe('Session-scoped Machine secret grants', () => {
         expect(await openMachineSessionSecretGrantV1({ issuer, ...reader })).toEqual(content);
         expect(await openMachineSessionSecretGrantV1({ issuer: { ...issuer, homeId: 'srv_otherHome' }, ...reader })).toBeNull();
         expect(await openMachineSessionSecretGrantV1({ issuer: { ...issuer, accountId: 'account-other' }, ...reader })).toBeNull();
+    });
+
+    it('delivers one Team direct credential for its exact Team resource revision and Session', async () => {
+        const installation = await recipientKeys();
+        const subject = subjectFor('session-a', teamCredential);
+        const content = { kind: 'teamCredential' as const, payload: teamPayload };
+        const grant = await sealMachineSessionSecretGrantV1({ issuer, subject, installationXWingPublicKey: installation.publicKey,
+            content, randomBytes: random });
+        expect(JSON.stringify(grant)).not.toContain('team-sentinel');
+        const reader = { ...recipientIds, sessionId: 'session-a', installationXWingSeed: installation.seed };
+        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader, grant })).toEqual(content);
+        // A newer revision, another resource or another Team is a different subject the Machine cannot read.
+        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader,
+            grant: { ...grant, credential: { ...teamCredential, resourceRevision: 1 } } })).toBeNull();
+        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader,
+            grant: { ...grant, credential: { ...teamCredential, teamId: 'team-2' } } })).toBeNull();
+        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader, sessionId: 'session-b', grant })).toBeNull();
+    });
+
+    it('refuses Team material that names another resource, revision or Team than its subject', async () => {
+        const installation = await recipientKeys();
+        const seal = (payload: typeof teamPayload) => sealMachineSessionSecretGrantV1({ issuer,
+            subject: subjectFor('session-a', teamCredential), installationXWingPublicKey: installation.publicKey,
+            content: { kind: 'teamCredential', payload }, randomBytes: random });
+        await expect(seal({ ...teamPayload, resourceRevision: 1 })).rejects.toThrow();
+        await expect(seal({ ...teamPayload, resourceId: 'team-resource-2' })).rejects.toThrow();
+        await expect(seal({ ...teamPayload, teamId: 'team-2' })).rejects.toThrow();
+        // A Team credential grant never carries a refresh: the Team, not the member, owns its source.
+        await expect(sealMachineSessionSecretGrantV1({ issuer, subject: subjectFor('session-a', teamCredential),
+            installationXWingPublicKey: installation.publicKey, content: { kind: 'teamCredential', payload: teamPayload },
+            authorizeRefresh: { recoverySecret: random(32), accountMlDsa65Pk: 'unused' }, randomBytes: random })).rejects.toThrow();
+    });
+
+    it('keys a Team credential apart from a Saved Secret with the same resource id', () => {
+        const team = machineSecretGrantSubjectKey(subjectFor('session-a', teamCredential));
+        expect(machineSecretGrantSubjectKey(subjectFor('session-a', { kind: 'savedSecret', resourceId: 'team-resource-1',
+            resourceRevision: 1 }))).not.toBe(team);
+        expect(machineSecretGrantSubjectKey(subjectFor('session-a', { ...teamCredential, resourceRevision: 1 }))).not.toBe(team);
+        expect(machineSecretGrantSubjectKey(subjectFor('session-a', { ...teamCredential, teamId: 'team-2' }))).not.toBe(team);
     });
 
     it('gives each Session its own subject even for the same credential', () => {

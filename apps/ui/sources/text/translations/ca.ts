@@ -9187,6 +9187,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           },
           teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
             `Aquest equip només permet els nivells d’esforç ${allowed} per a aquest model, i aquest agent admet ${runnable}.`,
+          teamCredentialSessionCreated: "La sessió s’ha creat, però no s’ha pogut iniciar amb la credencial compartida de l’equip.",
+          teamCredentialTryAgain: "Torna-ho a provar d’aquí a un moment o inicia una sessió nova amb una altra credencial.",
           teamCredentialBinding: {
             invalid_input: "No s’ha pogut llegir el model de l’equip triat per a aquesta sessió. Torna a triar el model de l’equip.",
             feature_disabled: "Aquest Home no ofereix models d’equip. Tria un altre model.",

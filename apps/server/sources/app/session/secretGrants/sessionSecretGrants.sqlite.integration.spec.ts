@@ -29,6 +29,9 @@ import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transit
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { encodeSessionTeamCredentialSlotKeyV1 } from "@happier-dev/protocol/teams";
+import { createTeamDirectActionMaterialFixture } from "@/app/teams/credentials/directActionMaterial.testkit";
+import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
 
 import {
     accessSessionSecretGrantsInTx,
@@ -355,5 +358,162 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         await seedGrant(f.savedSecretGrant(sessionC.id));
         await db.session.delete({ where: { id: sessionC.id } });
         expect(await db.machineSecretGrant.count({ where: { kind: "session" } })).toBe(0);
+    });
+});
+
+describe("Session Team credential grants on a Machine (SQLite integration)", () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-session-team-grants-", initAuth: true, initEncrypt: true,
+            env: { HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
+                HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: "server_sealed" } });
+    }, 120_000);
+
+    afterAll(async () => {
+        if (harness) await harness.close();
+    });
+
+    /** A member's Session that picked the Team's direct resource: on their own Restricted installation, or
+     *  on the Full Machine of the Team's owner or of a friend outside the Team. */
+    async function teamFixture(machineOwner: "member" | "teamOwner" | "outsider" = "member") {
+        const team = await createTeamDirectActionMaterialFixture();
+        const member = team.recipient;
+        const reader = machineOwner === "member" ? member : machineOwner === "teamOwner" ? team.custodian
+            : await db.account.create({ data: { encryptionMode: "plain" } });
+        const keys = tweetnacl.sign.keyPair();
+        const installationXWingPublicKey = (await createXWingDraft11Recipient(randomBytes(32))).publicKey;
+        const machine = await db.machine.create({ data: { id: `machine-${crypto.randomUUID()}`, accountId: reader.id,
+            metadata: encodePlainMachineStoredContent({ host: "machine-t", platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+            installationId: "installation-t", installationPublicKey: Buffer.from(keys.publicKey) } });
+        const recoverySecret = randomBytes(32);
+        const installationBinding = await signMachineInstallationBindingV1({
+            payload: { v: 1, homeId: await getOrCreateServerIdentityId(), accountId: reader.id, machineId: machine.id,
+                installationId: "installation-t", installationEd25519Pk: Buffer.from(keys.publicKey).toString("base64url"),
+                installationXWingPk: Buffer.from(installationXWingPublicKey).toString("base64url") },
+            recoverySecret, randomBytes,
+            accountMlDsa65Pk: Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString("base64url"),
+        });
+        await db.machine.update({ where: { id: machine.id }, data: {
+            accessClass: reader.id === member.id ? "restricted" : "full", installationBinding,
+            installationXWingPublicKey: Buffer.from(installationXWingPublicKey) } });
+        if (reader.id !== member.id) {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: reader.id, machineId: machine.id,
+                principal: { kind: "account", accountId: member.id }, level: "view", accessClass: "full" }))).toMatchObject({ kind: "saved" });
+        }
+        const session = await db.session.create({ data: { accountId: member.id, tag: `team-${crypto.randomUUID()}`,
+            encryptionMode: "plain", metadata: "{}" }, select: { id: true } });
+        await db.accessKey.create({ data: { accountId: member.id, machineId: machine.id, sessionId: session.id,
+            data: "session-machine-binding" } });
+        const slot = { kind: "connected_service_purpose" as const, purpose: team.purpose };
+        /** Read-only cases: a row as stored, including a brokered one that `pick` never writes. */
+        const insertPick = (deliveryMode: "direct" | "brokered") => db.sessionTeamCredentialBinding.create({ data: {
+            sessionId: session.id, slotKind: `${slot.kind}:${deliveryMode}`,
+            slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1(slot)),
+            resourceId: team.resource.id, resourceRevision: team.resource.revision } });
+        const target = { sessionId: session.id, machineId: machine.id, installationId: "installation-t" };
+        const grant: MachineSessionSecretGrantV1 = { v: 1, kind: "session", ...target, sealedContent: "sealed-team-material",
+            credential: { kind: "teamCredential", teamId: team.team.id, resourceId: team.resource.id,
+                resourceRevision: team.resource.revision } };
+        const { sealedContent: _sealed, ...subject } = grant;
+        const signed = <T extends SessionSecretGrantMachineBodyV1>(body: T) => ({ ...body, proof: signMachineInstallationProof({
+            payload: { version: 1, accountId: reader.id, machineId: machine.id, installationId: "installation-t",
+                sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } },
+            privateKey: keys.secretKey }) });
+        const read = () => inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: member.id, presentUserIssuer: false,
+            ...(reader.id !== member.id ? { installedReaderAccountId: reader.id } : {}) }, signed({ operation: "read", ...target })));
+        const set = () => inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: member.id, presentUserIssuer: true },
+            { operation: "set", ...target, grants: [grant] }));
+        /** The member's own signed request records the pick through the Session binding owner. */
+        const pick = (deliveryMode: "direct" | "brokered" = "direct") => inTx(tx => accessSessionSecretGrantsInTx(tx, {
+            accountId: member.id, presentUserIssuer: true,
+            authentication: { env: process.env, authority: "present_user", authenticationEvidence: [] } },
+            { operation: "pick", ...target, teamCredentialBindings: [{ v: 1, slot, resourceId: team.resource.id,
+                expectedResourceRevision: team.resource.revision, deliveryMode, teamId: team.team.id }] }));
+        const seed = () => db.machineSecretGrant.create({ data: { subjectKey: machineSecretGrantStorageKey(grant), kind: "session",
+            ...target, teamId: team.team.id, teamCredentialResourceId: team.resource.id,
+            resourceRevision: team.resource.revision, contentEnvelope: grant.sealedContent } });
+        return { team, member, reader, session, target, grant, subject, pick, insertPick, seed, read, set };
+    }
+
+    it("releases a stored Team grant only while the member's direct pick is still current, with the owner's reason", async () => {
+        const f = await teamFixture();
+        expect(await f.pick()).toEqual({ ok: true, grants: [] });
+        await f.seed();
+        expect(await f.read()).toEqual({ ok: true, grants: [f.grant] });
+
+        // A revision bump deletes no grant row; the Machine's next read is refused with the cause.
+        await db.teamCredentialResource.update({ where: { id: f.team.resource.id }, data: { revision: { increment: 1 } } });
+        expect(await f.read()).toEqual({ ok: true, grants: [], withheld: [{ subject: f.subject, reason: "resource_changed" }] });
+        await db.teamCredentialResource.update({ where: { id: f.team.resource.id }, data: { revision: f.team.resource.revision } });
+
+        // A member who left the Team after the start gets nothing on the next read.
+        await db.teamMembership.delete({ where: { id: f.team.membership.id } });
+        expect(await f.read()).toEqual({ ok: true, grants: [], withheld: [{ subject: f.subject, reason: "access_removed" }] });
+    });
+
+    it("releases a member's Team grant to a Machine whose owner is outside the Team", async () => {
+        const f = await teamFixture("outsider");
+        await f.insertPick("direct");
+        await f.seed();
+        expect(await db.teamMembership.count({ where: { teamId: f.team.team.id, accountId: f.reader.id } })).toBe(0);
+        expect(await f.read()).toEqual({ ok: true, grants: [f.grant] });
+
+        // Another person's Machine that is no longer Full gets Saved Secrets only.
+        await db.machine.update({ where: { id: f.target.machineId }, data: { accessClass: "restricted" } });
+        expect(await f.read()).toEqual({ ok: true, grants: [] });
+    });
+
+    it("withholds a removed member's Team grant even when the Machine's owner is still in the Team", async () => {
+        const f = await teamFixture("teamOwner");
+        await f.insertPick("direct");
+        await f.seed();
+        expect(await f.read()).toEqual({ ok: true, grants: [f.grant] });
+
+        await db.teamMembership.delete({ where: { id: f.team.membership.id } });
+        expect(await db.teamMembership.count({ where: { teamId: f.team.team.id, accountId: f.reader.id } })).toBe(1);
+        expect(await f.read()).toEqual({ ok: true, grants: [], withheld: [{ subject: f.subject, reason: "access_removed" }] });
+    });
+
+    it("withholds a Team grant whose Session pick is brokered", async () => {
+        const f = await teamFixture();
+        await f.insertPick("brokered");
+        await f.seed();
+        expect(await f.read()).toEqual({ ok: true, grants: [], withheld: [{ subject: f.subject, reason: "binding_missing" }] });
+    });
+
+    it("records the member's direct pick through their own request and sets a Team grant only against it", async () => {
+        const unpicked = await teamFixture();
+        expect(await unpicked.set()).toEqual({ ok: false, error: "grant_invalid", reason: "binding_missing" });
+        // Brokered Team credentials stay with the broker: no row, so no grant.
+        expect(await unpicked.pick("brokered")).toEqual({ ok: false, error: "grant_invalid" });
+        expect(await db.sessionTeamCredentialBinding.count({ where: { sessionId: unpicked.session.id } })).toBe(0);
+        expect(await db.machineSecretGrant.count({ where: unpicked.target })).toBe(0);
+
+        const removed = await teamFixture();
+        expect(await removed.pick()).toEqual({ ok: true, grants: [] });
+        await db.teamMembership.delete({ where: { id: removed.team.membership.id } });
+        expect(await removed.set()).toEqual({ ok: false, error: "grant_invalid", reason: "access_removed" });
+        expect(await db.machineSecretGrant.count({ where: removed.target })).toBe(0);
+        const gone = await teamFixture();
+        await db.teamMembership.delete({ where: { id: gone.team.membership.id } });
+        expect(await gone.pick()).toEqual({ ok: false, error: "grant_invalid", reason: "access_removed" });
+        expect(await db.sessionTeamCredentialBinding.count({ where: { sessionId: gone.session.id } })).toBe(0);
+
+        const f = await teamFixture();
+        expect(await f.pick()).toEqual({ ok: true, grants: [] });
+        expect(await db.sessionTeamCredentialBinding.findMany({ where: { sessionId: f.session.id },
+            select: { slotKind: true, resourceId: true, resourceRevision: true } }))
+            .toEqual([{ slotKind: "connected_service_purpose:direct", resourceId: f.team.resource.id, resourceRevision: f.team.resource.revision }]);
+        expect(await f.set()).toEqual({ ok: true, grants: [f.grant] });
+        expect(await db.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(f.grant) },
+            select: { resourceId: true, teamId: true, teamCredentialResourceId: true, resourceRevision: true } }))
+            .toEqual({ resourceId: null, teamId: f.team.team.id, teamCredentialResourceId: f.team.resource.id,
+                resourceRevision: f.team.resource.revision });
+        expect(await f.read()).toEqual({ ok: true, grants: [f.grant] });
     });
 });

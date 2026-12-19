@@ -8213,6 +8213,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
             teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
               `此團隊只允許該模型使用 ${allowed} 推理等級，而此代理程式支援 ${runnable}。`,
+            teamCredentialSessionCreated: "工作階段已建立，但無法使用 Team 的共用憑證啟動。",
+            teamCredentialTryAgain: "請稍後重試，或使用其他憑證開始新的工作階段。",
             teamCredentialBinding: {
               invalid_input: "無法讀取此工作階段選擇的 Team 模型。請重新選擇 Team 模型。",
               feature_disabled: "此 Home 不提供 Team 模型。請選擇其他模型。",

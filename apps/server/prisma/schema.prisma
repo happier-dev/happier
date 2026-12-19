@@ -807,6 +807,7 @@ model TeamCredentialResource {
     usageLimits      TeamCredentialUsageLimit[]
     directRecipientMaterials TeamCredentialRecipientMaterial[]
     borrowedPoolMembers ConnectedServiceAuthGroupMember[]
+    machineSessionGrants MachineSecretGrant[]
 
     @@index([teamId, enabled, updatedAt])
     @@index([custodianAccountId, updatedAt])
@@ -6114,16 +6115,22 @@ model MachineSecretGrant {
     /// Refresh write-back (R6): the refreshed credential sealed write-only to the
     /// Account X-Wing key, pending import by a trusted device; never Machine-readable.
     accountRefreshEnvelope String?
+    /// Session Team credential grants: the Team and the direct-delivery resource
+    /// revision (in resourceRevision) the member was admitted to for this Session.
+    teamId String?
+    teamCredentialResourceId String?
 
     machine Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
     environment DeploymentEnvironment? @relation(fields: [environmentId], references: [id], onDelete: Cascade)
     resource SavedSecretResource? @relation(fields: [resourceId], references: [id], onDelete: Cascade)
     session Session? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+    teamCredentialResource TeamCredentialResource? @relation(fields: [teamCredentialResourceId], references: [id], onDelete: Cascade)
 
     @@index([environmentId, machineId, installationId], map: "MSG_environment_installation_idx")
     @@index([machineId, installationId], map: "MSG_installation_idx")
     @@index([resourceId], map: "MSG_resource_idx")
     @@index([sessionId, machineId, installationId], map: "MSG_session_installation_idx")
+    @@index([teamCredentialResourceId], map: "MSG_team_credential_resource_idx")
 }
 
 model EphemeralRunnerActivation {

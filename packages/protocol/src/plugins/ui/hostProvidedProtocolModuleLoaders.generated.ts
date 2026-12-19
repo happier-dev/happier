@@ -3222,6 +3222,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/teams/credentials/actionsV1': () => require('@happier-dev/protocol/teams/credentials/actionsV1'),
     '@happier-dev/protocol/teams/credentials/deliveryV1': () => require('@happier-dev/protocol/teams/credentials/deliveryV1'),
     '@happier-dev/protocol/teams/credentials/directMaterialCensusV1': () => require('@happier-dev/protocol/teams/credentials/directMaterialCensusV1'),
+    '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1': () => require('@happier-dev/protocol/teams/credentials/directMaterialOpenerV1'),
     '@happier-dev/protocol/teams/credentials/directMaterialReconcileV1': () => require('@happier-dev/protocol/teams/credentials/directMaterialReconcileV1'),
     '@happier-dev/protocol/teams/credentials/directMaterialUseV1': () => require('@happier-dev/protocol/teams/credentials/directMaterialUseV1'),
     '@happier-dev/protocol/teams/credentials/directMaterialV1': () => require('@happier-dev/protocol/teams/credentials/directMaterialV1'),

@@ -836,7 +836,8 @@ export async function executeSpawnSessionRequest(
                     environmentVariables: profileLaunchEnvironment,
                     grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay,
                     sessionCredentialGrants: !normalizedExistingSessionId
-                        && options.spawnActionContext?.externalActionExecutionAuthorization?.binding.sessionCredentialGrants === true });
+                        && options.spawnActionContext?.externalActionExecutionAuthorization?.binding.sessionCredentialGrants === true,
+                    teamCredentialBindings: options.teamCredentialBindings });
                 if (refusal) return await refuseSpawn(refusal);
             }
             // A scoped Session's selected secrets arrive as its own grants, when it is created.
@@ -902,11 +903,16 @@ export async function executeSpawnSessionRequest(
                     && (binding.slot.kind === 'provider_model' || binding.deliveryMode === 'brokered')
                 )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices)
                 || (retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
-            if (scopedSession && hasTeamSelection) return await refuseSpawn(refuseScopedSessionCredential());
+            // A scoped start's Team picks were decided by its credential refusal above, and its direct picks arrive as
+            // grants; a Team model selection still needs the Home to act for the member here, which this Machine cannot.
+            if (scopedSession && ((modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
+                || (retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null))) {
+                return await refuseSpawn(refuseScopedSessionCredential());
+            }
             if (scopedSession && options.managedTargetPlacement) {
                 return await refuseSpawn(projectSpawnValidationFailure('credential_scope_denied'));
             }
-            if (hasTeamSelection) {
+            if (hasTeamSelection && !scopedSession) {
                 const homeDomainAction = createAccountServerActionDeps({
                     token: params.credentials.token, credentials: params.credentials,
                 }).homeDomainAction;
@@ -1377,9 +1383,11 @@ export async function executeSpawnSessionRequest(
                     profileLaunchEnvironment = Object.freeze({ ...profileLaunchEnvironment, ...values });
                     providerDiagnosticRedactionLease.add(Object.values(values));
                 }
-                if (committed.session.restrictedConnectedServices) {
+                if (committed.session.restrictedConnectedServices || committed.session.restrictedTeamCredentials) {
                     sessionGrantConnectedAccounts = createSessionGrantConnectedAccounts({
-                        grants: committed.session.restrictedConnectedServices, reloadController: pluginReloadController });
+                        grants: committed.session.restrictedConnectedServices ?? new Map(),
+                        ...(committed.session.restrictedTeamCredentials ? { teamCredentials: committed.session.restrictedTeamCredentials } : {}),
+                        reloadController: pluginReloadController });
                 }
                 if (committed.session.created) {
                     launchResourceScope.register({

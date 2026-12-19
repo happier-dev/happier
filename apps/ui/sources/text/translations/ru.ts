@@ -10401,6 +10401,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       },
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `Для этой модели команда разрешает только уровни рассуждения ${allowed}, а агент поддерживает ${runnable}.`,
+      teamCredentialSessionCreated: "Сессия создана, но не смогла запуститься с общими учётными данными команды.",
+      teamCredentialTryAgain: "Попробуйте ещё раз чуть позже или начните новую сессию с другими учётными данными.",
       teamCredentialBinding: {
         invalid_input: "Не удалось прочитать выбранную для этой сессии модель команды. Выберите модель команды ещё раз.",
         feature_disabled: "Этот Home не предлагает модели команды. Выберите другую модель.",
