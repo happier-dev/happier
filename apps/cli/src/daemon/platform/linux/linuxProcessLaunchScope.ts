@@ -99,14 +99,15 @@ export async function buildSystemdScopedHappyCliLaunchSpec(params: Readonly<{
   const unit = params.unit ?? `happier-session-${randomUUID().replaceAll('-', '')}.scope`;
   const executable = process.platform === 'linux' ? resolveProcessCustodySupportExecutable('linux') : null;
   if (process.platform === 'linux' && !executable) {
+    const code = 'session_scope_exit_helper_unavailable';
     throw createActionExecuteFailureError({
       ok: false,
-      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+      errorCode: code,
       error: 'Session scope exit helper unavailable',
       effectAttempted: false,
       failureCause: {
         phase: 'session_spawn.scope_readiness', errorClass: 'Error',
-        errorCode: 'session_scope_exit_helper_unavailable', httpStatus: null,
+        errorCode: code, httpStatus: null,
       },
     });
   }

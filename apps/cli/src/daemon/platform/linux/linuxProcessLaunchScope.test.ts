@@ -83,7 +83,8 @@ describe('buildSystemdScopedHappyCliLaunchSpec', () => {
           stderr: '',
         }),
       })).rejects.toMatchObject({
-        errorCode: 'SPAWN_FAILED',
+        code: 'session_scope_exit_helper_unavailable',
+        errorCode: 'session_scope_exit_helper_unavailable',
         effectAttempted: false,
         failureCause: {
           phase: 'session_spawn.scope_readiness', errorClass: 'Error',
