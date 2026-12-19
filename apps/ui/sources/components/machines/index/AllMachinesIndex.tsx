@@ -635,10 +635,12 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
             ?? (item.attentionReason ? describeMachineAttentionWord(item.attentionReason) : item.presence);
         return {
         glyph: (item) => <MachineIndexMark item={item} />,
-        title: (item) => item.title,
+        title: (item) => item.titleParts.name,
+        titleSuffix: (item) => item.titleParts.hint ? `· ${item.titleParts.hint}` : null,
+        titleSuffixOnTitleLine: (item) => item.titleParts.hint !== null,
         // A name still decrypting holds the Collection's title skeleton (as the rail does), never "Loading…".
         titlePending: (item) => item.hydrating === true,
-        // The list's one row anatomy: the name alone on line 1, so a long name never truncates for what follows it.
+        // The name and its disambiguating id stay on line 1. Machine facts and status stay on line 2.
         // Where the Work and instrument columns stand (wide), line 2 says what the machine is ("Linux · 64 cores ·
         // 251 GiB", lab rdDelta-dMachines overlay). On a phone the columns are gone, so line 2 is its one status line
         // (DESIGN "Phones recompose"): why it is quiet, else what needs attention with its one value, else its work.
@@ -683,7 +685,6 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
             }))),
         ],
         ...(view === 'grid' ? {
-            title: (item: MachineIndexItem) => item.titleParts.name,
             titleSuffix: (item: MachineIndexItem) => [item.titleParts.hint, describeTag(item) ?? item.ownership].filter(Boolean).join(' · ') || null,
             description,
             card: {

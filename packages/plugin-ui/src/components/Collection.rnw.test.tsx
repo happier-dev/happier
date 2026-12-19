@@ -5498,6 +5498,28 @@ describe('the table sheet', () => {
 });
 
 describe('the title suffix', () => {
+  it('keeps the short designation beside the name when the phone byline carries a different fact', () => {
+    const view = mount({
+      presentation: 'list',
+      anatomy: {
+        ...anatomy,
+        byline: () => 'Connected recently',
+        titleSuffix: (entry) => (entry.id === 'a' ? '· 0c30' : '· 0c31'),
+        titleSuffixOnTitleLine: (entry) => entry.id === 'a',
+      },
+    });
+    try {
+      view.measure(360);
+      const suffix = view.query('row:a:title-suffix');
+      expect(suffix?.textContent).toBe('· 0c30');
+      expect(suffix?.parentElement?.textContent).toBe('Retry idempotent payment intents· 0c30');
+      expect(view.query('row:a')?.textContent).toContain('Connected recently');
+      expect(view.query('row:b:title-suffix')).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
   it("quietly follows the title with the item's designation in the table, and leaves the list title alone", () => {
     const view = mount({
       anatomy: {

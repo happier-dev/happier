@@ -304,6 +304,8 @@ export type CollectionAnatomy<Item> = Readonly<{
    * title and the end-aligned `titleMeta` ("Refactor glass pipeline  Working  4.1 GB").
    */
   titleSuffix?: (item: Item) => ReactNode;
+  /** Keep the name and `titleSuffix` together on one line when the list byline carries a separate fact. */
+  titleSuffixOnTitleLine?: (item: Item) => boolean;
   /**
    * The row's own controls on its title line, after `titleSuffix` (a listener's port chip that opens its menu); in
    * the list they end the byline. They are drawn beside the row's press target, never inside it: the row's press
@@ -1831,6 +1833,8 @@ function TableTitle<Item>(props: Readonly<{
   metaStyle?: HappierPortableStyle;
   /** A list row draws this line: it reads the anatomy's `listTitle`. */
   list?: boolean;
+  /** The list renders its controls at the end of the byline. */
+  hideControls?: boolean;
 }>): ReactElement {
   const { item, anatomy } = props;
   const typography = useOptionalHappierUiTypography();
@@ -1843,7 +1847,7 @@ function TableTitle<Item>(props: Readonly<{
   // The title starts beside the row's mark whatever its first word's script (`useHappierLayoutTextAlign`).
   const align = useHappierLayoutTextAlign();
   const suffix = anatomy.titleSuffix?.(item) ?? null;
-  const controls = anatomy.titleControls?.(item) ?? null;
+  const controls = props.hideControls ? null : anatomy.titleControls?.(item) ?? null;
   const pending = anatomy.titlePending?.(item) === true;
   if (controls !== null && controls !== false) {
     // A row with controls: the title and its line pass presses to the row beneath; the controls take their own.
@@ -2058,6 +2062,7 @@ function ListCells<Item>(props: Readonly<{
   const listTitleStep = page ? HAPPIER_PAGE_TEXT.rowTitle : HAPPIER_COLLECTION_LIST_TEXT.listRowTitle;
   const titleIdentifier = typeof anatomy.titleIdentifier === 'function' ? anatomy.titleIdentifier(item) : anatomy.titleIdentifier === true;
   const titleTruncates = typeof anatomy.titleTruncates === 'function' ? anatomy.titleTruncates(item) : anatomy.titleTruncates === true;
+  const suffixOnTitle = !catalog && anatomy.titleSuffixOnTitleLine?.(item) === true;
   const kindWord = kindLabel === undefined || kindLabel === null || kindLabel === '' ? null : (
     <HappierText variant="meta" tone="secondary" style={catalogKindWordStyle}>{`\u2002${kindLabel}`}</HappierText>
   );
@@ -2148,10 +2153,14 @@ function ListCells<Item>(props: Readonly<{
             )}
           </View>
         ) : null}
-        {singleLine ? null : <View pointerEvents={layer?.leaf} style={catalog ? catalogTitleLineStyle : props.wrapTitle ? wrappedTitleLineStyle : lineStyle}>
+        {singleLine ? null : <View pointerEvents={layer?.leaf} style={catalog ? catalogTitleLineStyle : props.wrapTitle && !suffixOnTitle ? wrappedTitleLineStyle : lineStyle}>
           {/* A catalog name, and an authored name on the resting page list, is never ellipsized: it wraps and the
               row grows above its floor (ST-5; a phone at large text, FIN-QA-LARGETEXT T1). A dense index row keeps one line. */}
-          {anatomy.titlePending?.(item) === true ? <CollectionPendingTitle item={item} anatomy={anatomy} lineHeight={listTitleStep.lineHeight} /> : (
+          {suffixOnTitle ? (
+            <View style={flexCellStyle}>
+              <TableTitle item={item} anatomy={anatomy} list hideControls titleStyle={resolveHappierTextStepStyle(listTitleStep, typography)} />
+            </View>
+          ) : anatomy.titlePending?.(item) === true ? <CollectionPendingTitle item={item} anatomy={anatomy} lineHeight={listTitleStep.lineHeight} /> : (
           <HappierText variant="label" tone="neutral" {...((catalog || props.wrapTitle) && !titleIdentifier && !titleTruncates ? {} : { numberOfLines: 1 })}
             style={[titleTextStyle, catalog ? null : flexCellStyle, resolveHappierTextStepStyle(listTitleStep, typography), titleAlign,
               titleIdentifier ? { fontFamily: typography?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT } : null]}>
