@@ -232,12 +232,14 @@ async function commitActiveMigrationSource(input: Readonly<{
     else delete nextSettings[key];
   }
   const { catalog: nextProviderCatalog, defaults } = splitProviderSettingsV1(input.providerSettings);
-  nextSettings.providerDefaultModelSelectionsByAgentTargetKeyV1 = defaults;
+  // Compare the captured preference before serializing its implicit empty default.
   if (mutations.length === 0 && isDeepStrictEqual(nextSettings, captured.source.raw)
+    && isDeepStrictEqual(defaults, captured.providerSettings.defaultsByAgentTargetKey)
     && isDeepStrictEqual(nextProviderCatalog, captured.providerCatalog.catalog)) {
     captured.store.assertCurrent();
     return { version: captured.source.version, settings: accountSettingsParse(nextSettings) };
   }
+  nextSettings.providerDefaultModelSelectionsByAgentTargetKeyV1 = defaults;
   const providerReferences = listProviderConnectionsCatalogSavedSecretRefsV1(nextProviderCatalog).map(reference => reference.secretId);
   const allReferences = [...new Set([...providerReferences, ...mutations.flatMap(mutation => mutation.referencedSavedSecretIds)])];
   const secretCapture = await captureSavedSecretReferencesForOperation({ expectedScopeKey: resolveAccountSettingsScopeKey(input.credentials),
