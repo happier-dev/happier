@@ -2940,6 +2940,8 @@
 | `./notifications` | `NotificationsService` | type | daemon |
 | `./notifications` | `PluginNotificationRegistrationApi` | type | daemon |
 | `./protocol` | `AUTOMATION_CONVERSATION_ADMIT_REFUSAL_REASONS_V1` | value | any |
+| `./protocol` | `AcceptedDeploymentObservationFailureDispositionV1` | type | any |
+| `./protocol` | `AcceptedDeploymentObservationFailureInputV1` | type | any |
 | `./protocol` | `AccountNoticeActivityV1` | type | any |
 | `./protocol` | `AccountNoticeActivityV1ProtocolSchema` | value | any |
 | `./protocol` | `ActionOperationGetV1Response` | type | any |
@@ -3197,6 +3199,7 @@
 | `./protocol` | `areDeploymentSourceLabelsEqualV1` | value | any |
 | `./protocol` | `buildDeploymentPreviewEnvironmentQueryV1` | value | any |
 | `./protocol` | `buildTranscriptAnnotationPresentationV1` | value | any |
+| `./protocol` | `classifyAcceptedDeploymentObservationFailureV1` | value | any |
 | `./protocol` | `createPortablePathCollisionRegistry` | value | any |
 | `./protocol` | `createProtocolStoredReadSchema` | value | any |
 | `./protocol` | `decodeBase64` | value | any |
