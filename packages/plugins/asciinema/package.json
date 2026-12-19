@@ -13,7 +13,8 @@
     "build": "happier plugins dev build .",
     "build:ui": "happier-plugin-build-ui --project-root .",
     "typecheck": "happier plugins dev typecheck .",
-    "test": "node --experimental-strip-types --test test/recording.test.mjs",
+    "test": "../../../apps/stack/bin/hstack-exec --script=test:local",
+    "test:local": "node --conditions=happier-source --import ../../cli-common/registerSourceRuntime.mjs --test test/manifest.test.mjs test/recording.test.mjs",
     "pack:plugin": "happier plugins pack ."
   },
   "dependencies": {

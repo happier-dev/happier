@@ -1,6 +1,7 @@
 import { create } from 'asciinema-player';
 import 'asciinema-player/dist/bundle/asciinema-player.css';
-import { createPluginUiRenderContext } from '@happier-dev/plugin-sdk/ui/client';
+import './player.css';
+import { applyPluginUiThemeCssVariables, createPluginUiRenderContext } from '@happier-dev/plugin-sdk/ui/client';
 import { readRecording, recordingReference } from './recording.js';
 
 async function mount(): Promise<void> {
@@ -9,6 +10,14 @@ async function mount(): Promise<void> {
     const retry = document.getElementById('retry');
     if (!status || !root || !(retry instanceof HTMLButtonElement)) return;
     const context = await createPluginUiRenderContext();
+    const applyTheme = (surface: typeof context.surface) => {
+        applyPluginUiThemeCssVariables(surface.theme, document.documentElement);
+        document.documentElement.dataset.colorScheme = surface.colorScheme;
+    };
+    applyTheme(context.surface);
+    if (context.hostApi.version().methods.includes('watchContext')) {
+        void context.hostApi.watchContext(applyTheme, { signal: context.signal }).catch(() => undefined);
+    }
     const ref = recordingReference(context.launchInput);
     if (!ref) { status.textContent = 'Open a .cast file and choose Asciinema to play it.'; return; }
     let player: ReturnType<typeof create> | undefined;
@@ -27,17 +36,17 @@ async function mount(): Promise<void> {
                 status.hidden = true;
             } else {
                 const messages = {
-                    invalid: 'This is not a valid asciicast v2 or v3 recording. Choose the text viewer to inspect it.',
-                    tooLarge: 'This recording exceeds the viewer’s 10 MB limit. Choose the text viewer to inspect it.',
+                    invalid: 'This is not a valid asciicast v2 or v3 recording. Choose Default to inspect the file.',
+                    tooLarge: 'This recording is larger than the viewer can read. Choose Default to inspect or download it.',
                     changed: 'The file changed while loading. Reload to read the current recording.',
                     unavailable: 'This recording is unavailable. Reload to try again.',
-                    unsupported: 'Playback is unavailable here. Choose the built-in text viewer.',
+                    unsupported: 'Playback is unavailable here. Choose Default to see the file.',
                     cancelled: 'Loading was cancelled. Reload to try again.',
                 };
                 status.textContent = messages[result.status];
             }
         } catch {
-            if (!context.signal.aborted) status.textContent = 'The recording could not be loaded. Reload or choose the text viewer.';
+            if (!context.signal.aborted) status.textContent = 'The recording could not be loaded. Reload or choose Default to see the file.';
         } finally {
             retry.hidden = false;
             retry.disabled = false;
@@ -50,6 +59,6 @@ async function mount(): Promise<void> {
 if (typeof document !== 'undefined') {
     void mount().catch(() => {
         const status = document.getElementById('status');
-        if (status) status.textContent = 'Playback is unavailable here. Choose the built-in text viewer.';
+        if (status) status.textContent = 'Playback is unavailable here. Choose Default to see the file.';
     });
 }

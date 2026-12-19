@@ -1,0 +1,48 @@
+/* Host theme via the SDK's --happier-plugin-* projection (applied in player.ts). */
+:root {
+  background: var(--happier-plugin-color-canvas, Canvas);
+  color: var(--happier-plugin-color-text, CanvasText);
+  font-family: var(--happier-plugin-text-body-family, system-ui, sans-serif);
+}
+:root[data-color-scheme="light"] { color-scheme: light; }
+:root[data-color-scheme="dark"] { color-scheme: dark; }
+
+body {
+  margin: 0;
+  font-size: var(--happier-plugin-text-body-size, 14px);
+  line-height: var(--happier-plugin-text-body-line-height, 20px);
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--happier-plugin-spacing-small, 8px);
+  padding: var(--happier-plugin-spacing-medium, 12px);
+}
+
+#status {
+  margin: 0;
+  max-width: 60ch;
+  color: var(--happier-plugin-color-secondary-text, currentColor);
+}
+#status[hidden] { display: none; }
+
+#player {
+  align-self: stretch;
+  border-radius: var(--happier-plugin-radius-panel, 8px);
+  overflow: hidden;
+}
+#player:empty { display: none; }
+
+#retry {
+  font: inherit;
+  border: 1px solid var(--happier-plugin-color-border, currentColor);
+  border-radius: var(--happier-plugin-radius-control, 6px);
+  background: var(--happier-plugin-color-control, transparent);
+  color: inherit;
+  padding: var(--happier-plugin-spacing-xsmall, 4px) var(--happier-plugin-spacing-medium, 12px);
+  cursor: pointer;
+}
+#retry:focus-visible { outline: 2px solid var(--happier-plugin-color-focus, Highlight); outline-offset: 2px; }
+#retry:disabled { cursor: default; opacity: 0.6; }
