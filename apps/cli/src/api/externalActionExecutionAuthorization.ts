@@ -1,3 +1,4 @@
+import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { deliverExternalActionRequest } from './deliverExternalActionRequest';
@@ -212,7 +213,10 @@ type ReviewedExternalActionRecipient = Readonly<{
 
 /** A retained root is opened only with its admitted requester or exact installation. */
 export function readReviewedExternalActionInput(input: ReviewedExternalActionInput): Promise<unknown>;
-export function readReviewedExternalActionInput(input: ReviewedExternalActionInput, recipient: ReviewedExternalActionRecipient): Promise<ExternalActionInvocationMaterialV2 | null>;
+export function readReviewedExternalActionInput(input: ReviewedExternalActionInput, recipient: ReviewedExternalActionRecipient): Promise<Readonly<{
+  material: ExternalActionEncryptionMaterialV2;
+  sessionDataKey?: Uint8Array;
+}> | null>;
 export async function readReviewedExternalActionInput(input: ReviewedExternalActionInput,
   ingressRecipient?: ReviewedExternalActionRecipient): Promise<unknown> {
   const refuse = (reason: DeploymentChildDerivationRefusal) => { input.onRefused?.(reason); return null; };
@@ -225,7 +229,9 @@ export async function readReviewedExternalActionInput(input: ReviewedExternalAct
     { actionId: binding.actionId, machineId: binding.machineId, envelope: envelope.data })) return refuse('root_binding_mismatch');
   let invocationMaterial: ExternalActionInvocationMaterialV2 | null = null;
   if (ingressRecipient || input.authorization.invocationTransportKey) {
-    if (envelope.data.v !== 2 || !isExternalActionInvocationTransportFrameV2(envelope.data.payload.c)) return refuse('root_envelope_invalid');
+    const tokenSession = 'credentialId' in binding && isOriginalSessionInputAccountActionCustody(binding);
+    if (envelope.data.v !== 2 || !isExternalActionInvocationTransportFrameV2(envelope.data.payload.c,
+      tokenSession ? 'current' : 'predecessor')) return refuse('root_envelope_invalid');
     const installed = ingressRecipient ? null : readInstallationIdentityIfExistsSync();
     const isCurrent = requester?.isCurrent ?? readRetainedVerifiedExternalActionRequester(input.authorization)?.isCurrent;
     const recipient = ingressRecipient ?? (installed && isCurrent ? {
@@ -234,9 +240,11 @@ export async function readReviewedExternalActionInput(input: ReviewedExternalAct
     } : undefined);
     if (!recipient || !await recipient.isCurrent()) return refuse('root_custody_unavailable');
     if (input.signal?.aborted) return refuse('root_cancelled');
+    if (ingressRecipient) return openExternalActionInvocationTransportKeyV1({
+      ...recipient, authorization: input.authorization, includeSessionMaterial: true,
+    }) ?? refuse('root_encryption_unavailable');
     invocationMaterial = openExternalActionInvocationTransportKeyV1({ ...recipient, authorization: input.authorization });
     if (!invocationMaterial) return refuse('root_encryption_unavailable');
-    if (ingressRecipient) return invocationMaterial;
   }
   if (!requester && !invocationMaterial) {
     const root = readRetainedVerifiedExternalActionRequester(input.authorization);

@@ -42,6 +42,7 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   ...EXTERNAL_ACTION_TARGET_REFUSAL_CODES,
   'target_unavailable',
   'requester_account_material_unavailable',
+  'client_required',
   'workflow_requester_confirmation_required',
   'approval_stale',
   'session_input_target_update_required',
@@ -286,6 +287,7 @@ function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 |
     || ExternalActionTargetRefusalCodeSchema.safeParse(code).success
     || code === 'target_unavailable'
     || code === 'requester_account_material_unavailable'
+    || code === 'client_required'
     || code === 'workflow_requester_confirmation_required'
     || code === 'approval_stale'
     || code === 'session_input_target_update_required'

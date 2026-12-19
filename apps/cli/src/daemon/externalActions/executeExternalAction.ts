@@ -552,10 +552,18 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     diagnoseSessionInput('requester_prepare', 'prepared');
     rootAdmittedTarget = authorization.binding.target;
   }
+  let invocationSecret: Uint8Array | undefined;
+  let invocationSessionKey: Uint8Array | undefined;
   let releaseTokenContentAccess: (() => void) | undefined;
   let releaseTokenAccountProjection: (() => void) | undefined;
   try {
   if (input.signal?.aborted) return cancelledBeforeOpen();
+  const tokenSessionBinding = requesterContext?.authorization.binding;
+  if (tokenSessionBinding?.accountEncryptionMode === 'e2ee' && 'credentialId' in tokenSessionBinding
+    && isOriginalSessionInputAccountActionCustody(tokenSessionBinding) && !requesterContext?.recipientTransport) {
+    return { kind: 'invalid_request', errorCode: apiTokenEncryptionAccessRequired().errorCode,
+      ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) };
+  }
   // A requester's target reads use its own admitted Account, never the installed one.
   const resolveTarget = requesterContext ? requesterContext.resolveTarget : input.resolveTarget;
   if (!resolveTarget) return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_refused');
@@ -580,13 +588,17 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       resolveEncryption = async () => ({ serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material });
     } else if (executionAuthorization?.success && (recipientTransport || executionAuthorization.data.invocationTransportKey)) {
       const reviewed: { refusal?: DeploymentChildDerivationRefusal } = {};
-      const material = recipientTransport ? await readReviewedExternalActionInput({ authorization: executionAuthorization.data,
+      const openedTransport = recipientTransport ? await readReviewedExternalActionInput({ authorization: executionAuthorization.data,
         envelope: request, onRefused: reason => { reviewed.refusal = reason; },
         ...(input.signal ? { signal: input.signal } : {}) }, recipientTransport) : null;
+      if (openedTransport?.material.type === 'contentRoot') invocationSecret = openedTransport.material.contentRoot;
+      invocationSessionKey = openedTransport?.sessionDataKey;
       if (input.signal?.aborted) return cancelledBeforeOpen();
-      if (!material) return refuseExternalActionEnvelope(request,
+      if (!openedTransport) return refuseExternalActionEnvelope(request,
         reviewed.refusal ? `reviewed_input_${reviewed.refusal}` : 'reviewed_input_unavailable');
-      resolveEncryption = async () => ({ serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material });
+      resolveEncryption = async () => ({
+        serverIdentityId: executionAuthorization.data.binding.serverIdentityId, material: openedTransport.material,
+      });
     } else {
       resolveEncryption = requesterContext?.resolveEncryption ?? input.resolveEncryption;
     }
@@ -1203,7 +1215,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     let homeRefusal: ActionExecuteFailure | null = null;
     try {
       projected = await prepareApiTokenDeploymentAccountProjection(admittedAuthorization, input.signal,
-        { ...(tokenAccountProjection === 'metadata' ? { metadataOnly: true as const } : {}), resolveEncryption: input.resolveEncryption });
+        { ...(tokenAccountProjection === 'metadata' || invocationSessionKey ? { metadataOnly: true as const } : {}),
+          ...(invocationSessionKey ? { exactSessionKey: invocationSessionKey } : {}), resolveEncryption: input.resolveEncryption });
     } catch (error) {
       homeRefusal = parseActionExecuteFailure(error);
       if (!homeRefusal) throw error;
@@ -1649,6 +1662,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     execution,
   });
   } finally {
+    invocationSecret?.fill(0);
+    invocationSessionKey?.fill(0);
     telemetryEnvironmentContentKey?.fill(0);
     releaseTokenAccountProjection?.();
     releaseTokenContentAccess?.();

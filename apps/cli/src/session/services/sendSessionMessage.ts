@@ -1,11 +1,12 @@
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -1038,6 +1039,7 @@ export async function readSessionInputResult(params: Readonly<{
   projection?: 'reply';
   callerPluginId?: string; signal?: AbortSignal; resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+  exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
 }>): Promise<SessionInputResultGetResultV1> {
   const { credentials, signal, resolveAuthorizationHeaders } = params;
   const address = (sessionId: string) => ({ serverId: params.serverId ?? configuration.activeServerId, sessionId });
@@ -1540,7 +1542,8 @@ export async function sendSessionMessage(
       return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_invalid' } };
     }
   }
-  const decryptedMetadata = tryDecryptSessionOwnerMetadataView({
+  const usesScopedSessionKey = params.exactSessionMaterial?.proof === 'stored_metadata';
+  const decryptedMetadata = usesScopedSessionKey ? null : tryDecryptSessionOwnerMetadataView({
     credentials: params.credentials,
     rawSession: sessionTarget.rawSession,
     accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
@@ -1552,6 +1555,10 @@ export async function sendSessionMessage(
   // than as a per-Action UI gate. Unlinked inactive sessions keep the
   // canonical enqueue-then-resume behavior below.
   if (sessionTarget.rawSession.active !== true) {
+    // A scoped Session key cannot supply the private owner facts required to wake this Session.
+    if (usesScopedSessionKey) {
+      throw createActionExecuteFailureError(apiTokenEncryptionAccessRequired());
+    }
     const linkAuthority = resolveLinkedExternalSessionAuthorityV1(
       decryptedMetadata && typeof decryptedMetadata === 'object' && !Array.isArray(decryptedMetadata)
         ? decryptedMetadata
@@ -1699,7 +1706,8 @@ export async function sendSessionMessage(
   }
   // CLI admission adds immutable authority without changing the ordinary
   // human-send contract: absent overrides still inherit the target defaults.
-  const shouldProjectTargetDefaults = (protectedAdmission === null || protectedAdmission.request.producer === 'cli')
+  const shouldProjectTargetDefaults = !usesScopedSessionKey
+    && (protectedAdmission === null || protectedAdmission.request.producer === 'cli')
     && executionRunRecipient === undefined;
   const hasExplicitPermissionMode = typeof params.permissionModeOverride === 'string'
     && params.permissionModeOverride.trim().length > 0;
@@ -1835,10 +1843,12 @@ export async function sendSessionMessage(
   try {
     if (requiresMachineAdmission || hostOnboarding) {
       const admissionTransport = params.machineAdmissionTransport;
+      // The exact scoped key comes with an admitted Session placement.
+      const admittedMachineId = usesScopedSessionKey ? params.callerInputAuthorization?.binding.machineId : params.targetMachineId;
       const targetMachineId = resolveSessionInputTargetMachineId({
         decryptedMetadata,
         rawSession: sessionTarget.rawSession as Readonly<Record<string, unknown>>,
-        ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
+        ...(admittedMachineId ? { targetMachineId: admittedMachineId } : {}),
       });
       if (params.signal?.aborted) {
         return {

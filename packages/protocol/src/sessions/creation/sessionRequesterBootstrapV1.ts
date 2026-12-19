@@ -1,4 +1,4 @@
-import type { ExternalActionInvocationMaterialV2 } from '../../actions/externalActionEncryption.js';
+import type { ExternalActionEncryptionMaterialV2, ExternalActionInvocationMaterialV2 } from '../../actions/externalActionEncryption.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { RotatedAccountContentCredentialV1Schema } from '../../account/encryptionMode.js';
 import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
@@ -27,7 +27,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionManagedCont
   type ExternalActionExecutionAuthorizationV1, type ExternalActionManagedAdmissionV1, type ReviewedActionChildHttpProofV1,
   type ExternalActionRequestEnvelope, type ExternalActionRequestEnvelopeV2 } from '../../actions/externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
-import { readExternalActionBindingAuthority } from '../../actions/externalActionBindingAuthority.js';
+import { isOriginalSessionInputAccountActionCustody, readExternalActionBindingAuthority } from '../../actions/externalActionBindingAuthority.js';
 import { MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1 } from '../../machines/managed/enrollmentIdentityV1.js';
 import { ManagedAcquireInputV1Schema, ManagedEnrollmentInstallationV1Schema } from '../../machines/managed/actionsV1.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
@@ -403,15 +403,27 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   invocation: z.optional(ExternalActionRequesterInvocationV1Schema),
 }).check(z.refine(({ authorization }) => !readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'),
   { message: 'This Action binding cannot carry requester Account credentials' })));
-const ExternalActionInvocationTransportKeyV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1), kind: z.literal('external_action_invocation_key'),
-  binding: z.strictObject({
-    serverIdentityId: z.string(), accountId: z.string(), machineId: z.string(), installationId: z.string(),
-    requestId: z.string(), requestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
-    workflowRunId: z.optional(z.string()),
-  }),
-  transportKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
-}));
+const invocationTransportBindingShape = () => ({
+  serverIdentityId: z.string(), accountId: z.string(), machineId: z.string(), installationId: z.string(),
+  requestId: z.string(), requestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+});
+const ExternalActionInvocationTransportKeyV1Schema = lazyZodSchema(() => {
+  const key = z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32));
+  return z.discriminatedUnion('kind', [
+    z.strictObject({
+      v: z.literal(1), kind: z.literal('external_action_invocation_key'),
+      binding: z.strictObject({ ...invocationTransportBindingShape(), workflowRunId: z.optional(z.string()) }),
+      transportKey: key,
+    }),
+    z.strictObject({
+      v: z.literal(1), kind: z.literal('external_action_token_session_invocation_key'),
+      binding: z.strictObject({ ...invocationTransportBindingShape(),
+        credentialId: z.string(), actionId: z.string(), sessionId: z.string(),
+      }),
+      transportKey: key, sessionDataKey: z.optional(key),
+    }),
+  ]);
+});
 const RestrictedSessionBirthV1Schema = lazyZodSchema(() => z.strictObject({
   ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema.check(z.refine(value => value.t === 'encrypted')),
   dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
@@ -972,11 +984,10 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   });
   const invocationTransportKey = input.transportMaterial ? (() => {
     const binding = readInvocationTransportKeyBinding(authorization);
-    if (!binding || input.purpose.kind !== 'external_action') throw new Error('invocation_transport_scope_mismatch');
-    const key = ExternalActionInvocationTransportKeyV1Schema.parse({ v: 1, kind: 'external_action_invocation_key',
-      binding, transportKey: encodeBase64(input.transportMaterial.machineKey) });
-    return sealInstallationContext({ ...input, plaintext: key, installationId: binding.installationId,
-      machineId: binding.machineId, accountEncryptionMode: 'e2ee' });
+    if (binding?.kind !== 'external_action_invocation_key' || input.purpose.kind !== 'external_action') {
+      throw new Error('invocation_transport_scope_mismatch');
+    }
+    return sealInvocationTransportKey({ ...input, transportBinding: binding, invocationSecret: input.transportMaterial.machineKey });
   })() : undefined;
   return wake ? { ...authorization, managedFiniteWake: { ...wake, requesterAccountContext: sealed } }
     : { ...authorization, requesterAccountContext: sealed, ...(invocationTransportKey ? { invocationTransportKey } : {}) };
@@ -1009,25 +1020,85 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
 
 function readInvocationTransportKeyBinding(authorization: ExternalActionExecutionAuthorizationV1) {
   const { binding } = authorization;
-  if (!('authentication' in binding) || binding.accountEncryptionMode !== 'e2ee'
+  if (binding.accountEncryptionMode !== 'e2ee'
     || !binding.custodianAccountId || binding.accountId === binding.custodianAccountId) return null;
   const { serverIdentityId, accountId, machineId, installationId, requestId, requestEnvelopeDigest } = binding;
-  return { serverIdentityId, accountId, machineId, installationId, requestId, requestEnvelopeDigest,
-    ...(binding.workflowActionOrigin ? { workflowRunId: binding.workflowActionOrigin.runId } : {}) };
+  const placement = { serverIdentityId, accountId, machineId, installationId, requestId, requestEnvelopeDigest };
+  if ('authentication' in binding) return { kind: 'external_action_invocation_key' as const,
+    binding: { ...placement, ...(binding.workflowActionOrigin ? { workflowRunId: binding.workflowActionOrigin.runId } : {}) } };
+  if (authorization.requesterAccountContext || !isOriginalSessionInputAccountActionCustody(binding)
+    || binding.target.kind !== 'session') return null;
+  return { kind: 'external_action_token_session_invocation_key' as const,
+    binding: { ...placement, credentialId: binding.credentialId, actionId: binding.actionId, sessionId: binding.target.sessionId } };
 }
 
-/** Called by the daemon's reviewed-envelope reader after it verifies the exact signed root. */
-export function openExternalActionInvocationTransportKeyV1(input: Omit<OpenRequesterAccountContextInput, 'purpose' | 'authorization'> & Readonly<{
+type SealInvocationKeyInputV1 = Readonly<{
+  installationPublicKey: Uint8Array;
+  executorKeyPin?: InstallationKeyPinV1 | null;
+  invocationSecret: Uint8Array;
+  sessionDataKey?: Uint8Array;
+  randomBytes(length: number): Uint8Array;
+}>;
+function sealInvocationTransportKey(input: SealInvocationKeyInputV1 & Readonly<{
+  transportBinding: NonNullable<ReturnType<typeof readInvocationTransportKeyBinding>>;
+}>) {
+  const { kind, binding } = input.transportBinding;
+  const plaintext = ExternalActionInvocationTransportKeyV1Schema.parse({
+    v: 1, kind, binding, transportKey: encodeBase64(input.invocationSecret),
+    ...(input.sessionDataKey ? { sessionDataKey: encodeBase64(input.sessionDataKey) } : {}),
+  });
+  return sealInstallationContext({ ...input, plaintext, installationId: binding.installationId, machineId: binding.machineId,
+    accountEncryptionMode: 'e2ee',
+    ...(kind === 'external_action_token_session_invocation_key' ? { executorKeyPin: input.executorKeyPin ?? null } : {}),
+  });
+}
+
+/** Seal only the invocation secret and this token invocation's exact Session key. */
+export function sealExternalActionApiTokenInvocationV1(input: SealInvocationKeyInputV1 & Readonly<{
+  authorization: ExternalActionExecutionAuthorizationV1; executorKeyPin: InstallationKeyPinV1 | null;
+}>): ExternalActionExecutionAuthorizationV1 {
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
+  const transportBinding = readInvocationTransportKeyBinding(authorization);
+  if (transportBinding?.kind !== 'external_action_token_session_invocation_key') {
+    throw new Error('invocation_transport_scope_mismatch');
+  }
+  return { ...authorization, invocationTransportKey: sealInvocationTransportKey({ ...input, transportBinding }) };
+}
+
+type OpenInvocationTransportKeyInputV1 = Omit<OpenRequesterAccountContextInput, 'purpose' | 'authorization'> & Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
-}>): ExternalActionInvocationMaterialV2 | null {
-  const binding = readInvocationTransportKeyBinding(input.authorization);
+}>;
+type OpenedInvocationTransportV1 = Readonly<{
+  material: ExternalActionEncryptionMaterialV2;
+  sessionDataKey?: Uint8Array;
+}>;
+
+/** Called by the daemon's reviewed-envelope reader after it verifies the exact signed root. */
+export function openExternalActionInvocationTransportKeyV1(input: OpenInvocationTransportKeyInputV1): ExternalActionInvocationMaterialV2 | null;
+export function openExternalActionInvocationTransportKeyV1(
+  input: OpenInvocationTransportKeyInputV1 & Readonly<{ includeSessionMaterial: true }>,
+): OpenedInvocationTransportV1 | null;
+export function openExternalActionInvocationTransportKeyV1(
+  input: OpenInvocationTransportKeyInputV1 & Readonly<{ includeSessionMaterial?: true }>,
+): ExternalActionInvocationMaterialV2 | OpenedInvocationTransportV1 | null {
+  const transportBinding = readInvocationTransportKeyBinding(input.authorization);
+  if (!transportBinding) return null;
+  const { kind, binding } = transportBinding;
   const sealed = input.authorization.invocationTransportKey;
-  if (!binding || !sealed || sealed.installationId !== input.installationId || binding.installationId !== input.installationId
+  if (!sealed || sealed.installationId !== input.installationId || binding.installationId !== input.installationId
     || binding.machineId !== input.machineId || binding.serverIdentityId !== input.serverIdentityId) return null;
   try {
     const opened = ExternalActionInvocationTransportKeyV1Schema.safeParse(openInstallationSealedValue(sealed, input.installationPrivateKey));
-    if (!opened.success || createCanonicalJsonSigningInput(opened.data.binding) !== createCanonicalJsonSigningInput(binding)) return null;
-    return { type: 'dataKey', machineKey: decodeBase64(opened.data.transportKey) };
+    if (!opened.success || opened.data.kind !== kind
+      || createCanonicalJsonSigningInput(opened.data.binding) !== createCanonicalJsonSigningInput(binding)) return null;
+    if (opened.data.kind === 'external_action_token_session_invocation_key') {
+      return input.includeSessionMaterial ? {
+        material: { type: 'contentRoot', contentRoot: decodeBase64(opened.data.transportKey) },
+        ...(opened.data.sessionDataKey ? { sessionDataKey: decodeBase64(opened.data.sessionDataKey) } : {}),
+      } : null;
+    }
+    const material = { type: 'dataKey' as const, machineKey: decodeBase64(opened.data.transportKey) };
+    return input.includeSessionMaterial ? { material } : material;
   } catch { return null; }
 }
 

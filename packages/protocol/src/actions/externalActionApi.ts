@@ -2165,6 +2165,21 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
 export type ExternalActionExecutionAuthorizationBindingV1 = z.infer<typeof ExternalActionExecutionAuthorizationBindingV1Schema>
   & Readonly<{ deploymentNativeAdmission?: import('../deployments/deploymentCandidatePublicationV1.js').DeploymentNativeAdmissionV1 }>;
 
+/** The Home selects the exact installed Session recipient before this token can seal its invocation key. */
+export const ExternalActionTokenSessionInvocationSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1), recipient: z.literal('session'), envelope: ExternalActionRequestEnvelopeV2Schema,
+}));
+
+export const ExternalActionTokenSessionInvocationRecipientV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('account') }),
+  z.strictObject({
+    kind: z.literal('installation'), authorization: ExternalActionExecutionAuthorizationV1Schema,
+    installationPublicKey: MachineInstallationPublicKeySchema,
+    machineMetadata: z.nullable(z.string()), machineDataEncryptionKey: z.nullable(z.string()),
+    sessionDataEncryptionKey: z.nullable(z.string()),
+  }),
+]));
+
 /** A collector read crosses Accounts with only its one-request codec, never the Session requester's credentials. */
 export function isExternalActionHomeRelayAccountEligible(
     binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'custodianAccountId' | 'sessionActionOrigin' | 'telemetryCollectorCodec'>,

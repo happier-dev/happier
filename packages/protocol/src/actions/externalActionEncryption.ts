@@ -154,8 +154,10 @@ function frameOf(ciphertext: string): AccountScopedWriteRule {
   return ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) ? 'current' : 'predecessor';
 }
 
-export function isExternalActionInvocationTransportFrameV2(ciphertext: string): boolean {
-  return frameOf(ciphertext) === 'predecessor'
+export function isExternalActionInvocationTransportFrameV2(
+  ciphertext: string, writeRule: AccountScopedWriteRule = 'predecessor',
+): boolean {
+  return frameOf(ciphertext) === writeRule
     && readAccountScopedCiphertextKindByte(ciphertext, 'canonical') === getAccountScopedBlobKindByte(kind);
 }
 

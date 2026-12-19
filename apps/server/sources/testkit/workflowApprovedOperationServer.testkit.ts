@@ -11,7 +11,7 @@ import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/own
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     buildAccountStoredContentCompatibilitySocketAuthV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { ExternalActionDaemonDispatchRequestSchema, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
-import { createExternalActionDaemonDispatcher, type ExternalActionForwardRpcCall } from '@/app/api/socket/externalActionDispatcher';
+import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer, type ExternalActionForwardRpcCall } from '@/app/api/socket/externalActionDispatcher';
 import { forwardRpcCall, type RpcForwardResult } from '@/app/api/socket/rpc/forwardRpcCall';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainArtifactStoredContent,
     decodePlainMachineStoredContent, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -86,6 +86,7 @@ type WorkflowApprovedOperationReceiver = (request: ExternalActionDaemonDispatchR
 export async function startWorkflowApprovedOperationServer(input: Readonly<{
     /** Cross-owner Session-step tests retain the ordinary HTTP Session owners. */
     workflowSessions?: boolean;
+    workflowsEnabled?: boolean;
     remoteMcp?: boolean;
     observeSessionPendingDelivery?: boolean;
     /** Substitute the daemon socket boundary, including managed controller RPCs. */
@@ -105,7 +106,8 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
     const homeIdentityId = readCachedServerIdentityIdForHotPath() ?? `srv_${randomUUID().replaceAll('-', '')}`;
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'workflow-approved-operation-', initAuth: true, initEncrypt: true,
         env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_SERVER_IDENTITY_ID: homeIdentityId,
-            HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
+            HAPPIER_FEATURE_WORKFLOWS__ENABLED: input.workflowsEnabled === false ? '0' : '1',
+            HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: input.requireE2ee ? 'required_e2ee' : 'optional' } });
     const app = Fastify({ logger: false, bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 }).withTypeProvider<ZodTypeProvider>();
     // Observe the real HTTP/authentication owners without substituting their decisions.
@@ -306,6 +308,12 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     throw error;
                 }
             }) }) };
+        if (input.sessionPublisherDiscovery) {
+            const { io, sessionPublisherPresence: presence } = input.sessionPublisherDiscovery;
+            app.resolveCurrentSessionMachine = address => resolveCurrentSessionMachineFromServer({
+                io, ...(presence ? { presence } : {}), ...address,
+            });
+        }
         registerExternalActionRoutes(app, actionRoutes);
         if (input.remoteMcp) registerRemoteMcpRoutes(app, actionRoutes);
         const account = await db.account.create({ data: input.e2ee

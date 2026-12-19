@@ -38,6 +38,7 @@ import { verifyCurrentExternalActionPrincipal, hasCurrentExternalActionSessionSo
     projectExternalActionMachineAdmissionRefusalCause,
     projectExternalActionMintInput, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
 import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import {
     readSessionPublisherAuthorityProjection,
     type createSessionPublisherPresence,
@@ -504,6 +505,14 @@ async function isAccountActionTransportCiphertextAllowed(
     return await inTx(async tx => {
         const { binding, requesterAccountContext, invocationTransportKey } = authorization;
         const write = { kind: 'external_action_transport', ciphertext } as const;
+        if ('credentialId' in binding && invocationTransportKey
+            && binding.accountEncryptionMode === 'e2ee' && isOriginalSessionInputAccountActionCustody(binding)) {
+            if (requesterAccountContext || invocationTransportKey.installationId !== binding.installationId
+                || !isExternalActionInvocationTransportFrameV2(ciphertext, 'current')) return false;
+            const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, binding.accountId, 'content');
+            return fence.status === 'ready' && fence.account.currentness.encryptionMode === 'e2ee'
+                && areAccountScopedWritesAllowedForFence(tx, binding.accountId, fence, [write]);
+        }
         const foreignRequester = 'authentication' in binding && binding.accountEncryptionMode === 'e2ee'
             && binding.accountId !== binding.custodianAccountId;
         if (!foreignRequester) return !await readAccountScopedWritesRejectionInTx(tx, accountId, [write]);
@@ -531,6 +540,8 @@ function readAccountActionTransportOwner(authorization: ExternalActionExecutionA
     envelope: ExternalActionRequestEnvelope, runner: boolean): string | null {
     if (envelope.v === 1 || runner) return null;
     const binding = authorization.binding;
+    if ('credentialId' in binding && authorization.invocationTransportKey
+        && binding.accountEncryptionMode === 'e2ee' && isOriginalSessionInputAccountActionCustody(binding)) return binding.accountId;
     if ((usesManagedControllerExternalActionCodecV1(binding)
             && authorization.requesterAccountContext?.installationId === binding.installationId)
         || (binding.managedContinuation && envelope.managedCreationCodec?.installationId === binding.installationId)) return null;
@@ -557,6 +568,12 @@ function requiresSessionInputAdmissionV2(request: Readonly<{
         && "recipient" in parsed.data
         && parsed.data.recipient !== undefined;
 }
+
+export const resolveCommittedExternalActionInputMachine: ResolveSessionMachine = async ({ accountId, sessionId, admittedWork }) => {
+    const target = await readCurrentCommittedSessionInputMachineTargetInTx(db, sessionId,
+        admittedWork ? { admittedWork } : undefined);
+    return target?.accountId === accountId ? target.machineId : null;
+};
 
 export async function resolveCurrentSessionPublishersFromServer(params: Readonly<{
     io: Server;
@@ -666,11 +683,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
     // Input is admitted to Pending, whose committed target survives a planned
     // publisher replacement. A live socket is authority for runtime effects,
     // not a prerequisite for the Session's existing input custody.
-    const resolveSessionInputMachine: ResolveSessionMachine = params.resolveSessionMachine ?? (async ({ accountId, sessionId, admittedWork }) => {
-        const target = await readCurrentCommittedSessionInputMachineTargetInTx(db, sessionId,
-            admittedWork ? { admittedWork } : undefined);
-        return target?.accountId === accountId ? target.machineId : null;
-    });
+    const resolveSessionInputMachine = params.resolveSessionMachine ?? resolveCommittedExternalActionInputMachine;
     const mintExecutionAuthorization = params.mintExecutionAuthorization
         ?? ((binding, context) => auth.mintExternalActionExecutionAuthorization(binding, context));
     const getServerIdentityId = params.getServerIdentityId ?? getOrCreateServerIdentityId;

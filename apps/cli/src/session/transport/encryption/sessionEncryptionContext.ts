@@ -372,27 +372,7 @@ function readSessionMetadataContent(params: Readonly<{
     return { metadata: null, content: { mode, keyState } };
   }
 
-  const unknown: SessionPresentationContent = { metadata: null, content: { mode, keyState: 'unknown' } };
-  if (!encodedMetadata) return unknown;
-
-  try {
-    const decrypted = decryptResult(
-      resolved.ctx.encryptionKey,
-      resolved.ctx.encryptionVariant,
-      decodeBase64(encodedMetadata, 'base64'),
-    );
-    if (decrypted.status === 'authentication_failed') {
-      return { metadata: null, content: { mode, keyState: 'content_unavailable' } };
-    }
-    if (decrypted.status !== 'authenticated') return unknown;
-    const metadata = tryReadSessionMetadataRecordForLayout(
-      decrypted.value,
-      params.rawSession.metadataLayoutVersion,
-    );
-    return metadata ? { metadata, content: { mode, keyState: 'opened' } } : unknown;
-  } catch {
-    return unknown;
-  }
+  return readEncryptedSessionSharedMetadata({ rawSession: params.rawSession, ctx: resolved.ctx });
 }
 
 type SessionOwnerMetadataInput = Readonly<{
@@ -666,12 +646,20 @@ export function readSessionPresentationContentFromMaterial(params: Readonly<{
   if (!resolved.ok || resolved.mode !== 'e2ee') {
     return { metadata: null, content: { mode: 'e2ee', keyState: 'unknown' } };
   }
+  return readEncryptedSessionSharedMetadata({ rawSession: params.rawSession, ctx: resolved.ctx });
+}
+
+/** Authenticate stored shared metadata using the already-opened exact Session context. */
+export function readEncryptedSessionSharedMetadata(params: Readonly<{
+  rawSession: SessionMetadataSource;
+  ctx: SessionEncryptionContext;
+}>): SessionPresentationContent {
   const encodedMetadata = typeof params.rawSession.metadata === 'string' ? params.rawSession.metadata.trim() : '';
   if (!encodedMetadata) return { metadata: null, content: { mode: 'e2ee', keyState: 'unknown' } };
   try {
     const decrypted = decryptResult(
-      resolved.ctx.encryptionKey,
-      resolved.ctx.encryptionVariant,
+      params.ctx.encryptionKey,
+      params.ctx.encryptionVariant,
       decodeBase64(encodedMetadata, 'base64'),
     );
     if (decrypted.status === 'authentication_failed') {

@@ -1,6 +1,6 @@
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
   frameSessionDataKeyBundle,
   parseSessionDataKeyValue,
@@ -53,6 +53,14 @@ export async function openSessionDataKey(
   }
   if (!key) throw locked();
   return key;
+}
+
+export async function openSharedMachineDataKey(
+  envelope: string, contentRoot: Uint8Array, signal?: AbortSignal,
+): Promise<Uint8Array | null> {
+  const bytes = decodeEncryptedDataKeyEnvelopeV1Base64(envelope);
+  return bytes?.[0] === ENCRYPTED_DATA_KEY_OTHER_TAG
+    ? await openAccountRecipientDataKeyEnvelope(bytes, contentRoot, 'machine', signal) : null;
 }
 
 function webCryptoBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {

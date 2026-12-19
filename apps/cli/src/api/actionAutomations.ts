@@ -6,11 +6,17 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationChecksV1, createActionAutomationHttpPortV1,
-  notEvaluatedActionAutomationPortV1, readActionAutomationIndexUpdateV1,
+  actionAutomationAdmissionUnavailableV1, notEvaluatedActionAutomationPortV1, projectActionAutomationSubjectsV1,
+  readActionAutomationIndexUpdateV1, type ActionAutomationSelectArgsV1,
   type MatchingActionAutomationPortV1, type NotEvaluatedActionAutomationPortV1,
   type WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1, AutomationSessionSendSelectionV1Schema }
+  from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { resolveExternalActionRequesterServerRequestHeaders } from './externalActionExecutionAuthorization';
 
 type ResolveServerFeaturesSnapshot = (signal?: AbortSignal) =>
   | CliServerFeaturesSnapshot
@@ -40,7 +46,12 @@ export function createCliActionAutomationPortV1(input: HomeBinding & Readonly<{
   const { start, admitOccurrence, hasAfterActions } = port;
   return {
     ...port,
-    select: args => requestCredential.run(credential, () => port.select(args)),
+    select: args => {
+      const binding = args.context.externalActionExecutionAuthorization?.binding;
+      return binding && args.actionId === binding.actionId && isProtectedForeignApiTokenSessionSendV1(binding)
+        ? selectProtectedSessionSendAutomations(input.serverHttpBaseUrl, args)
+        : requestCredential.run(credential, () => port.select(args));
+    },
     settle: args => requestCredential.run(credential, () => port.settle(args)),
     ...(start ? { start: (args: Parameters<typeof start>[0]) => requestCredential.run(credential, () => start(args)) } : {}),
     ...(admitOccurrence ? { admitOccurrence: (occurrence: Parameters<typeof admitOccurrence>[0],
@@ -48,6 +59,28 @@ export function createCliActionAutomationPortV1(input: HomeBinding & Readonly<{
     ...(hasAfterActions ? { hasAfterActions: (actionIds: readonly string[]) =>
       requestCredential.run(credential, () => hasAfterActions(actionIds)) } : {}),
   };
+}
+
+async function selectProtectedSessionSendAutomations(serverHttpBaseUrl: string, args: ActionAutomationSelectArgsV1) {
+  const path = AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1;
+  const signal = args.signal ?? args.context.signal;
+  const headers = await resolveExternalActionRequesterServerRequestHeaders({
+    context: { ...args.context, signal }, effectActionId: args.actionId, method: 'GET', path, serverHttpBaseUrl,
+  });
+  if (!headers) throw createActionExecuteFailureError(actionAutomationAdmissionUnavailableV1('owner_unavailable'));
+  const response = await axios.get<unknown>(`${normalizeServerHttpBaseUrl(serverHttpBaseUrl)}${path}`, {
+    headers, signal, validateStatus: () => true,
+  });
+  const result = AutomationSessionSendSelectionV1Schema.safeParse(response.data);
+  if (response.status !== 200 || !result.success) {
+    throw createActionExecuteFailureError(actionAutomationAdmissionUnavailableV1('selection_unavailable'));
+  }
+  if (result.data.status === 'client_required') {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'client_required', error: 'client_required', effectAttempted: false,
+      failureCause: { phase: 'action.automations.admission', errorClass: 'Error', errorCode: 'client_required',
+        httpStatus: null, nativeErrorReason: 'action_automation_private_content' } });
+  }
+  return { status: 'ready' as const, subjects: projectActionAutomationSubjectsV1(args), before: [], after: [], notices: [] };
 }
 
 /** Native Event demand reads the structural index and has no Action execution authority. */

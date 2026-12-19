@@ -154,10 +154,13 @@ export function readOwnAccountTelemetryArtifact(input: Readonly<{
   return readTelemetryEnvironmentArtifactViaHttp(input);
 }
 
+const requesterTokenSessionKey = Symbol('requesterTokenSessionKey');
+
 type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterDeploymentArtifacts]?: AccountArtifactStore;
   [requesterAccountMaterial]?: AccountScopedCryptoMaterialSnapshotV1;
   [requesterTokenStorage]?: StoredCredentials;
+  [requesterTokenSessionKey]?: Uint8Array;
   /** Decided once at admission; work the call admitted keeps it after the call returns. */
   [requesterTokenContentAdmitted]?: boolean;
 };
@@ -248,10 +251,22 @@ export function readRequesterActionCredentialRefusal({ encryptionUnavailable }: 
     || !ActionIdSchema.safeParse(options.actionId ?? actionId).success ? encryptionUnavailable : undefined;
 }
 
+/** The scoped key is held only by this admitted executor and can address only its signed Session. */
+export function readRequesterApiTokenExactSessionMaterial(
+  authorization: ExternalActionExecutionAuthorizationV1 | undefined, sessionId: string,
+): Parameters<typeof import('@/session/services/resolveSessionTransportContext').resolveSessionTransportContext>[0]['exactSessionMaterial'] {
+  const target = authorization?.binding.target;
+  const dataEncryptionKey = (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[requesterTokenSessionKey];
+  return target?.kind === 'session' && target.sessionId === sessionId && dataEncryptionKey
+    ? { sessionId, material: { mode: 'e2ee', dataEncryptionKey }, proof: 'stored_metadata' } : undefined;
+}
+
 /** Exact token content custody uses the incumbent signed HTTP and Artifact codecs.
  * No Account credential, Session bootstrap or general delegation is invented. */
 export async function prepareApiTokenDeploymentAccountProjection(authorization: ExternalActionExecutionAuthorizationV1,
-  signal?: AbortSignal, options?: Readonly<{ metadataOnly?: true; resolveEncryption?: ResolveExternalActionEncryption }>,
+  signal?: AbortSignal, options?: Readonly<{
+    metadataOnly?: true; resolveEncryption?: ResolveExternalActionEncryption; exactSessionKey?: Uint8Array;
+  }>,
 ): Promise<Readonly<{ dispose(): void }> | null> {
   const root = authorization.binding;
   const http = authorization.requesterHttpProjection;
@@ -406,6 +421,9 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       get: () => live && (mode === 'plain' || encryption) ? storage : undefined, enumerable: false,
     });
     Object.defineProperty(projection, requesterTokenContentAdmitted, { value: mode === 'plain' || encryption !== null, enumerable: false });
+    if (options?.exactSessionKey) {
+      Object.defineProperty(projection, requesterTokenSessionKey, { get: () => live ? options.exactSessionKey : undefined, enumerable: false });
+    }
     Object.defineProperty(projection, requesterDeploymentArtifacts, { get: () => live ? artifacts : undefined, enumerable: false });
     Object.defineProperty(authorization, 'requesterAccountProjection', { value: Object.freeze(projection), enumerable: false });
     retained = true;
@@ -1542,6 +1560,10 @@ async function prepareRequesterAccountActionContextWithCustody(
       return {
         authorization: root.data,
         executor,
+        ...(root.data.invocationTransportKey ? { recipientTransport: {
+          machineId: input.machineId, installationId: input.installationId, serverIdentityId: input.serverIdentityId,
+          installationPrivateKey: input.installationPrivateKey, isCurrent: input.isCurrent,
+        } } : {}),
         ...(actionsSettings ? { actionsSettings } : {}),
         resolveTarget: async ({ target, currentMachineId, onAdmittedSessionMachine, signal }) => {
           if (signal?.aborted || target?.kind !== 'session' || target.sessionId !== custodySessionId

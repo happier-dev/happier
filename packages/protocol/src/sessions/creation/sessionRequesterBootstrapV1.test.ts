@@ -12,7 +12,7 @@ import { openBoxBundleWithSecretKey } from '../../crypto/boxBundle.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { ed25519 } from '@noble/curves/ed25519';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
-import { sealExternalActionRequestV2, openExternalActionRequestV2 } from '../../actions/externalActionEncryption.js';
+import { sealExternalActionRequestV2, openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2 } from '../../actions/externalActionEncryption.js';
 import { WorkflowApprovedOperationParentV1Schema } from '../../actions/approvedOperationV1.js';
 import { DeploymentChildRpcV1Schema } from '../../deployments/deploymentChildRpcV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
@@ -46,6 +46,72 @@ const request = {
 } as const;
 
 describe('requester bootstrap installation confidentiality', () => {
+  it('carries a current-format API-token invocation and only its exact Session key to the pinned installation', () => {
+    const installed = tweetnacl.sign.keyPair();
+    const otherInstallation = tweetnacl.sign.keyPair();
+    const secret = tweetnacl.randomBytes(32);
+    const sessionDataKey = tweetnacl.randomBytes(32);
+    const material = { type: 'contentRoot' as const, contentRoot: secret };
+    const binding = {
+      serverIdentityId: 'srv_fixture_home', accountId: 'guest', credentialId: '11111111-1111-4111-8111-111111111111',
+      actionId: 'session.message.send' as const, requestId: 'request',
+      target: { kind: 'session' as const, sessionId: 'shared-session' },
+    };
+    const input = { sessionId: binding.target.sessionId, message: 'private input' };
+    const envelope = sealExternalActionRequestV2({
+      material, binding, input, randomBytes: tweetnacl.randomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'home-signed-token-root',
+      binding: { ...binding, principalId: 'automation', grant: API_TOKEN_FULL_GRANT_V1,
+        accountEncryptionMode: 'e2ee', custodianAccountId: 'custodian',
+        machineId: 'machine', installationId: 'installation',
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+    });
+    const executorKeyPin = { machineId: 'machine',
+      installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installed.publicKey) };
+    const seal = (root: typeof authorization, installationPublicKey = installed.publicKey, pin: typeof executorKeyPin | null = executorKeyPin) =>
+      bootstrap.sealExternalActionApiTokenInvocationV1({ authorization: root, executorKeyPin: pin, installationPublicKey,
+        invocationSecret: secret, sessionDataKey, randomBytes: tweetnacl.randomBytes });
+    expect(bootstrap.sealExternalActionApiTokenInvocationV1).toBeTypeOf('function');
+    const sealed = seal(authorization);
+    const recipient = { authorization: sealed, serverIdentityId: 'srv_fixture_home', machineId: 'machine',
+      installationId: 'installation', installationPrivateKey: installed.secretKey };
+    const opened = bootstrap.openExternalActionInvocationTransportKeyV1({ ...recipient, includeSessionMaterial: true });
+    expect(opened).toEqual({ material, sessionDataKey });
+    if (!opened) throw new Error('Expected the pinned token invocation');
+    expect(sealed.requesterAccountContext).toBeUndefined();
+    expect(openExternalActionRequestV2({ envelope, binding, material: opened.material,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toMatchObject({ input });
+    const execution = { ok: true, result: { status: 'answered', text: 'private reply' } };
+    const { response } = prepareExternalActionResponseV2({ request: envelope, binding, executedMachineId: 'machine',
+      execution, material: opened.material, randomBytes: tweetnacl.randomBytes });
+    expect(openExternalActionResponseV2({ envelope: response, request: envelope, binding, material })).toEqual(execution);
+    expect(openExternalActionResponseV2({ envelope: response, request: envelope, binding,
+      material: { type: 'contentRoot', contentRoot: sessionDataKey } })).toBeNull();
+    for (const change of [{ credentialId: '22222222-2222-4222-8222-222222222222' }, { actionId: 'session.input.result.get' as const },
+      { target: { kind: 'session' as const, sessionId: 'another-session' } },
+      { requestId: 'another-request' }, { requestEnvelopeDigest: 'A'.repeat(43) }]) {
+      const moved = ExternalActionExecutionAuthorizationV1Schema.parse({
+        ...sealed, binding: { ...sealed.binding, ...change },
+      });
+      expect(bootstrap.openExternalActionInvocationTransportKeyV1({
+        ...recipient, authorization: moved, includeSessionMaterial: true,
+      })).toBeNull();
+    }
+    expect(bootstrap.openExternalActionInvocationTransportKeyV1({
+      ...recipient, installationPrivateKey: otherInstallation.secretKey, includeSessionMaterial: true,
+    })).toBeNull();
+    expect(() => seal(authorization, installed.publicKey, null)).toThrow(expect.objectContaining({
+      errorCode: 'installation_key_unbound',
+    }));
+    expect(() => seal(authorization, otherInstallation.publicKey)).toThrow(expect.objectContaining({
+      errorCode: 'installation_key_mismatch',
+    }));
+  });
+
   it('refuses a recovery secret in requester credentials', () => {
     const schema = bootstrap.SessionRequesterBootstrapCredentialsV1Schema;
     expect(schema.safeParse({ token: 'fixture-bearer' }).success).toBe(true);

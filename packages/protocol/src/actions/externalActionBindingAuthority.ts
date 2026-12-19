@@ -50,16 +50,26 @@ export function isOriginalAccountSessionSpawnCustodyV1(binding: OriginalExternal
     && !binding.handoffAdmission && !binding.managedAdmission && !binding.sessionPresetAcquisition;
 }
 
-/** Original Plain token Send and its result read can reuse the exact Session's requester custody. */
+export function isApiTokenSessionInputTargetV1(actionId: string, target: Readonly<{ kind: string }>): boolean {
+  return target.kind === 'session'
+    && (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_INPUT_RESULT_GET_ACTION_ID_V1);
+}
+
+/** Original foreign token Send and its result read can reuse the exact Session's requester custody. */
 export function isOriginalSessionInputAccountActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
   if ('credentialId' in binding) {
-    return binding.accountEncryptionMode === 'plain' && binding.accountId !== binding.custodianAccountId
-      && (binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || binding.actionId === SESSION_INPUT_RESULT_GET_ACTION_ID_V1)
-      && binding.target.kind === 'session' && isOriginalExternalActionCustody(binding);
+    return !!binding.custodianAccountId && binding.accountId !== binding.custodianAccountId
+      && (binding.accountEncryptionMode === 'plain' || (binding.accountEncryptionMode === 'e2ee' && !binding.homeMcp))
+      && isApiTokenSessionInputTargetV1(binding.actionId, binding.target) && isOriginalExternalActionCustody(binding);
   }
   return 'authentication' in binding
     && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
     && isOriginalSessionInputExternalActionCustody(binding);
+}
+
+export function isProtectedForeignApiTokenSessionSendV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return 'credentialId' in binding && binding.accountEncryptionMode === 'e2ee'
+    && binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isOriginalSessionInputAccountActionCustody(binding);
 }
 
 /** Project the signed root's authority floor without importing runtime owners. */

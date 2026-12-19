@@ -57,7 +57,7 @@ export function readApiTokenDeploymentContentAccess(authorization: ExternalActio
  * without content access. It names the missing credential, never Account content.
  */
 export function apiTokenEncryptionAccessRequired() {
-  return { ok: false as const, errorCode: 'client_required', effectAttempted: false,
+  return { ok: false as const, errorCode: 'client_required' as const, effectAttempted: false,
     error: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL,
     details: { requiredFact: 'api_token_encryption_access', remedy: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } };
 }

@@ -5,9 +5,26 @@ import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionDaemonDispatchRequestSchema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import tweetnacl from 'tweetnacl';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import * as externalActionApi from '@happier-dev/protocol/actions/externalActionApi';
+import * as transportCodec from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { MCP_PROTOCOL_VERSION_2025_11_25 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { automationSubjectKeyV1, type AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1, AutomationSessionSendSelectionV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { buildLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linkedSessionMetadata';
 
 import { auth } from '@/app/auth/auth';
 import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
@@ -16,18 +33,25 @@ import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherP
 import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { createSessionInputReplyProgressInTx } from '@/app/session/messages/sessionMessageReply';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { startWorkflowApprovedOperationServer } from '@/testkit/workflowApprovedOperationServer.testkit';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
-import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { createExternalActionAuthorizedRequestHeaders, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import type { RpcHandler } from '../../../../../../cli/src/api/rpc/types';
+import { decrypt, encrypt } from '../../../../../../cli/src/api/encryption';
+import { connect } from '../../../../../../../packages/sdk/src/connect';
+import { openSessionDataKey, openSharedMachineDataKey } from '../../../../../../../packages/sdk/src/live/openSessionDataKey';
 import { configuration } from '../../../../../../cli/src/configuration';
 import { createDaemonExternalActionTargetResolver } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { readRequesterAccountActionContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionContext';
-import { prepareInstalledRequesterAccountActionContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
+import { projectInstalledAccountEncryption } from '../../../../../../cli/src/daemon/externalActions/installedAccountEncryption';
+import { prepareInstalledRequesterAccountActionContext, projectInstalledCredentialsForCall } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { admitRequesterSessionBootstrap, resolveRequesterSessionBootstrapFromCustody } from '../../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
 import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { encodeRequesterCredentials, type StoredCredentials } from '../../../../../../cli/src/persistence';
@@ -39,13 +63,17 @@ import { fetchServerFeaturesSnapshot } from '../../../../../../cli/src/features/
 const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
 const actionPath = '/v1/actions/' + actionId;
 
-it('uses the exact retained Plain Session for guest token Send and reply-result reads without lending its sign-in', async () => {
-    const mode = 'plain';
+it.each([
+    { mode: 'plain', workflowsEnabled: true },
+    { mode: 'e2ee', workflowsEnabled: false },
+    { mode: 'e2ee', workflowsEnabled: true },
+] as const)('uses the exact retained $mode Session for guest token Send and reply-result reads with Workflows enabled: $workflowsEnabled', async ({ mode, workflowsEnabled }) => {
     const receivers = new Map<string, RpcHandler>();
     const sessionPublisherPresence = createSessionPublisherPresence();
     const publisherSockets = new Map<string, { data: Record<string, unknown> }>();
     const server = await startWorkflowApprovedOperationServer({
         workflowSessions: true,
+        workflowsEnabled,
         remoteMcp: true,
         sessionPublisherDiscovery: {
             io: createSocketRoomDiscoveryHarness(async room => {
@@ -54,6 +82,11 @@ it('uses the exact retained Plain Session for guest token Send and reply-result 
             }),
             sessionPublisherPresence,
         },
+        ...(mode === 'e2ee' ? { e2ee: {
+            contentPublicKey: tweetnacl.box.keyPair().publicKey,
+            encodeMachine: (key, value) => encodeBase64(encrypt(key, 'dataKey', value)),
+            decodeMachine: (key, value): unknown => decrypt(key, 'dataKey', decodeBase64(value)),
+        } } : {}),
         forwardRpc: async request => {
             const packet = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
             const handler = receivers.get(packet.placement.machineId);
@@ -72,9 +105,22 @@ it('uses the exact retained Plain Session for guest token Send and reply-result 
                 publicKey: encodeBase64(machine.keys.publicKey, 'base64url'), privateKey: encodeBase64(machine.keys.secretKey, 'base64url'),
             }), { mode: 0o600 });
             await install(shared);
-            const guest = await db.account.create({ data: { encryptionMode: mode } });
+            const accountKey = tweetnacl.box.keyPair();
+            const recoverySecret = mode === 'e2ee' ? tweetnacl.randomBytes(32) : null;
+            const encryption = recoverySecret
+                ? { type: 'dataKey' as const, publicKey: accountKey.publicKey, machineKey: accountKey.secretKey,
+                    contentRoot: deriveAccountContentRootV2(recoverySecret) }
+                : null;
+            const guest = await db.account.create({ data: { encryptionMode: mode,
+                ...(recoverySecret ? createSignedAccountContentBinding(accountKey.publicKey,
+                    tweetnacl.sign.keyPair.fromSeed(recoverySecret)) : {}) } });
+            const enrollment = recoverySecret ? await enrollE2eeFixtureAccount(guest.id, recoverySecret) : null;
+            const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({
+                where: { id: guest.id }, select: { accountScopedWriteV2At: true },
+            });
+            const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null });
             const credentials = { token: await auth.createToken(guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }),
-                encryption: null } satisfies StoredCredentials;
+                encryption };
             const stranger = await server.createForeignAccount();
             const ownToken = await auth.createToken(guest.id, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
             const signInId = (await auth.verifyToken(ownToken))?.signIn?.id;
@@ -91,18 +137,47 @@ it('uses the exact retained Plain Session for guest token Send and reply-result 
             const access = { actorAccountId: server.accountId, machineId: shared.id,
                 principal: { kind: 'account' as const, accountId: guest.id } };
             expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...access, level: 'view' }))).toMatchObject({ kind: 'saved' });
+            if (mode === 'e2ee') {
+                if (!shared.contentKey) throw new Error('Missing fixture encrypted Machine');
+                await db.machine.update({ where: { id: shared.id }, data: encodeMachineStoredContent({ metadata: encodeBase64(encrypt(shared.contentKey, 'dataKey', {
+                    host: 'shared-fixture', platform: 'linux', happyCliVersion: 'test', homeDir, happyHomeDir: homeDir,
+                    installationPublicKey: encodeBase64(shared.keys.publicKey, 'base64url'),
+                })) }) });
+                const { dataEncryptionKey: ownerEnvelope } = await db.machine.findUniqueOrThrow({
+                    where: { id: shared.id }, select: { dataEncryptionKey: true },
+                });
+                const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [guest.id]))).get(guest.id);
+                if (!ownerEnvelope || !shared.contentKey || !recipient) throw new Error('Missing enrolled Machine recipient fixture');
+                const envelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: recipient.recipient },
+                    purpose: 'machine', dataKey: shared.contentKey, randomBytes: tweetnacl.randomBytes });
+                await db.machineKeyEnvelope.create({ data: {
+                    machineId: shared.id, recipientAccountId: envelope.recipientAccountId,
+                    machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
+                    recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+                    encryptedDataKey: Uint8Array.from(decodeBase64(envelope.encryptedDataKey)),
+                } });
+            }
+            const sessionKeys = new Map<string, Uint8Array>();
             const createSession = async ({ id: machineId, installationId }: typeof shared) => {
                 const sessionId = randomUUID();
+                const sessionKey = tweetnacl.randomBytes(32);
+                sessionKeys.set(sessionId, sessionKey);
                 const stored = buildSessionMetadataEnvelopeFields({
-                    credentials, accountEncryptionMode: mode, storedContentMode: mode,
-                    writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+                    credentials, accountEncryptionMode: mode,
+                    ...(encryption ? { storedContentMode: 'e2ee' as const, encryptionKey: sessionKey, encryptionVariant: 'dataKey' as const }
+                        : { storedContentMode: 'plain' as const }),
+                    writePolicy,
                     metadata: { machineId, path: '/workspace' }, agentState: null,
                 });
                 await db.session.create({ data: { id: sessionId, accountId: guest.id, tag: sessionId, active: false,
                     runtimeMachineTarget: { homeId: server.homeId, accountId: guest.id, sessionId, machineId, installationId },
                     encryptionMode: mode, metadataLayoutVersion: stored.metadataLayoutVersion, metadata: stored.sharedMetadata.ciphertext,
-                    ownerMetadata: JSON.stringify(stored.ownerMetadata), agentState: stored.agentState } });
-                await db.accessKey.create({ data: { accountId: guest.id, sessionId, machineId, data: 'plain-fixture' } });
+                    ownerMetadata: JSON.stringify(stored.ownerMetadata), agentState: stored.agentState,
+                    ...(encryption ? { dataKeyEnvelopes: { create: { recipientAccountId: guest.id,
+                        encryptedDataKey: Uint8Array.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
+                            recipientPublicKey: encryption.publicKey, dataKey: sessionKey, randomBytes: tweetnacl.randomBytes })) } } } : {}) } });
+                await db.accessKey.create({ data: { accountId: guest.id, sessionId, machineId,
+                    data: encryption ? encodeBase64(encrypt(encryption.machineKey, 'dataKey', Array.from(sessionKey))) : 'plain-fixture' } });
                 return sessionId;
             };
             const sharedSession = await createSession(shared);
@@ -110,7 +185,9 @@ it('uses the exact retained Plain Session for guest token Send and reply-result 
             const wrongSession = await createSession(shared);
             const mintToken = async (accountId: string, sessions: string[], allowedAction: NonNullable<ApiTokenGrantV1['actions']>['ids'][number]) => {
                 const tokenId = randomUUID();
-                const label = await preparePlainAccountApiTokenLabel(accountId, 'Session testing');
+                const label = accountId === guest.id && encryption
+                    ? await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Session testing')
+                    : await preparePlainAccountApiTokenLabel(accountId, 'Session testing');
                 return await auth.createApiToken({ accountId, tokenId, label, grant: { ...API_TOKEN_FULL_GRANT_V1,
                     actions: { families: [], ids: [allowedAction] }, targets: { sessions, machines: [] } } });
             };
@@ -127,8 +204,17 @@ it('uses the exact retained Plain Session for guest token Send and reply-result 
                     verifyExternalActionExecutionAuthorizationCurrent({ ...request, privateKey: machine.keys.secretKey,
                         installationId: machine.installationId, serverHttpBaseUrl: server.baseUrl });
             const setupEnvelope = envelope(sharedSession, 'bootstrap');
+            const setupPacket = encryption ? sealExternalActionRequestV2({
+                binding: { serverIdentityId: server.homeId, accountId: guest.id,
+                    authentication: { kind: 'account', tokenEpoch: guest.tokenEpoch },
+                    actionId, requestId: setupEnvelope.requestId, target: setupEnvelope.target },
+                input: setupEnvelope.input, material: encryption, randomBytes: tweetnacl.randomBytes,
+                writePolicy,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            }) : setupEnvelope;
             const setup = await post(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), credentials.token,
-                { v: 1, machineId: shared.id, envelope: setupEnvelope });
+                { v: 1, machineId: shared.id, envelope: setupPacket });
+
             const issued = await setup.json();
             expect(setup.status, JSON.stringify(issued)).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued);
@@ -147,9 +233,13 @@ it('uses the exact retained Plain Session for guest token Send and reply-result 
                 await bootstrap.admitted.dispose();
                 const accepted: string[] = [];
                 const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: server.baseUrl, token: credentials.token });
+                if (mode === 'e2ee') {
+                    if (snapshot.status !== 'ready') throw new Error('Missing fixture Home features');
+                    expect(readServerEnabledBit(snapshot.features, 'workflows') === true).toBe(workflowsEnabled);
+                }
                 for (const [machine, installed, accountId] of [
                     [shared, { token: server.token, encryption: null } satisfies StoredCredentials, server.accountId],
-                    [own, { token: ownToken, encryption: null } satisfies StoredCredentials, guest.id],
+                    [own, { token: ownToken, encryption } satisfies StoredCredentials, guest.id],
                 ] as const) {
                     const resolveTarget = createDaemonExternalActionTargetResolver({ credentials: installed, serverApiUrl: server.baseUrl });
                     const createExecutor = (selected: StoredCredentials) => createCliActionExecutorFromCredentials({
@@ -163,17 +253,36 @@ it('uses the exact retained Plain Session for guest token Send and reply-result 
                             expect(authorization?.binding).toMatchObject({ accountId: guest.id,
                                 credentialId: token.tokenId });
                             expect(readRequesterAccountActionContext(authorization)).toBeNull();
-                            expect(request.content.t).toBe('plain');
+                            expect(request.targetMachineId).toBe(machine.id);
+                            expect(request.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
+                            if (request.content.t === 'encrypted') {
+                                const dataKey = sessionKeys.get(sharedSession);
+                                if (!dataKey) throw new Error('Missing fixture Session key');
+                                const opened = decrypt(dataKey, 'dataKey', decodeBase64(request.content.c));
+                                expect(opened).toMatchObject({
+                                    role: 'user', content: { type: 'text', text: 'Keep my work moving' },
+                                });
+                                expect(opened).not.toHaveProperty('meta.permissionMode');
+                                expect(opened).not.toHaveProperty('meta.model');
+                            }
                             accepted.push(request.localId);
                             return { status: 'accepted', localId: request.localId };
                         },
+                    });
+                    const scopedExecutor = (selected: StoredCredentials) => ({
+                        execute: (...args: Parameters<ReturnType<typeof createExecutor>['execute']>) =>
+                            createExecutor(projectInstalledCredentialsForCall(selected, args[2]?.externalActionExecutionAuthorization)).execute(...args),
                     });
                     registerExternalActionRpcHandler({ registerHandler: (method, handler) => {
                         if (method === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1) receivers.set(machine.id, handler);
                     } }, { machineId: machine.id, currentServerId: server.homeId, currentServerHttpBaseUrl: server.baseUrl,
                         resolveAccountId: async () => accountId, resolveInstallationId: () => machine.installationId,
                         externalActionMachineRequestPrivateKey: machine.keys.secretKey, verifyExecutionAuthorization: verify(machine),
-                        executor: createExecutor(installed), resolveTarget,
+                        executor: scopedExecutor(installed), resolveTarget,
+                        resolveEncryption: async () => {
+                            const projected = projectInstalledAccountEncryption(installed);
+                            return projected ? { ...projected, serverIdentityId: server.homeId } : null;
+                        },
                         prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,
                             purpose: { kind: 'external_action' }, machineId: machine.id, serverId: server.homeId,
                             serverHttpBaseUrl: server.baseUrl, ownCredentials: installed,
@@ -188,7 +297,7 @@ it('uses the exact retained Plain Session for guest token Send and reply-result 
                                 });
                                 return recovered ? { ...recovered, release: recovered.dispose } : null;
                             },
-                            createApiTokenSessionExecutor: createExecutor,
+                            createApiTokenSessionExecutor: scopedExecutor,
                             createExecutor: () => { throw new Error('Scoped Session operation opened an Account sign-in'); } }),
                     });
                 }
@@ -210,6 +319,237 @@ it('uses the exact retained Plain Session for guest token Send and reply-result 
                 }
                 expect(accepted).toEqual([]);
 
+                if (encryption) {
+                    const replyAction = SESSION_INPUT_RESULT_GET_ACTION_ID_V1;
+                    const replyToken = await mintToken(guest.id, [ownSession, sharedSession], replyAction);
+                    const localId = 'protected-exact-ask';
+                    const publisherBinding = { accountId: guest.id, machineId: shared.id, sessionId: sharedSession };
+                    const publisherRoom = getAccountSessionSocketRoom(guest.id, sharedSession);
+                    const registerPublisher = async () => {
+                        const socket = { data: {} };
+                        expect(await sessionPublisherPresence.registerPublisher({ socket, binding: publisherBinding,
+                            completeActivitySnapshot: { state: 'active', activeCount: 1 },
+                        })).toMatchObject({ status: 'registered' });
+                        publisherSockets.set(publisherRoom, socket);
+                        return socket;
+                    };
+                    const publisher = await registerPublisher();
+                    const existingKey = sessionKeys.get(sharedSession);
+                    if (!existingKey) throw new Error('Missing the exact fixture Session key');
+                    const replyText = 'Protected exact reply';
+                    const turnId = randomUUID();
+                    const now = BigInt(Date.now());
+                    const encryptedText = (role: 'user' | 'agent', text: string) => ({
+                        t: 'encrypted', c: encodeBase64(encrypt(existingKey, 'dataKey', { role, content: { type: 'text', text } })),
+                    });
+                    await inTx(async tx => {
+                        await tx.sessionTurn.create({ data: {
+                            sessionId: sharedSession, turnId, status: 'completed', startedAt: now, updatedAt: now, terminalAt: now,
+                            transcriptAnchorsJson: JSON.stringify({ startUserMessageSeq: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 }),
+                        } });
+                        await tx.sessionMessage.createMany({ data: [{
+                            sessionId: sharedSession, localId, seq: 1, messageRole: 'user',
+                            turnStartWitnessId: turnId, content: encryptedText('user', 'Protected original'),
+                        }, {
+                            sessionId: sharedSession, localId: 'protected-exact-reply', seq: 2, messageRole: 'agent',
+                            content: encryptedText('agent', replyText),
+                        }] });
+                        await tx.session.update({ where: { id: sharedSession }, data: { seq: 2 } });
+                    });
+                    const prepare = async (targetAction: string, token: typeof replyToken, input: unknown, key: 'exact' | 'wrong' | 'none') => {
+                        const binding = { serverIdentityId: server.homeId, accountId: guest.id, credentialId: token.tokenId,
+                            actionId: targetAction, requestId: randomUUID(), target: { kind: 'session' as const, sessionId: sharedSession } };
+                        const invocationSecret = tweetnacl.randomBytes(32);
+                        const material = { type: 'contentRoot' as const, contentRoot: invocationSecret };
+                        const request = sealExternalActionRequestV2({ binding, input, material, writePolicy,
+                            randomBytes: tweetnacl.randomBytes, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+                        const response = await post(bindExternalActionExecutionAuthorizationHttpPathV1(targetAction), token.token,
+                            { v: 1, recipient: 'session', envelope: request });
+                        const selected = await response.json();
+                        expect(response.status, 'exact Session invocation selection: ' + JSON.stringify(selected)).toBe(200);
+                        const recipient = externalActionApi.ExternalActionTokenSessionInvocationRecipientV1Schema.parse(selected);
+                        if (recipient.kind !== 'installation' || !recipient.machineDataEncryptionKey || !recipient.machineMetadata || !recipient.sessionDataEncryptionKey) {
+                            throw new Error('Missing admitted Machine or Session projection');
+                        }
+                        const machineKey = await openSharedMachineDataKey(recipient.machineDataEncryptionKey, encryption.contentRoot);
+                        if (!machineKey) throw new Error('The caller could not authenticate the granted Machine');
+                        const opened: unknown = decrypt(machineKey, 'dataKey', decodeBase64(recipient.machineMetadata));
+                        const pin = typeof opened === 'object' && opened && 'installationPublicKey' in opened
+                            && typeof opened.installationPublicKey === 'string' ? opened.installationPublicKey : null;
+                        const sessionDataKey = key === 'exact' ? await openSessionDataKey(recipient.sessionDataEncryptionKey, encryption)
+                            : key === 'wrong' ? tweetnacl.randomBytes(32) : undefined;
+                        const authorization = transportCodec.sealExternalActionApiTokenInvocationV1({
+                            authorization: recipient.authorization, invocationSecret,
+                            installationPublicKey: decodeBase64(recipient.installationPublicKey, 'base64url'),
+                            executorKeyPin: transportCodec.readExecutorKeyPinFromMachineContentV1({
+                                machineId: shared.id, contentMode: 'e2ee', installationPublicKey: pin,
+                            }) ?? null,
+                            ...(sessionDataKey ? { sessionDataKey } : {}), randomBytes: tweetnacl.randomBytes,
+                        });
+                        expect(authorization.requesterAccountContext).toBeUndefined();
+                        return { path: '/v1/actions/' + targetAction, token: token.token, binding, material, request,
+                            body: { v: 1 as const, machineId: shared.id, envelope: request, executionAuthorization: authorization } };
+                    };
+                    const execute = async (prepared: Awaited<ReturnType<typeof prepare>>) => {
+                        const response = await post(prepared.path, prepared.token, prepared.body);
+                        const result = await response.json();
+                        expect(response.status, JSON.stringify(result)).toBe(200);
+                        return openExternalActionResponseV2({ ...prepared, envelope: result });
+                    };
+                    await runWithServerHttpBaseUrl(server.baseUrl, async () => {
+                        const input = { sessionId: sharedSession, localId };
+                        const read = await prepare(replyAction, replyToken, input, 'exact');
+                        const expectedResult = { ok: true, sessionId: sharedSession, localId,
+                            result: { kind: 'final_text', text: replyText } };
+                        expect(await execute(read)).toMatchObject({ ok: true, result: expectedResult });
+                        if (!enrollment) throw new Error('Missing fixture Account enrollment');
+                        const tokenId = randomUUID();
+                        const contentPublicKey = encodeBase64(encryption.publicKey);
+                        const accountXWingPublicKey = enrollment.binding.xWingDraft11Pk;
+                        const wrappingSecret = tweetnacl.randomBytes(32);
+                        const pins = { accountId: guest.id, serverIdentityId: server.homeId, contentPublicKey, accountXWingPublicKey };
+                        const context = { tokenId, ...pins };
+                        const encryptionAccess = await wrapApiTokenEncryptionAccessV2({ context, wrappingSecret,
+                            contentRoot: encryption.contentRoot, contentPrivateKey: encryption.machineKey, randomBytes: tweetnacl.randomBytes });
+                        const compound = await auth.createApiToken({ accountId: guest.id, tokenId, encryption: { access: encryptionAccess },
+                            label: await prepareCurrentE2eeAccountApiTokenLabel(guest.id, tokenId, 'Protected SDK fixture') });
+                        const credential = formatAccountApiTokenCredentialV1({ bearer: compound.token,
+                            wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), ...pins });
+                        const sdk = connect({ endpoint: server.baseUrl, token: credential });
+                        try {
+                            await expect(sdk.actions.execute(replyAction, input, { target: read.binding.target }))
+                                .resolves.toMatchObject(expectedResult);
+                        } finally {
+                            wrappingSecret.fill(0);
+                            await sdk.close();
+                        }
+                        expect(await execute(await prepare(replyAction, replyToken, input, 'wrong')))
+                            .toMatchObject({ ok: false, errorCode: 'client_required' });
+                        expect(await execute(await prepare(replyAction, replyToken, input, 'none')))
+                            .toMatchObject({ ok: false, errorCode: 'client_required' });
+
+                        const write = await prepare(actionId, token, envelope(sharedSession, 'write-only').input, 'exact');
+                        expect(await execute(write)).toMatchObject({ ok: false, errorCode: 'client_required' });
+                        const bare = await prepare(actionId, token, { ...envelope(sharedSession, 'bare-ask').input, reply: 'wait' }, 'none');
+                        expect(await execute(bare)).toMatchObject({ ok: false, errorCode: 'client_required' });
+                        const wrongKey = await prepare(actionId, token, { ...envelope(sharedSession, 'wrong-key-ask').input, reply: 'wait' }, 'wrong');
+                        expect(await execute(wrongKey)).toMatchObject({ ok: false, errorCode: 'client_required' });
+                        expect(await sessionPublisherPresence.closePublisher({ socket: publisher })).toMatchObject({ status: 'closed' });
+                        publisherSockets.delete(publisherRoom);
+                        expect(await db.session.findUniqueOrThrow({ where: { id: sharedSession }, select: { active: true } }))
+                            .toEqual({ active: false });
+                        const ownerMetadata = { machineId: shared.id, path: '/workspace', permissionMode: 'read-only' };
+                        const updateOwnerMetadata = async (metadata: Record<string, unknown>) => {
+                            const stored = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'e2ee',
+                                storedContentMode: 'e2ee', encryptionKey: existingKey, encryptionVariant: 'dataKey',
+                                writePolicy, metadata, agentState: null });
+                            await inTx(tx => tx.session.update({ where: { id: sharedSession }, data: {
+                                metadata: stored.sharedMetadata.ciphertext, ownerMetadata: JSON.stringify(stored.ownerMetadata),
+                            } }));
+                        };
+                        const inactiveLocalIds = ['inactive-unlinked-ask', 'inactive-linked-ask'] as const;
+                        const inactive = async (localId: typeof inactiveLocalIds[number]) => execute(await prepare(actionId, token, {
+                            ...envelope(sharedSession, localId).input, reply: 'wait', timeoutSeconds: 1,
+                        }, 'exact'));
+                        expect(await inactive(inactiveLocalIds[0]), 'inactive unlinked Ask needs the private Session link authority')
+                            .toMatchObject({ ok: false, errorCode: 'client_required' });
+                        await updateOwnerMetadata(buildLinkedExternalSessionMetadataV1(ownerMetadata, {
+                            v: 1, agentId: 'claude', machineId: shared.id, remoteSessionId: 'protected-linked-session',
+                            linkedAtMs: Date.now(), source: { kind: 'claudeConfig', projectId: 'fixture-project' },
+                            linkData: { projectId: 'fixture-project' },
+                        }));
+                        expect(await inactive(inactiveLocalIds[1]), 'inactive linked Ask needs the private Session link authority')
+                            .toMatchObject({ ok: false, errorCode: 'client_required' });
+                        expect(await db.sessionPendingMessage.count({ where: { sessionId: sharedSession, localId: { in: [...inactiveLocalIds] } } })).toBe(0);
+                        expect(await db.sessionMessage.count({ where: { sessionId: sharedSession, localId: { in: [...inactiveLocalIds] } } })).toBe(0);
+                        expect(accepted).toEqual([]);
+                        await updateOwnerMetadata(ownerMetadata);
+                        await registerPublisher();
+                        const addPrivateCheck = (accountId: string, checkedAction: string, sessionId?: string) => {
+                            const automationId = randomUUID();
+                            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+                            const subject = sessionId === undefined ? undefined
+                                : { kind: 'session' as const, serverId: server.homeId, sessionId } satisfies AutomationSubjectV1;
+                            const definition = { kind: 'action', phase: 'before', actionIds: [checkedAction], mode: 'wait', onFailure: 'refuse',
+                                ...(subject ? { subject } : {}) };
+                            const content = createAccountScopedCryptoMaterialSnapshotV1({
+                                accountEncryptionMode: 'e2ee', material: encryption, dataKeyPublicKey: encryption.publicKey,
+                            }).material;
+                            const definitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                                mode: 'e2ee', material: content, writePolicy, randomBytes: tweetnacl.randomBytes,
+                                binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: 'action' }, definition,
+                            });
+                            return db.automation.create({ data: {
+                                id: automationId, accountId, name: 'Private Before check', enabled: true, templateVersion: 1,
+                                templateCiphertext: 'opaque workflow',
+                                triggers: { create: { id: triggerId, kind: 'action', enabled: true, actionIdsJson: JSON.stringify(definition.actionIds),
+                                    phase: definition.phase, mode: definition.mode, onFailure: definition.onFailure,
+                                    definitionEnvelope: JSON.stringify(definitionEnvelope),
+                                    ...(subject ? { subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject) } : {}) } },
+                            } });
+                        };
+                        if (workflowsEnabled) {
+                            await addPrivateCheck(server.accountId, actionId);
+                            await addPrivateCheck(guest.id, replyAction);
+                            await addPrivateCheck(guest.id, actionId, wrongSession);
+                        } else {
+                            await addPrivateCheck(guest.id, actionId, sharedSession);
+                        }
+                        const ask = await prepare(actionId, token, {
+                            ...envelope(sharedSession, 'protected-ask').input, reply: 'wait', timeoutSeconds: 1,
+                        }, 'exact');
+                        if (workflowsEnabled) {
+                            const path = AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1;
+                            const authorization = ask.body.executionAuthorization;
+                            const signedSelection = (machine: typeof shared, target: typeof ask.binding.target) => {
+                                const headers = createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId, target,
+                                    method: 'GET', path, installationId: machine.installationId, privateKey: machine.keys.secretKey });
+                                return fetch(server.baseUrl + path, { headers: Object.entries(headers) });
+                            };
+                            const ordinary = await fetch(server.baseUrl + path, { headers: { authorization: `Bearer ${credentials.token}` } });
+                            expect(ordinary.status).toBe(403);
+                            const differentAccountInstallation = await signedSelection(own, ask.binding.target);
+                            expect(differentAccountInstallation.status).toBeGreaterThanOrEqual(400);
+                            const differentSession = await signedSelection(shared, { kind: 'session', sessionId: wrongSession });
+                            expect(differentSession.status).toBeGreaterThanOrEqual(400);
+                            const selection = await signedSelection(shared, ask.binding.target);
+                            expect(selection.status).toBe(200);
+                            expect(AutomationSessionSendSelectionV1Schema.parse(await selection.json()))
+                                .toEqual({ status: 'ready' });
+                        }
+                        const asked = await execute(ask);
+                        expect(accepted, 'active Ask reached its selected publisher: ' + JSON.stringify(asked))
+                            .toEqual(['protected-ask']);
+                        expect(asked).toMatchObject({ ok: false, details: { admission: { status: 'accepted', localId: 'protected-ask' } } });
+
+                        if (workflowsEnabled) {
+                            const check = await addPrivateCheck(guest.id, actionId, sharedSession);
+                            const blockedLocalId = 'private-before-check-ask';
+                            const blocked = await execute(await prepare(actionId, token, {
+                                ...envelope(sharedSession, blockedLocalId).input, reply: 'wait', timeoutSeconds: 1,
+                            }, 'exact'));
+                            expect(blocked).toMatchObject({ ok: false, errorCode: 'client_required',
+                                failureCause: { phase: 'action.automations.admission', nativeErrorReason: 'action_automation_private_content' } });
+                            expect(accepted).toEqual(['protected-ask']);
+                            expect(await db.sessionPendingMessage.count({ where: { sessionId: sharedSession, localId: blockedLocalId } })).toBe(0);
+                            expect(await db.sessionMessage.count({ where: { sessionId: sharedSession, localId: blockedLocalId } })).toBe(0);
+                            expect(await db.automationRun.count({ where: { automationId: check.id } })).toBe(0);
+                        }
+
+                        const moved = await prepare(replyAction, replyToken, input, 'exact');
+                        moved.body.executionAuthorization = { ...moved.body.executionAuthorization,
+                            invocationTransportKey: read.body.executionAuthorization.invocationTransportKey };
+                        const movedResult = await post(moved.path, moved.token, moved.body);
+                        expect(await movedResult.json()).toMatchObject({ code: 'invalid_encrypted_envelope' });
+                        const next = await prepare(replyAction, replyToken, input, 'exact');
+                        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, access)))
+                            .toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
+                        const withdrawn = await post(next.path, next.token, next.body);
+                        expect(withdrawn.status).toBeGreaterThanOrEqual(400);
+                        expect(accepted).toEqual(['protected-ask']);
+                    });
+                    return;
+                }
                 const ownResult = await send(token.token, ownSession, 'own');
                 const sharedResult = await send(token.token, sharedSession, 'shared');
                 const expected = { ok: true, result: { status: 'accepted' } };

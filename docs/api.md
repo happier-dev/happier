@@ -1066,6 +1066,26 @@ Home-relay, and daemon implementation with focused automated coverage. A loaded
 end-to-end direct/relay journey has not yet run, so this is development contract
 and implementation status rather than activation or release evidence.
 
+For an exact retained Session on another Account's Machine, protected Session
+Send with reply waiting and protected input-result reads use an installation-bound
+invocation. The SDK asks the existing Action authorization endpoint to select
+the installation for the exact encrypted request. It checks the selected key
+against the pin in the requester's granted encrypted Machine metadata, then seals
+the invocation secret and, when available, the exact Session's data key to that
+installation. The signed binding ties this material to the token, Action, Session,
+request and installation. The request and response use current encrypted frames.
+The Account content root stays with the caller. A token without Session content
+material receives the existing `client_required` refusal when the operation
+needs protected content. This path can Ask an active Session while leaving its
+permission mode and model in place. An inactive Session returns `client_required`
+before the write because waking it needs private owner metadata. Protected
+write-only Send continues to require the client. Before a protected guest Send,
+the receiving installation signs an exact Action selection request to Home.
+When Workflows are enabled, Home selects against the requester's Action
+Automation index and the signed Session. An empty selection admits the Send. A candidate requiring
+private matching or consent returns `client_required` before any Send effect.
+Home gives the installation only that decision.
+
 Current development source also supports protected delivery to a restricted
 Runner by its Machine or exact activated Session. The SDK resolves the Runner's
 content key through the canonical signed Machine binding; a Session target also

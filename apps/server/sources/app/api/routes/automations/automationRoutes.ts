@@ -6,7 +6,7 @@ import { registerAutomationEventRoutes } from "./registerAutomationEventRoutes";
 import { registerAutomationV3Routes } from "./registerAutomationV3Routes";
 import { registerAutomationConversationRoutes } from "./registerAutomationConversationRoutes";
 import { registerWorkflowRunStorageRoutes } from "./registerWorkflowRunStorageRoutes";
-import { registerAutomationActionRoutes } from './registerAutomationActionRoutes';
+import { registerAutomationActionRoutes, registerAutomationSessionSendSelectionRoute } from './registerAutomationActionRoutes';
 import { registerHomeMonitorRoutes } from './registerHomeMonitorRoutes';
 import { registerHostedDataViewRoutes } from './registerHostedDataViewRoutes';
 
@@ -16,6 +16,7 @@ export function automationRoutes(app: Fastify): void {
     registerAutomationActionIndexRoutes(gated);
     registerAutomationEventRoutes(gated);
     registerAutomationActionRoutes(gated);
+    registerAutomationSessionSendSelectionRoute(app);
     registerHomeMonitorRoutes(gated);
     registerHostedDataViewRoutes(gated);
     registerAutomationConversationRoutes(gated);

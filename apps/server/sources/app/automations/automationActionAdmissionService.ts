@@ -5,7 +5,7 @@ import {
     type RestrictedSpawnBeforeActionSelectionV1,
 } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { automationSubjectKeyMatchesV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { automationSubjectKeyMatchesV1, type AutomationSubjectContextV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { admitAutomationRunsTx, type AutomationRunAdmissionRequest, type AutomationRunAdmissionIneligibleReason } from './automationRunAdmissionService';
@@ -14,6 +14,26 @@ import { readAutomationRunCauseChainTx } from './automationTriggerCauseChain';
 import { rejoinAutomationOccurrenceInsertRace } from './automationOccurrencePersistence';
 import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import { readAutomationActionIndex } from './automationSharedWorkflowSummaries';
+import type { AutomationSessionSendSelectionV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+
+/** Only the existing requester-visible index can establish an empty selection. */
+export async function selectProtectedSessionSendAutomations(input: Readonly<{
+    accountId: string; actionId: string; serverIdentityId: string; sessionId: string;
+}>): Promise<ReturnType<typeof AutomationSessionSendSelectionV1Schema.parse>> {
+    const { rows } = await readAutomationActionIndex(input);
+    const subjects: readonly AutomationSubjectContextV1[] = [{
+        role: 'operand', subject: { kind: 'session', serverId: input.serverIdentityId, sessionId: input.sessionId },
+    }];
+    const needsPrivateMatching = rows.some(row => {
+        if (!('actionIds' in row) || !row.actionIds.includes(input.actionId)) return false;
+        // Only the signed Session is known here. Other subject facts still belong to the private matcher.
+        if (row.subjectKind !== 'session' || !row.subjectKey) return true;
+        const sharedWorkflow = row.ownerAccountId === input.accountId ? undefined : row.workflowId;
+        return automationSubjectKeyMatchesV1(row.subjectKey, subjects, sharedWorkflow, row.subjectKind);
+    });
+    return { status: needsPrivateMatching ? 'client_required' : 'ready' };
+}
 
 /** Home can verify the requester’s selected references without opening definitions or admitting Runs. */
 export async function isCurrentRestrictedSpawnBeforeActionSelectionInTx(tx: Tx, input: Readonly<{

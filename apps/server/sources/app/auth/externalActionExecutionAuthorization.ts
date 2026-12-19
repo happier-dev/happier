@@ -51,6 +51,8 @@ import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machi
 import { isSessionOrganizationTagDisplayActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
+import { isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readAdmittedManagedCreationChildInTx, hasAdmittedManagedCreationRootInTx, readSelectedManagedCreationChildAdmission, readExternalActionManagedAcquireAdmission, type ManagedCreationChildAdmission } from './externalActionManagedAdmission';
@@ -5930,7 +5932,13 @@ export async function verifyExternalActionDomainExecutionRequest(
         ? { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' } : undefined);
     const workflowTrust = readWorkflowProjectTrustHttpPurpose(proof);
     if (proof.path === PROJECT_TRUST_MIGRATION_LIST_PATH_V1) return refuse('verification_purpose');
-    if (proof.deploymentPreviewArtifactAdmission !== undefined) {
+    if (proof.path.split('?')[0] === AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1) {
+        if (proof.path !== AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 || proof.method.toUpperCase() !== 'GET'
+            || proof.body !== undefined || proof.reviewedChild !== undefined || !verified.boundMachineSigned
+            || verified.effectActionId !== verified.binding.actionId || !isProtectedForeignApiTokenSessionSendV1(verified.binding)) {
+            return refuse('verification_purpose');
+        }
+    } else if (proof.deploymentPreviewArtifactAdmission !== undefined) {
         const { binding, effectActionId } = verified;
         const artifactId = readArtifactGetHttpPurpose(proof);
         if (binding.actionId !== DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 || effectActionId !== binding.actionId || !artifactId)

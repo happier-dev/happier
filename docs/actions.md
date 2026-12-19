@@ -2486,7 +2486,13 @@ that envelope to the same readers as the Workflow. The actor opens it through
 the Workflow's resource key and evaluates the filter locally before Run admission.
 Plain Workflow resources carry plain content; E2EE resources carry ciphertext
 readable through the Workflow's existing recipient grants. Account-private
-Automation context remains outside the shared index.
+Automation context remains outside the shared index. For a protected guest token
+sending to a retained Session, Home receives a request signed by the admitted
+installation for that exact Send. Home can settle an empty requester selection
+using the signed Session identity to exclude checks attached to other Sessions.
+When the exact Action has a candidate requiring private matching or consent,
+the Send returns `client_required` before it takes effect. The installation
+receives only the decision. The Account-wide index requires Account sign-in.
 
 The Project Overview links checks to the logical Project key. Those checks
 are Account-private. Team ownership and grants belong to the Project Source.
