@@ -730,7 +730,7 @@ function onlyWorkspaceScriptsChanged(git, base, path, workspaces) {
   }
 }
 
-export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, includeOutputChanges }) {
+export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, includeOutputChanges, observe }) {
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths, { includeOutputChanges });
   if (!selected.size && !sharedRoots.size && !generatorChanged) return;
   const graph = BUNDLED_MANIFEST_GRAPH;
@@ -755,7 +755,7 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, 
         affected = bundled.keys();
       } else if (sharedSources.length) {
         affected = await bundledPluginsReadingSharedSource({
-          repo, git, base, tree, paths: sharedSources, bundled, mixedPacket: selected.size > 0,
+          repo, git, base, tree, paths: sharedSources, bundled, mixedPacket: selected.size > 0, observe,
         });
       }
       for (const name of affected) selected.add(name.replace(/^@happier-dev\//u, ''));
@@ -1561,17 +1561,24 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
 async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   if (!previous?.sourceTree || previous.sourcePaths.symmetricDifference(new Set(paths)).size) return;
   const changes = commitChangedPaths({ repo, base: previous.sourceTree, tree });
+  // An empty selection has no outputs to replay. It stays empty only while
+  // the complete reverse walk still describes the same import graph.
+  if (previous.selected?.size === 0) {
+    if (changes.every(({ status, path }) => status === 'M' && COMMIT_SOURCE_PATH.test(path)
+      && !previous.walk.files.has(path) && !generatorReadsPath(previous.walk.generator, path))) return { reuse: true };
+    return;
+  }
   const moved = changes.map(({ path }) => path).filter(path => recordedGeneratedInputsChanged(previous.inputs, [path]));
   if (!moved.length) return { reuse: true };
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
   if (selectBundledManifestChecks(moved).generatorChanged
     || moved.some(path => !COMMIT_SOURCE_PATH.test(path) || isPluginProductOutput(path))) return;
-  // The SDK capture includes rolling type declarations. Keep them in the
+  // SDK and Protocol captures include rolling type declarations. Keep them in the
   // runtime import walk below, but the manifest writer does not read them directly.
-  // Workspace devDependencies also capture the test launchers and E2E suites.
+  // Workspace devDependencies also capture test launchers, helpers and E2E suites.
   // Check their source through the same import walk and literal inputs below.
-  const other = moved.filter(path => !isPluginSource(path) && !isSdkActionDtoOutput(path)
-    && !path.startsWith('packages/tests/scripts/')
+  const other = moved.filter(path => !isPluginSource(path) && !isRollingDeferredProductOutput(path)
+    && !/^packages\/tests\/(?:scripts|src\/testkit)\//u.test(path)
     && !(path.startsWith('packages/tests/suites/') && TEST_OR_DOC.test(path)));
   if (recordedGeneratedInputsChanged(direct, other)
     || other.some(path => !/^(?:apps\/(?:cli\/src|ui\/sources|stack\/scripts)\/|scripts\/(?:(?:board|release|pipeline|testing)\/|workspaces\/commit))/u.test(path))) return;
@@ -1610,11 +1617,23 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
   const has = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   if (!has(BUNDLED_MANIFEST_GRAPH.entry)) return;
   const entryPacket = paths.some(isBundledProductEntry);
-  const plan = replay?.plan ?? await planBundledManifestCheck({ repo, base, tree, paths, includeOutputChanges: true });
+  const observe = { files: new Set(), missingDirectories: new Set() };
+  const plan = replay?.plan ?? await planBundledManifestCheck({ repo, base, tree, paths, includeOutputChanges: true, observe });
   if (!plan && !entryPacket) {
     // Movement in an importer can change an initially empty selection.
     const { sharedRoots } = selectBundledManifestChecks(paths);
-    if (sharedRoots.size) return { files: [], inputs: ['packages', 'apps/cli/scripts/build-owned'], verified: () => false };
+    if (sharedRoots.size) {
+      // Both outer gate shortcuts must account for newly included workspaces
+      // and importers outside packages, even when a deletion required both trees.
+      const inputs = new Set(['packages', 'apps', 'pnpm-workspace.yaml']);
+      for (const observed of [observe.files, observe.missingDirectories]) {
+        for (const path of observed) inputs.add(path.split('/', 1)[0]);
+      }
+      const empty = { files: [], inputs: [...inputs], verified: () => false };
+      if (observe.generator === undefined) return empty;
+      return { ...empty, sourceTree: tree, sourcePaths: new Set(paths),
+        selected: new Set(), walk: { files: observe.files, generator: observe.generator } };
+    }
     return;
   }
   const uiEntry = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
@@ -2082,9 +2101,7 @@ function firstGeneratorInputChange(git, base, head, inputs) {
 
 export function generatedOutputDriftRepair({ repo, base, head, failure }) {
   const { check, path } = failure ?? {};
-  const dtoOutput = path && (isActionDtoOutput(path)
-    || path === 'packages/protocol/src/actions/clientRoutedActionIds.generated.ts'
-    || path === 'packages/protocol/src/tools/autoApprovedNames.generated.ts');
+  const dtoOutput = path && isActionDtoOutput(path);
   const git = gitAt(repo);
   if (check === `Entry load (${ACTION_DTO_GRAPH})` || (check === 'generated output freshness' && dtoOutput)) {
     return { first: firstGeneratorInputChange(git, base, head, actionDtoInputRoots),

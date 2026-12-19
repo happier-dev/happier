@@ -1482,6 +1482,50 @@ test('the Settings English projection prepares embedded feature policy on a Sett
   assert.deepEqual(result.files, [[output, 'prepared']]);
 });
 
+test('empty plugin selection skips unrelated edits but follows a newly connected CLI importer', async t => {
+  const shared = 'packages/shared/src/feature.ts';
+  const bridge = 'apps/cli/src/bridge.ts';
+  const unrelated = 'packages/shared/src/other.ts';
+  const { repo, tree: base, write, git } = miniatureRevision(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': 'export {};',
+    'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts': '',
+    'packages/shared/package.json': '{"name":"@happier-dev/shared"}',
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    'packages/plugins/design/src/manifest.ts': 'export * from "../../../../apps/cli/src/bridge.ts";',
+    'packages/plugins/peer/package.json': '{"name":"@happier-dev/plugins-peer"}',
+    'packages/plugins/peer/src/manifest.ts': 'export * from "../../../../apps/cli/src/bridge.ts";',
+    [shared]: 'export const value = 0;',
+    [bridge]: 'export {};',
+    [unrelated]: 'export {};',
+  });
+  const { renderBundledProductOutputs, recordedGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
+  const render = async (path, contents, previous) => {
+    write(path, contents);
+    git('add', path);
+    return renderBundledProductOutputs({ repo, base, tree: git('write-tree'), paths: [shared], scopedOnly: true, previous });
+  };
+  const initial = await render(shared, 'export const value = 1;');
+  assert.deepEqual(initial.files, []);
+  const trace = path.join(repo, 'trace');
+  const prior = process.env.GIT_TRACE2_EVENT;
+  let next;
+  try {
+    process.env.GIT_TRACE2_EVENT = trace;
+    next = await render(unrelated, 'export const other = 1;', initial);
+    next = await render(unrelated, 'export const other = 2;', next);
+  } finally {
+    if (prior === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = prior;
+  }
+  const reads = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(event => event.event === 'start' && event.argv[1] === 'cat-file');
+  assert.equal(reads.length, 0, 'unrelated edits should not repeat an empty selection walk');
+  assert.equal(recordedGeneratedInputsChanged(next.inputs, [bridge]), true);
+  const linked = await render(bridge, 'export * from "../../../packages/shared/src/feature.ts";', next);
+  assert.equal(linked.requiresFullPreparation, true);
+});
+
 for (const boardReplay of [false, true]) test(boardReplay
   ? 'a bundled product render skips unrelated board scripts but follows imports and literal reads'
   : 'a bundled product render keeps full-only native outputs on retry after a clean full pass', async t => {
@@ -1494,11 +1538,15 @@ for (const boardReplay of [false, true]) test(boardReplay
   const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-selection-')), 'runs');
   t.after(() => fs.rmSync(path.dirname(log), { recursive: true, force: true }));
   const suite = 'packages/tests/suites/core-e2e/server.slow.e2e.test.ts';
+  const placement = 'packages/protocol/src/actions/clientRoutedActionIds.generated.ts';
   const harness = 'packages/tests/scripts/run-extended-db-docker.mjs';
+  const helper = 'packages/tests/src/testkit/auth.ts';
   const { repo, tree: base, write, git } = miniatureRevision(t, {
     'packages/tests/package.json': '{"name":"@happier-dev/tests","type":"module"}',
     [suite]: 'export const title = "initial";',
+    [placement]: 'export type Id = "initial";',
     [harness]: 'export const title = "initial";',
+    [helper]: 'export const title = "initial";',
     'apps/cli/package.json': '{"name":"@fixture/cli","type":"module"}',
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common","devDependencies":{"@happier-dev/tests":"workspace:*"}}',
     'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
@@ -1610,13 +1658,19 @@ for (const boardReplay of [false, true]) test(boardReplay
   assert.deepEqual(new Map(next.files), expected('next'));
   assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'),
     Array(5).fill('plugins-design,plugins-peer,plugins-reader'));
-  const unrelated = await render(suite, 'export const title = "unrelated";', next);
+  const declaration = await render(placement, 'export type Id = "updated";', next);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
+    'a rolling Protocol declaration outside the import graph must not repeat the bundled writer');
+  const unrelated = await render(suite, 'export const title = "unrelated";', declaration);
   assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
     'a captured E2E suite outside the import graph must not repeat the bundled writer');
   const harnessChange = await render(harness, 'export const title = "from harness";', unrelated);
   assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
     'editing the unrelated test launcher must not repeat the bundled writer');
-  const reader = await render(design, 'export { title } from "../../../tests/suites/core-e2e/server.slow.e2e.test.ts";', harnessChange);
+  const helperChange = await render(helper, 'export const title = "from helper";', harnessChange);
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 5,
+    'an unreferenced test helper must not repeat the bundled writer');
+  const reader = await render(design, 'export { title } from "../../../tests/suites/core-e2e/server.slow.e2e.test.ts";', helperChange);
   assert.deepEqual(new Map(reader.files), expected('unrelated'));
   const reached = await render(suite, 'export const title = "imported";', reader);
   assert.deepEqual(new Map(reached.files), expected('imported'));
@@ -1624,6 +1678,10 @@ for (const boardReplay of [false, true]) test(boardReplay
   assert.deepEqual(new Map(linked.files), expected('from harness'));
   const updated = await render(harness, 'export const title = "updated harness";', linked);
   assert.deepEqual(new Map(updated.files), expected('updated harness'));
+  const usingHelper = await render(harness, 'export { title } from "../src/testkit/auth.ts";', updated);
+  assert.deepEqual(new Map(usingHelper.files), expected('from helper'));
+  const changedHelper = await render(helper, 'export const title = "new helper";', usingHelper);
+  assert.deepEqual(new Map(changedHelper.files), expected('new helper'));
 });
 
 test('a bundled product render refusal reports the plugin failure record', async t => {

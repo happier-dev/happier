@@ -1056,7 +1056,7 @@ test('only a single bundled plugin source change can share quick preparation cap
   assert.equal(await scope(['apps/ui/sources/views/example.ts']), 'none');
 });
 
-for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed',
+for (const scenario of ['source only', 'shared dependency', 'new workspace importer', 'new workspace importer after deletion', 'stale copies', 'reuse bundle', 'rerender bundle', 'membership changed',
   'same viewer input', 'changed viewer input', 'expanded viewer input', 'refused viewer input', 'verified manifest', 'changed decoder',
   'unrelated CLI source', 'unrelated Stack source', 'packaging-only source', 'also imported tooling source',
   'unrelated plugin source', 'packet-imported plugin source', 'unselected reader of CLI source',
@@ -1078,11 +1078,12 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     const eagerCommand = scenario === 'eager and lazy CLI source';
     const lazyCommand = scenario.endsWith('lazy CLI source');
     const importedCliSource = scenario === 'imported CLI source' || packetImportsSource || alsoImported || eagerCommand;
-    const retry = suppliedManifest || viewerReplay || appSourceReplay
+    const newImporter = scenario.startsWith('new workspace importer');
+    const retry = newImporter || suppliedManifest || viewerReplay || appSourceReplay
       || scenario === 'reuse bundle' || scenario === 'rerender bundle' || scenario === 'membership changed';
     allowFixtureCapture(t);
     const shared = scenario === 'shared dependency';
-    const input = shared ? 'packages/protocol/src/shared.ts' : 'packages/plugins/design/src/manifest.ts';
+    const input = shared || newImporter ? 'packages/protocol/src/shared.ts' : 'packages/plugins/design/src/manifest.ts';
     const asset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
     const entry = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
     const codec = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
@@ -1107,7 +1108,13 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     const entrySource = title => 'export const bundledTitle = ' + JSON.stringify(title) + ';';
     const { repo, git, base, commit } = fixture(t, {
       [input]: source('before'),
-      ...(shared && { 'packages/plugins/design/src/manifest.ts': 'export { title } from "../../../protocol/src/shared.ts";' }),
+      ...(newImporter && {
+        'packages/protocol/src/unused.ts': 'export {};',
+        'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n  - packages/plugins/other\n',
+        'packages/plugins/other/package.json': '{"name":"@happier-dev/plugins-other"}',
+        'packages/plugins/other/src/manifest.ts': 'export {};',
+      }),
+      ...((shared || newImporter) && { 'packages/plugins/design/src/manifest.ts': 'export { title } from "../../../protocol/src/shared.ts";' }),
       [schema]: 'original',
       [pluginMetadata]: scenario === 'plugin reads lazy CLI source'
         ? 'import "../../../../apps/cli/src/cli/commandDescriptors.ts"; export const label = "initial";'
@@ -1192,7 +1199,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
         }
         appendFileSync(${JSON.stringify(renderLog)}, 'render\\n');
         const { label } = await import(pathToFileURL(${JSON.stringify(pluginMetadata)}).href);
-        const { title: sourceTitle, packetSuffix = '' } = await import(pathToFileURL(${JSON.stringify(input)}).href);
+        const { title: sourceTitle, packetSuffix = '' } = await import(pathToFileURL(${JSON.stringify(newImporter ? 'packages/plugins/design/src/manifest.ts' : input)}).href);
         const title = (${changedViewer} && label !== 'initial' ? sourceTitle + label : sourceTitle) + suffix + packetSuffix;
         writeFileSync(${JSON.stringify(asset)}, renderIndexedBundledDeclaration({
           summary: { v: 1, manifest: { title }, inputHintsByActionId: {},
@@ -1212,6 +1219,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     const contribution = packetImportsSource
       ? 'export { suffix as packetSuffix } from "../../../../' + packetInput + '";\n' + source('after')
       : source('after');
+    if (scenario === 'new workspace importer after deletion') git('update-index', '--force-remove', 'packages/protocol/src/unused.ts');
     let candidate = commit(input, contribution);
     if (suppliedManifest) candidate = commit(asset, encoded('after'));
     if (scenario === 'same viewer input') candidate = commit(viewerOutputs[0], entrySource('after'));
@@ -1224,7 +1232,8 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
     let parent;
     if (retry) {
       git('read-tree', base);
-      if (scenario === 'verified manifest') parent = commit('shared.txt', 'unrelated parent change');
+      if (newImporter) parent = commit('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n  - packages/plugins/*\n');
+      else if (scenario === 'verified manifest') parent = commit('shared.txt', 'unrelated parent change');
       else if (scenario === 'changed decoder') {
         const decoder = git('show', base + ':' + codec).replace('function decodeIndexedBundledDeclarationManifest(bytes) {',
           'function decodeIndexedBundledDeclarationManifest(bytes) { throw new Error("new decoder rejects the asset");');
@@ -1299,7 +1308,7 @@ for (const scenario of ['source only', 'shared dependency', 'stale copies', 'reu
       if (retry) {
         assert.equal(result.head, parent);
         const runs = readFileSync(renderLog, 'utf8').trim().split('\n');
-        assert.equal(runs.length, suppliedManifest || scenario === 'reuse bundle' || (appSourceReplay && !importedCliSource) ? 1 : 2,
+        assert.equal(runs.length, newImporter || suppliedManifest || scenario === 'reuse bundle' || (appSourceReplay && !importedCliSource) ? 1 : 2,
           'a parent move only reruns the bundle when it changes an input');
       }
     }
