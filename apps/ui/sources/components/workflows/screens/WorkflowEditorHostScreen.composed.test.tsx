@@ -6866,7 +6866,47 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(body.findAllByType(KeyboardAwareScrollView)).toEqual(pageScrolls);
     });
 
-    it('tests the edited draft in place without saving the Workflow', async () => {
+    it.each(['editor', 'agent'] as const)('reports the last step until the person picks another result (%s)', async entry => {
+        const { createWorkflowBlock, insertWorkflowBlock, setWorkflowFinalOutput } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+        const { WORKFLOW_AUTHORING_ACTION_ID } = await import('@happier-dev/protocol/actions/workflowAuthoringActionIds');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const boundary = await serveMountedDraftActionHome();
+        const execute = createFrontDoorActionExecute();
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+            serverId: boundary.scope.serverId, runtimeAccountId: boundary.scope.accountId };
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+        const read = () => readBodyProps()!.draftStore.get();
+        const reported = () => read().finalOutput?.producer.blockId;
+        const add = async () => {
+            const step = createWorkflowBlock('step', new Set(read().blocks.map(({ id }) => id)));
+            if (step.kind !== 'step') throw new Error('Expected an Agent step');
+            const block = { ...step, document: { ...step.document, text: 'Summarize the previous step' } };
+            await act(async () => {
+                if (entry === 'editor') {
+                    readBodyProps()!.onChange(insertWorkflowBlock(read(), { list: { kind: 'root' }, block }));
+                    return;
+                }
+                const mounted = readBodyProps()!.mountedDraftActions!.getSnapshot()!;
+                const result = await execute(WORKFLOW_AUTHORING_ACTION_ID.draftEdit, {
+                    scope: mounted.scope, draftId: mounted.draftId, expectedDraftRevision: mounted.draftRevision,
+                    ops: [{ kind: 'insert_block', list: { kind: 'root' }, afterBlockId: read().blocks.at(-1)!.id, block }],
+                }, context);
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'applied' } });
+            });
+            return block.id;
+        };
+        const first = read().blocks[0]!.id;
+        expect(reported()).toBe(first);
+        const second = await add();
+        expect(reported()).toBe(second);
+        await act(async () => readBodyProps()!.onChange(setWorkflowFinalOutput(read(), { kind: 'result',
+            producer: { blockId: first, scope: { kind: 'current' } }, path: [] })));
+        await add();
+        expect(reported()).toBe(first);
+        await screen.unmount();
+    });
+
+    it('Test run runs the edited page in place without saving the Workflow', async () => {
         await prepareRunAdmissionFixture();
         setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
         const definitionId = SAVED_TRIGGER_WORKFLOW_ID;

@@ -377,6 +377,36 @@ describe('workflow structural editing', () => {
   });
 });
 
+describe('the Result follows the last step until another is chosen', () => {
+  const reported = (draft: WorkflowEditorDraft) => draft.finalOutput?.producer.blockId;
+  const result = (blockId: string, path: readonly string[] = []) => ({ kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path: [...path] });
+
+  it('moves to an added last step, and back when that step is removed', () => {
+    const fresh = createWorkflowEditorDraft({ draftId: 'draft-1' });
+    const first = fresh.blocks[0]!.id;
+    const inserted = draftOwner.insertWorkflowEditorBlock(fresh, { request: { kind: 'step' }, list: { kind: 'root' }, index: 1 });
+    const added = draftOwner.followLastWorkflowStep(fresh, inserted.draft);
+    expect(reported(added)).toBe(inserted.block.id);
+    expect(reported(draftOwner.followLastWorkflowStep(added, removeWorkflowBlock(added, inserted.block.id).draft))).toBe(first);
+  });
+
+  it('keeps a chosen earlier step, a chosen field and a chosen "nothing"', () => {
+    for (const finalOutput of [result('a'), result('b', ['summary']), null]) {
+      const before = setWorkflowFinalOutput(draftWith([step('a'), step('b')]), finalOutput);
+      const after = insertWorkflowBlock(before, { list: { kind: 'root' }, block: step('c') });
+      expect(draftOwner.followLastWorkflowStep(before, after)).toBe(after);
+    }
+  });
+
+  it('keeps the result an edit chooses itself, and stays put when the last step is unchanged', () => {
+    const before = setWorkflowFinalOutput(draftWith([step('a'), step('b')]), result('b'));
+    const chosen = setWorkflowFinalOutput(insertWorkflowBlock(before, { list: { kind: 'root' }, block: step('c') }), result('a'));
+    expect(draftOwner.followLastWorkflowStep(before, chosen)).toBe(chosen);
+    const loop = insertWorkflowBlock(before, { list: { kind: 'root' }, block: createWorkflowBlock('loop', new Set(['a', 'b'])) });
+    expect(reported(draftOwner.followLastWorkflowStep(before, loop))).toBe('b');
+  });
+});
+
 describe('previous-result default at the insertion point', () => {
   it('names the step immediately before the insertion point in the same scope', () => {
     const draft = draftWith([step('analyze'), step('implement')]);

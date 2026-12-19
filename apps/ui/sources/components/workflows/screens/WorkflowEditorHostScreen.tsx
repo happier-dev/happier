@@ -76,6 +76,7 @@ import { readWorkflowDefinitionDraftSeed, storeWorkflowDefinitionDraftSeed } fro
 import { useWorkflowEditorDraftSeed } from '@/sync/domains/workflows/workflowEditorDraftSeed';
 import {
     createWorkflowEditorDraft,
+    followLastWorkflowStep,
     selectWorkflowBlock,
     setWorkflowInspectorGroupExpanded,
     EMPTY_WORKFLOW_EDITOR_VIEW_STATE,
@@ -1049,12 +1050,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setSavedByAgent(false);
         persistSnapshot(snapshot);
     });
-    const changeSnapshot = (patch: Partial<WorkflowEditorSnapshot>, label: string, committed = true) => {
+    const changeSnapshot = (patch: Partial<WorkflowEditorSnapshot>, label: string, committed = true, resultSelected = false) => {
         const before = snapshotRef.current;
         if (before === null) return false;
         const after = { ...before, ...patch };
+        if (!resultSelected) after.draft = followLastWorkflowStep(before.draft, after.draft);
         if (!history.record(before, after, label, committed)) return false;
         snapshotRef.current = after;
+        if (after.draft !== before.draft) setDraft(after.draft);
         persistSnapshot(after, after.triggers !== before.triggers && !pluginJsonValuesEqual(after.triggers, before.triggers));
         setHighlightedBlockIds(NO_HIGHLIGHTED_BLOCKS);
         setSavedByAgent(false);
@@ -1451,7 +1454,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // The review's Agent choice is an edit of the draft, recorded like any other.
     const changeReviewedEngine = useEventCallback((next: WorkflowEditorDraft) => {
         changeSnapshot({ draft: next }, t('workflows.editor.history.edited'));
-        setDraft(next);
     });
     const changeReviewedProject = useEventCallback((next: WorkflowProjectTargetV1) => {
         changeSnapshot({ projectTarget: next }, t('workflows.editor.history.where'));
@@ -2604,10 +2606,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 nextDraft = bindPullRequestReviewSourceEventV1(nextDraft, selectedEvent.trigger.eventRef);
             }
         }
-        if (!changeSnapshot({ draft: nextDraft, ...settings }, label, committed)) {
+        const resultSelected = edit.ops?.some(op => op.kind === 'set_final_output') === true;
+        if (!changeSnapshot({ draft: nextDraft, ...settings }, label, committed, resultSelected)) {
             return { status: 'unchanged', draftRevision: revision };
         }
-        setDraft(nextDraft);
         const incompleteTriggers = settings?.incompleteTriggers;
         if (incompleteTriggers !== undefined) updateIncompleteTriggers(() => incompleteTriggers);
         if (settings?.description !== undefined) setDescription(settings.description);
@@ -2864,7 +2866,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const restoreRemovedBlock = useEventCallback((current: WorkflowEditorSnapshot, removal: WorkflowBlockRemoval) => {
         if (!canEditDefinition) return;
         const draft = restoreWorkflowBlock(current.draft, removal);
-        if (changeSnapshot({ draft }, t('workflows.editor.undo'))) setDraft(draft);
+        changeSnapshot({ draft }, t('workflows.editor.undo'));
     });
     const onBlockRemoved = useEventCallback((removal: WorkflowBlockRemoval) => {
         offerRemovalUndo(workflowBlockReferenceLabel(removal.block), current => restoreRemovedBlock(current, removal));
@@ -3244,7 +3246,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         });
                     }
                     changeSnapshot({ draft: next }, editLabel, committed);
-                    setDraft(next);
                 }}
                 onUseExample={(insertion) => {
                     if (!canEditDefinition) return;
@@ -3254,7 +3255,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     triggers.setDraft(nextTriggerDraft);
                     changeSnapshot({ draft: insertion.draft, projectTarget: nextProject,
                         triggers: triggers.captureSnapshot(nextTriggerDraft) }, t('workflows.editor.history.example'));
-                    setDraft(insertion.draft);
                     setProjectTarget(nextProject);
                     if (insertion.sessionTarget !== undefined) seededContextualTargetRef.current = true;
                 }}
