@@ -16,7 +16,11 @@ import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import { readCohortSignupsInTx } from './operatorEconomicsCohorts';
-import { projectOperatorEconomicsSubjects, readOperatorEconomicsOverview, readOperatorEconomicsPeriodInTx } from './operatorEconomicsRead';
+import {
+    projectOperatorEconomicsSubjects,
+    readOperatorEconomicsAccountsWithPositiveRevenue,
+    readOperatorEconomicsPeriodInTx,
+} from './operatorEconomicsRead';
 
 type Subjects = ReturnType<typeof projectOperatorEconomicsSubjects>;
 type Subject = NonNullable<ReturnType<Subjects['get']>>;
@@ -227,11 +231,11 @@ export async function readOperatorEconomicsAnalysis(
 ): Promise<HomeEconomicsAnalysisV1> {
     const { fromDay, toDay, view } = input;
     if (view === 'overview') {
-        const { accountsWithPositiveRevenue } = await readOperatorEconomicsOverview(fromDay, toDay);
+        const accountsWithPositiveRevenue = await readOperatorEconomicsAccountsWithPositiveRevenue(fromDay, toDay);
         return { view, accountsWithPositiveRevenue };
     }
     return await inReadSnapshot(async tx => {
-        const period = await readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, undefined, view === 'byPlan');
+        const period = await readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, undefined, view === 'byPlan', { includeFixedCosts: false });
         const subjects = projectOperatorEconomicsSubjects(period);
         switch (view) {
             case 'byPlan':

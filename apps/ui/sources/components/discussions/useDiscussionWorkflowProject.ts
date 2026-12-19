@@ -32,7 +32,7 @@ export function useDiscussionWorkflowProject(
   choose: (target: WorkflowAuthoringTarget) => void;
 }> {
   const machines =
-    useMachineListForServer(accountLifetime.scope.serverId, enabled) ?? NO_MACHINES;
+    useMachineListForServer(accountLifetime.scope.serverId, enabled, true, 'launch') ?? NO_MACHINES;
   const { recentMachinePaths } =
     useWorkflowEditorAccountMemory(enabled ? accountLifetime : null, { workspaceRefs: false });
   const [chosen, setChosen] = React.useState<WorkflowAuthoringTarget | null>(

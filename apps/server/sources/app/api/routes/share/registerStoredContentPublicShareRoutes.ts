@@ -12,7 +12,7 @@ import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResp
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { createHash } from "node:crypto";
-import { writeSessionPublicShare, writeArtifactPublicShare, updateArtifactPublicShare, deleteSessionPublicShare, projectStoredContentPublicShare, checkStoredContentPublicShareRateLimit } from "@/app/share/storedContentPublicShare";
+import { writeSessionPublicShare, writeArtifactPublicShare, updateArtifactPublicShare, deleteSessionPublicShare, projectStoredContentPublicShare, STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT, checkStoredContentPublicShareRateLimit } from "@/app/share/storedContentPublicShare";
 import { resolveStoredContentPublicShareSubjectOrigin } from "@/app/share/storedContentPublicShareOrigin";
 import { assertSessionCapabilityInTx } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -288,7 +288,10 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
         const subject = { kind: request.query.subjectKind, id: request.query.subjectId };
         const result = await inReadSnapshot(async tx => {
             if (!await canManageSubject(tx, subject, request.userId, readSessionAccessAuthenticationFromRequest(request))) return null;
-            return tx.publicSessionShare.findMany({ where: subject.kind === "session" ? { sessionId: subject.id } : { artifactId: subject.id } });
+            return tx.publicSessionShare.findMany({
+                where: subject.kind === "session" ? { sessionId: subject.id } : { artifactId: subject.id },
+                select: STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT,
+            });
         });
         return result === null ? reply.code(403).send({ error: "public_share_forbidden" }) : reply.send({ publicShares: result.map(projectStoredContentPublicShare) });
     });
@@ -386,7 +389,6 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                 if (artifact.currentBlobId) artifactBlob = { actorAccountId: artifact.accountId, artifactId: artifact.id, blobId: artifact.currentBlobId };
             } else if (share.sessionId && !share.artifactId) {
                 const session = await tx.session.findUnique({ where: { id: share.sessionId }, select: withSessionContentSelect({
-                    displayProjectionV1: true,
                     encryptionMode: true, metadata: true, metadataVersion: true, metadataLayoutVersion: true, ownerMetadata: true, agentState: true, agentStateVersion: true,
                     account: { select: sessionMetadataOwnerAccountCurrentnessSelect },
                     ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,

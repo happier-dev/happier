@@ -67,6 +67,7 @@ type ExecutableParticipantSection = Omit<Extract<SelectionListSectionDescriptor,
   options: readonly ExecutableParticipantSectionOption[];
 }>;
 const NO_CHOSEN_PEOPLE: readonly SharePrincipalPresentation[] = Object.freeze([]);
+const NO_MACHINE_IDS: readonly string[] = Object.freeze([]);
 
 /** The option id of a Session participant; the same id marks it chosen in a multi-choice list. */
 export function executableParticipantOptionId(
@@ -135,9 +136,13 @@ export function useExecutableParticipantDiscovery(input: Pick<ExecutableParticip
     readinessSessionId,
     modelOptions: input.modelOptions,
   });
-  const machines = useMachineListForServer(serverId, input.enabled);
+  const machines = useMachineListForServer(serverId, input.enabled, true, 'launch');
   const machinesLoaded = machines != null;
-  const presence = useMachinePresenceSummaries(serverId, input.enabled ? (machines ?? []).map(machine => machine.id) : [], input.accountLifetime);
+  const machineIds = React.useMemo(
+    () => (input.enabled ? (machines ?? []).map(machine => machine.id) : NO_MACHINE_IDS),
+    [input.enabled, machines],
+  );
+  const presence = useMachinePresenceSummaries(serverId, machineIds, input.accountLifetime);
   // Setup remains selectable offline. Start re-admits through the ordinary authoring owner.
   const launchMachines = React.useMemo(() => input.enabled ? resolveMachineActionCandidates(
     input.accountLifetime.scope,

@@ -310,7 +310,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     }, [accountLifetime]);
     // Only a model participant's label reads Machine names; a roster without one demands no Machine inventory.
     const namesModel = roster?.participants.some(participant => participant.participant.kind === 'model') === true;
-    const machines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', namesModel);
+    const machines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', namesModel, true, 'name');
     const modelParticipants = React.useMemo<readonly DiscussionModelParticipantViewModel[]>(() => {
         if (!roster || !accountLifetime?.isCurrent()) return [];
         const unsettled = operation.kind === 'working' || operation.kind === 'approval_pending';

@@ -30,14 +30,46 @@ import { tryParseEncryptedDataKeyV0 } from '@/app/api/routes/share/encryptedData
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 
-export async function readOwnedArtifactReviewShareInTx(tx: Tx, input: Readonly<{
+export const OWNED_ARTIFACT_REVIEW_SHARE_SELECT = {
+    id: true,
+    artifactId: true,
+    createdByUserId: true,
+    reviewDiscussionId: true,
+    commentMode: true,
+    commentVisibility: true,
+} as const satisfies Prisma.PublicSessionShareSelect;
+
+export type OwnedArtifactReviewShare = Prisma.PublicSessionShareGetPayload<{
+    select: typeof OWNED_ARTIFACT_REVIEW_SHARE_SELECT;
+}>;
+
+function ownedArtifactReviewShareWhere(input: Readonly<{
     shareId: string; artifactId: string; accountId: string;
-}>) {
-    return await tx.publicSessionShare.findFirst({ where: {
-        id: input.shareId, artifactId: input.artifactId, sessionId: null, createdByUserId: input.accountId,
+}>): Prisma.PublicSessionShareWhereInput {
+    return {
+        id: input.shareId,
+        artifactId: input.artifactId,
+        sessionId: null,
+        createdByUserId: input.accountId,
         cloudDesignSourceHasContentKey: null,
         artifact: { accountId: input.accountId, ...artifactVisibleWhere },
-    } });
+    };
+}
+
+export async function readOwnedArtifactReviewShareInTx(tx: Tx, input: Readonly<{
+    shareId: string; artifactId: string; accountId: string;
+}>): Promise<OwnedArtifactReviewShare | null> {
+    return await tx.publicSessionShare.findFirst({
+        where: ownedArtifactReviewShareWhere(input),
+        select: OWNED_ARTIFACT_REVIEW_SHARE_SELECT,
+    });
+}
+
+/** Full row read reserved for settings/key-material updates that inspect bearer & encryption columns. */
+export async function readOwnedArtifactReviewShareForUpdateInTx(tx: Tx, input: Readonly<{
+    shareId: string; artifactId: string; accountId: string;
+}>) {
+    return await tx.publicSessionShare.findFirst({ where: ownedArtifactReviewShareWhere(input) });
 }
 
 async function createLinkDiscussionInTx(tx: Tx, input: Readonly<{
@@ -76,13 +108,13 @@ export async function bindEncryptedArtifactReviewInTx(tx: Tx, shareId: string, a
     return await createLinkDiscussionInTx(tx, { shareId, artifactId, ...review });
 }
 
-type ReviewShare = Awaited<ReturnType<typeof readOwnedArtifactReviewShareInTx>>;
+type FullReviewShare = NonNullable<Awaited<ReturnType<typeof readOwnedArtifactReviewShareForUpdateInTx>>>;
 type ReviewAccess = Readonly<{
-    share: NonNullable<ReviewShare>; mode: 'plain' | 'e2ee'; guestHash: string; guestGrantId: string;
+    share: FullReviewShare; mode: 'plain' | 'e2ee'; guestHash: string; guestGrantId: string;
     review: PublicShareReviewOpenV1;
 }>;
 
-export function readArtifactPublicReviewSettings(share: Pick<NonNullable<ReviewShare>, 'commentMode' | 'commentVisibility'>) {
+export function readArtifactPublicReviewSettings(share: Pick<OwnedArtifactReviewShare, 'commentMode' | 'commentVisibility'>) {
     const mode = PublicShareCommentModeV1Schema.safeParse(share.commentMode);
     const visibility = PublicShareCommentVisibilityV1Schema.safeParse(share.commentVisibility);
     return {
@@ -91,7 +123,7 @@ export function readArtifactPublicReviewSettings(share: Pick<NonNullable<ReviewS
     };
 }
 
-export async function projectPublicArtifactReview(tx: Tx, share: NonNullable<ReviewShare>, mode: 'plain' | 'e2ee',
+export async function projectPublicArtifactReview(tx: Tx, share: FullReviewShare, mode: 'plain' | 'e2ee',
     includeEmail: boolean): Promise<PublicShareReviewOpenV1 | null> {
     if (share.cloudDesignSourceHasContentKey != null && mode !== 'e2ee') return null;
     const settings = readArtifactPublicReviewSettings(share);
@@ -114,7 +146,7 @@ export async function projectPublicArtifactReview(tx: Tx, share: NonNullable<Rev
             ? Buffer.from(share.sealedDiscussionKey).toString('base64') : null };
 }
 
-export async function readGuestArtifactReviewInTx(tx: Tx, share: NonNullable<ReviewShare>, guestHash: string,
+export async function readGuestArtifactReviewInTx(tx: Tx, share: FullReviewShare, guestHash: string,
     includeEmail: boolean): Promise<ReviewAccess | null> {
     if (!share.artifactId || share.sessionId) return null;
     const guestGrantId = await readPublicShareGuestGrantIdInTx(tx, share.id, guestHash);
@@ -280,7 +312,7 @@ export async function modifyGuestReviewCommentInTx(tx: Tx, access: ReviewAccess,
     });
 }
 
-export async function readOwnerReviewCommentsInTx(tx: Tx, share: NonNullable<ReviewShare>, page: ReviewPage & Readonly<{ messageSeq?: number }>) {
+export async function readOwnerReviewCommentsInTx(tx: Tx, share: OwnedArtifactReviewShare, page: ReviewPage & Readonly<{ messageSeq?: number }>) {
     const rows = share.reviewDiscussionId ? await tx.discussionMessage.findMany({
         where: { discussionId: share.reviewDiscussionId, ...reviewMessageOnly,
             ...(page.messageSeq === undefined ? reviewPageWhere(page.beforeSeq) : { seq: page.messageSeq }) },
@@ -317,7 +349,7 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: NonNullable<Rev
     };
 }
 
-export async function modifyOwnerReviewCommentInTx(tx: Tx, share: NonNullable<ReviewShare>, id: string, hidden?: boolean) {
+export async function modifyOwnerReviewCommentInTx(tx: Tx, share: OwnedArtifactReviewShare, id: string, hidden?: boolean) {
     const discussionId = share.reviewDiscussionId;
     if (!discussionId) return discussionFailure('discussion_not_found');
     return changePublicReviewDiscussionMessageInTx(tx, {
@@ -326,7 +358,7 @@ export async function modifyOwnerReviewCommentInTx(tx: Tx, share: NonNullable<Re
     });
 }
 
-export async function replyAsReviewOwnerInTx(tx: Tx, share: NonNullable<ReviewShare>, comment: PublicShareReviewCommentInputV1) {
+export async function replyAsReviewOwnerInTx(tx: Tx, share: OwnedArtifactReviewShare, comment: PublicShareReviewCommentInputV1) {
     const discussionId = share.reviewDiscussionId;
     if (!discussionId) return discussionFailure('discussion_not_found');
     if (!comment.replyTo) return discussionFailure('discussion_invalid_reply_target');

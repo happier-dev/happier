@@ -11,7 +11,7 @@ import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections
 import { useCollectionSpaceFilter } from '@/components/ui/lists/collection/useCollectionSpaceFilter';
 import { useCollectionSpaceHeader } from '@/components/ui/lists/collection/useCollectionSpaceHeader';
 import { readCollectionPluginDetails, useCollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
-import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellPluginUiProjection, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -135,6 +135,7 @@ const DISCUSSION_EXTENSION_FACTS: ReadonlyMap<string, (row: DiscussionOpenedSumm
     ['lastMessageAt', row => row.latestMessage.createdAt],
 ]);
 const NO_DISCUSSION_EXTENSION_DETAILS = Object.freeze([]);
+const selectAppShellProjectionAccountLifetime = (value: AppShellPluginUiProjectionValue) => value.accountLifetime;
 
 /** Summary facts stay held by the repository; attention exists only where the current scoped join knows it. */
 function discussionListFilterFacts(row: DiscussionOpenedSummaryV1, attention?: DiscussionListRow): DiscussionListFilterFactsV1 {
@@ -287,7 +288,8 @@ type DiscussionsListReadyProps = Readonly<{
 
 function DiscussionsListReady(props: DiscussionsListReadyProps): React.ReactElement {
     const { details } = useCollectionListExtensions('discussion', DISCUSSION_EXTENSION_FACTS);
-    const projectionScope = useAppShellPluginUiDeclarationSources().accountLifetime?.scope;
+    const projectionLifetime = useAppShellPluginUiProjection(selectAppShellProjectionAccountLifetime);
+    const projectionScope = projectionLifetime?.isCurrent() ? projectionLifetime.scope : null;
     const matchingScope = projectionScope && areServerAccountScopesEqual(projectionScope, props.scope) ? projectionScope : null;
     return <>
         {matchingScope ? <PluginSurfaceProjectionDemand accountScope={matchingScope} sections={LIST_EXTENSION_PROJECTION_SECTIONS} /> : null}

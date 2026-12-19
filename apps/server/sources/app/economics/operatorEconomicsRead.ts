@@ -71,6 +71,24 @@ export async function readOperatorEconomicsOverview(
     };
 }
 
+/** Single-statement count of Accounts with positive recognized gross revenue for analysis overview. */
+export async function readOperatorEconomicsAccountsWithPositiveRevenue(
+    fromDay: string, toDay: string,
+): Promise<number> {
+    const start = dayBounds(fromDay).start;
+    const end = dayBounds(toDay).start;
+    if (end <= start) throw new Error('invalid_operator_cost_period');
+    return await inReadSnapshot(async tx => {
+        const { sql, id, revenueAccountsCtes } = buildRevenueAccountsCtes(start, end, null, false);
+        const rows = await tx.$queryRaw<Array<{ accountsWithPositiveRevenue: SqlNumericValue }>>(sql.sql`
+            WITH ${revenueAccountsCtes}
+            SELECT COUNT(DISTINCT ${id('accountId')}) AS ${id('accountsWithPositiveRevenue')}
+            FROM revenue_accounts
+            WHERE ${id('grossCents')} > 0`);
+        return sqlNumber(rows[0]?.accountsWithPositiveRevenue ?? 0);
+    }, { singleStatementRead: true });
+}
+
 async function readPeriod(
     fromDay: string, toDay: string, accountId: string | null | undefined,
 ): Promise<OperatorEconomicsPeriodRead> {
@@ -78,9 +96,14 @@ async function readPeriod(
     return await inReadSnapshot(tx => readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, accountId));
 }
 
+export type ReadOperatorEconomicsPeriodOptions = Readonly<{
+    includeFixedCosts?: boolean;
+}>;
+
 export async function readOperatorEconomicsPeriodInTx(
     tx: Tx, fromDay: string, toDay: string, accountId: string | null | undefined,
     groupByProduct = false,
+    options?: ReadOperatorEconomicsPeriodOptions,
 ): Promise<OperatorEconomicsPeriodRead> {
     const start = dayBounds(fromDay).start;
     const end = dayBounds(toDay).start;
@@ -105,7 +128,8 @@ export async function readOperatorEconomicsPeriodInTx(
         ? (await tx.accountDailyCostRollup.groupBy({ by: ['measuredMask'], where: costWhere, _sum: costAmounts }))
             .map(group => ({ ...group, accountId: '', _count: { _all: 0 } }))
         : await tx.accountDailyCostRollup.groupBy({ by: ['accountId', 'measuredMask'], where: costWhere, _count: { _all: true }, _sum: costAmounts });
-    const fixedCosts: FixedCost[] = accountId
+    const includeFixedCosts = options?.includeFixedCosts ?? true;
+    const fixedCosts: FixedCost[] = accountId || !includeFixedCosts
         ? []
         : await tx.operatorFixedCostEntry.findMany({
             where: { monthKey: { gte: fromDay.slice(0, 7), lte: lastMonth } },
@@ -194,24 +218,22 @@ export async function readOperatorEconomicsPeriodInTx(
 }
 
 /**
- * Aggregate both non-amortized (`recognitionEndsAt IS NULL`) and service-month-recognized
- * annual revenue in one index-sargable SQL query with cent-exact parity to
- * `recognizedRevenuePeriod` across SQLite, PostgreSQL, and MySQL.
+ * Build the shared CTEs (`progress`, `immediate_movements`, `revenue_arms`, `revenue_accounts`)
+ * for non-amortized (`recognitionEndsAt IS NULL`) and service-month-recognized
+ * annual revenue with cent-exact parity to `recognizedRevenuePeriod` across
+ * SQLite, PostgreSQL, and MySQL.
  *
  * Enforces CTE materialization (`NO_MERGE` on MySQL 8.0, `AS MATERIALIZED` on
  * SQLite/PostgreSQL) so query optimizers do not inline chained CTE expressions
  * into an exponential AST.
  */
-async function readRevenueGroupsInTx(
-    tx: Tx,
+function buildRevenueAccountsCtes(
     start: Date,
     end: Date,
     accountId: string | null | undefined,
-    period: Readonly<{ fromDay: string; toDay: string; days: number }>,
     groupByProduct: boolean,
-): Promise<RevenueGroupRow[]> {
+) {
     const { sql, identifier: id, dialect } = storageSql();
-    const overview = accountId === null;
     const startYm = start.getUTCFullYear() * 12 + (start.getUTCMonth() + 1);
     const endYm = end.getUTCFullYear() * 12 + (end.getUTCMonth() + 1);
     const accountFilter = accountId ? sql.sql`AND ${id('accountId')} = ${accountId}` : sql.empty;
@@ -483,14 +505,8 @@ async function readRevenueGroupsInTx(
             )`;
     })();
 
-    const pendingRevenue = sql.sql`CASE WHEN EXISTS (
-        SELECT 1 FROM ${id('BillingRevenueEntry')}
-        WHERE ${id('occurredAt')} >= ${startVal} AND ${id('occurredAt')} < ${endVal}
-          AND ${id('kind')} = ${PENDING_POLAR_REFUND_REVERSAL}
-          ${accountFilter}
-    ) THEN 1 ELSE 0 END AS ${id('pendingRevenue')}`;
-    return await tx.$queryRaw<RevenueGroupRow[]>(sql.sql`
-        WITH ${progressCtes},
+    const revenueAccountsCtes = sql.sql`
+        ${progressCtes},
         immediate_movements AS (
             SELECT ${sourceDimensions} ${id('currency')},
                 ${id('feeEstimated')}, ${id('grossCents')}, ${id('feeCents')}, ${id('netCents')}
@@ -532,7 +548,29 @@ async function readRevenueGroupsInTx(
                 SUM(${id('netCents')}) AS ${id('netCents')}
             FROM revenue_arms
             GROUP BY ${groupBy}
-        )
+        )`;
+    return { sql, id, materialized, accountFilter, startVal, endVal, revenueAccountsCtes };
+}
+
+async function readRevenueGroupsInTx(
+    tx: Tx,
+    start: Date,
+    end: Date,
+    accountId: string | null | undefined,
+    period: Readonly<{ fromDay: string; toDay: string; days: number }>,
+    groupByProduct: boolean,
+): Promise<RevenueGroupRow[]> {
+    const { sql, id, materialized, accountFilter, startVal, endVal, revenueAccountsCtes } =
+        buildRevenueAccountsCtes(start, end, accountId, groupByProduct);
+    const overview = accountId === null;
+    const pendingRevenue = sql.sql`CASE WHEN EXISTS (
+        SELECT 1 FROM ${id('BillingRevenueEntry')}
+        WHERE ${id('occurredAt')} >= ${startVal} AND ${id('occurredAt')} < ${endVal}
+          AND ${id('kind')} = ${PENDING_POLAR_REFUND_REVERSAL}
+          ${accountFilter}
+    ) THEN 1 ELSE 0 END AS ${id('pendingRevenue')}`;
+    return await tx.$queryRaw<RevenueGroupRow[]>(sql.sql`
+        WITH ${revenueAccountsCtes}
         ${overview ? sql.sql`,
         snapshot_days AS ${materialized}(
             SELECT ${id('accountId')}, COUNT(*) AS ${id('days')}

@@ -175,7 +175,7 @@ function DiscussionsIndexPage(props: Readonly<{ address: Readonly<{ serverId: st
         scope, address: props.address, client, accountLifetime: props.binding,
     }), [client, props.address, props.binding, scope]);
     const active = useDiscussionActiveListSnapshot(repository);
-    const { openNewDiscussion } = useOpenDiscussion({ address: props.address, sourceSurface: 'discussions' });
+    const { openNewDiscussion } = useOpenDiscussion({ address: props.address, sourceSurface: 'discussions', observeActiveKey: false });
     if (active.items.length === 0 && (active.status === 'idle' || active.status === 'loading')) return null;
     const none = active.items.length === 0 && active.status === 'ready';
     return (

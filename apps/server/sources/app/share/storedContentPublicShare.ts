@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { defaultArtifactPublicShareCommentModeV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { db } from "@/storage/db";
@@ -34,7 +35,7 @@ import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublic
 import { removeUnsafeSessionFollowEdgesForAccessChangeInTx } from "@/app/session/follow/sessionFollowEdgeService";
 import { removeUnsafeSessionManagerEdgesForAccessChangeInTx } from "@/app/session/follow/sessionManagerService";
 import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
-import { bindEncryptedArtifactReviewInTx, prepareEncryptedArtifactReviewInTx, readOwnedArtifactReviewShareInTx, readArtifactPublicReviewSettings } from './publicArtifactReview';
+import { bindEncryptedArtifactReviewInTx, prepareEncryptedArtifactReviewInTx, readOwnedArtifactReviewShareForUpdateInTx, readArtifactPublicReviewSettings } from './publicArtifactReview';
 import { readHomeConfigEnvOrigin } from "@/app/home/settings/homeConfigOverlay";
 function equalBytes(left: Uint8Array | null, right: Uint8Array | null): boolean {
     if (left === null || right === null)
@@ -237,11 +238,29 @@ export async function writeSessionPublicShare(input: SessionPublicShareWrite) {
     return result;
 }
 type ShareRow = NonNullable<Awaited<ReturnType<typeof db.publicSessionShare.findUnique>>>;
+export const STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT = {
+    id: true,
+    sessionId: true,
+    artifactId: true,
+    expiresAt: true,
+    maxUses: true,
+    useCount: true,
+    isConsentRequired: true,
+    networkOff: true,
+    createdAt: true,
+    updatedAt: true,
+    keyDerivation: true,
+    commentMode: true,
+    commentVisibility: true,
+} as const satisfies Prisma.PublicSessionShareSelect;
+export type StoredContentPublicShareProjectionRow = Prisma.PublicSessionShareGetPayload<{
+    select: typeof STORED_CONTENT_PUBLIC_SHARE_PROJECTION_SELECT;
+}>;
 export type StoredContentPublicShareSubject = Readonly<{
     kind: "session" | "artifact";
     id: string;
 }>;
-export function projectStoredContentPublicShare(row: ShareRow) {
+export function projectStoredContentPublicShare(row: StoredContentPublicShareProjectionRow) {
     return { id: row.id, subject: row.sessionId ? { kind: "session" as const, id: row.sessionId } : { kind: "artifact" as const, id: row.artifactId! },
         expiresAt: row.expiresAt?.getTime() ?? null, maxUses: row.maxUses, useCount: row.useCount,
         isConsentRequired: row.isConsentRequired, networkOff: row.networkOff, createdAt: row.createdAt.getTime(), updatedAt: row.updatedAt.getTime(),
@@ -447,7 +466,7 @@ type ArtifactPublicShareUpdate = PublicShareCommentSettingsV1 & Readonly<{
 export async function updateArtifactPublicShare(input: ArtifactPublicShareUpdate & { shareId: string }) {
     return inTx(async tx => {
         await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.userId]);
-        const share = await readOwnedArtifactReviewShareInTx(tx, { ...input, accountId: input.userId });
+        const share = await readOwnedArtifactReviewShareForUpdateInTx(tx, { ...input, accountId: input.userId });
         if (!share) return { type: 'forbidden' as const };
         return updateAdmittedArtifactPublicShareInTx(tx, share, input);
     }, { isolationLevel: "ReadCommitted" });

@@ -328,9 +328,10 @@ export function SetupOriginRow(props: Readonly<{
     const { theme } = useUnistyles();
     const issue = props.issue ? <SetupOriginIssue message={props.issue} {...(props.issueRemedy ? { remedy: props.issueRemedy } : {})} /> : null;
     const machine = useServerScopedMachineLabel(props.serverId, props.machineId);
-    const all = useMachineListForServer(props.serverId);
     // The composer's usable watchers (21fe08b30ac): choosing another moves the open form there with what was typed.
     const choices = props.watcherChoices;
+    const needsWatcherPicker = Boolean(props.serverId && choices && choices.length >= 2);
+    const all = useMachineListForServer(props.serverId ?? '', needsWatcherPicker, true, 'launch');
     const machines = React.useMemo(() => {
         if (!choices || choices.length < 2) return null;
         const choiceMachineIds = new Set(choices.map(choice => choice.machineId));
