@@ -3088,6 +3088,12 @@ export function useActiveMachineNameInventory(enabled = true): readonly Machine[
   return useStorage(select, enabled ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
 }
 
+export function useScopedMachineNameInventories(serverIds: readonly string[]): Readonly<Record<string, readonly Machine[] | null>> {
+  const owner = machineInventoryPresentation(getStorage());
+  const select = React.useCallback((state: StorageState) => owner.scopedNames(state, serverIds), [owner, serverIds]);
+  return useStorage(useShallow(select), serverIds.length ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
+}
+
 /**
  * One fact derived from one Home's visible inventory. A reader that needs only a name, a count or a boolean
  * selects it here and redraws only when that value changes. Without field demand, `select` reads the inventory

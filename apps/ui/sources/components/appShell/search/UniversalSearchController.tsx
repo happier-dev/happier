@@ -43,10 +43,10 @@ import {
 } from '@/components/ui/selectionList';
 import {
     useSessionJoinFacts,
-    useSessionOrganizationProjection,
     useSessionOrganizationProjections,
     useActiveMachineFacts,
     useMachineListByServerId,
+    useScopedMachineNameInventories,
 } from '@/sync/store/hooks';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { areServerAccountScopesEqual, createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -410,7 +410,6 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const dirtyTargetMachineLists = useMachineListByServerId();
     const dirtyTargetMachineListStatus = useStorage(state => state.machineListStatusByServerId);
     const workspaceRefs = useWorkspaceRefs();
-    const sessionOrganizationProjection = useSessionOrganizationProjection(canonicalScopeServerId);
     const sessionOrganizationProjections = useSessionOrganizationProjections(sessionSearchServerIds);
     const sessionOrganizationListViewStates = React.useMemo(() => new Map(sessionSearchServerIds.map(serverId => [serverId,
         buildSessionOrganizationListViewState({ serverId, projection: sessionOrganizationProjections[serverId] ?? null }),
@@ -457,10 +456,11 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     const machineNameById = React.useMemo(() => resolveMachineDisplayNames(machines), [machines]);
     // A row's line of facts never prints the "Loading…" placeholder as if it were the Machine's name.
     const settledMachineNameById = React.useMemo(() => resolveSettledMachineDisplayNames(machines, machineNameById), [machineNameById, machines]);
-    const sessionMachineNamesByServerId = React.useMemo(() => new Map(sessionSearchServerIds.map(serverId => {
-        const homeMachines = resolveVisibleMachinesForActiveServerFromState(storage.getState(), { serverId });
+    const sessionMachineInventories = useScopedMachineNameInventories(sessionSearchServerIds);
+    const sessionMachineNamesByServerId = React.useMemo(() => new Map(Object.entries(sessionMachineInventories).map(([serverId, rows]) => {
+        const homeMachines = rows ?? [];
         return [serverId, resolveSettledMachineDisplayNames(homeMachines, resolveMachineDisplayNames(homeMachines))];
-    })), [dirtyTargetMachineLists, dirtyTargetMachineListStatus, machines, sessionSearchServerIds]);
+    })), [sessionMachineInventories]);
     const sessionHomeNames = React.useMemo(() => new Map(profiles.map(profile => [resolveServerProfileScopeId(profile), profile.name])), [profiles]);
     const machineHomeById = React.useMemo(() => new Map(
         machines.flatMap((machine) => machine.metadata?.homeDir ? [[machine.id, machine.metadata.homeDir] as const] : []),
@@ -477,10 +477,11 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         };
     }, [rowWorkspaces, workspaceRefs]);
     const hasQuery = query.trim().length > 0;
+    const pinnedSessionIds = canonicalScopeServerId ? sessionOrganizationProjections[canonicalScopeServerId]?.pinnedSessionIds : undefined;
     const pinnedSessionSearchIds = React.useMemo(() => canonicalScopeServerId && scope.accountId && selectedCredentialIsCurrent
-        ? sessionOrganizationProjection?.pinnedSessionIds.map(sessionId =>
+        ? pinnedSessionIds?.map(sessionId =>
             buildUniversalSearchSessionTitleKey(scope.accountId!, canonicalScopeServerId, sessionId))
-        : undefined, [canonicalScopeServerId, scope.accountId, selectedCredentialIsCurrent, sessionOrganizationProjection?.pinnedSessionIds]);
+        : undefined, [canonicalScopeServerId, scope.accountId, selectedCredentialIsCurrent, pinnedSessionIds]);
     const rowSessionEntities = useRowDerivationCache<UniversalSearchSessionEntity>([sessionCredentialBindings,
         sessionMachineNamesByServerId, sessionHomeNames, allHomeSessions, sessionOrganizationListViewStates, readRowWorkspace]);
     const sessionEntities = React.useMemo<readonly UniversalSearchSessionEntity[]>(() => {

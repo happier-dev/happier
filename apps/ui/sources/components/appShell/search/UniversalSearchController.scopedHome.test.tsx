@@ -923,11 +923,15 @@ describe('UniversalSearchController exact Home scope', () => {
     });
 
     it('projects Session search metadata only when the selected Home inventory changes', async () => {
+        const machine = createMachineFixture({
+            id: 'search-session-machine',
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Build desk' },
+        });
         fixture.sessionListRows = Array.from({ length: 1_000 }, (_, index) => ({
             serverId: HOME_A,
             serverName: 'Home A',
             session: { id: `search-session-${index}`, updatedAt: index + 1,
-                metadata: { name: `Needle Session ${index}`, path: `/repo/${index}` } },
+                metadata: { name: `Needle Session ${index}`, path: `/repo/${index}`, machineId: machine.id } },
         }));
         const { UniversalSearchController } = await import('./UniversalSearchController');
         await renderScreen(<UniversalSearchController commands={[]} initialQuery="needle"
@@ -939,6 +943,8 @@ describe('UniversalSearchController exact Home scope', () => {
             return section.options;
         };
         await vi.waitFor(() => expect(sessionOptions()[0]?.label).toBe('Needle Session 999'));
+        await act(async () => storage.getState().applyMachines([machine], true, { sourceServerId: HOME_A }));
+        expect(sessionOptions()[0]?.subtitle).toContain('Build desk');
         const rows = storage.getState().sessionListRowsByServerId[HOME_A]!;
         expect(Object.keys(rows)).toHaveLength(1_000);
         let metadataReads = 0;
@@ -952,6 +958,22 @@ describe('UniversalSearchController exact Home scope', () => {
             await act(async () => { selectionListProps()?.onChangeInputValue?.(query); });
         }
         expect(metadataReads, 'typing must only match the already-projected search rows').toBe(0);
+
+        for (let tick = 1; tick <= 3; tick += 1) {
+            await act(async () => storage.getState().applyMachines([{
+                ...machine, activeAt: machine.activeAt + tick, updatedAt: machine.updatedAt + tick,
+            }], false, { sourceServerId: HOME_A }));
+        }
+        expect(metadataReads, 'three Machine heartbeats must not re-project 1,000 Session rows').toBe(0);
+        await act(async () => storage.getState().markMachineListSettled(HOME_A));
+        await act(async () => storage.getState().markMachineListUnavailable(HOME_A));
+        expect(metadataReads, 'Machine list settlement and recovery must keep 1,000 unchanged Session projections').toBe(0);
+        await act(async () => storage.getState().applyMachines([{
+            ...machine, updatedAt: machine.updatedAt + 4, metadataVersion: machine.metadataVersion + 1,
+            metadata: { ...machine.metadata!, displayName: 'Build desktop' },
+        }], false, { sourceServerId: HOME_A }));
+        expect(sessionOptions()[0]?.subtitle).toContain('Build desktop');
+        metadataReads = 0;
 
         const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
         const foreignRow = buildSessionListRenderableFromSession(createSessionFixture({
