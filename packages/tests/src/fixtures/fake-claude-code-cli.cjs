@@ -72,7 +72,7 @@ const sessionId =
   process.env.HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID ||
   process.env.HAPPY_E2E_FAKE_CLAUDE_SESSION_ID ||
   (typeof resumeSessionId === 'string' && resumeSessionId.trim() ? resumeSessionId : null) ||
-  `fake-claude-session-${randomUUID()}`;
+  randomUUID();
 const processNonce = randomUUID();
 const logPath = process.env.HAPPIER_E2E_FAKE_CLAUDE_LOG || process.env.HAPPY_E2E_FAKE_CLAUDE_LOG || '';
 const shouldLogFullStdin = /^(1|true|yes|on)$/i.test(

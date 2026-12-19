@@ -1508,11 +1508,12 @@ async function openClaudeNativeAgentSdkSession(input: Readonly<{
     && (requestedUltracode === true || requestedUltracode === 'true')
     && isClaudeUltracodeSupportedModelId(initialModelId, providerModel);
   const forkSource = input.request.kind === 'fork' ? input.request.source : null;
-  const materializedForkChildProviderSessionId = forkSource?.target
+  // The child's own conversation exists before it opens, at the target checkpoint or (latest) in full.
+  const materializedForkChildProviderSessionId = forkSource
     ? await forkClaudeSdkSessionAtMessage({
       directory: forkSource.cwd,
       providerSessionId: forkSource.providerSessionId,
-      checkpoint: forkSource.target.providerCheckpoint,
+      ...(forkSource.target ? { checkpoint: forkSource.target.providerCheckpoint } : {}),
       launchEnv: launchSettings.launchEnv,
       signal: input.context.signal,
     })
@@ -1542,7 +1543,6 @@ async function openClaudeNativeAgentSdkSession(input: Readonly<{
       ? { providerModel: input.request.providerBinding.model }
       : {}),
     ...(materializedForkChildProviderSessionId ? { materializedForkChildProviderSessionId }
-      : forkSource ? { forkSourceProviderSessionId: forkSource.providerSessionId }
       : { initialProviderSessionId: input.request.kind === 'resume' ? input.request.providerSessionId : null }),
     happierSessionId: input.request.sessionId,
     mcpServers: input.request.mcpServers,

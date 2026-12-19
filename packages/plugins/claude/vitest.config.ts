@@ -23,10 +23,8 @@ export default defineConfig({
   test: {
     ...resolveVitestWorkers(),
     environment: 'node',
-    poolOptions: {
-      // The SDK Worker is loaded by Node outside Vitest's source aliases.
-      forks: { execArgv: [`--conditions=${SOURCE_CONDITION}`] },
-    },
+    // The SDK Worker is loaded by Node outside Vitest's source aliases.
+    execArgv: [`--conditions=${SOURCE_CONDITION}`],
     hookTimeout: 60_000,
     setupFiles: [uiDev('vitestSetup.ts')],
     exclude: ['**/*.rnw.test.tsx', ...configDefaults.exclude, '**/mcpToolPolicy.contract.test.ts'],

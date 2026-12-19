@@ -191,10 +191,7 @@ function buildClaudeArgs(prompt: QueryPrompt, options: QueryOptions = {}): strin
         args.push('--permission-prompt-tool', permissionPromptToolName);
     }
     if (options.continue) args.push('--continue');
-    if (options.resume) {
-        args.push('--resume', options.resume);
-        if (options.forkSession === true) args.push('--fork-session');
-    }
+    if (options.resume) args.push('--resume', options.resume);
     if (options.strictMcpConfig) args.push('--strict-mcp-config');
     if (options.allowDangerouslySkipPermissions === true) args.push('--allow-dangerously-skip-permissions');
     if (options.permissionMode && options.permissionMode !== 'default') {
