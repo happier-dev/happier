@@ -1,3 +1,5 @@
+import { createSavedWorkflowPlacementProjectionFixture } from '../../../server/sources/app/automations/automationApiProjection.testFixtures';
+import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -230,6 +232,60 @@ describe('standalone MCP client Action admission', () => {
       const content = result.content.find(item => item.type === 'text');
       const payload: unknown = content?.type === 'text' ? JSON.parse(content.text) : null;
       expect(payload).toMatchObject({ sets: [] });
+      expect(requests.filter(path => path === '/v1/features/authenticated')).toHaveLength(0);
+      expect(requests).toContain('/v3/automations/query');
+    } finally {
+      await client.close(); await mcp.close();
+      home.closeAllConnections(); await new Promise<void>(resolve => home.close(() => resolve()));
+    }
+  });
+
+  it.each(['cloud', 'machine', 'older-server'] as const)('saved execution placement: the agent MCP read retains the server %s value', async placement => {
+    const projected = createSavedWorkflowPlacementProjectionFixture(placement);
+    const features = FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } }, capabilities: {} });
+    const requests: string[] = [];
+    // HTTP is the boundary; MCP dispatch, feature decisions, Account-mode
+    // resolution and the Workflow trigger reader remain real.
+    const home = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      requests.push(path);
+      response.setHeader('content-type', 'application/json');
+      if (path === '/v1/features/authenticated') response.end(JSON.stringify(features));
+      else if (path === '/v1/account/encryption/currentness') response.end(JSON.stringify({
+        mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }));
+      else if (path === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      else if (path === '/v2/account/settings') response.end(JSON.stringify({ version: 1,
+        content: { t: 'plain', v: {} } }));
+      else if (path === '/v3/automations/query') {
+        const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const { executionRecipe: _recipe, triggers, ...list } = projected;
+        response.end(JSON.stringify({ automations: [input.details === true ? projected : { ...list,
+            triggers: triggers.map(({ triggerDefinitionEnvelope: _private, ...trigger }) => trigger) }], nextCursor: null }));
+      } else if (path === `/v3/automations/${projected.id}`) response.end(JSON.stringify(projected));
+      else { response.statusCode = 404; response.end(JSON.stringify({ error: 'unexpected_route' })); }
+    });
+    home.listen(0, '127.0.0.1'); await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Missing Home address');
+    const { mcp } = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => createExternalMcpServer({
+      credentials, serverFeaturesSnapshot: { status: 'ready', provenance: 'authenticated', features },
+      daemonControlTarget: null,
+    }));
+    const client = new Client({ name: 'standalone-workflow-features', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport); await client.connect(clientTransport);
+      const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+        arguments: { actionId: 'workflow.trigger.list', input: { scope: 'account_all' } } }));
+      expect(result.isError, JSON.stringify(result)).not.toBe(true);
+      const content = result.content.find(item => item.type === 'text');
+      const payload: unknown = content?.type === 'text' ? JSON.parse(content.text) : null;
+      const read = WorkflowTriggerListResultV1Schema.parse(payload);
+      expect(read.sets).toHaveLength(1);
+      expect(read.sets[0]?.executionPlacement).toBe(placement === 'older-server' ? undefined : placement);
+      if (placement !== 'cloud') expect(read.sets[0]?.project?.machineId).toBe('m1');
       expect(requests.filter(path => path === '/v1/features/authenticated')).toHaveLength(0);
       expect(requests).toContain('/v3/automations/query');
     } finally {

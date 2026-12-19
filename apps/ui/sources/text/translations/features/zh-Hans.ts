@@ -22915,6 +22915,7 @@ const zhHans: WorkflowTriggersCopy = {
         choose: '选择…',
     },
     popover: {
+        ownerManagedSchedule: en.popover.ownerManagedSchedule,
         configureEvent: "设置事件",
         editEvent: "编辑事件",
         saveAsWorkflow: '另存为工作流',

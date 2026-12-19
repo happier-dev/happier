@@ -22975,6 +22975,7 @@ const ja: WorkflowTriggersCopy = {
         choose: '選択…',
     },
     popover: {
+        ownerManagedSchedule: en.popover.ownerManagedSchedule,
         configureEvent: "イベントを設定",
         editEvent: "イベントを編集",
         saveAsWorkflow: 'ワークフローとして保存',

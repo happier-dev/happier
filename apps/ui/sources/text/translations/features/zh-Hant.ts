@@ -22935,6 +22935,7 @@ const zhHant: WorkflowTriggersCopy = {
         choose: '選擇…',
     },
     popover: {
+        ownerManagedSchedule: en.popover.ownerManagedSchedule,
         configureEvent: "設定事件",
         editEvent: "編輯事件",
         saveAsWorkflow: '另存為工作流程',

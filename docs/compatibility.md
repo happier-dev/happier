@@ -13128,6 +13128,15 @@ Earlier open readers accept the extra field, and new readers accept its
 omission. List, Wait, attention pushes, and retained records keep their
 existing payloads.
 
+In unreleased 0.3, Automation definition reads and Workflow trigger-set results
+optionally carry `executionPlacement: 'machine' | 'cloud'`. The server projects
+its existing execution placement from `cloudJobKind`; the trigger Action and
+agent reads carry that fact unchanged. The shared Runs on presenter uses it in
+Workflow Starts when and trigger details, independently of authoring context or
+arming custody. Omission retains the earlier presentation. Strict readers and
+generated SDK Action DTOs need the matching development cut for responses that
+carry the field. Admission, queries and persisted rows keep their contracts.
+
 In unreleased 0.3, the closed V1 plugin UI `openSurface` request accepts an
 optional `backLocation`. The App validates it within the opened page and
 uses a distinct location as the first Back step. Workspace and Environment

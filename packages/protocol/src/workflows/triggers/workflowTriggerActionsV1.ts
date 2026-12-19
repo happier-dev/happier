@@ -523,6 +523,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   sourceUnavailableCode: z.ZodMiniOptional<ReturnType<typeof sourceUnavailableCodeSchema>>;
   observationOnly: z.ZodMiniOptional<typeof AutomationObservationOnlyDefinitionV1Schema>;
   hostedWorkflow: typeof AutomationDefinitionDetailSchema.shape.hostedWorkflow;
+  executionPlacement: typeof AutomationDefinitionDetailSchema.shape.executionPlacement;
   hostedDataViewArtifactId: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId;
   hostedDataViewDeliveryReview: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview;
   cloudGscSchedule: typeof AutomationDefinitionDetailSchema.shape.cloudGscSchedule;
@@ -575,6 +576,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   sourceUnavailableCode: z.optional(sourceUnavailableCodeSchema()),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   hostedWorkflow: AutomationDefinitionDetailSchema.shape.hostedWorkflow,
+  executionPlacement: AutomationDefinitionDetailSchema.shape.executionPlacement,
   hostedDataViewArtifactId: AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId,
   hostedDataViewDeliveryReview: AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview,
   cloudGscSchedule: AutomationDefinitionDetailSchema.shape.cloudGscSchedule,

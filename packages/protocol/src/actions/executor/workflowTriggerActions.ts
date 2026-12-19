@@ -1015,6 +1015,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const name = workflowTriggerDisplayNameV1({ name: row.name });
     return { automationId: row.id, ...(name === undefined ? {} : { name }), updatedAt: row.updatedAt,
       ...(row.hostedWorkflow ? { hostedWorkflow: row.hostedWorkflow } : {}),
+      ...(row.executionPlacement === undefined ? {} : { executionPlacement: row.executionPlacement }),
       ...(row.hostedDataViewArtifactId === undefined ? {} : { hostedDataViewArtifactId: row.hostedDataViewArtifactId }),
       ...(row.scheduleOccurrences === undefined ? {} : {
         missedSchedules: missedSchedules ?? readMissedSchedules(row, Date.now()),

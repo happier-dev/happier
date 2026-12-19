@@ -251,6 +251,7 @@ function definitionCommon(
         ...(observationOnly ? { observationOnly } : {}),
         ...(item.cloudJobKind === 'workflow_template' ? { hostedWorkflow: true as const } : {}),
         ...(hostedDataViewArtifactId === undefined ? {} : { hostedDataViewArtifactId }),
+        executionPlacement: item.cloudJobKind !== null ? 'cloud' : 'machine',
         id: item.id, name: item.name, description: item.description, enabled: item.enabled,
         ...(item.priority != null ? { priority: 'high' } : {}),
         ...(item.maxConcurrentRuns != null ? { maxConcurrentRuns: item.maxConcurrentRuns } : {}),

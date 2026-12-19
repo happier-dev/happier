@@ -348,9 +348,9 @@ function AccountTriggerPopover(props: Readonly<{
         : ['schedule', 'pluginEvent'];
     const controllerField = set.deploymentEnvironment
         && !(set.observationOnly && savedTrigger?.kind === 'pluginEvent' && isHealthCheckEventSourceV1(savedTrigger))
-        ? <EnvironmentTriggerController testID="workflows-column-trigger-runs-on"
+        ? <EnvironmentTriggerController testID={set.executionPlacement === 'cloud' ? "workflows-column-trigger-controller" : "workflows-column-trigger-runs-on"}
             environment={set.deploymentEnvironment}
-            label={set.observationOnly ? t('projects.deployments.sectionController') : undefined} /> : null;
+            label={set.observationOnly || set.executionPlacement === 'cloud' ? t('projects.deployments.sectionController') : undefined} /> : null;
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
     const searchConsole = set.cloudGscSchedule;
     const searchConsoleScheduleActive = set.enabled && savedTrigger?.enabled;
@@ -449,6 +449,7 @@ function AccountTriggerPopover(props: Readonly<{
             directory={project?.directory ?? null}
             {...(triggerId !== null && form?.when.kind === 'pluginEvent' ? { eventEdit: { automationId: set.automationId, triggerId } } : {})}
             hostComplete={project !== null}
+            readOnly={set.executionPlacement === 'cloud' ? { notice: t('workflows.triggers.popover.ownerManagedSchedule') } : undefined}
             setRows={(when, onChange) => {
                 const filter = when.kind === 'turnEnds' ? when.filter : undefined;
                 return <>
@@ -465,11 +466,13 @@ function AccountTriggerPopover(props: Readonly<{
                     subtitle={searchConsole.property}
                     testID="workflows-column-trigger-search-console-broker"
                     onPress={authorizeSearchConsole} /> : null}
-                {set.deploymentEnvironment
+                {set.deploymentEnvironment && set.executionPlacement !== 'cloud'
                     ? controllerField
                     : <TriggerRunsOnRow testID="workflows-column-trigger-runs-on" target={project}
+                        executionPlacement={set.executionPlacement}
                         onChange={setProject} accountLifetime={props.accountLifetime}
                         description={t('workflows.triggers.editor.runsOnAccountDescription')} />}
+                {set.executionPlacement === 'cloud' ? controllerField : null}
             </>;
             }}
             showThen={deploymentTrigger ? false : undefined}

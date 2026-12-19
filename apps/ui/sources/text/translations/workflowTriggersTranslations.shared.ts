@@ -515,6 +515,7 @@ export const en = {
         choose: 'Choose…',
     },
     popover: {
+        ownerManagedSchedule: 'Change this schedule where it was created.',
         configureEvent: 'Set up event',
         editEvent: 'Edit event',
         saveAsWorkflow: 'Save as workflow',

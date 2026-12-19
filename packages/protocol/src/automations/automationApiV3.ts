@@ -705,6 +705,8 @@ const AutomationDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   /** Omitted for unknown legacy indexing; null is an admitted unrelated definition. */
   managedTarget: z.optional(z.nullable(AutomationManagedTargetV1Schema)),
   deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
+  /** Server execution placement, distinct from authoring context and trigger custody. */
+  executionPlacement: z.optional(z.enum(['machine', 'cloud'])),
   /** Null for a managed Workflow or observation-only definition, neither of which has a legacy target. */
   targetType: z.nullable(AutomationTargetTypeV3Schema),
   /**

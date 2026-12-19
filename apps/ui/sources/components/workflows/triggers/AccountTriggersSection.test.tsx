@@ -1,3 +1,5 @@
+import { createSavedWorkflowPlacementProjectionFixture } from '../../../../../server/sources/app/automations/automationApiProjection.testFixtures';
+import { WorkflowTriggerSection } from './WorkflowTriggerSection';
 import 'fake-indexeddb/auto';
 import { t } from '@/text';
 import * as React from 'react';
@@ -21,7 +23,7 @@ import { AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/auto
 import {
     type AutomationTriggerDefinitionInput} from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
-import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
@@ -30,7 +32,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN } from '../../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import capturedBuiltinTriggerSet from './builtinTriggerSet.testFixture.json';
@@ -296,6 +298,108 @@ function writtenContext(input: ReturnType<typeof AutomationDefinitionReconcileRe
 // The retained Account adapter below exercises settings, source intake and legacy
 // links. Primary Library presentation consumes the unified view tested alongside it.
 describe('Account Workflow Library and settings', () => {
+
+    it.each(['cloud', 'cloud-environment', 'machine', 'older-server'] as const)('saved execution placement: %s survives the real read and both views', async placement => {
+        const cloud = placement === 'cloud' || placement === 'cloud-environment';
+        const environment = placement === 'cloud-environment'
+            ? { serverId, projectSourceId: 'cloud-source', environmentId: 'cloud-environment' } : undefined;
+        if (environment) {
+            const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+            home.answer(serverId, `/v1/deployments/environments/${environment.environmentId}`, { body: { ok: true,
+                environment: createDeploymentEnvironmentHeaderV1({ id: environment.environmentId, serverId,
+                    projectSourceId: environment.projectSourceId, controllerMachineId: 'different-environment-controller', contentRedacted: true }),
+                targetLinks: [] } });
+        }
+        routeState.params = { serverId };
+        const projected = createSavedWorkflowPlacementProjectionFixture(cloud ? 'cloud' : placement, environment);
+        rows = [AutomationDefinitionDetailSchema.parse(projected)];
+        installRow(projected.id);
+        const executionMachine = createMachineFixture({ id: project.machineId,
+            metadata: createMachineMetadataFixture({ host: 'actual-worker', displayName: 'Actual execution Machine' }) });
+        home.answer(serverId, `/v1/machines/${project.machineId}`, {
+            body: { machine: createPlainMachineRowFixture({ id: project.machineId, accountId: 'account-a', machine: executionMachine }) },
+        });
+        storage.getState().applyMachines([executionMachine,
+            createMachineFixture({ id: 'different-authoring-machine', metadata: createMachineMetadataFixture({ host: 'authoring-worker', displayName: 'Authoring Machine' }) })], true,
+            { sourceServerId: serverId, sourceAccountId: 'account-a' });
+        const accountScreen = await renderAccountScreen(<AccountTriggersSection />);
+        let set: ReturnType<typeof WorkflowTriggerSetV1Schema.parse>;
+        try {
+            const triggerId = `workflows-column:trigger:${projected.id}`;
+            await waitForHomeGovernance(() => expect(accountScreen.findByTestId(triggerId)).not.toBeNull());
+            await accountScreen.pressByTestIdAsync(triggerId);
+            await waitForHomeGovernance(() => expect(accountScreen.findAllByType(TriggerRunsOnRow)).toHaveLength(1));
+            if (cloud) {
+                expect(accountScreen.getTextContent()).toContain(t('setupOnboarding.relayCloudTitle'));
+                expect(accountScreen.findAllByTestId('agent-input-machine-chip')).toHaveLength(0);
+            } else {
+                expect(accountScreen.getTextContent()).toContain('Actual execution Machine');
+                expect(accountScreen.getTextContent()).not.toContain('Authoring Machine');
+                expect(accountScreen.getTextContent()).not.toContain(t('setupOnboarding.relayCloudTitle'));
+            }
+            const read = storage.getState().workflowTriggerSetsById[projected.id];
+            if (!read) throw new Error('Expected the real trigger read owner to publish the set');
+            set = read;
+            expect(set.executionPlacement).toBe(placement === 'older-server' ? undefined : cloud ? 'cloud' : placement);
+            if (cloud) {
+                if (environment) {
+                    await waitForHomeGovernance(() => expect(accountScreen.getTextContent()).toContain('different-environment-controller'));
+                    expect(accountScreen.findByTestId('workflows-column-trigger-controller')).not.toBeNull();
+                    expect(accountScreen.getTextContent()).toContain(t('projects.deployments.sectionController'));
+                }
+                expect(accountScreen.findByTestId('workflows-column-trigger-popover-submit')).toBeNull();
+                expect(accountScreen.findByTestId('workflows-column-trigger-popover-when')).toBeNull();
+                expect(accountScreen.findByTestId('workflows-column-trigger-popover-read-only')).not.toBeNull();
+                expect(mutations).toEqual([]);
+                await accountScreen.pressByTestIdAsync('workflows-column-trigger-popover-close');
+                await waitForHomeGovernance(() => expect(accountScreen.findAllByType(TriggerPopover)).toHaveLength(0));
+                await accountScreen.pressByTestIdAsync(triggerId);
+                await waitForHomeGovernance(() => expect(accountScreen.findAllByType(TriggerPopover)).toHaveLength(1));
+                expect(accountScreen.getTextContent()).toContain(t('setupOnboarding.relayCloudTitle'));
+                expect(accountScreen.findByTestId('workflows-column-trigger-popover-submit')).toBeNull();
+                expect(mutations).toEqual([]);
+                await accountScreen.pressByTestIdAsync('workflows-column-trigger-popover-toggle');
+                await waitForHomeGovernance(() => expect(mutations).toHaveLength(1));
+                expect(mutations[0]!.input.assignments).toEqual([]);
+                const retainedRecipe = projected.executionRecipe;
+                if (retainedRecipe?.v !== 2 || retainedRecipe.workflow.t !== 'plain') throw new Error('Expected the saved plain Cloud context');
+                expect(mutations[0]!.input.executionRecipe).toMatchObject({ v: 2, workflow: retainedRecipe.workflow });
+                expect(rows[0]!.executionRecipe).toMatchObject({ v: 2, workflow: retainedRecipe.workflow });
+                expect(rows[0]!.triggers[0]!.enabled).toBe(false);
+                await waitForHomeGovernance(() => expect(accountScreen.findAllByType(TriggerPopover)).toHaveLength(0));
+                await accountScreen.pressByTestIdAsync(triggerId);
+                await waitForHomeGovernance(() => expect(accountScreen.findAllByType(TriggerPopover)).toHaveLength(1));
+                expect(accountScreen.getTextContent()).toContain(t('setupOnboarding.relayCloudTitle'));
+                expect(accountScreen.findByTestId('workflows-column-trigger-popover-toggle')).toBeNull();
+                expect(accountScreen.findByTestId('workflows-column-trigger-popover-submit')).toBeNull();
+            }
+        } finally { await accountScreen.unmount(); }
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { accountLifetime } = await captureLazyActionAccountContext(serverId);
+        for (const presentation of ['card', 'sentence'] as const) {
+            const editor = await renderAccountScreen(<WorkflowTriggerSection testIDPrefix="placement-editor" set={set} presentation={presentation} accountLifetime={accountLifetime}
+                draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={() => {}} status="ready" onRetry={() => {}}
+                whereTarget={{ machineId: 'different-authoring-machine', directory: '/authoring' }} whereSummary={null} inputs={[]} />);
+            try {
+                if (presentation === 'card' || placement !== 'older-server') {
+                    expect(editor.findByTestId('placement-editor-trigger-runs-on')).not.toBeNull();
+                    if (!cloud) expect(editor.getTextContent()).toContain('Actual execution Machine');
+                }
+                expect(editor.getTextContent()).not.toContain('Authoring Machine');
+                expect(editor.getTextContent().includes(t('setupOnboarding.relayCloudTitle'))).toBe(cloud);
+                if (presentation === 'sentence' && placement === 'older-server') {
+                    expect(editor.findByTestId('placement-editor-trigger-runs-on')).toBeNull();
+                }
+                if (environment) {
+                    await waitForHomeGovernance(() => expect(editor.getTextContent()).toContain('different-environment-controller'));
+                    expect(editor.findByTestId('placement-editor-trigger-controller')).not.toBeNull();
+                    expect(editor.getTextContent()).toContain(t('projects.deployments.sectionController'));
+                }
+                if (!cloud) expect(set.project?.machineId).toBe(project.machineId);
+            } finally { await editor.unmount(); }
+        }
+    });
+
     it('opens the owning Environment controller of an observation without offering a placement picker', async () => {
         const { deploymentEnvironmentRoute } = await import('@/components/projects/deployments/deploymentNavigation');
         const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');

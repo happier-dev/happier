@@ -13,7 +13,8 @@ export const BUNDLED_AGENT_NATIVE_HOME_ENVIRONMENT_KEYS: readonly string[] = Obj
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "GEMINI_HOME",
-  "PI_CODING_AGENT_DIR"
+  "PI_CODING_AGENT_DIR",
+  "XDG_DATA_HOME"
 ]);
 
 export const BUNDLED_AGENT_DEFINITION_IDS: readonly string[] = Object.freeze([

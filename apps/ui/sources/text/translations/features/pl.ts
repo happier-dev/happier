@@ -23067,6 +23067,7 @@ const pl: WorkflowTriggersCopy = {
         choose: 'Wybierz…',
     },
     popover: {
+        ownerManagedSchedule: en.popover.ownerManagedSchedule,
         configureEvent: "Skonfiguruj zdarzenie",
         editEvent: "Edytuj zdarzenie",
         saveAsWorkflow: 'Zapisz jako przepływ',

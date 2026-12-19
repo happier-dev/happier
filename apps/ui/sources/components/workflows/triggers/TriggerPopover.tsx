@@ -141,6 +141,8 @@ type TriggerPopoverBaseProps = Readonly<{
     savedScheduleHold?: ScheduleHold;
     /** A retained Automation that cannot be edited remains visible with its owner's refusal. */
     submitRefusal?: string;
+    /** The owning editor controls this saved schedule; this surface still presents its placement. */
+    readOnly?: Readonly<{ notice: string }>;
     /** A pushed host editor shares this shell and preserves the trigger draft underneath it. */
     pushedPage?: TriggerPopoverPushedPage;
     /** Reviewed legacy edit: opening never writes; the disclosure stays above the rows. */
@@ -517,7 +519,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     // Saved forms may omit the private definition. Retain their When until the user
     // changes it; only a changed When needs to build a replacement definition.
     const whenUnchanged = when === savedWhen;
-    const complete = !refused && props.pushedPage === undefined && (whenUnchanged || props.manual || displayedTrigger !== null) && (!needsTarget || (target !== null && !promptDestination.deleted)) && unavailableWhen === undefined
+    const complete = !props.readOnly && !refused && props.pushedPage === undefined && (whenUnchanged || props.manual || displayedTrigger !== null) && (!needsTarget || (target !== null && !promptDestination.deleted)) && unavailableWhen === undefined
         && (observationOnly || props.hostComplete !== false) && (!needsTarget || then.kind !== 'runWorkflow'
             || (workflow.status === 'ready' && !inputFields.some((field) => field.blocking)))
         && (inlineDefinition === null || !inputFields.some((field) => field.blocking));
@@ -607,7 +609,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         testID: `${props.testID}-then:${kind}`,
         title: t(`workflows.triggers.then.${kind}`),
     })), { id: 'example', testID: `${props.testID}-examples`, title: t('workflows.examples.title') }];
-    const completion = <TextLinkButton testID={`${props.testID}-submit`}
+    const completion = props.readOnly ? <TextLinkButton testID={`${props.testID}-close`}
+        label={t('common.close')} onPress={props.onRequestClose} /> : <TextLinkButton testID={`${props.testID}-submit`}
         label={pending ? t('common.loading') : props.submitLabel ?? t('workflows.triggers.popover.done')}
         disabled={!complete || pending} onPress={handleSubmit} />;
 
@@ -640,7 +643,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                         </View>
                     </ListPresentationProvider>
                 </FloatingOverlay>
-            )}>{eventEditing && when.kind === 'pluginEvent' ? (
+            )}>{!props.readOnly && eventEditing && when.kind === 'pluginEvent' ? (
                 <TriggerPluginEventRows testID={props.testID} when={when} onChange={setWhen}
                     machineId={props.machineId ?? null} serverId={props.serverId ?? null} initialEventSeed={props.initialEventSeed}
                     accountLifetime={props.accountLifetime}
@@ -678,7 +681,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     {props.onRunNow ? <RoundButton size="small" display="secondary" testID={`${props.testID}-run-now`}
                                         title={t('workflows.editor.runNow')} disabled={pending}
                                         onPress={() => run(props.onRunNow!, false)} /> : null}
-                                    {props.onToggleEnabled ? <RoundButton size="small" display="inverted" testID={`${props.testID}-toggle`}
+                                    {props.onToggleEnabled && (!props.readOnly || props.onToggleEnabled.enabled) ? <RoundButton size="small" display="inverted" testID={`${props.testID}-toggle`}
                                         title={t(props.onToggleEnabled.enabled ? 'workflows.triggers.popover.turnOff' : 'workflows.triggers.popover.turnOn')}
                                         disabled={pending} onPress={props.onToggleEnabled.onPress} /> : null}
                                     {props.onDelete ? (
@@ -712,7 +715,10 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                             {...(isNew || presentation === 'sheet' || failureMessage !== null ? {} : { action: completion, actionLayout: 'trailing' as const })}
                         >
                             {props.submitNotice ? <Item mode="info" title={props.submitNotice} titleLines={0} showChevron={false} /> : null}
-                            {props.submitRefusal === undefined ? <>
+                            {props.readOnly ? <>
+                                <Item testID={`${props.testID}-read-only`} mode="info" title={props.readOnly.notice} titleLines={0} showChevron={false} />
+                                {props.setRows?.(when, setWhen)}
+                            </> : props.submitRefusal === undefined ? <>
                             {props.manual || when.kind === 'runLifecycle' || when.kind === 'action' ? <Item mode="info" title={t('workflows.triggers.popover.when')}
                                 detail={when.kind === 'runLifecycle' || when.kind === 'action' ? formatTriggerSummary(when) : t('workflows.triggers.summary.manual')} showChevron={false} />
                                 // Two to four short choices stay visible side by side; longer lists keep the field select.

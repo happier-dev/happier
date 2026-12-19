@@ -23057,6 +23057,7 @@ const ca: WorkflowTriggersCopy = {
         choose: 'Tria…',
     },
     popover: {
+        ownerManagedSchedule: en.popover.ownerManagedSchedule,
         configureEvent: "Configura l’esdeveniment",
         editEvent: "Edita l’esdeveniment",
         saveAsWorkflow: 'Desa com a flux',

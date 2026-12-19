@@ -13,14 +13,11 @@ import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/wo
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { WorkflowSentenceWhereStatusPlace } from '@/components/workflows/sentence/workflowSentenceWhereStatus';
 import { Typography } from '@/constants/Typography';
-import { WorkflowProjectTargetControl } from '@/components/workflows/editor/WorkflowProjectTargetControl';
 import { WorkflowFieldPair } from '@/components/workflows/editor/WorkflowStepDataEditor';
 import { workflowEditorStyles } from '@/components/workflows/editor/workflowEditorStyles';
-import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { useHappierFieldValueDraft } from '@happier-dev/plugin-ui/presentation';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
@@ -33,7 +30,7 @@ import { formatWorkflowInputValue, parseWorkflowInputText } from '@/sync/domains
 import { t } from '@/text';
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { Modal } from '@/modal';
-import { useMachineDisplayNamesById, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
@@ -54,10 +51,9 @@ import { presentSpentOnceSchedule } from './triggerSchedule';
 import { FieldSelect } from './TriggerPopover';
 import { TriggerApprovalHostContext } from './triggerApprovalHost';
 import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
-import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
 import { TriggerCustodyAction, TriggerCustodyItem, useTriggerPresetCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
-import { EnvironmentTriggerController } from './TriggerRunsOnRow';
+import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { resolveTriggerEditorHref } from './triggerEditorDestination';
@@ -320,8 +316,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const runsOn = deploymentEnvironment
         ? props.set?.project ?? null
         : props.draft.context?.project ?? props.set?.project ?? props.whereTarget;
-    const runsOnDiffers = runsOn !== null && props.whereTarget !== null
-        && (runsOn.machineId !== props.whereTarget.machineId || runsOn.directory !== props.whereTarget.directory);
+    const runsOnDiffers = props.set?.executionPlacement === 'cloud' || (runsOn !== null && props.whereTarget !== null
+        && (runsOn.machineId !== props.whereTarget.machineId || runsOn.directory !== props.whereTarget.directory));
     const serverId = props.accountLifetime?.scope.serverId ?? null;
     const placement = { machineId: runsOn?.machineId ?? null, serverId };
     const rowWhens = rows.map((row) => edits[row.key] ?? rowWhen(row, props.set, props.draft, scheduleModes[row.key] === true));
@@ -580,8 +576,14 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             }} />
     </React.Suspense> : null;
     const controllerField = deploymentEnvironment
-        ? <EnvironmentTriggerController environment={deploymentEnvironment}
-            testID={`${props.testIDPrefix}-trigger-runs-on`} />
+        ? <>
+            {props.set?.executionPlacement === 'cloud' ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix}
+                accountLifetime={props.accountLifetime} runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement="cloud"
+                onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null}
+            <EnvironmentTriggerController environment={deploymentEnvironment}
+                label={props.set?.executionPlacement === 'cloud' ? t('projects.deployments.sectionController') : undefined}
+                testID={`${props.testIDPrefix}-trigger-${props.set?.executionPlacement === 'cloud' ? 'controller' : 'runs-on'}`} />
+        </>
         : null;
     const custodyProps: WorkflowTriggerCustodyProps = {
         testIDPrefix: props.testIDPrefix,
@@ -643,7 +645,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     renderRows: () => when?.kind === 'schedule' && row.kind === 'new' && usesAttachedScheduleSettings ? <>
                             {blocks[index]}
                             <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
-                                runsOn={runsOn} whereTarget={props.whereTarget}
+                                runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                                 onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
                         </> : blocks[index] };
             }),
@@ -661,7 +663,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter}
                     status={props.status === 'failed' ? readState : <WorkflowTriggerSentenceStatus {...custodyProps}
                         pendingReason={pendingReason} />} editable />
-                {controllerField}
+                {controllerField ?? (rows.length > 0 && props.set?.executionPlacement !== undefined && runsOnDiffers
+                    ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
+                        runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set.executionPlacement}
+                        onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null)}
                 {sharedRows.length === 0 && sharedReadFailure === null ? null : (
                     <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}</ItemGroup>
                 )}
@@ -682,7 +687,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             {blocks.map((block, index) => index === 0 ? block : <View key={`rule:${index}`} style={styles.rule}>{block}</View>)}
             {controllerField ?? (rows.length > 0 && runsOnDiffers ? (
                 <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
-                    runsOn={runsOn} whereTarget={props.whereTarget}
+                    runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
             ) : null)}
             <WorkflowTriggerCustodyField {...custodyProps} />
@@ -937,36 +942,12 @@ function WorkflowTriggerRunsOnRow(props: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     runsOn: WorkflowProjectTargetV1 | null;
     whereTarget: WorkflowProjectTargetV1 | null;
+    executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
     onChange: (project: WorkflowProjectTargetV1) => void;
 }>) {
-    const runsOnMachineLabel = useServerScopedMachineLabel(
-        props.accountLifetime?.scope.serverId,
-        props.runsOn?.machineId ?? null,
-    );
-    const runsOnMachineName = runsOnMachineLabel ?? t('machine.unnamedMachine');
-    return (
-        <View style={[workflowEditorStyles.actionFieldRow, styles.runsOn]} testID={`${props.testIDPrefix}-trigger-runs-on`}>
-            <WorkflowFieldPair label={t('workflows.triggers.card.runsOn')} trackKey="trigger-runs-on">
-                <View style={styles.runsOnValue}>
-                    <WorkflowProjectTargetControl
-                        accountLifetime={props.accountLifetime}
-                        purpose="trigger"
-                        presentation="value"
-                        target={props.runsOn}
-                        machineName={props.runsOn === null ? null : runsOnMachineName}
-                        machineEditable
-                        onChange={(next) => { if (isWorkflowProjectTarget(next)) props.onChange(next); }}
-                        testIDPrefix={`${props.testIDPrefix}-trigger-runs-on`}
-                    />
-                    {props.whereTarget === null ? null : (
-                        <TextLinkButton testID={`${props.testIDPrefix}-trigger-runs-on-use-same`} tone="quiet"
-                            label={t('workflows.triggers.card.useSame')}
-                            onPress={() => { if (props.whereTarget) props.onChange(props.whereTarget); }} />
-                    )}
-                </View>
-            </WorkflowFieldPair>
-            <WorkflowRequesterDisclosure machineId={props.runsOn?.machineId}
-                accountLifetime={props.accountLifetime} retention="trigger" />
-        </View>
-    );
+    return <TriggerRunsOnRow testID={`${props.testIDPrefix}-trigger-runs-on`} accountLifetime={props.accountLifetime}
+        target={props.runsOn} executionPlacement={props.executionPlacement} presentation="value" description=""
+        onChange={props.onChange} onUseSame={props.whereTarget === null ? undefined : () => {
+            if (props.whereTarget) props.onChange(props.whereTarget);
+        }} />;
 }

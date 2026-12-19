@@ -1,3 +1,4 @@
+import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -411,10 +412,36 @@ describe('Cloud Automation occurrence', () => {
                 newId: unexpected, openContext: async () => workflowContext,
                 sealContext: unexpected, resolveWorkflow: unexpected,
             });
-            const listed = await actions.list({ automationId: automation.id });
+            const initial = await read();
+            const initialTrigger = initial.triggers[0]!;
+            const retained = { expectedTemplateVersion: initial.templateVersion, name: initial.name,
+                description: initial.description, enabled: initial.enabled, assignments: [],
+                triggers: [{ kind: 'existing', triggerId: initialTrigger.id, expectedRevision: initialTrigger.revision }],
+                removedTriggers: [] };
+            const refusedEdit = await app.inject({ method: 'PUT', url: `/v3/automations/${automation.id}`, headers,
+                payload: { ...retained, triggers: [{ ...retained.triggers[0], trigger: {
+                    kind: 'schedule', schedule: { kind: 'once', scheduledAt: now.getTime() + 60_000 },
+                } }] } });
+            expect(refusedEdit.statusCode, refusedEdit.body).toBe(400);
+            expect(refusedEdit.json()).toEqual({ error: 'Cloud target replacement is required' });
+            expect(await read()).toMatchObject({ templateVersion: initial.templateVersion, triggers: initial.triggers });
+            const unchanged = await app.inject({ method: 'PUT', url: `/v3/automations/${automation.id}`, headers, payload: retained });
+            expect(unchanged.statusCode, unchanged.body).toBe(200);
+            expect(AutomationDefinitionDetailSchema.parse(unchanged.json())).toMatchObject({
+                executionPlacement: 'cloud', assignments: [], enabled: true, triggers: initial.triggers,
+            });
+            expect(await read()).toMatchObject({ executionPlacement: 'cloud', assignments: [], triggers: initial.triggers });
+            const listed = WorkflowTriggerListResultV1Schema.parse(await actions.list({ automationId: automation.id }));
             expect(listed.sets).toHaveLength(1);
-            await actions.update({ automationId: automation.id, expectedRevision: listed.sets[0]!.revision,
-                patch: { enabled: false } });
+            expect(listed.sets[0]).toMatchObject({ executionPlacement: 'cloud', placements: [] });
+            expect(listed.sets[0]!.project).toBeUndefined();
+            const updated = WorkflowTriggerWriteResultV1Schema.parse(await actions.update({ automationId: automation.id,
+                expectedRevision: listed.sets[0]!.revision, patch: { enabled: false } }));
+            expect(updated.set).toMatchObject({ executionPlacement: 'cloud', enabled: false });
+            const reopened = WorkflowTriggerListResultV1Schema.parse(await actions.list({ automationId: automation.id }));
+            expect(reopened.sets[0]).toMatchObject({ executionPlacement: 'cloud', placements: [], enabled: false });
+            expect(reopened.sets[0]!.triggers).toEqual(updated.set.triggers);
+            expect(await read()).toMatchObject({ executionPlacement: 'cloud', assignments: [] });
         });
 
         expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: {
