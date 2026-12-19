@@ -4,16 +4,27 @@ import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/proto
 import { auth } from '../../../../../server/sources/app/auth/auth';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { registerExternalActionRoutes } from '../../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
+import { registerMachineAdmissionRoutes } from '../../../../../server/sources/app/api/routes/machines/registerMachineAdmissionRoutes';
+import { resolveCurrentSessionMachineFromServer } from '../../../../../server/sources/app/api/socket/externalActionDispatcher';
+import { getAccountSessionSocketRoom } from '../../../../../server/sources/app/api/socketRooms';
+import {
+    createSessionPublisherPresence,
+    SESSION_PUBLISHER_AUTHORITY_SOCKET_DATA_KEY,
+    type SessionPublisherAuthorityProjectionV1,
+} from '../../../../../server/sources/app/presence/sessionPublisherPresence';
 import { installAxiosFastifyAdapter } from '../../../../../cli/src/testkit/http/axiosAdapter';
 import { createAccountEncryptionCurrentnessFixture } from '../../../../../cli/src/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '../../../../../cli/src/testkit/backends/requesterCurrentnessSocketHarness';
 import { readOrCreateInstallationIdentity } from '../../../../../cli/src/daemon/identity/store';
-import { configuration } from '../../../../../cli/src/configuration';
+import { createTempDir, removeTempDir } from '../../../../../cli/src/testkit/fs/tempDir';
 import { ApiMachineClient } from '../../../../../cli/src/api/apiMachine';
 import { createApiSessionSocketStub } from '../../../../../cli/src/testkit/backends/apiSessionSocketHarness';
 import { createDaemonSessionAccountActionExecutor } from '../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from '../../../../../cli/src/daemon/startup/createDaemonSessionAccountActionAuthorizationPreparer';
-import { prepareRequesterSessionBootstrap } from '../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
+import {
+    createRequesterSessionCredentialCustody,
+    resolveRequesterSessionBootstrapFromCustody,
+} from '../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
 import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '../../../../../cli/src/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import * as React from 'react';
 import { Dimensions } from 'react-native';
@@ -108,7 +119,7 @@ import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProject
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { ClientActionReverseRuntime } from '@/components/appShell/runtime/ClientActionReverseRuntime';
-import { createMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ANSWERING_CLIENT_RPC_PREFIX_V1, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { Socket } from 'socket.io-client';
@@ -3757,12 +3768,18 @@ describe('mounted Usage page scope commands', () => {
         vi.stubEnv('AUTH_REQUIRED_LOGIN_PROVIDERS', '');
         onTestFinished(() => vi.unstubAllEnvs());
         await auth.init();
+        const happyHomeDir = await createTempDir('usage-named-view-');
+        onTestFinished(() => removeTempDir(happyHomeDir));
         const installation = await readOrCreateInstallationIdentity();
         state.installationId = installation.installationId;
         state.publicKey = decodeBase64(installation.publicKey, 'base64url');
         const previousMetadata = state.metadata;
+        const previousCapabilities = state.operationProtocolCapabilities;
+        const previousCapabilitiesRevision = state.operationProtocolCapabilitiesRevision;
         state.metadata = encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' });
+        state.operationProtocolCapabilities = { requesterExecutionIsolation: { protocolVersions: [1] } };
+        state.operationProtocolCapabilitiesRevision = 1;
 
         const sessionId = 'c123456789012345678901230';
         const foreignSessionId = 'c123456789012345678901231';
@@ -3782,11 +3799,15 @@ describe('mounted Usage page scope commands', () => {
             state.sessionOwners.delete(foreignSessionId);
             state.accountGrants.pop();
             state.metadata = previousMetadata;
+            state.operationProtocolCapabilities = previousCapabilities;
+            state.operationProtocolCapabilitiesRevision = previousCapabilitiesRevision;
         });
         const issueToken = (accountId: string) => auth.createToken(accountId, undefined,
             { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
         const ownerToken = await issueToken(account.id);
         const foreignToken = await issueToken(otherAccount.id);
+        const daemonToken = await auth.createToken(account.id, undefined,
+            { kind: 'terminal', authority: 'account_automation', signIn: { none: 'readiness' } });
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => account.id, encryptionMode: 'plain' });
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-named-view.test',
             serverIdentityId: state.homeId, accountId: account.id, credentials: { token: ownerToken } }],
@@ -3798,13 +3819,28 @@ describe('mounted Usage page scope commands', () => {
                     body: request.body === undefined ? undefined : JSON.stringify(request.body) })
                     ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
+        const admissionResponses: Array<{ route: string; status: number }> = [];
+        app.addHook('onResponse', async (request, reply) => {
+            if (request.routeOptions.url) admissionResponses.push({ route: request.routeOptions.url, status: reply.statusCode });
+        });
         const ownsSession = (accountId: string, id: string) =>
             id === sessionId && accountId === account.id || id === foreignSessionId && accountId === otherAccount.id;
-        // The socket discovery boundary reports the publisher of each actual fixture Session.
+        const requesterUpdates = await createRequesterCurrentnessSocketHarness();
+        const loopback = allowRealServerSocketBoundary(requesterUpdates.serverUrl);
+        onTestFinished(async () => { loopback.dispose(); await requesterUpdates.close(); });
+        const presence = createSessionPublisherPresence();
         app.decorate('resolveCurrentSessionMachine', async (publisher: { accountId: string; sessionId: string }) =>
-            ownsSession(publisher.accountId, publisher.sessionId) ? state.machineId : null);
+            resolveCurrentSessionMachineFromServer({ io: requesterUpdates.server, presence, ...publisher }));
+        registerMachineAdmissionRoutes(app);
         registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Expected the mounted App to execute'); } });
         app.get('/v1/account/profile', { preHandler: app.authenticate }, async request => ({ id: request.userId }));
+        const machinePublication = createMachineFixture({ id: state.machineId, installationId: installation.installationId });
+        app.get(`/v1/machines/${state.machineId}`, { preHandler: app.authenticate }, async request => ({
+            machine: request.userId === account.id
+                ? createPlainMachineRowFixture({ id: state.machineId, accountId: account.id, machine: machinePublication })
+                : createPlainSharedMachineRowFixture({ id: state.machineId, custodianAccountId: account.id,
+                    role: 'manage', machine: machinePublication }),
+        }));
         app.get('/v1/account/encryption/currentness', { preHandler: app.authenticate }, async () => createAccountEncryptionCurrentnessFixture());
         app.get('/v2/account/settings', { preHandler: app.authenticate }, async () => ({ version: 1, content: { t: 'plain', v: {} } }));
         app.get<{ Params: { sessionId: string } }>('/v2/sessions/:sessionId', { preHandler: app.authenticate }, async (request, reply) => {
@@ -3816,10 +3852,36 @@ describe('mounted Usage page scope commands', () => {
         });
         const restoreHttp = installAxiosFastifyAdapter({ app, origin: home.homes.a!.serverUrl });
         onTestFinished(async () => { restoreHttp(); await app.close(); });
-        const requesterUpdates = await createRequesterCurrentnessSocketHarness();
-        const loopback = allowRealServerSocketBoundary(requesterUpdates.serverUrl);
-        onTestFinished(async () => { loopback.dispose(); await requesterUpdates.close(); });
         const server = home.homes.a!;
+        // Model the publisher process at the socket boundary. Home resolves both
+        // room membership and the current authority against its Session and AccessKey rows.
+        const { io } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
+        const endpoints = [
+            { accountId: account.id, sessionId },
+            { accountId: otherAccount.id, sessionId: foreignSessionId },
+        ];
+        for (const endpoint of endpoints) {
+            const publisher = io(requesterUpdates.serverUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false });
+            onTestFinished(() => { publisher.disconnect(); });
+            const published = new Promise<void>((resolve, reject) => {
+                publisher.once('connect_error', reject);
+                requesterUpdates.server.once('connection', socket => {
+                    void (async () => {
+                        const row = await installedSessionExternalActionStorage.db.session.findUnique({
+                            where: { id: endpoint.sessionId },
+                        });
+                        if (!row) throw new Error('Expected the publisher Session to be stored');
+                        socket.data[SESSION_PUBLISHER_AUTHORITY_SOCKET_DATA_KEY] = {
+                            v: 1, ...endpoint, machineId: state.machineId,
+                            committedFenceMs: row.lastActiveAt.getTime(), publisherGeneration: row.publisherGeneration.toString(),
+                        } satisfies SessionPublisherAuthorityProjectionV1;
+                        await socket.join(getAccountSessionSocketRoom(endpoint.accountId, endpoint.sessionId));
+                    })().then(resolve, reject);
+                });
+            });
+            publisher.connect();
+            await published;
+        }
         publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { ModalProvider } = await import('@/modal/ModalProvider');
@@ -3878,16 +3940,22 @@ describe('mounted Usage page scope commands', () => {
         Reflect.set(machine, 'socket', socket);
         const reverseCall = vi.spyOn(machine, 'callConnectedClientRpc');
         const invoke = async (requester: typeof account, token: string, requesterSessionId: string) => {
+            const firstResponse = admissionResponses.length;
             const isCurrent = async () => !signal.aborted;
-            const prepared = await prepareRequesterSessionBootstrap({
+            await createRequesterSessionCredentialCustody({
+                happyHomeDir, sessionId: requesterSessionId,
                 credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
                 attribution: { accountId: requester.id, serverId: server.id, machineId: state.machineId, installationId: installation.installationId },
-                homeServerIdentityId: state.homeId, boundSessionId: requesterSessionId,
-                boundary: { serverId: server.id, serverHttpBaseUrl: server.serverUrl, happyHomeDir: configuration.happyHomeDir },
-                verifyMachineAdmissionCurrent: isCurrent, signal,
+                homeServerIdentityId: state.homeId,
             });
-            if (!prepared) throw new Error('Expected a credentialed Session bootstrap from Home');
-            const bootstrap = prepared.admitted;
+            const bootstrap = await resolveRequesterSessionBootstrapFromCustody({
+                happyHomeDir, serverId: server.id, sessionId: requesterSessionId,
+                serverHttpBaseUrl: server.serverUrl, signal,
+                machineAdmissionBoundary: { machineId: state.machineId, daemonToken,
+                    isHomeCurrent: () => !signal.aborted, getObservedServerIdentityId: () => state.homeId,
+                    readInstallation: () => installation },
+            });
+            if (!bootstrap) throw new Error(`Expected Home to admit the recovered requester Session: ${JSON.stringify(admissionResponses.slice(firstResponse))}`);
             const requesterRuntime = { bootstrap, isCurrent: bootstrap.isCurrent,
                 readAccountSettingsSnapshot: () => bootstrap.savedSecretOperationContext.readSnapshot()! };
             try {
@@ -3929,7 +3997,7 @@ describe('mounted Usage page scope commands', () => {
         if (disposition === 'selected') {
             await act(async () => {
                 const refusal = await invoke(otherAccount, foreignToken, foreignSessionId);
-                expect(refusal, JSON.stringify(refusal)).toMatchObject({ ok: false, errorCode: 'unavailable' });
+                expect(refusal, JSON.stringify(refusal)).toMatchObject({ ok: false, errorCode: 'unavailable', error: 'noClient' });
             });
             expect(reverseCall).toHaveBeenLastCalledWith(currentUiContextReadClientRpcMethod(), expect.anything(),
                 expect.objectContaining({ principalAccountId: otherAccount.id }));
