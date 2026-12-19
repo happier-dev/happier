@@ -845,9 +845,11 @@ describe('TeamAuthEntrySurface', () => {
         );
 
         await waitForTestId(screen, 'team-join-preview');
-        expect(screen.getTextContent()).toContain('Canonical Acme Home');
-        expect(screen.getTextContent()).not.toContain('Stale Preview Home');
-        expect(screen.getTextContent()).not.toContain('edge.example.test');
+        // Meta facts keep their words together with no-break spaces.
+        const text = screen.getTextContent().replace(/\u00A0/g, ' ');
+        expect(text).toContain('Canonical Acme Home');
+        expect(text).not.toContain('Stale Preview Home');
+        expect(text).not.toContain('edge.example.test');
     });
 
     it('accepts an existing-Account invitation only after explicit Join confirmation', async () => {
@@ -1124,6 +1126,44 @@ describe('TeamAuthEntrySurface', () => {
         expect(screen.findByTestId('team-auth-entry-join')).toBeTruthy();
         expect(screen.findAllByTestId('team-auth-entry-join-subtitle')).toHaveLength(0);
         expect(screen.findAllByTestId('team-auth-entry-use-another-account')).toHaveLength(0);
+    });
+
+    it('answers an open invitation with Join or Not now, and Not now leaves without accepting', async () => {
+        entryScope = 'invitation';
+        const onBack = vi.fn();
+        const screen = await renderScreen(
+            <TeamAuthEntrySurface
+                invitation={{ token: 'N'.repeat(43), accountScope: { serverId: homeId, accountId: 'account-1' } }}
+                target={target}
+                onBack={onBack}
+                onSelectAction={() => {}}
+                onAdmissionComplete={() => {}}
+            />,
+        );
+        await waitForTestId(screen, 'team-auth-entry-join');
+
+        await screen.pressByTestIdAsync('team-auth-entry-not-now');
+        expect(onBack).toHaveBeenCalledTimes(1);
+        expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(0);
+    });
+
+    it('says only "Signed in" for a signed-in Account the Home gives no name', async () => {
+        entryScope = 'invitation';
+        authorityFetch.mockImplementation(async () => readyResponse('invitation', undefined, {
+            firstName: null, lastName: null, username: null, avatarUrl: null,
+        }));
+        const screen = await renderScreen(
+            <TeamAuthEntrySurface
+                invitation={{ token: 'U'.repeat(43), accountScope: { serverId: homeId, accountId: 'account-1' } }}
+                target={target}
+                onSelectAction={() => {}}
+                onAdmissionComplete={() => {}}
+            />,
+        );
+        await waitForTestId(screen, 'team-auth-entry-account-label');
+        const identity = [screen.findByTestId('team-auth-entry-account-label')?.props.children].flat().join('');
+        expect(identity).toBe(t('teams.entry.signedIn'));
+        expect(screen.getTextContent()).not.toContain(t('accountDisplay.yours'));
     });
 
     it('withholds the confirmation and states the reason for a terminal invitation', async () => {

@@ -18938,6 +18938,7 @@ const russian: TeamsTranslationRoot = {
             signInServiceOrigin: ({ service }: { service: string }) => `Войдите через ${service}`,
             signInServiceUnavailableOrigin: ({ service }: { service: string }) => `Вход через ${service} недоступен`,
             signedInTo: ({ account }: { account: string }) => `Вы вошли как ${account}`,
+            signedIn: 'Вход выполнен',
             unnamedAccount: 'Аккаунт Happier',
             continueWith: ({ method }: { method: string }) => `Продолжить с ${method}`,
             providerUnavailableTitle: ({ method }: { method: string }) => `${method} недоступен`,
@@ -19622,6 +19623,8 @@ const russian: TeamsTranslationRoot = {
         join: {
             previewLoading: 'Проверяем это приглашение…',
             joinAction: ({ team }: { team: string }) => `Вступить в ${team}`,
+            joining: 'Вступление…',
+            notNow: 'Не сейчас',
             joinWithCurrentAccount: 'Вступить с этой учётной записью',
             addInvitedAddressNotice: ({ email }: { email: string }) => `${email} будет добавлен в эту учётную запись как подтверждённый адрес.`,
             useAnotherAccount: 'Использовать другую учётную запись',

@@ -1154,20 +1154,20 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                     for (const { look, viewport, colorScheme } of looks) {
                         await page.setViewportSize(viewport);
                         await page.emulateMedia({ colorScheme });
-                        const [head, title, code, qr, status, copy, cancel] = await Promise.all([
+                        // The page header names the step, so the panel on the page draws no title of its own.
+                        await expect(panel.getByTestId('add-phone-title')).toHaveCount(0);
+                        const [head, code, qr, status, copy, cancel] = await Promise.all([
                             panel.getByTestId('connect-family-head').boundingBox(),
-                            panel.getByTestId('add-phone-title').boundingBox(),
                             card.boundingBox(),
                             card.getByTestId('add-phone-qr').boundingBox(),
                             card.getByTestId('add-phone-status').boundingBox(),
                             scan.getByTestId('add-phone-copy-link').boundingBox(),
                             scan.getByTestId('add-phone-cancel').boundingBox(),
                         ]);
-                        if (!head || !title || !code || !qr || !status || !copy || !cancel) {
+                        if (!head || !code || !qr || !status || !copy || !cancel) {
                             throw new Error('The phone heading, code card and actions must be measurable');
                         }
-                        expect(head.y + head.height).toBeLessThan(title.y);
-                        expect(title.y + title.height).toBeLessThan(code.y);
+                        expect(head.y + head.height).toBeLessThan(code.y);
                         expect(qr.y + qr.height).toBeLessThan(status.y);
                         expect(status.y + status.height).toBeLessThan(code.y + code.height);
                         expect(copy.y).toBeGreaterThan(code.y + code.height);
@@ -1777,7 +1777,7 @@ for (const { look, viewport, colorScheme } of connectLooks) {
                     : route.fallback());
                 try {
                     await approve.click();
-                    await expect(page.getByTestId('restore-requester-approval-title')).toHaveText('Marta’s phone wasn’t added.');
+                    await expect(page.getByTestId('restore-requester-approval-title')).toHaveText('Marta’s phone wasn’t added');
                     await expect(page.getByTestId('restore-enrollment-go-home')).toBeVisible();
                     await expect(page.getByTestId('restore-enrollment-retry')).toHaveCount(0);
                     expect(rendezvous.value()).toBe(startsBeforeRefusal + 1);

@@ -6,6 +6,7 @@ import { clearTerminalConnectPresentation, type TerminalConnectPresentation } fr
 import type { ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 import { t } from '@/text';
 import { useConnectFamilyGoHome } from '@/components/connectFamily/useConnectFamilyGoHome';
+import { resolveHomeDisplayNameForServerIdentity } from '@/components/settings/server/homeDisplayName';
 import { TerminalConnectSurface } from './TerminalConnectSurface';
 import { terminalLinkProblemMessage } from './terminalLinkProblem';
 
@@ -83,6 +84,8 @@ export function TerminalConnectRouteBody(props: Readonly<{
         isLoading: connection.isLoading,
         storageMode: details.storageMode,
         homeUrl: details.homeUrl,
+        homeName: admission.request.serverIdentityId
+            ? resolveHomeDisplayNameForServerIdentity(admission.request.serverIdentityId) : null,
         machineName: admission.request.machineName,
         onApprove: connection.approve,
         onReject: connection.reject,

@@ -99,8 +99,9 @@ function forwardInvite() {
         issuedAtMs: Date.now() - 1_000, expiresAtMs: Date.now() + 120_000 });
 }
 const requesterKeys = new Map<string, Uint8Array>();
-async function reverseInvite() {
-    const material = await createHomeQrReverseInviteV2({ home, recipientProfile: 'box-bundle', nowMs: Date.now(), requestedDeviceLabel: 'Marta’s phone' });
+async function reverseInvite(requestedDeviceLabel: string | null = 'Marta’s phone') {
+    const material = await createHomeQrReverseInviteV2({ home, recipientProfile: 'box-bundle', nowMs: Date.now(),
+        ...(requestedDeviceLabel === null ? {} : { requestedDeviceLabel }) });
     requesterKeys.set(material.invite.pairId, material.requesterPublicKey);
     return material.invite;
 }
@@ -418,6 +419,16 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.getTextContent()).not.toContain('connect.confirmCodeComparisonBody');
         expect(profiles.getActiveServerSnapshot().serverId).toBe(focusedHomeId);
     });
+    it.each([
+        { name: 'a named phone', label: 'Marta’s phone', approve: 'connect.addRequesterDevice' },
+        { name: 'an unnamed device', label: null, approve: 'connect.addRequesterDeviceUnnamed' },
+    ])('answers the question for $name with a primary that names what it asks about', async ({ label, approve }) => {
+        await trustTargetHome();
+        const screen = await mount();
+        await scan(screen, await reverseInvite(label));
+        const button = screen.findAllByTestId('restore-enrollment-approve').find(node => typeof node.props.action === 'function');
+        expect(button?.props.title).toBe(approve);
+    });
     it('declines a requester invite back to where the person was, with one line that can ask again', async () => {
         await trustTargetHome();
         const onBack = vi.fn();
@@ -454,7 +465,7 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         await trustTargetHome();
         const cases = [
             { endpoint: 'complete', status: 409, body: { error: 'already_completed' }, title: 'connect.requesterAlreadyAddedTitle', next: 'restore-enrollment-open-devices' },
-            { endpoint: 'start', status: 400, body: { error: 'invalid_proposed_expiry' }, title: 'connect.requesterDeviceNotAddedNamed', next: 'restore-enrollment-scan-new' },
+            { endpoint: 'start', status: 400, body: { error: 'invalid_proposed_expiry' }, title: 'connect.requesterDeviceNotAddedTitleNamed', next: 'restore-enrollment-scan-new' },
         ] as const;
         for (const problem of cases) {
             http[problem.endpoint].mockImplementation(() => Response.json(problem.body, { status: problem.status }));

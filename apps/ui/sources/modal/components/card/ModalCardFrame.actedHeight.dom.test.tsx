@@ -199,3 +199,28 @@ it('fits a top-placed flow sheet to its content again after a press, so closing 
     await sheet.close();
   }
 });
+
+it('lets a new titled view fit its content after a press, when the host names no screens (FO-VISUAL-C item 3)', async () => {
+  // A connect sheet's scanner switches to its paste view under a new title: the paste view fits, it does not keep the
+  // scanner's height. The same title keeps what the person pressed in.
+  const sheet = await renderCard(({ loading }) => (
+    <ModalCardFrame scrollHost="bounded" dimensions={{ maxHeightRatio: 0.9 }}
+      title={loading ? 'Scan the code on your new device' : 'Paste the link from your new device'}>
+      <View testID={loading ? 'scanner' : 'paste'} />
+    </ModalCardFrame>
+  ));
+  try {
+    layout.cardHeight = 640;
+    await sheet.render(true);
+    await sheet.deliverLayout();
+    await act(async () => {
+      document.querySelector('[data-testid="scanner"]')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    layout.cardHeight = 420;
+    await sheet.render(false);
+    await sheet.deliverLayout();
+    expect(sheet.card().style.minHeight).not.toBe('640px');
+  } finally {
+    await sheet.close();
+  }
+});

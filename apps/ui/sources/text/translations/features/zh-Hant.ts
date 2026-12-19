@@ -18795,6 +18795,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             signInServiceOrigin: ({ service }: { service: string }) => `透過${service}登入`,
             signInServiceUnavailableOrigin: ({ service }: { service: string }) => `目前無法透過${service}登入`,
             signedInTo: ({ account }: { account: string }) => `已登入，帳戶為 ${account}`,
+            signedIn: '已登入',
             unnamedAccount: 'Happier 帳戶',
             continueWith: ({ method }: { method: string }) => `使用 ${method} 繼續`,
             providerUnavailableTitle: ({ method }: { method: string }) => `${method} 目前無法使用`,
@@ -19479,6 +19480,8 @@ const traditionalChinese: TeamsTranslationRoot = {
         join: {
             previewLoading: '正在檢查此邀請…',
             joinAction: ({ team }: { team: string }) => `加入 ${team}`,
+            joining: '正在加入…',
+            notNow: '以後再說',
             joinWithCurrentAccount: '使用此帳號加入',
             addInvitedAddressNotice: ({ email }: { email: string }) => `${email} 將作為已驗證地址新增到此帳號。`,
             useAnotherAccount: '使用其他帳號',

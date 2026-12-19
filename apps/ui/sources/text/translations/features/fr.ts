@@ -18975,6 +18975,7 @@ const french: TeamsTranslationRoot = {
             signInServiceOrigin: ({ service }: { service: string }) => `Connecte-toi via ${service}`,
             signInServiceUnavailableOrigin: ({ service }: { service: string }) => `La connexion via ${service} est indisponible`,
             signedInTo: ({ account }: { account: string }) => `Connecté en tant que ${account}`,
+            signedIn: 'Connecté',
             unnamedAccount: 'Compte Happier',
             continueWith: ({ method }: { method: string }) => `Continuer avec ${method}`,
             providerUnavailableTitle: ({ method }: { method: string }) => `${method} est indisponible`,
@@ -19659,6 +19660,8 @@ const french: TeamsTranslationRoot = {
         join: {
             previewLoading: 'Vérification de cette invitation…',
             joinAction: ({ team }: { team: string }) => `Rejoindre ${team}`,
+            joining: 'Adhésion…',
+            notNow: 'Pas maintenant',
             joinWithCurrentAccount: 'Rejoindre avec ce compte',
             addInvitedAddressNotice: ({ email }: { email: string }) => `${email} sera ajoutée comme adresse vérifiée à ce compte.`,
             useAnotherAccount: 'Utiliser un autre compte',

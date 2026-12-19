@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatPairingCountdown, resolveHomeEnrollmentPresentation, resolveRequesterApprovalProblem } from './pairingPresentation';
+import { formatEnrollmentExpiryTime, formatPairingCountdown, resolveHomeEnrollmentPresentation, resolveRequesterApprovalProblem } from './pairingPresentation';
 
 type PresentationSource = Parameters<typeof resolveHomeEnrollmentPresentation>[0];
 
@@ -209,5 +209,13 @@ describe('resolveRequesterApprovalProblem', () => {
     it('presents an unreachable Home as a retryable problem distinct from an unfinished approval', () => {
         const unreachable = resolveHomeEnrollmentPresentation({ kind: 'scanner', phase: 'idle', direction: 'requester_displays', result: 'home_unreachable' });
         expect(unreachable).toMatchObject({ phase: 'retryable_error', recoveryAction: 'retry', activity: false });
+    });
+});
+
+describe('formatEnrollmentExpiryTime', () => {
+    it('keeps the time and its day period on one line', () => {
+        const time = formatEnrollmentExpiryTime(new Date(2026, 11, 18, 21, 22).getTime());
+        expect(time).toContain('22');
+        expect(time).not.toContain(' ');
     });
 });

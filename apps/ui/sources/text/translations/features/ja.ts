@@ -18835,6 +18835,7 @@ const japanese: TeamsTranslationRoot = {
             signInServiceOrigin: ({ service }: { service: string }) => `${service} でサインイン`,
             signInServiceUnavailableOrigin: ({ service }: { service: string }) => `${service} でのサインインは利用できません`,
             signedInTo: ({ account }: { account: string }) => `${account} としてサインイン中`,
+            signedIn: 'サインイン済み',
             unnamedAccount: 'Happierアカウント',
             continueWith: ({ method }: { method: string }) => `${method} で続ける`,
             providerUnavailableTitle: ({ method }: { method: string }) => `${method} は利用できません`,
@@ -19519,6 +19520,8 @@ const japanese: TeamsTranslationRoot = {
         join: {
             previewLoading: 'この招待を確認しています…',
             joinAction: ({ team }: { team: string }) => `${team} に参加`,
+            joining: '参加中…',
+            notNow: '今はしない',
             joinWithCurrentAccount: 'このアカウントで参加',
             addInvitedAddressNotice: ({ email }: { email: string }) => `${email} が確認済みアドレスとしてこのアカウントに追加されます。`,
             useAnotherAccount: '別のアカウントを使用',

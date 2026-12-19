@@ -240,8 +240,9 @@ export const ConnectFamilyHead = React.memo(function ConnectFamilyHead(
     <View style={stylesheet.captioned}>
       {picture}
       <View style={[stylesheet.captions, { maxWidth: 3 * span }]}>
-        {props.captions.map((caption) => (
-          <View key={caption.name} style={stylesheet.caption}>
+        {props.captions.map((caption, end) => (
+          // The three ends stand in a fixed order; their names may repeat (a machine named like its Home).
+          <View key={end} style={stylesheet.caption}>
             <Text style={stylesheet.captionName}>{caption.name}</Text>
             <Text style={stylesheet.captionSays}>{caption.says}</Text>
           </View>

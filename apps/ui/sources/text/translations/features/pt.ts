@@ -18885,6 +18885,7 @@ const portuguese: TeamsTranslationRoot = {
             signInServiceOrigin: ({ service }: { service: string }) => `Inicie sessão através de ${service}`,
             signInServiceUnavailableOrigin: ({ service }: { service: string }) => `O início de sessão através de ${service} está indisponível`,
             signedInTo: ({ account }: { account: string }) => `Sessão iniciada como ${account}`,
+            signedIn: 'Sessão iniciada',
             unnamedAccount: 'Conta Happier',
             continueWith: ({ method }: { method: string }) => `Continuar com ${method}`,
             providerUnavailableTitle: ({ method }: { method: string }) => `${method} não está disponível`,
@@ -19569,6 +19570,8 @@ const portuguese: TeamsTranslationRoot = {
         join: {
             previewLoading: 'A verificar este convite…',
             joinAction: ({ team }: { team: string }) => `Juntar-se a ${team}`,
+            joining: 'A juntar-se…',
+            notNow: 'Agora não',
             joinWithCurrentAccount: 'Entrar com esta conta',
             addInvitedAddressNotice: ({ email }: { email: string }) => `${email} será adicionado a esta conta como endereço verificado.`,
             useAnotherAccount: 'Usar outra conta',

@@ -45,14 +45,14 @@ import {
 } from '@/components/teams/entry/teamAuthenticationFailure';
 import { resolveTeamJoinPresentation } from '@/components/teams/join/teamJoinOutcome';
 import { describeTeamInvitationPreviewRefusal, TeamInvitationPreviewDetails } from '@/components/teams/join/TeamInvitationPreviewDetails';
-import { TeamInvitationJoinActions, TeamInvitationOffer, teamInvitationOfferTitle } from '@/components/teams/entry/TeamInvitationOffer';
+import { TeamInvitationOffer, teamInvitationOfferTitle, TeamInvitationUseAnotherAccount } from '@/components/teams/entry/TeamInvitationOffer';
 import { TeamJoinedCard, type OpenJoinedTeam } from '@/components/teams/join/TeamJoinedCard';
 import { useTeamInvitationPreview, type TeamInvitationPreviewState } from '@/hooks/teams/useTeamInvitationPreview';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { ConnectFamilyHead } from '@/components/connectFamily/ConnectFamilyHead';
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
-import { UnauthenticatedRouteStep } from '@/components/onboarding/ui/AuthRouteStepFrame';
+import { UnauthenticatedRouteStep, type AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { TEAM_ENTRY_LOGO_SIZE, TeamEntryIdentity, type TeamEntryLogo } from '@/components/teams/entry/TeamEntryIdentity';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { FIRST_RUN_WORKFLOW_LAYER } from '@/components/ui/motion/stepMotion/StepMotionLayer';
@@ -62,7 +62,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { formatAccountDisplayName, resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import type { HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import {
@@ -75,6 +75,9 @@ type InvitationAdmissionProjection = Extract<TeamAdmissionProjection, { scope: {
 /** The Home's answer for a caller it already recognizes as an effective member. */
 type TeamContinueProjection = Extract<AuthEntryProjectionV1, { state: 'already_member' }>;
 type TeamEntryProjection = TeamAdmissionProjection | TeamContinueProjection;
+/** The open invitation's Join, as the sheet's primary and as the action its admission runs under. */
+const TEAM_JOIN_ACTION_ID = 'team-auth-entry-join';
+
 /** The Home's `unavailable` answer for a Team or invitation destination, with its reason. */
 type TeamEntryUnavailableProjection = Extract<
     AuthEntryProjectionV1,
@@ -678,6 +681,8 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
     // The surface's one heading is the frame's title in every ready state (an open invitation's question, the join's
     // outcome, else "Continue to <Team>"), so a join, a retry or a new destination never remounts it.
     let frameTitle: string | undefined;
+    let joinAction: AuthRouteStepAction | undefined;
+    let notNowAction: AuthRouteStepAction | undefined;
     if (loadState.kind === 'ready') {
         const { projection } = loadState;
         const teamName = projection.team.name;
@@ -693,10 +698,14 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
             : projection.home.displayName
                 ?? resolveHomeDisplayLabel(getServerProfileById(projection.home.serverId), projection.home.serverId);
         // The Home's entry answer may carry the Account without its name (an end-to-end encrypted profile): this
-        // device names its own signed-in Account from the profile it holds.
+        // device names its own signed-in Account from the profile it holds. An Account with no name at all is not
+        // named in the sentence ("Signed in as Your account"); the line then says only "Signed in".
+        const accountName = projection.account
+            ? formatAccountDisplayName(projection.account)
+                ?? (viewerProfile ? formatAccountDisplayName(viewerProfile) : null)
+            : null;
         const accountLabel = projection.account
-            ? resolveViewerAccountDisplayName(formatAccountDisplayName(projection.account)
-                ?? (viewerProfile ? formatAccountDisplayName(viewerProfile) : null))
+            ? accountName ? t('teams.entry.signedInTo', { account: accountName }) : t('teams.entry.signedIn')
             : null;
         const signInServiceName = projectedSignInService?.mode === 'external'
             ? accountServiceDiscovery?.accountServiceDisplayName
@@ -771,6 +780,34 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
             && previewState.preview.state === 'active'
             ? previewState
             : null;
+        // A signed-in person with an open invitation answers the sheet's question like every connect family
+        // question: the primary names the result (Join <Team>) and Not now leaves. Only the Account switch stays in
+        // the body, under who they are.
+        const joinable = Boolean(offeredInvitation && accountScope && projection.state !== 'already_member');
+        const useAnotherAccount = joinable && switchAccountOffered && props.onRecoverIdentity ? (
+            <TeamInvitationUseAnotherAccount onUseAnotherAccount={props.onRecoverIdentity} />
+        ) : null;
+        const joining = pendingActionId === TEAM_JOIN_ACTION_ID;
+        joinAction = joinable ? {
+            testID: TEAM_JOIN_ACTION_ID,
+            label: joining
+                ? t('teams.join.joining')
+                : invitedMailboxVerificationRequired
+                    ? t('teams.join.joinWithCurrentAccount')
+                    : t('teams.join.joinAction', { team: teamName }),
+            onPress: () => { void runAction(TEAM_JOIN_ACTION_ID, () => acceptInvitation(projection)); },
+            disabled: effectivePendingActionId !== null,
+            iconName: null,
+        } : undefined;
+        notNowAction = joinable && props.onBack ? {
+            testID: 'team-auth-entry-not-now',
+            label: t('teams.join.notNow'),
+            onPress: props.onBack,
+            disabled: joining,
+        } : undefined;
+        const joinNotice = joinable && invitedMailboxVerificationRequired && invitedMailboxMask
+            ? t('teams.join.addInvitedAddressNotice', { email: invitedMailboxMask })
+            : null;
         const entryActionList = (
             <WelcomeActionList admission={admission}>
                 {projection.state === 'already_member' ? (
@@ -788,19 +825,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                         }}
                     />
                 ) : invitation && accountScope ? (
-                    invitationIsJoinable ? (
-                        <TeamInvitationJoinActions
-                            joinTitle={invitedMailboxVerificationRequired
-                                ? t('teams.join.joinWithCurrentAccount')
-                                : t('teams.join.joinAction', { team: teamName })}
-                            joinSubtitle={invitedMailboxVerificationRequired && invitedMailboxMask
-                                ? t('teams.join.addInvitedAddressNotice', { email: invitedMailboxMask })
-                                : undefined}
-                            onJoin={() => acceptInvitation(projection)}
-                            offered={offeredInvitation !== null}
-                            onUseAnotherAccount={switchAccountOffered ? props.onRecoverIdentity : undefined}
-                        />
-                    ) : null
+                    useAnotherAccount
                 ) : invitation && !invitationIsJoinable ? null : <>
                     {accountServiceHref && accountServiceDiscovery ? (
                         <WelcomeActionCard
@@ -1007,6 +1032,11 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 accessibilitySemantics="status"
             />
         ) : null;
+        // The admission's own answer carries its way on; the offer's Join and Not now leave with the offer body.
+        if (admissionStateCard) {
+            joinAction = undefined;
+            notNowAction = undefined;
+        }
         frameTitle = offeredInvitation
             ? teamInvitationOfferTitle(offeredInvitation.preview, teamName)
             : completedAdmission
@@ -1020,41 +1050,47 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 headerNotice={signInServiceNotice}
                 status={admissionStateCard}
                 signedIn={Boolean(accountScope)}
-                accountLabel={accountLabel}
+                accountLine={accountLabel}
+                notice={joinNotice}
                 statusLine={entryStatus}
                 onRetryPreview={retry}
-                actions={entryActionList}
+                actions={joinable
+                    ? useAnotherAccount && <WelcomeActionList admission={admission}>{useAnotherAccount}</WelcomeActionList>
+                    : entryActionList}
             />
         ) : (
             <View testID="team-auth-entry-ready" style={styles.content}>
-                <TeamEntryIdentity
-                    testIDPrefix="team-auth-entry"
-                    teamId={projection.team.teamId}
-                    teamName={teamName}
-                    logo={projection.team.logo ?? null}
-                    heading={null}
-                >
-                    {completedAdmission || !homeDisplayName || (meetingSignInRule && accountLabel) ? null : (
-                        <Text style={styles.subtitle}>
-                            {t('teams.entry.onHome', {
-                                home: homeDisplayName,
-                            })}
-                        </Text>
-                    )}
-                    {signInServiceNotice}
-                    {accountLabel && !completedAdmission ? (
-                        <Text
-                            testID="team-auth-entry-account-label"
-                            accessibilityRole="text"
-                            style={styles.guidance}
-                        >
-                            {meetingSignInRule && homeDisplayName
-                                // Who and where on one identity line: the Account and the Home it is signed in to.
-                                ? `${t('teams.entry.signedInTo', { account: accountLabel })} · ${homeDisplayName}`
-                                : t('teams.entry.signedInTo', { account: accountLabel })}
-                        </Text>
-                    ) : null}
-                </TeamEntryIdentity>
+                {completedAdmission ? null : (
+                    // Joined, the family head already shows the Team at the end of the line: no second mark.
+                    <TeamEntryIdentity
+                        testIDPrefix="team-auth-entry"
+                        teamId={projection.team.teamId}
+                        teamName={teamName}
+                        logo={projection.team.logo ?? null}
+                        heading={null}
+                    >
+                        {!homeDisplayName || (meetingSignInRule && accountLabel) ? null : (
+                            <Text style={styles.subtitle}>
+                                {t('teams.entry.onHome', {
+                                    home: homeDisplayName,
+                                })}
+                            </Text>
+                        )}
+                        {signInServiceNotice}
+                        {accountLabel ? (
+                            <Text
+                                testID="team-auth-entry-account-label"
+                                accessibilityRole="text"
+                                style={styles.guidance}
+                            >
+                                {meetingSignInRule && homeDisplayName
+                                    // Who and where on one identity line: the Account and the Home it is signed in to.
+                                    ? `${accountLabel} · ${homeDisplayName}`
+                                    : accountLabel}
+                            </Text>
+                        ) : null}
+                    </TeamEntryIdentity>
+                )}
                 {completedAdmission?.requiresHomeArrival && destination.state.kind !== 'idle' ? (
                     <ExactHomeDestinationNotice testID="team-auth-entry-destination-home" state={destination.state} />
                 ) : completedAdmission ? (
@@ -1164,6 +1200,8 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
             shellTestID="team-auth-entry-shell"
             title={frameTitle}
             titleTestID="team-auth-entry-heading"
+            primary={joinAction}
+            secondary={notNowAction}
             onBack={props.onBack}
         >
             {content}

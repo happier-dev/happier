@@ -158,6 +158,7 @@ export function ScanAuthQrScreen(props: ScanAuthQrScreenProps) {
                 title={props.title}
                 subtitle={props.subtitle}
                 permissionRequiredMessage={props.permissionRequiredMessage}
+                caption={t('connect.pointCameraAtCode')}
                 onScan={async (data) => {
                     if (!data.trim()) return;
                     // Pause until the person chooses a recovery action. The older-format

@@ -18913,6 +18913,7 @@ const catalan: TeamsTranslationRoot = {
             signInServiceOrigin: ({ service }: { service: string }) => `Inicia la sessió a través de ${service}`,
             signInServiceUnavailableOrigin: ({ service }: { service: string }) => `L’inici de sessió a través de ${service} no està disponible`,
             signedInTo: ({ account }: { account: string }) => `Sessió iniciada com a ${account}`,
+            signedIn: 'Sessió iniciada',
             unnamedAccount: 'Compte de Happier',
             continueWith: ({ method }: { method: string }) => `Continua amb ${method}`,
             providerUnavailableTitle: ({ method }: { method: string }) => `${method} no està disponible`,
@@ -19597,6 +19598,8 @@ const catalan: TeamsTranslationRoot = {
         join: {
             previewLoading: 'S’està comprovant aquesta invitació…',
             joinAction: ({ team }: { team: string }) => `Uneix-te a ${team}`,
+            joining: 'Unint-te…',
+            notNow: 'Ara no',
             joinWithCurrentAccount: 'Uneix-te amb aquest compte',
             addInvitedAddressNotice: ({ email }: { email: string }) => `${email} s’afegirà com a adreça verificada a aquest compte.`,
             useAnotherAccount: 'Fes servir un altre compte',

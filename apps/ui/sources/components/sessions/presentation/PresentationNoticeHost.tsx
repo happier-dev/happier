@@ -29,7 +29,7 @@ import { FLOATING_OVERLAY_METRICS } from '@/components/ui/overlays/floatingOverl
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { NOTICE_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { useVisibleModalKind } from '@/modal/ModalProvider';
-import { useBottomFooterExtent } from '@/modal/components/card/bottomFooterExtent';
+import { useBottomFooterExtent, useCardInFront } from '@/modal/components/card/bottomFooterExtent';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -96,9 +96,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     undoControlActive: {
         backgroundColor: theme.colors.surface.pressed,
     },
+    // An ink, weighted label: colour means state, and the notice's action is not a state.
     undoLabel: {
         ...Typography.variant('label', 'semiBold'),
-        color: theme.colors.text.link,
+        color: theme.colors.text.primary,
     },
     // A sticky notice stays until it is dismissed (RU-22): the × sits after Undo, quieter than it.
     dismissControl: {
@@ -156,8 +157,10 @@ function PositionedNoticeStack(props: StackProps) {
     const web = Platform.OS === 'web';
     const desktopPane = web && column.present ? pane : null;
     // A dialog or sheet keeps its title and Close at its top edge, and the notice floats above it so an Undo or an
-    // error stays reachable: while one is in front the notice docks at the bottom of the window instead.
-    const dialogInFront = useVisibleModalKind() !== null;
+    // error stays reachable: while one is in front the notice docks at the bottom of the window instead. A card a route
+    // stands on its own page (a Connect or restore sheet) is in front just as one on the modal stack is.
+    const cardInFront = useCardInFront();
+    const dialogInFront = useVisibleModalKind() !== null || cardInFront;
     // A phone sheet or fullscreen page owns that edge and its footer carries the primary, so the dock stands above it.
     const footerExtent = useBottomFooterExtent();
     const [sheetBounds, setSheetBounds] = React.useState<SheetBounds | null>(null);

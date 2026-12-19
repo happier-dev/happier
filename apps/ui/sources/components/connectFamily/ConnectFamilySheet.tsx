@@ -82,6 +82,9 @@ export function ConnectFamilySheet(
         onClose={props.onClose}
         size="md"
         scrollHost="bounded"
+        // The route holds the sheet at the top placement's gap, as the modal host holds a top-placed flow sheet: it never
+        // re-centres, so it fits each state instead of keeping the height a press acted on (FO-VISUAL-C items 3 and 6).
+        topPlacementDepth={0}
         presentation={phone ? 'sheet' : 'card'}
       >
         {props.children ? <ConnectFamilySheetBody ownsAnswer={!props.footer}>{props.children}</ConnectFamilySheetBody> : null}

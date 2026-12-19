@@ -268,6 +268,22 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.findByTestId('home-pairing-modal-qr') === null).toBe(true);
     });
 
+    it('says "Add your phone" once: the page header says it, so the ready panel on the page draws no title of its own', async () => {
+        const page = await renderPhone();
+        expect(page.findByTestId('add-phone-title')).toBeNull();
+        await page.unmount();
+
+        // The sheet has no page header, so its panel names the step.
+        const { Modal, ModalProvider } = await import('@/modal');
+        const { showHomePairingModal } = await import('@/components/auth/pairing/HomePairingModal');
+        Modal.hideAll();
+        const sheet = await renderAuthenticated(<ModalProvider>{null}</ModalProvider>);
+        await act(async () => showHomePairingModal('phone'));
+        await waitForHomeGovernance(() => expect(sheet.findByTestId('home-pairing-modal-qr')?.props.accessibilityLabel !== undefined).toBe(true));
+        expect(sheet.findByTestId('home-pairing-modal-title')).not.toBeNull();
+        await act(async () => Modal.hideAll());
+    });
+
     it('renders a pairing QR code after starting a session', async () => {
         const screen = await renderPhone();
         const invite = readInvite(screen);

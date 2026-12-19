@@ -19,8 +19,15 @@ const PHASES: Readonly<Record<RequesterApprovalStage['kind'], ConnectFamilyPhase
     problem: 'problem',
 };
 
-/** "Marta’s phone wasn’t added" — the device's own name, or the unnamed sentence when the code carried none. */
+/** The sheet's title: "Marta’s phone wasn’t added" — the device's own name, or the unnamed words when the code carried none. */
 export function requesterDeviceNotAddedTitle(deviceLabel: string | null): string {
+    return deviceLabel
+        ? t('connect.requesterDeviceNotAddedTitleNamed', { device: deviceLabel })
+        : t('connect.requesterDeviceNotAddedTitleUnnamed');
+}
+
+/** The same fact as a sentence in a notice line ("Marta’s phone wasn’t added. Its code works until 9:22 PM."). */
+export function requesterDeviceNotAddedSentence(deviceLabel: string | null): string {
     return deviceLabel
         ? t('connect.requesterDeviceNotAddedNamed', { device: deviceLabel })
         : t('connect.requesterDeviceNotAddedUnnamed');
@@ -59,8 +66,9 @@ export function RequesterApprovalQuestion(props: Readonly<{
         title = undefined;
         subtitle = undefined;
     } else if (stage.kind === 'ready') {
+        // The primary names what the title asks about: the phone when the code named it, the device when it did not.
         // The press resolves when the approval settles, so the shared button carries its activity meanwhile.
-        primary = { testID: 'restore-enrollment-approve', label: t('connect.addRequesterDevice'), onPress: props.onAdd, iconName: null };
+        primary = { testID: 'restore-enrollment-approve', label: props.deviceLabel ? t('connect.addRequesterDevice') : t('connect.addRequesterDeviceUnnamed'), onPress: props.onAdd, iconName: null };
         secondary = { testID: 'restore-enrollment-cancel', label: t('connect.dontAddRequesterDevice'), onPress: props.onDontAdd };
     } else if (stage.kind === 'adding') {
         // Lab: the primary says Adding… and nothing else is offered until the Home answers.

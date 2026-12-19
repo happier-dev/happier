@@ -18899,6 +18899,7 @@ const italian: TeamsTranslationRoot = {
             signInServiceOrigin: ({ service }: { service: string }) => `Accedi tramite ${service}`,
             signInServiceUnavailableOrigin: ({ service }: { service: string }) => `L’accesso tramite ${service} non è disponibile`,
             signedInTo: ({ account }: { account: string }) => `Accesso come ${account}`,
+            signedIn: 'Accesso effettuato',
             unnamedAccount: 'Account Happier',
             continueWith: ({ method }: { method: string }) => `Continua con ${method}`,
             providerUnavailableTitle: ({ method }: { method: string }) => `${method} non è disponibile`,
@@ -19583,6 +19584,8 @@ const italian: TeamsTranslationRoot = {
         join: {
             previewLoading: 'Verifica di questo invito…',
             joinAction: ({ team }: { team: string }) => `Entra in ${team}`,
+            joining: 'Ingresso in corso…',
+            notNow: 'Non ora',
             joinWithCurrentAccount: 'Entra con questo account',
             addInvitedAddressNotice: ({ email }: { email: string }) => `${email} verrà aggiunto a questo account come indirizzo verificato.`,
             useAnotherAccount: 'Usa un altro account',

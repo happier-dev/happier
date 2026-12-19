@@ -264,6 +264,7 @@ export const english = {
             signInServiceOrigin: ({ service }: { service: string }) => `Sign in through ${service}`,
             signInServiceUnavailableOrigin: ({ service }: { service: string }) => `Sign-in through ${service} is unavailable`,
             signedInTo: ({ account }: { account: string }) => `Signed in as ${account}`,
+            signedIn: 'Signed in',
             unnamedAccount: 'Happier Account',
             continueWith: ({ method }: { method: string }) => `Continue with ${method}`,
             providerUnavailableTitle: ({ method }: { method: string }) => `${method} is unavailable`,
@@ -958,6 +959,8 @@ export const english = {
         join: {
             previewLoading: 'Checking this invitation…',
             joinAction: ({ team }: { team: string }) => `Join ${team}`,
+            joining: 'Joining…',
+            notNow: 'Not now',
             joinWithCurrentAccount: 'Join with this Account',
             addInvitedAddressNotice: ({ email }: { email: string }) => `${email} will be added as a verified address on this Account.`,
             useAnotherAccount: 'Use another Account',

@@ -17,6 +17,24 @@ describe('root route identity ownership', () => {
     it.each(['share/[token]', 'mtls'] as const)('draws no outer bar over the connect family frame of %s', (name) => {
         expect(createRootStackRouteOptions('auto')[name]).toMatchObject({ headerShown: false });
     });
+    // The root stack applies a route's options only to a screen it registers; an unregistered route
+    // takes the stack's default bar, which then sits over a page that heads itself.
+    it('registers every root route whose bar it hides on the root stack', async () => {
+        const [{ readFileSync }, { resolve }, { PROJECT_PAGE_ROUTE_NAMES }] = await Promise.all([
+            import('node:fs'),
+            import('node:path'),
+            import('@/components/workspaceCockpit/project/projectPages'),
+        ]);
+        const layout = readFileSync(resolve(__dirname, '../../../app/(app)/_layout.tsx'), 'utf8');
+        const registered = new Set<string>([
+            ...[...layout.matchAll(/name="([^"]+)"/g)].map((match) => match[1]!),
+            ...PROJECT_PAGE_ROUTE_NAMES,
+        ]);
+        const hidden = Object.entries(createRootStackRouteOptions('auto'))
+            .filter(([, options]) => options.headerShown === false)
+            .map(([name]) => name);
+        expect(hidden.filter((name) => !registered.has(name))).toEqual([]);
+    });
     it.each([
         ['session/[id]/info', 'sessionInfo.title'],
         ['session/[id]/log', 'sessionLog.title'],

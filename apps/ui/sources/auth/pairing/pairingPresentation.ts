@@ -514,9 +514,9 @@ export function formatEnrollmentExpiry(expiresAtMs: number): string {
 
 const LOCALE_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ hour: 'numeric', minute: '2-digit' });
 
-/** When a code stops working, as the time of day ("Its code works until 15:31"). */
+/** When a code stops working, as the time of day ("Its code works until 15:31"). The time never breaks from its day period. */
 export function formatEnrollmentExpiryTime(expiresAtMs: number): string {
-    return formatWithCachedDateTimeFormatter(expiresAtMs, undefined, LOCALE_TIME_OPTIONS);
+    return formatWithCachedDateTimeFormatter(expiresAtMs, undefined, LOCALE_TIME_OPTIONS).replace(/ /g, '\u00A0');
 }
 
 /**

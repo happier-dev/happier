@@ -214,7 +214,6 @@ export function projectMyWorkSourceStatuses(input: Readonly<{
     controller: Pick<SessionListViewFilterController,
         'filters' | 'defaultFilters' | 'viewContext' | 'includeInactive' | 'resetFilters' | 'setIncludeInactive'>;
     isDataActive: () => boolean;
-    showEmpty: boolean;
 }>): MixedWorkVirtualizedRows['statuses'] {
     const statuses: SessionListVirtualizedNode[] = [];
     for (const [serverId, resolution] of input.unboundHomes) {
@@ -228,7 +227,10 @@ export function projectMyWorkSourceStatuses(input: Readonly<{
     for (const state of input.sources) {
         const presentation = sourcePresentation(state);
         const count = state.snapshot.items?.length ?? 0;
-        if (presentation.kind === 'ready' && presentation.complete && (count > 0 || !input.showEmpty)) continue;
+        // A kind with nothing to show and nothing to do draws no line: the Sessions skeleton, then the one empty
+        // scene, speak for the list. A line stays only where it names a next step or a change over retained rows.
+        if (presentation.kind === 'ready' && presentation.complete) continue;
+        if (presentation.kind === 'refreshing' && count === 0) continue;
         const { binding, retry, loadMore } = state.source;
         const { controller, isDataActive } = input;
         const id = `my-work-source:${state.kind}:${binding.serverId}`;

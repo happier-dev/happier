@@ -4411,6 +4411,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         addRequesterDeviceUnnamedTitle: "新增新裝置？",
         addRequesterDeviceLead: ({ home }: { home: string }) => `它會登入你在 ${home} 上的帳戶。之後你可以在它上面查看並回覆你的工作階段。`,
         addRequesterDevice: "新增手機",
+        addRequesterDeviceUnnamed: "新增裝置",
         addingRequesterDevice: "正在新增…",
         dontAddRequesterDevice: "不新增",
         requesterDeviceAddedNamed: ({ device }: { device: string }) => `已新增 ${device}。`,
@@ -4418,6 +4419,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         requesterDeviceInDevices: "可在「裝置」中找到它。",
         requesterDeviceNotAddedNamed: ({ device }: { device: string }) => `未新增 ${device}。`,
         requesterDeviceNotAddedUnnamed: "未新增新裝置。",
+        requesterDeviceNotAddedTitleNamed: ({ device }: { device: string }) => `未新增 ${device}`,
+        requesterDeviceNotAddedTitleUnnamed: "未新增新裝置",
         requesterCodeWorksUntil: ({ time }: { time: string }) => `它的代碼在 ${time} 前有效。`,
         openRequesterAgain: "再次開啟",
         requesterCodeExpiredTitle: "此代碼已過期",
@@ -4460,6 +4463,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         externalAuthVerifiedBody: ({ provider }: { provider: string }) =>
             `我們找到了與 ${provider} 關聯的既有 Happier 帳戶。要在此裝置上完成登入，請使用 QR code 或你的復原金鑰來還原帳戶金鑰。`,
         pasteLinkInstead: "改為貼上連結",
+        pointCameraAtCode: "將相機對準代碼",
         pasteDeviceLinkTitle: "貼上新裝置上的連結",
         scanItsCodeInstead: "改為掃描代碼",
         linkNewDeviceTitle: "掃描新裝置上的代碼",
@@ -7874,7 +7878,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         sharing: {
             shareNotFound: "此連結已失效",
             shareNotFoundBody: "它已過期，或擁有者已停止分享。請擁有者重新分享。",
-            shareNotCheckedBody: "此連結尚未檢查。恢復連線後請再試一次。",
+            shareNotCheckedBody: ({ home }: { home: string }) => `此連結尚未檢查。${home} 恢復後請再試一次。`,
         },
         folderless: folderlessSessionTranslations.zhHant.display,
         access: sessionAccessTranslations['zh-Hant'],

@@ -427,6 +427,10 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     options={rootStackRouteOptions['workflows/runs/index']}
                 />
                 <Stack.Screen
+                    name="workflows/events/index"
+                    options={rootStackRouteOptions['workflows/events/index']}
+                />
+                <Stack.Screen
                     name="workflows/settings"
                     options={rootStackRouteOptions['workflows/settings']}
                 />
@@ -514,6 +518,15 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                 <Stack.Screen
                     name="scan/account"
                     options={rootStackRouteOptions['scan/account']}
+                />
+                {/* A shared Session link and a certificate's return head themselves on the connect family's frame. */}
+                <Stack.Screen
+                    name="share/[token]"
+                    options={rootStackRouteOptions['share/[token]']}
+                />
+                <Stack.Screen
+                    name="mtls"
+                    options={rootStackRouteOptions.mtls}
                 />
                 <Stack.Screen
                     name="homes/sign-in"

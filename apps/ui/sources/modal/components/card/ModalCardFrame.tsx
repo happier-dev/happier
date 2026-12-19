@@ -20,7 +20,7 @@ import { ModalCardFlowBackContext, type ModalCardFlowBack } from './ModalCardFoo
 import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomSheet, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
 import { resolveHappierFlowSheetGeometry } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { ModalCardShownHeightContext, type ModalCardShownHeight } from './modalCardShownHeight';
-import { useBottomFooterReport } from './bottomFooterExtent';
+import { useBottomFooterReport, useCardPresenceReport } from './bottomFooterExtent';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -96,7 +96,8 @@ type ModalCardFrameProps = Readonly<{
     /**
      * `bounded` only: names the screen the card shows. The card keeps its tallest height within one screen (a
      * narrowed list never shrinks under the person); a new key, such as a wizard's next step or a settled run,
-     * lets it fit the new content.
+     * lets it fit the new content. A card that names no screens takes each new title as a new screen (a scanner's
+     * paste view under its own question fits that view).
      */
     screenKey?: string;
     bodyScroll?: 'none' | 'auto';
@@ -358,16 +359,16 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
             element.removeEventListener('keydown', keepActedHeight, true);
         };
     }, [bounded, fitsPerStep, keepActedHeight]);
-    const [shownScreen, setShownScreen] = React.useState(props.screenKey);
-    if (shownScreen !== props.screenKey) {
-        setShownScreen(props.screenKey);
+    const screenKey = props.screenKey ?? (typeof props.title === 'string' ? `title:${props.title}` : undefined);
+    const [shownScreen, setShownScreen] = React.useState(screenKey);
+    if (shownScreen !== screenKey) {
+        setShownScreen(screenKey);
         setShownHeight(0);
     }
     // A placeholder keeps its height for its own screen only: one that leaves because the step changed keeps nothing,
     // so the new step fits its own content.
-    const presentedScreen = React.useRef(props.screenKey);
-    presentedScreen.current = props.screenKey;
-    const screenKey = props.screenKey;
+    const presentedScreen = React.useRef(screenKey);
+    presentedScreen.current = screenKey;
     const shownHeightIntents = React.useMemo<ModalCardShownHeight>(() => ({
         keep: () => {
             if (presentedScreen.current === screenKey) keepActedHeight();
@@ -377,18 +378,20 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // A new screen opens at the top of its body: the previous step's scroll would hide the new step's summary, which
     // sits first (PAGE-ACCEPT-176 R7-D2: Vercel's details opened past its Source / Runs on rows).
     // Only a change of screen resets it: a body that has just mounted is already at its top, so nothing scrolls then.
-    const scrolledScreen = React.useRef(props.screenKey);
+    const scrolledScreen = React.useRef(screenKey);
     React.useLayoutEffect(() => {
-        if (scrolledScreen.current === props.screenKey) return;
-        scrolledScreen.current = props.screenKey;
+        if (scrolledScreen.current === screenKey) return;
+        scrolledScreen.current = screenKey;
         bodyScrollRef.current?.scrollTo({ y: 0, animated: false });
-    }, [props.screenKey]);
+    }, [screenKey]);
     const [frameHeight, setFrameHeight] = React.useState(0);
     // A bottom-anchored card (a phone sheet, a fullscreen page) owns the window's bottom edge and its footer carries the
     // primary: the frame reports how far its footer reaches up, so what floats at the bottom stands above it.
     const onFooterLayout = useBottomFooterReport(framed && props.footer != null
         ? sheet ? props.sheetBottomInset ?? 0 : fullscreen ? props.safeAreaInsets?.bottom ?? 0 : null
         : null);
+    // A presented card is in front whichever host stands it (the modal stack or a route page): it reports itself once.
+    useCardPresenceReport(framed);
     const dragLayout = dismiss ? drag.onLayout : null;
     const reportFrameHeight = props.onFrameHeightChange;
     const onFrameLayout = React.useCallback((event: LayoutChangeEvent) => {

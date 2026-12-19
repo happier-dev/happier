@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierDivider, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierDivider } from '@happier-dev/plugin-ui/presentation';
 import type { TeamInvitationAcceptResultV1 } from '@happier-dev/protocol/teams';
 
 import { getCurrentAuth } from '@/auth/context/currentAuth';
@@ -11,10 +11,7 @@ import { useSyncedAccountName } from '@/components/account/useSyncedAccountName'
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
-import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
-import { WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeActionList';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { Text } from '@/components/ui/text/Text';
+import { FlowSurfaceActions } from '@/components/ui/flowSurface';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { setAccountName } from '@/sync/api/account/apiAccountName';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -139,16 +136,13 @@ export function TeamJoinedCard(
     ] : []),
   ] : [], { contextKey: props.result.teamId });
 
-  // The page heading already says "You've joined <Team>" (TeamEntryIdentity), so this body is
-  // what comes next: the name colleagues see, then one way on. No card: the joined state reads
-  // as the same page the invitation was, continued.
-  const admission = React.useMemo(() => ({
-    pendingActionId: opening
-      ? (continuationDestination.current === 'setup' || !props.setupContinuation ? OPEN_TEAM_ACTION_ID : OPEN_TEAM_LATER_ACTION_ID)
-      : null,
-    run: async (_actionId: string, action: () => Promise<void> | void) => { await action(); },
-  }), [opening, props.setupContinuation]);
+  // The page heading already says "You've joined <Team>" (the family head and its title), so this body is
+  // what comes next: what the Team gives, the name colleagues see, then the family's answer: one primary (set up, or
+  // open the Team) and, when setup is offered, Open <Team> as the quiet second. Setup is offered, never required:
+  // Home keeps the offer.
   const { theme } = useUnistyles();
+  const pending = opening ? continuationDestination.current : null;
+  const primaryDestination = props.setupContinuation ? 'setup' : 'team';
   return (
     <View testID={props.testID} style={styles.body}>
       {props.summary ?? (props.setupContinuation && props.accountScope ? (
@@ -178,51 +172,31 @@ export function TeamJoinedCard(
         // What the Team gives ends here; the way on starts below the hairline (lab L1 Joined).
         <HappierDivider color={theme.colors.border.default} decorative testID={`${props.testID}-divider`} />
       ) : null}
-      <WelcomeActionList admission={admission}>
-        <WelcomeActionCard
-          testID={`${props.testID}-action`}
-          actionId={OPEN_TEAM_ACTION_ID}
-          primary
-          title={props.setupContinuation?.label ?? openTeamLabel}
-          iconName={props.setupContinuation ? 'caret-right' : undefined}
-          onPress={openTeam}
-        />
-      </WelcomeActionList>
-      {props.setupContinuation ? (
-        // Setup is offered, never required: the Team itself is one quiet press away, and Home keeps the offer.
-        <View style={styles.later}>
-          <TextLinkButton
-            testID={`${props.testID}-open-team`}
-            tone="strong"
-            label={openTeamLabel}
-            disabled={opening}
-            onPress={() => finishJoined('team')}
-          />
-          <Text style={[styles.laterNote, { color: theme.colors.text.secondary }]}>
-            {` · ${t('teams.join.setUpLaterFromHome')}`}
-          </Text>
-        </View>
-      ) : null}
-
+      <FlowSurfaceActions
+        placement="column"
+        primary={{
+          testID: `${props.testID}-action`,
+          label: props.setupContinuation?.label ?? openTeamLabel,
+          onPress: openTeam,
+          disabled: opening,
+          loading: pending === primaryDestination,
+        }}
+        secondary={props.setupContinuation ? {
+          testID: `${props.testID}-open-team`,
+          label: openTeamLabel,
+          onPress: () => finishJoined('team'),
+          disabled: opening,
+          loading: pending === 'team',
+        } : undefined}
+      />
     </View>
   );
 }
 
 const OPEN_TEAM_ACTION_ID = 'team-joined-open';
-const OPEN_TEAM_LATER_ACTION_ID = 'team-joined-open-later';
 
 const styles = StyleSheet.create((theme) => ({
   body: {
     gap: theme.space.s20,
-  },
-  later: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  // The note reads at the link's own step, so the two halves of the line share one baseline.
-  laterNote: {
-    ...happierPageTextMetrics('rowDescription'),
   },
 }));

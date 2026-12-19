@@ -18835,6 +18835,7 @@ const spanish: TeamsTranslationRoot = {
             signInServiceOrigin: ({ service }: { service: string }) => `Inicia sesión a través de ${service}`,
             signInServiceUnavailableOrigin: ({ service }: { service: string }) => `El inicio de sesión a través de ${service} no está disponible`,
             signedInTo: ({ account }: { account: string }) => `Sesión iniciada como ${account}`,
+            signedIn: 'Sesión iniciada',
             unnamedAccount: 'Cuenta de Happier',
             continueWith: ({ method }: { method: string }) => `Continuar con ${method}`,
             providerUnavailableTitle: ({ method }: { method: string }) => `${method} no está disponible`,
@@ -19519,6 +19520,8 @@ const spanish: TeamsTranslationRoot = {
         join: {
             previewLoading: 'Comprobando esta invitación…',
             joinAction: ({ team }: { team: string }) => `Unirse a ${team}`,
+            joining: 'Uniéndote…',
+            notNow: 'Ahora no',
             joinWithCurrentAccount: 'Unirse con esta cuenta',
             addInvitedAddressNotice: ({ email }: { email: string }) => `${email} se añadirá como dirección verificada a esta cuenta.`,
             useAnotherAccount: 'Usar otra cuenta',

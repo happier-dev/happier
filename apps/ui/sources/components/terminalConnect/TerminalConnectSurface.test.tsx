@@ -87,13 +87,47 @@ describe('terminal pairing storage disclosure', () => {
         const how = screen.getTextContent();
         expect(how).toContain('terminal.howSealedTitle');
         expect(how).toContain('terminal.howSealedHome');
-        expect(how).toContain('terminal.howMachine');
         expect(how).toContain('https://target-home.example.test');
         expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
 
         await screen.pressByTestIdAsync('terminal-connect-how-back');
         expect(screen.findByTestId('terminal-connect-approve')).not.toBeNull();
         expect(screen.getTextContent()).not.toContain('terminal.howSealedTitle');
+    });
+
+    it('names the ends of How it works as the question did: the machine the link names and the Home by its name', async () => {
+        const screen = await renderScreen(<TerminalConnectSurface state={{
+            kind: 'approval',
+            isLoading: false,
+            storageMode: 'e2ee',
+            machineName: 'devbox-ams',
+            homeName: 'Fathom',
+            homeUrl: 'https://target-home.example.test',
+            onApprove: vi.fn(),
+            onReject: vi.fn(),
+        }} />);
+        await screen.pressByTestIdAsync('terminal-connect-details');
+        const how = screen.getTextContent();
+        expect(how).toContain('devbox-ams');
+        expect(how).toContain('Fathom');
+        expect(how).not.toContain('terminal.howMachine');
+        // The Home fact's own label (`terminal.howHomeLabel`) stays.
+        expect(how).not.toMatch(/terminal\.howHome(?!Label)/);
+    });
+
+    it('keeps the generic end names when the link carries no machine name and the Home has none', async () => {
+        const screen = await renderScreen(<TerminalConnectSurface state={{
+            kind: 'approval',
+            isLoading: false,
+            storageMode: 'plain',
+            homeUrl: 'https://target-home.example.test',
+            onApprove: vi.fn(),
+            onReject: vi.fn(),
+        }} />);
+        await screen.pressByTestIdAsync('terminal-connect-details');
+        const how = screen.getTextContent();
+        expect(how).toContain('terminal.howMachine');
+        expect(how).toMatch(/terminal\.howHome(?!Label)/);
     });
 });
 
@@ -170,19 +204,19 @@ describe('terminal link problems', () => {
         expect(navigate).toHaveBeenCalledWith('/scan/terminal');
     });
 
-    it('announces a signed-in problem in the shared state card under the picture, said once, with its ways on kept', async () => {
+    it('announces a signed-in problem under the sheet\'s own question head, with its ways on kept', async () => {
         const { screen } = await renderProblem('expired', true);
-        const problem = screen.findByTestId('terminal-connect-state');
-        expect(problem?.props.role).toBe('status');
-        expect(problem?.props['aria-live']).toBe('polite');
+        // The problem is the question head's heading, in the style every state draws (FO-VISUAL-C item 9).
         const title = screen.findByTestId('terminal-connect-title');
         expect(title?.props.children).toBe('modals.authRequestExpired');
-        expect(title?.props.accessibilityRole).toBe('header');
-        expect(screen.getTextContent().match(/modals\.authRequestExpired(?!Description)/gu)).toHaveLength(1);
-        expect(screen.getTextContent().match(/modals\.authRequestExpiredDescription/gu)).toHaveLength(1);
-        // The sheet's head keeps the family picture, so the card adds no mark of its own.
-        expect(screen.findByTestId('terminal-connect-state-icon')).toBeNull();
-        expect(screen.findByTestId('terminal-connect-state-scene')).toBeNull();
+        expect(screen.findByTestId('terminal-connect-subtitle')?.props.children).toBe('modals.authRequestExpiredDescription');
+        // The one polite announcer carries the problem's words.
+        const status = screen.findByTestId('terminal-connect-status');
+        expect(status?.props.role).toBe('status');
+        expect(status?.props['aria-live']).toBe('polite');
+        expect(JSON.stringify(status?.props.children?.props?.children)).toContain('modals.authRequestExpired. modals.authRequestExpiredDescription');
+        // The sheet's head keeps the family picture, so no state card adds a mark of its own.
+        expect(screen.findByTestId('terminal-connect-state')).toBeNull();
         expect(screen.findByTestId('terminal-connect-next')).not.toBeNull();
         expect(screen.getTextContent()).toContain('terminal.goToHome');
     });

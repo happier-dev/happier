@@ -18709,6 +18709,7 @@ const german: TeamsTranslationRoot = {
             signInServiceOrigin: ({ service }: { service: string }) => `Melde dich über ${service} an`,
             signInServiceUnavailableOrigin: ({ service }: { service: string }) => `Die Anmeldung über ${service} ist nicht verfügbar`,
             signedInTo: ({ account }: { account: string }) => `Angemeldet als ${account}`,
+            signedIn: 'Angemeldet',
             unnamedAccount: 'Happier-Account',
             continueWith: ({ method }: { method: string }) => `Weiter mit ${method}`,
             providerUnavailableTitle: ({ method }: { method: string }) => `${method} ist nicht verfügbar`,
@@ -19393,6 +19394,8 @@ const german: TeamsTranslationRoot = {
         join: {
             previewLoading: 'Diese Einladung wird geprüft…',
             joinAction: ({ team }: { team: string }) => `${team} beitreten`,
+            joining: 'Wird beigetreten…',
+            notNow: 'Nicht jetzt',
             joinWithCurrentAccount: 'Mit diesem Konto beitreten',
             addInvitedAddressNotice: ({ email }: { email: string }) => `${email} wird diesem Konto als bestätigte Adresse hinzugefügt.`,
             useAnotherAccount: 'Anderes Konto verwenden',

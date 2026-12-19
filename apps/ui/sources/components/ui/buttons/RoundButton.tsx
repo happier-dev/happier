@@ -285,6 +285,11 @@ export const RoundButton = React.memo((props: {
     textStyle?: StyleProp<TextStyle>,
     disabled?: boolean,
     loading?: boolean,
+    /**
+     * The button's width does not follow its words (a flow's full-width action), so while it works it keeps its words
+     * ("Adding…") with the activity beside them, instead of the spinner covering them at the same width.
+     */
+    busyKeepsTitle?: boolean,
     testID?: string,
     shortcutCommandId?: KeyboardCommandId,
     accessibilityLabel?: string,
@@ -375,29 +380,37 @@ export const RoundButton = React.memo((props: {
     // A disabled primary is still the primary: its own fill and words, receded into the page
     // (unified-work lab `.uwr-dis`), so the one action of a view stays recognisable while it waits
     // for its reason. Laid over the page as solid colours, it never shows floating material through.
-    const disabledPrimary = props.disabled === true && (props.display ?? 'default') === 'default';
+    // A button that is working is not unavailable: while it is busy it keeps its own fill (Adding…).
+    const declaredDisabledPrimary = props.disabled === true && (props.display ?? 'default') === 'default';
     const secondaryFillPaint = fixedThemePaint(secondaryFill);
-    const displayPaint = resolveRoundButtonPaint(theme, {
-        display: props.display, disabled: props.disabled,
-        secondaryFill: secondaryFillPaint,
-    });
+    const resolveDisplay = (busy: boolean) => {
+        const disabledPrimary = declaredDisabledPrimary && !busy;
+        const paint = resolveRoundButtonPaint(theme, {
+            display: props.display, disabled: props.disabled === true && !busy,
+            secondaryFill: secondaryFillPaint,
+        });
+        return {
+            disabledPrimary,
+            backgroundColor: paint.background.color,
+            textColor: paint.foreground.color,
+            borderColor: paint.border.color,
+            gradient: paint.gradient,
+        };
+    };
+    const restingDisplay = resolveDisplay(props.loading === true);
     // Words alone answer a pointer with an underline, like every text link; every other display answers with its paint.
     const bareText = props.display === 'inverted' || props.display === 'quietDestructive';
-    const display = {
-        backgroundColor: displayPaint.background.color,
-        textColor: displayPaint.foreground.color,
-        borderColor: displayPaint.border.color,
-        gradient: displayPaint.gradient,
-    };
-    const textColor = (props.display ?? 'default') === 'default' && !disabledPrimary ? paintColor(display.textColor, theme.colors.text.primary, 'solidControl') : display.textColor;
-    const pillBackgroundColor = callerBackgroundColor ?? display.backgroundColor;
+    const pillBackgroundColor = callerBackgroundColor ?? restingDisplay.backgroundColor;
     // A pill with its own fill on the Wallpaper picture keeps the theme's ink for its label and mark.
     const ownFillOnPicture = useGlassOwnFillOnPicture(pillBackgroundColor !== 'transparent');
     const inkScope = React.useContext(GlassBackedInkContext);
     const paintRole = (props.display ?? 'default') === 'default' || callerBackgroundColor !== undefined ? 'solidControl' : 'surface';
     // A button with a mark and words keeps its words while it works: the spinner takes the mark's place.
-    // A words-only or mark-only button has nothing to trade, so its spinner covers it at the same width.
-    const busyTradesMark = props.leading != null && props.title != null && props.title !== '';
+    // A words-only or mark-only button has nothing to trade, so its spinner covers it at the same width, unless its
+    // width does not follow its words (`busyKeepsTitle`): then the spinner stands before them.
+    const hasTitle = props.title != null && props.title !== '';
+    const busyTradesMark = props.leading != null && hasTitle;
+    const busyKeepsWords = busyTradesMark || (props.busyKeepsTitle === true && hasTitle);
     const titleLines = props.titleNumberOfLines ?? 1;
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const themeSurface = props.themeSurface ?? { surface: 'button', part: 'root' } as const;
@@ -438,7 +451,7 @@ export const RoundButton = React.memo((props: {
             // Declared-disabled dims; merely pending does not. A button that fades
             // the moment it is pressed reads as unavailable rather than working.
             style={[
-                { opacity: props.disabled && !disabledPrimary ? 0.35 : 1 },
+                { opacity: props.disabled && !declaredDisabledPrimary ? 0.35 : 1 },
                 props.capsuleHeight !== undefined ? styles.capsuleBox : null,
                 props.style,
                 TRANSPARENT_LAYOUT_BOX,
@@ -455,16 +468,21 @@ export const RoundButton = React.memo((props: {
         >
             {(state) => {
                 const surfaceAddress = resolveThemeSurfaceAddress(themeSurface, state);
+                const display = resolveDisplay(state.busy);
+                const textColor = (props.display ?? 'default') === 'default' && !display.disabledPrimary ? paintColor(display.textColor, theme.colors.text.primary, 'solidControl') : display.textColor;
+                const statePillBackgroundColor = callerBackgroundColor ?? display.backgroundColor;
+                // The spinner stands before the words of a button that keeps them and has no mark to trade.
+                const busyMark = state.busy && busyKeepsWords && !props.leading;
                 const buttonState = resolveThemeSurfaceState('button', state);
                 const rootSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? surfaceAddress : undefined);
                 const labelSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'button', part: 'label', state: buttonState } : undefined);
                 const iconSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'button', part: 'icon', state: buttonState } : undefined);
                 // Hover is a web pointer's: the shared pressable never reports it for a finger or on native.
                 const pointerOver = state.hovered && !state.disabled;
-                const paint = resolveRoundButtonPaint(theme, { display: props.display, disabled: props.disabled, secondaryFill: secondaryFillPaint, hovered: pointerOver });
+                const paint = resolveRoundButtonPaint(theme, { display: props.display, disabled: props.disabled === true && !state.busy, secondaryFill: secondaryFillPaint, hovered: pointerOver });
                 const hoverPaint = pointerOver ? paint : null;
                 // A caller's own fill stays the caller's.
-                const pillFill = callerBackgroundColor ?? hoverPaint?.background.color ?? pillBackgroundColor;
+                const pillFill = callerBackgroundColor ?? hoverPaint?.background.color ?? statePillBackgroundColor;
                 const pillGradient = hoverPaint?.gradient ?? display.gradient;
                 // The shared hover timing: in at once under the pointer, out over the hover fade, for the fill and for the ink.
                 const hoverTransition = Platform.OS === 'web' ? happierHoverPaintTransitionStyle(pointerOver || state.pressed, readReducedMotionPreference()) as ViewStyle | undefined : undefined;
@@ -518,7 +536,7 @@ export const RoundButton = React.memo((props: {
                     <View
                         style={[
                             styles.contentContainer,
-                            props.leading || props.trailing ? styles.contentContainerWithMark : null,
+                            props.leading || props.trailing || busyMark ? styles.contentContainerWithMark : null,
                             resolvedSize === 'large' ? styles.contentContainerLarge : null,
                             resolvedSize === 'normal' || resolvedSize === 'sheet' ? styles.contentContainerNormal : null,
                             compactInlineDisplay ? styles.contentContainerSecondary : null,
@@ -528,13 +546,18 @@ export const RoundButton = React.memo((props: {
                             props.display === 'quietDestructive' || props.display === 'inverted' ? styles.contentContainerQuietText : null,
                         ]}
                     >
-                        {state.busy && !busyTradesMark && (
+                        {state.busy && !busyKeepsWords && (
                             <View style={styles.loadingContainer}>
                                 <ActivitySpinner color={textColor} size='small' />
                             </View>
                         )}
+                        {busyMark ? (
+                            <View style={styles.markSlot}>
+                                <ActivitySpinner color={textColor} size={iconMatchedSpinnerSize(BUSY_MARK_SIZE)} />
+                            </View>
+                        ) : null}
                         {props.leading ? (
-                            <View {...{ dataSet: themeSurfaceDataSet('button', 'icon', buttonState) }} style={[styles.markSlot, { opacity: state.busy && !busyTradesMark ? 0 : 1 }, iconSurfaceStyle]}>
+                            <View {...{ dataSet: themeSurfaceDataSet('button', 'icon', buttonState) }} style={[styles.markSlot, { opacity: state.busy && !busyKeepsWords ? 0 : 1 }, iconSurfaceStyle]}>
                                 {state.busy && busyTradesMark
                                     ? <ActivitySpinner color={textColor} size={iconMatchedSpinnerSize(BUSY_MARK_SIZE)} />
                                     : props.leading}
@@ -547,7 +570,7 @@ export const RoundButton = React.memo((props: {
                                 styles.text,
                                 {
                                     marginTop: size.pad,
-                                    opacity: state.busy && !busyTradesMark ? 0 : 1,
+                                    opacity: state.busy && !busyKeepsWords ? 0 : 1,
                                     color: textColor,
                                 },
                                 // A wrapped label is a paragraph inside a centred pill, so
@@ -564,7 +587,7 @@ export const RoundButton = React.memo((props: {
                             {props.title}
                         </Text>
                         {props.trailing ? (
-                            <View {...{ dataSet: themeSurfaceDataSet('button', 'icon', buttonState) }} style={[styles.markSlot, { opacity: state.busy && !busyTradesMark ? 0 : 1 }, iconSurfaceStyle]}>
+                            <View {...{ dataSet: themeSurfaceDataSet('button', 'icon', buttonState) }} style={[styles.markSlot, { opacity: state.busy && !busyKeepsWords ? 0 : 1 }, iconSurfaceStyle]}>
                                 {props.trailing}
                             </View>
                         ) : null}

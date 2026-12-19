@@ -83,7 +83,7 @@ import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
 import { openEnrolledHomeOrReturnToShell, type OpenEnrolledHomeResult } from '@/auth/pairing/openEnrolledHome';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { EnrolledComputerSetup } from './EnrolledComputerSetup';
-import { RequesterApprovalQuestion, requesterDeviceNotAddedTitle, type RequesterApprovalStage } from './RequesterApprovalQuestion';
+import { RequesterApprovalQuestion, requesterDeviceNotAddedSentence, type RequesterApprovalStage } from './RequesterApprovalQuestion';
 import { buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
 import { useConnectFamilyGoHome } from '@/components/connectFamily/useConnectFamilyGoHome';
 import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
@@ -1182,7 +1182,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         setRequesterApproval(null);
         setActiveInvite(null);
         if (approval) {
-            const notAdded = requesterDeviceNotAddedTitle(requesterDeviceLabel(approval.invite));
+            const notAdded = requesterDeviceNotAddedSentence(requesterDeviceLabel(approval.invite));
             const worksUntil = t('connect.requesterCodeWorksUntil', { time: formatEnrollmentExpiryTime(approval.invite.expiresAtMs) });
             const entryIntent = props.entryIntent;
             publishPresentationNotice({

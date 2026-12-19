@@ -448,12 +448,11 @@ function VisibleSessionsListViewContent(
     }), [discussionRows, joinedReviews, showKindMarks]);
     const { filters, defaultFilters, viewContext, includeInactive, resetFilters, setIncludeInactive } = props.filterController;
     const isDataActive = React.useCallback(() => surfaceDataActiveRef.current, []);
-    const showEmpty = props.emptyBody == null;
     const statuses = React.useMemo(() => projectMyWorkSourceStatuses({
         sources, unboundHomes,
         controller: { filters, defaultFilters, viewContext, includeInactive, resetFilters, setIncludeInactive },
-        isDataActive, showEmpty,
-    }), [sources, unboundHomes, filters, defaultFilters, viewContext, includeInactive, resetFilters, setIncludeInactive, isDataActive, showEmpty]);
+        isDataActive,
+    }), [sources, unboundHomes, filters, defaultFilters, viewContext, includeInactive, resetFilters, setIncludeInactive, isDataActive]);
     const mixedRows = React.useMemo(() => ({ entries, statuses }), [entries, statuses]);
     const hasMixedRows = mixedRows.entries.length > 0 || mixedRows.statuses.length > 0;
     const viewState = useSessionListViewStateFromPaneState(props.storageKind, renderedPaneState, props.filterController, {

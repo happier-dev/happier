@@ -34,9 +34,11 @@ export const TeamInvitationOffer = React.memo(function TeamInvitationOffer(
     headerNotice?: React.ReactNode;
     /** An admission answer (failure, approval, terminal) replaces the offer's body when present. */
     status?: React.ReactNode;
-    /** Whether a person is signed in here; `accountLabel` names that Account when it is known. */
+    /** Whether a person is signed in here; `accountLine` says who ("Signed in as Maya", or "Signed in"). */
     signedIn: boolean;
-    accountLabel: string | null;
+    accountLine: string | null;
+    /** One more line under who they are, about what joining does to this Account. */
+    notice?: string | null;
     /** The entry's own status sentence, read under the offer while nobody is signed in. */
     statusLine: string | null;
     onRetryPreview: () => void;
@@ -46,9 +48,9 @@ export const TeamInvitationOffer = React.memo(function TeamInvitationOffer(
   const preview = props.previewState.preview;
   // Who they are and where the invitation went: the signed-in Account, or the invited address and status.
   const identityLine =
-    (props.signedIn && props.accountLabel
+    (props.signedIn && props.accountLine
       ? [
-          t('teams.entry.signedInTo', { account: props.accountLabel }),
+          props.accountLine,
           preview.recipientEmailMask !== null
             ? t('teams.join.sentToInline', { email: preview.recipientEmailMask })
             : null,
@@ -90,6 +92,11 @@ export const TeamInvitationOffer = React.memo(function TeamInvitationOffer(
                 >
                   {identityLine}
                 </Text>
+                {props.notice ? (
+                  <Text testID="team-auth-entry-join-notice" variant="label" style={styles.offerIdentityText}>
+                    {props.notice}
+                  </Text>
+                ) : null}
               </View>
             ) : null}
             {props.actions}
@@ -101,44 +108,20 @@ export const TeamInvitationOffer = React.memo(function TeamInvitationOffer(
 });
 
 /**
- * The signed-in invitee's way in: one Join, and, when the Home offers a switch, a way to use
- * another Account. Rendered inside the entry surface's `WelcomeActionList`, which owns admission.
+ * Under a signed-in invitee's read offer, a quiet way to use another Account when the Home offers the switch. Join and Not now
+ * are the sheet's own answer; this stays in the body, under who they are. Rendered inside the entry surface's
+ * `WelcomeActionList`, which owns admission.
  */
-export function TeamInvitationJoinActions(
-  props: Readonly<{
-    joinTitle: string;
-    joinSubtitle?: string;
-    onJoin: () => void;
-    /** Under a read offer the switch is a quiet link; while the offer is still unread it is a card. */
-    offered: boolean;
-    onUseAnotherAccount?: () => void;
-  }>,
-) {
+export function TeamInvitationUseAnotherAccount(props: Readonly<{ onUseAnotherAccount: () => void }>) {
   return (
-    <>
-      <WelcomeActionCard
-        testID="team-auth-entry-join"
-        primary
-        iconName="caret-right"
-        title={props.joinTitle}
-        subtitle={props.joinSubtitle}
-        onPress={props.onJoin}
-      />
-      {props.onUseAnotherAccount ? (
-        <WelcomeActionCard
-          testID="team-auth-entry-use-another-account"
-          primary={false}
-          presentation={props.offered ? 'link' : undefined}
-          title={t('teams.join.useAnotherAccount')}
-          subtitle={
-            props.offered
-              ? t('teams.join.useAnotherAccountKeeps')
-              : t('teams.join.useAnotherAccountHint')
-          }
-          onPress={props.onUseAnotherAccount}
-        />
-      ) : null}
-    </>
+    <WelcomeActionCard
+      testID="team-auth-entry-use-another-account"
+      primary={false}
+      presentation="link"
+      title={t('teams.join.useAnotherAccount')}
+      subtitle={t('teams.join.useAnotherAccountKeeps')}
+      onPress={props.onUseAnotherAccount}
+    />
   );
 }
 

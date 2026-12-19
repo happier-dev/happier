@@ -107,6 +107,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s10,
     },
+    // The hosted window's own words, on the feed under the finder: what to do with the camera.
+    caption: {
+        position: 'absolute',
+        left: theme.space.s20,
+        right: theme.space.s20,
+        bottom: 18,
+        textAlign: 'center',
+        ...Typography.variant('body'),
+        color: theme.colors.overlay.secondaryForeground,
+    },
     cameraFooter: {
         position: 'absolute',
         left: theme.space.s20,
@@ -170,7 +180,13 @@ export interface QrCodeScannerViewProps {
     onScan: (data: string) => void | Promise<void>;
     /** Leaves the scanner. Omitted when the host already draws the way back (the welcome pane's chevron). */
     onCancel?: () => void;
+    /**
+     * Where the person can still leave the camera (paste a link, another way in). On a full-screen camera it rides the
+     * feed's foot; in a host-sized window it sits on the host's column under the window, never over the feed.
+     */
     footer?: React.ReactNode;
+    /** What to do with the camera, inside a host-sized window ("Point the camera at the code"). */
+    caption?: string;
     /** The live line under a hosted window ("Looking for a code…"): shown only while the camera is looking. */
     liveStatus?: React.ReactNode;
     testIDPrefix: string;
@@ -250,10 +266,12 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
     const footerStyle = embedded ? styles.embeddedFooter : styles.footer;
     const onCancel = props.onCancel;
     const cameraVisible = canUseCamera && permission?.granted === true;
+    const hosted = props.previewHeight != null;
+    const footerOverFeed = cameraVisible && !hosted;
     // Permission changes may move this footer, including while Back has focused one of its controls.
     const footer = props.footer ? (
-        <View key="scanner-footer" style={cameraVisible ? [styles.footer, styles.cameraFooter] : footerStyle}
-            pointerEvents={cameraVisible ? 'box-none' : undefined}>
+        <View key="scanner-footer" style={footerOverFeed ? [styles.footer, styles.cameraFooter] : footerStyle}
+            pointerEvents={footerOverFeed ? 'box-none' : undefined}>
             {props.footer}
         </View>
     ) : null;
@@ -441,8 +459,15 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
                 </View>
 
             </View>
-            {footer}
+            {props.caption && hosted ? (
+                <Text testID={`${props.testIDPrefix}-caption`} style={styles.caption}>{props.caption}</Text>
+            ) : null}
+            {footerOverFeed ? footer : null}
         </View>
     );
+    // A host-sized window keeps its footer on the host's column, under the window, as it does while the camera is refused.
+    if (hosted && footer) {
+        return <View style={styles.embeddedPermissions}>{preview}{props.liveStatus}{footer}</View>;
+    }
     return props.liveStatus ? <>{preview}{props.liveStatus}</> : preview;
 });

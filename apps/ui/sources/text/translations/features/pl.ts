@@ -18927,6 +18927,7 @@ const polish: TeamsTranslationRoot = {
             signInServiceOrigin: ({ service }: { service: string }) => `Zaloguj się przez ${service}`,
             signInServiceUnavailableOrigin: ({ service }: { service: string }) => `Logowanie przez ${service} jest niedostępne`,
             signedInTo: ({ account }: { account: string }) => `Zalogowano jako ${account}`,
+            signedIn: 'Zalogowano',
             unnamedAccount: 'Konto Happier',
             continueWith: ({ method }: { method: string }) => `Kontynuuj z ${method}`,
             providerUnavailableTitle: ({ method }: { method: string }) => `${method} jest niedostępne`,
@@ -19611,6 +19612,8 @@ const polish: TeamsTranslationRoot = {
         join: {
             previewLoading: 'Sprawdzamy to zaproszenie…',
             joinAction: ({ team }: { team: string }) => `Dołącz do ${team}`,
+            joining: 'Dołączanie…',
+            notNow: 'Nie teraz',
             joinWithCurrentAccount: 'Dołącz przy użyciu tego konta',
             addInvitedAddressNotice: ({ email }: { email: string }) => `${email} zostanie dodany do tego konta jako zweryfikowany adres.`,
             useAnotherAccount: 'Użyj innego konta',

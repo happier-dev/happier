@@ -44,7 +44,7 @@ import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDi
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
 import { useConnectFamilyGoHome } from '@/components/connectFamily/useConnectFamilyGoHome';
-import { resolveHomeNameOrHost } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { getActiveServerSnapshot, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
@@ -617,20 +617,26 @@ export default memo(function PublicShareViewerScreen() {
 
     // The connect family with the shared link at the end of the line: consent is its question, and a link that leads
     // nowhere is its problem, with one way on and Go to Home.
+    // The frame's own Back (the sheet's close when signed in): this route draws no bar of its own.
+    const leaveLink = () => safeRouterBack({ router, fallbackHref: '/' });
     if (problem) {
         const goHome = { testID: 'public-share-go-home', label: t('terminal.goToHome'), onPress: leaveHome };
         const retry = { testID: 'public-share-retry', label: t('surfaceState.tryAgain'), onPress: () => { void load(consentedRef.current); }, iconName: null };
         if (problem.kind === 'unavailable') {
+            // The Home by the same label Connect uses for it ("this Home" while it has no name), never its address.
+            const activeServerId = getActiveServerSnapshot().serverId;
+            const home = resolveHomeSentenceLabel(getServerProfileById(activeServerId), activeServerId);
             return (
                 <ConnectFamilyFrame
                     testID="public-share-home-unavailable"
                     end="link"
                     phase="problem"
                     problem
-                    title={t('welcome.homeUnreachableTitle', { home: resolveHomeNameOrHost(getServerProfileById(getActiveServerSnapshot().serverId)) })}
-                    subtitle={t('session.sharing.shareNotCheckedBody')}
+                    title={t('welcome.homeUnreachableTitle', { home })}
+                    subtitle={t('session.sharing.shareNotCheckedBody', { home })}
                     primary={retry}
                     secondary={goHome}
+                    onBack={leaveLink}
                 />
             );
         }
@@ -651,6 +657,7 @@ export default memo(function PublicShareViewerScreen() {
                 subtitle={problem.kind === 'gone' ? t('session.sharing.shareNotFoundBody') : problem.reason}
                 primary={canRetry ? retry : { ...goHome, iconName: null }}
                 secondary={canRetry ? goHome : undefined}
+                onBack={leaveLink}
             />
         );
     }
@@ -665,7 +672,8 @@ export default memo(function PublicShareViewerScreen() {
                 title={t('session.sharing.sharedBy', { name: ownerName })}
                 subtitle={t('session.sharing.consentDescription')}
                 primary={{ testID: 'public-share-accept', label: t('session.sharing.acceptAndView'), onPress: () => { void load(true); } }}
-                secondary={{ testID: 'public-share-cancel', label: t('common.cancel'), onPress: () => safeRouterBack({ router, fallbackHref: '/' }) }}
+                secondary={{ testID: 'public-share-cancel', label: t('common.cancel'), onPress: leaveLink }}
+                onBack={leaveLink}
             />
         );
     }
