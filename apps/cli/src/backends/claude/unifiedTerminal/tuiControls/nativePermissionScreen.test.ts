@@ -144,6 +144,27 @@ describe('native Claude permission presentation', () => {
         expect(parseClaudeNativePermissionScreen(SCREEN.replace('Do you want to proceed?', 'Which color?'))).toBeNull();
     });
 
+    it('recognizes the lowercase permission footer of Claude Code 2.1.353', () => {
+        // Real tmux capture at 108 columns, with only the command body shortened: an ask rule
+        // overriding auto mode leaves only Yes and No.
+        const screen = readFileSync(new URL('./__fixtures__/claude-2.1.353-permission-ask-rule.txt', import.meta.url), 'utf8');
+        expect(parseClaudeNativePermissionScreen(screen)).toMatchObject({
+            kind: 'tool',
+            explanation: expect.stringContaining('Rule Bash(git tag:*) from shared project settings overrides auto mode.'),
+            options: [{ label: 'Yes', focused: true }, { label: 'No', focused: false }],
+            amended: false,
+        });
+    });
+
+    it.each(['Esc to cancel · Tab to amend', 'tab to amend · esc to cancel'])(
+        'accepts a rewritten first choice only while the amendment hint is visible (%s)',
+        (footer) => {
+            const amended = SCREEN.replace('1. Yes\n', '1. Run the probe once\n').replace('Esc to cancel · Tab to amend', footer);
+            expect(parseClaudeNativePermissionScreen(amended)).toMatchObject({ kind: 'tool', amended: true });
+            expect(parseClaudeNativePermissionScreen(amended.replace(/ ?·? ?tab to amend ?·? ?/iu, ''))).toBeNull();
+        },
+    );
+
     it('exposes a terminal amendment so remote approval cannot silently replace it', () => {
         expect(parseClaudeNativePermissionScreen(SCREEN.replace('1. Yes\n', '1. Yes, probe clarification only\n'))?.amended).toBe(true);
     });

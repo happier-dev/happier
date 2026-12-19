@@ -19,7 +19,9 @@ function lastLineIndex(lines: readonly string[], pattern: RegExp): number {
 
 const PLAN_QUESTION = 'Claude has written up a plan and is ready to execute. Would you like to proceed?';
 // Claude Code 2.1.339 can put cancellation last. Pane width and focus can hide either hint.
-const TOOL_PERMISSION_FOOTER = /^\s*(?:Esc to cancel(?: · Tab to amend)?(?: · ctrl\+x r to report unwanted prompt)?|(?:Tab to amend · )?(?:ctrl\+x r to report unwanted prompt · )?Esc to cancel)\s*$/u;
+// Claude Code 2.1.353 writes the same hints in lowercase, so their case is not identity.
+const TOOL_PERMISSION_FOOTER = /^\s*(?:Esc to cancel(?: · Tab to amend)?(?: · ctrl\+x r to report unwanted prompt)?|(?:Tab to amend · )?(?:ctrl\+x r to report unwanted prompt · )?Esc to cancel)\s*$/iu;
+const TOOL_PERMISSION_AMEND_HINT = /\bTab to amend\b/iu;
 const READ_OUTSIDE_CHOICES = [
     'Yes, and keep allowing any reads outside the working directories',
     'No, and block reads outside the working directories from now on',
@@ -108,7 +110,7 @@ export function parseClaudeNativePermissionScreen(text: string): ClaudeNativePer
     } else if (options[options.length - 1]?.label !== 'No') return null;
     // Scope focus hides the amendment hint, and a long preview can push the heading
     // off-screen. Recognize the complete question/choices/footer independently of it.
-    if (!lines[footer]!.includes('Tab to amend')
+    if (!TOOL_PERMISSION_AMEND_HINT.test(lines[footer]!)
         && !/^Yes\b/u.test(options[0]!.label)) return null;
     return {
         kind: 'tool',
