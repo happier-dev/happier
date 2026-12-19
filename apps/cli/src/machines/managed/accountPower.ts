@@ -3,6 +3,7 @@ import { createManagedNativeObservationWait, executeManagedMachinePowerIntent,
 import { ManagedAdmissionOutputV1Schema, ManagedControlAdmissionInputV1Schema, ManagedControllerCurrentnessV1Schema,
     ManagedControllerMachineOutputV1Schema, ManagedControllerSubmitOutputV1Schema,
     type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedHomeStopV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { readCurrentAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
@@ -20,20 +21,25 @@ export async function executeCliManagedAccountPower(input: Readonly<{
     credentials: StoredCredentials;
     serverUrl: string;
     signal?: AbortSignal;
+    readMachine?(managedId: string): Promise<ManagedMachineV1 | null>;
     post<T>(path: string, body: unknown, schema: Readonly<{ parse(value: unknown): T }>, signal?: AbortSignal | null): Promise<T>;
 }>) {
     const port = input.context.hostReviewedChild;
     const requestId = input.context.actionRequestId;
-    if (!requestId || input.body.when === 'now' && !port) throw new ManagedMachineControllerError('admission_unavailable');
+    if (!requestId) throw new ManagedMachineControllerError('admission_unavailable');
+    if (input.body.when === 'now' && !port) {
+        const machine = input.body.intent === 'stop' ? await input.readMachine?.(input.body.managedId) : null;
+        if (!machine || !isManagedHomeStopV1(machine, input.body)) throw new ManagedMachineControllerError('admission_unavailable');
+    }
     const request = ManagedControlAdmissionInputV1Schema.parse({ action: 'machines.managed.power.set', input: input.body, requestId });
-    const hydrator = createManagedPresetHydrator(input);
     const rawAdmission = await input.post('admit-control', request, ManagedAdmissionOutputV1Schema);
     // Home retains the deferred intent; the existing controller/guest drain
     // reconciler submits its native effect when activity has settled.
-    if (input.body.when === 'after-idle') return ManagedIntentResultSchema.parse({
+    if (input.body.when === 'after-idle' || isManagedHomeStopV1(rawAdmission.machine, input.body)) return ManagedIntentResultSchema.parse({
         kind: 'accepted', managedId: rawAdmission.machine.id, intentRevision: rawAdmission.machine.intentRevision,
         ...(input.context.operationAcceptance ? { operation: { operationId: input.context.operationAcceptance.operationId } } : {}),
     });
+    const hydrator = createManagedPresetHydrator(input);
     const admitted = await openManagedPresetCarrier(rawAdmission, hydrator, input.signal);
     let machine = admitted.machine;
     if (machine.controller) throw new ManagedMachineControllerError('controller_unavailable');

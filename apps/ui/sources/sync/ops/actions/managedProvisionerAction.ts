@@ -1,6 +1,7 @@
-import { MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { prepareManagedAcquireProvisionerAdmissionV1, prepareManagedPowerProvisionerAdmissionV1, executeManagedProvisionerDiscovery, projectAccountManagedProvisioners,
     type ManagedProvisionerDiscoveryEntry } from '@happier-dev/cli-common/machines/managed/provisioners';
+import { isManagedHomeStopV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ActionExecutorDeps, ActionExecutorContext, ActionExecuteFailure, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -186,7 +187,8 @@ export async function prepareUiManagedProvisionerAdmission(
             const structural = unwrapManagedMachineReadV1(read);
             if (structural.id !== input.managedId || structural.homeId !== input.homeId)
                 return { ok: false as const, errorCode: 'managed_response_invalid', error: 'managed_response_invalid' };
-            if (structural.controller) return null;
+            if (structural.controller || (request.actionId === MANAGED_POWER_SET_ACTION_ID_V1
+                && 'intent' in input && isManagedHomeStopV1(structural, input))) return null;
             const [opened] = await openManagedMachineReadSnapshots(account.accountLifetime.scope, [read], request.context.signal);
             account.assertCurrent();
             if (!opened?.launch) return { ok: false as const, errorCode: 'content_unavailable', error: 'content_unavailable' };

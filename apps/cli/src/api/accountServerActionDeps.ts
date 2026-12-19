@@ -1585,7 +1585,16 @@ export function createAccountServerActionDeps(input: Readonly<{
             ? await (await import('@/machines/managed/accountResize')).executeCliManagedAccountResize({ ...execution, body: ManagedMachineActionInputSchemasV1[MANAGED_RESIZE_ACTION_ID_V1].parse(body) })
             : actionId === MANAGED_DELETE_ACTION_ID_V1
             ? await (await import('@/machines/managed/accountDelete')).executeCliManagedAccountDelete({ ...execution, body: ManagedMachineActionInputSchemasV1[MANAGED_DELETE_ACTION_ID_V1].parse(body) })
-            : await (await import('@/machines/managed/accountPower')).executeCliManagedAccountPower({ ...execution, body: ManagedMachineActionInputSchemasV1['machines.managed.power.set'].parse(body) });
+            : await (await import('@/machines/managed/accountPower')).executeCliManagedAccountPower({
+                ...execution, body: ManagedMachineActionInputSchemasV1['machines.managed.power.set'].parse(body),
+                readMachine: async managedId => {
+                    const read = await requestManagedMachineAction(MANAGED_GET_ACTION_ID_V1, { homeId, managedId });
+                    const parsed = ManagedMachineActionOutputSchemasV1[MANAGED_GET_ACTION_ID_V1].safeParse(read);
+                    if (!parsed.success) return null;
+                    const machine = unwrapManagedMachineReadV1(parsed.data);
+                    return machine.homeId === homeId && machine.id === managedId ? machine : null;
+                },
+            });
         } catch (error) {
           if (error instanceof ManagedMachineControllerError) return error.toActionFailure(actionId);
           throw error;

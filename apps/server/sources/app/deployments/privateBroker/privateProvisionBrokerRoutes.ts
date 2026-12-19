@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 
@@ -18,6 +19,8 @@ import {
     PrivateProvisionBrokerArmV1Schema,
     PrivateProvisionBrokerArmWithdrawalReceiptV1Schema,
     PrivateProvisionBrokerArmWithdrawalV1Schema,
+    PrivateProvisionBrokerFundingRequestV1Schema,
+    PrivateProvisionBrokerFundingTermsV1Schema,
     PrivateProvisionBrokerLifecycleRequestV1Schema,
     PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
     PrivateProvisionBrokerOperationCompletionV1Schema,
@@ -28,6 +31,7 @@ import {
     verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
     type PrivateProvisionBrokerArmV1,
     type PrivateProvisionBrokerArmWithdrawalReceiptV1,
+    type PrivateProvisionBrokerFundingRequestV1,
     type PrivateProvisionBrokerOperationReceiptV1,
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
@@ -48,6 +52,7 @@ const withdrawalRequestSchema = z.strictObject({ withdrawal: PrivateProvisionBro
 const requestSchema = z.union([armRequestSchema, withdrawalRequestSchema]);
 const operationRequestSchema = z.union([
     PrivateProvisionBrokerOperationRequestV1Schema,
+    PrivateProvisionBrokerFundingRequestV1Schema,
     PrivateProvisionBrokerOperationCompletionV1Schema,
     PrivateProvisionBrokerLifecycleRequestV1Schema,
 ]);
@@ -183,7 +188,7 @@ async function verifyStoredProvisionReceipt(result: unknown, arm: PrivateProvisi
     return stored.success && await verifyPrivateProvisionBrokerOperationReceiptV1(stored.data, arm) ? stored.data : null;
 }
 
-function exactProvisionRequest(arm: PrivateProvisionBrokerArmV1, request: PrivateProvisionBrokerOperationRequestV1): boolean {
+function exactProvisionRequest(arm: PrivateProvisionBrokerArmV1, request: PrivateProvisionBrokerOperationRequestV1 | PrivateProvisionBrokerFundingRequestV1): boolean {
     return request.brokerId === arm.brokerId && request.armId === arm.armId && request.operationId === arm.operationId
         && request.triggerId === arm.triggerId && request.runId === arm.runId && request.managedId === arm.managedId
         && arm.trigger.schedule.kind === 'once' && request.occurrence.kind === 'schedule'
@@ -210,6 +215,7 @@ function operationDigest(arm: PrivateProvisionBrokerArmV1, request: PrivateProvi
         triggerId: arm.triggerId,
         occurrence: request.occurrence,
         providerLaunchDigest: arm.launchDigest,
+        leaseExpiresAt: request.leaseExpiresAt,
         reservation: fundingGrant,
     }))}`;
 }
@@ -312,10 +318,11 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         const authenticatedHome = settings.authenticatedHome(request);
         if (!authenticatedHome) return reply.code(403).send(brokerUnavailable());
         const selector = { brokerId: settings.brokerId, armId: operation.armId };
-        const admission = operation.operation === 'managed.provision'
+        const isProvisionAdmission = operation.operation === 'managed.provision' || operation.operation === 'managed.provision.funding';
+        const admission = isProvisionAdmission
             ? await settings.store.readProvisionAdmission(selector).catch(() => null)
             : undefined;
-        const current = operation.operation === 'managed.provision'
+        const current = isProvisionAdmission
             ? admission
             : await settings.store.readPinnedArm(selector).catch(() => null);
         if (current === null) return reply.code(503).send(brokerUncertain());
@@ -324,7 +331,7 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         const arm = parsePinnedArm(current.arm.serializedArm);
         if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
 
-        if (operation.operation !== 'managed.provision') {
+        if (operation.operation !== 'managed.provision' && operation.operation !== 'managed.provision.funding') {
             if (!exactOperationCorrelation(arm, operation)) return reply.code(403).send(brokerUnavailable());
             const persisted = await settings.store.readProvisionOperation({ brokerId: settings.brokerId, operationId: operation.operationId })
                 .catch(() => null);
@@ -360,7 +367,8 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                             signal: abort.signal,
                             fetchProvider: settings.fetchProvider ?? globalThis.fetch,
                         });
-                    } catch {
+                    } catch (error) {
+                        if (error instanceof ManagedMachineNativeRefusal) return reply.code(409).send(brokerFailure(error.code));
                         return reply.code(503).send(brokerUncertain());
                     }
                     if (!completed) return reply.code(409).send(brokerUnavailable());
@@ -393,15 +401,19 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         if (current.withdrawn) return reply.code(403).send(brokerUnavailable());
         if (!exactProvisionRequest(arm, operation)) return reply.code(403).send(brokerUnavailable());
         if (Date.now() < arm.trigger.schedule.scheduledAt) return reply.code(409).send(brokerUnavailable());
+        const fundingGrant = admission?.fundingGrant;
+        if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId) {
+            return reply.code(409).send(brokerUnavailable());
+        }
+        if (operation.operation === 'managed.provision.funding') {
+            const { resourceTier, maxLeaseSeconds } = fundingGrant;
+            return PrivateProvisionBrokerFundingTermsV1Schema.parse({ resourceTier, maxLeaseSeconds });
+        }
         const enrollment = admission?.enrollment;
         if (!enrollment || enrollment.homeId !== arm.homeId || enrollment.accountId !== arm.accountId
             || !matchesBrokerKey(enrollment, settings.key)
             || !await verifiesArm(arm, enrollment.accountSigningPublicKey)) {
             return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
-        }
-        const fundingGrant = admission?.fundingGrant;
-        if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId) {
-            return reply.code(409).send(brokerUnavailable());
         }
         const material = await openFundedEscrow({ arm, key: settings.key, fundingGrant });
         if (!material) return reply.code(409).send(brokerUnavailable());
@@ -421,8 +433,10 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             scheduledFor: operation.occurrence.scheduledFor,
             operationId: operation.operationId,
             digest: operationDigest(arm, operation, fundingGrant),
+            leaseExpiresAt: operation.leaseExpiresAt,
             reservation: fundingGrant,
-        }).catch(() => null);
+        }).catch(() => undefined);
+        if (consumed === undefined) return reply.code(503).send(brokerUncertain());
         if (!consumed) return reply.code(403).send(brokerUnavailable());
         if (consumed.kind === 'replay') {
             return await verifyStoredProvisionReceipt(consumed.result, arm) ?? reply.code(503).send(brokerUncertain());
@@ -445,10 +459,11 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                     signal: abort.signal,
                     fetchProvider: settings.fetchProvider ?? globalThis.fetch,
                 });
-            } catch {
+            } catch (error) {
+                if (error instanceof ManagedMachineNativeRefusal) return reply.code(409).send(brokerFailure(error.code));
                 return reply.code(503).send(brokerUncertain());
             }
-            if (!receipt) return reply.code(409).send(brokerUnavailable());
+            if (!receipt) return reply.code(503).send(brokerUncertain());
             if (await settings.store.settleProvision(operation.operationId, receipt).catch(() => false)) return receipt;
             // A concurrent finisher or lost UPDATE acknowledgement can leave a different durable receipt.
             const durable = await settings.store.readOutcome(operation.operationId).catch(() => undefined);

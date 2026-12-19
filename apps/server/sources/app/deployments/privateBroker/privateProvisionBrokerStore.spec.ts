@@ -18,6 +18,7 @@ describe('private provision broker store', () => {
         const armId = randomUUID();
         const occurrenceAt = Date.UTC(2027, 0, 1, 0, 0, 0);
         const operationId = randomUUID();
+        const leaseExpiresAt = admittedAt + 90_000;
         const reservation = {
             providerId: 'e2b',
             e2bTemplateId: 'broker-funded-template',
@@ -49,17 +50,17 @@ describe('private provision broker store', () => {
             const first = await store.consumeProvision({
                 brokerId, homeId, accountId, fundingGrantId, armId,
                 automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
-                scheduledFor: occurrenceAt, operationId, digest: 'first-request', reservation,
+                scheduledFor: occurrenceAt, leaseExpiresAt, operationId, digest: 'first-request', reservation,
             });
             expect(first).toMatchObject({
                 kind: 'consumed',
                 arm: { armId, fundingGrantId, serializedArm: JSON.stringify({ armId, private: 'broker-only' }) },
                 fundingGrant: { fundingGrantId, billingAdjustmentKey: 'operator-grant-a', ...reservation },
-                expiresAt: admittedAt + reservation.maxLeaseSeconds * 1_000,
+                expiresAt: leaseExpiresAt,
             });
 
             await expect(store.readProvisionOperation({ brokerId, operationId })).resolves.toMatchObject({
-                expiresAt: admittedAt + reservation.maxLeaseSeconds * 1_000,
+                expiresAt: leaseExpiresAt,
                 fundingGrant: { e2bTemplateId: reservation.e2bTemplateId },
             });
 
@@ -69,7 +70,7 @@ describe('private provision broker store', () => {
             await expect(store.consumeProvision({
                 brokerId, homeId, accountId, fundingGrantId, armId,
                 automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
-                scheduledFor: occurrenceAt, operationId, digest: 'first-request', reservation,
+                scheduledFor: occurrenceAt, leaseExpiresAt, operationId, digest: 'first-request', reservation,
             })).resolves.toMatchObject({ kind: 'in_progress', arm: { armId }, fundingGrant: { fundingGrantId } });
 
             // A retry cannot substitute a different E2B template under the same signed
@@ -77,7 +78,7 @@ describe('private provision broker store', () => {
             await expect(store.consumeProvision({
                 brokerId, homeId, accountId, fundingGrantId, armId,
                 automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
-                scheduledFor: occurrenceAt, operationId, digest: 'first-request',
+                scheduledFor: occurrenceAt, leaseExpiresAt, operationId, digest: 'first-request',
                 reservation: { ...reservation, e2bTemplateId: 'different-template' },
             })).resolves.toBeNull();
 
@@ -85,7 +86,7 @@ describe('private provision broker store', () => {
             await expect(store.consumeProvision({
                 brokerId, homeId, accountId, fundingGrantId, armId,
                 automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
-                scheduledFor: occurrenceAt, operationId: randomUUID(), digest: 'competing-request', reservation,
+                scheduledFor: occurrenceAt, leaseExpiresAt, operationId: randomUUID(), digest: 'competing-request', reservation,
             })).resolves.toBeNull();
 
             const receipt = { kind: 'bound', nativeResource: { sandboxId: 'sandbox-a' } };
@@ -96,7 +97,7 @@ describe('private provision broker store', () => {
             await expect(store.consumeProvision({
                 brokerId, homeId, accountId, fundingGrantId, armId,
                 automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
-                scheduledFor: occurrenceAt, operationId, digest: 'first-request', reservation,
+                scheduledFor: occurrenceAt, leaseExpiresAt, operationId, digest: 'first-request', reservation,
             })).resolves.toEqual({ kind: 'replay', result: receipt });
 
             // The durable receipt is scoped to the exact signed occurrence. Reusing an
@@ -104,14 +105,14 @@ describe('private provision broker store', () => {
             await expect(store.consumeProvision({
                 brokerId, homeId, accountId, fundingGrantId, armId,
                 automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
-                scheduledFor: occurrenceAt + 60_000, operationId, digest: 'first-request', reservation,
+                scheduledFor: occurrenceAt + 60_000, leaseExpiresAt, operationId, digest: 'first-request', reservation,
             })).resolves.toBeNull();
 
             // The grant is a one-reservation permit, not a private wallet/counter.
             await expect(store.consumeProvision({
                 brokerId, homeId, accountId, fundingGrantId, armId,
                 automationId: 'automation-a', templateVersion: 4, triggerId: 'trigger-a',
-                scheduledFor: occurrenceAt + 60_000, operationId: randomUUID(), digest: 'second-occurrence', reservation,
+                scheduledFor: occurrenceAt + 60_000, leaseExpiresAt, operationId: randomUUID(), digest: 'second-occurrence', reservation,
             })).resolves.toBeNull();
         } finally {
             await pool.end();
@@ -147,7 +148,7 @@ describe('private provision broker store', () => {
             await store.settleWithdrawal({ brokerId, armId }, receipt);
             await expect(store.consumeWithdrawal(selector)).resolves.toEqual({ kind: 'replay', result: receipt });
             await expect(store.consumeProvision({ ...selector, scheduledFor: Date.UTC(2027, 0, 1), operationId: randomUUID(),
-                digest: 'withdrawn-arm', reservation })).resolves.toBeNull();
+                digest: 'withdrawn-arm', leaseExpiresAt: Date.UTC(2027, 0, 1, 0, 5), reservation })).resolves.toBeNull();
         } finally {
             await pool.end();
             await storage.close();

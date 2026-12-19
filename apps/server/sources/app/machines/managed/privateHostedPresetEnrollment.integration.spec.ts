@@ -22,6 +22,7 @@ import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machine
 
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
+import { recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -36,7 +37,7 @@ describe('Private hosted preset enrollment', () => {
     it.each(['new', 'stopped', 'refused'] as const)('uses only the selected Broker to start the scoped Home guest (%s)', async (guestState) => {
         const homeId = `srv_${'r'.repeat(32)}`;
         const harness = await createLightSqliteHarness({ tempDirPrefix: 'private-hosted-enrollment-',
-            initAuth: true, initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: homeId } });
+            initAuth: true, initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CLOUD_SANDBOX_POOL_ENABLED: 'true' } });
         const recoverySecret = new Uint8Array(32).fill(93);
         const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
         const delegateSigningSeed = randomBytes(32);
@@ -115,7 +116,13 @@ describe('Private hosted preset enrollment', () => {
             if (!installationBinding || !originProof) throw new Error('Expected the broker-signed guest proofs');
             const { installationId, installationEd25519Pk: _ed, installationXWingPk: _xwing, ...runScope } = scope;
             const nativeResource = { sandboxId: 'exact-native-guest' };
-            const expiresAt = scheduledAt + 300_000;
+            const maxLeaseSeconds = 300;
+            const expiresAt = scheduledAt + maxLeaseSeconds * 1_000;
+            const pool = { providerRates: { e2b: 0.4 }, globalDailyLimitUsd: 50, maxLeaseSeconds, now: () => new Date(scheduledAt) };
+            const resourceTier = 'standard_2vcpu_4gb';
+            await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+                accountId, kind: 'purchased', credits: 10_000, key: 'private-enrollment-test-credit',
+            }));
             const body = { v: 1 as const, brokerId: arm.brokerId, armId: arm.armId, runId, managedId,
                 operationId: arm.operationId, triggerId: arm.triggerId,
                 occurrence, expiresAt,
@@ -138,6 +145,9 @@ describe('Private hosted preset enrollment', () => {
             }
             expect(await db.machine.findUnique({ where: { id: machineId } })).toBeNull();
             if (guestState === 'stopped') {
+                // The replay began before enrollment and already owns its credit hold.
+                await reserveHostedSandboxLease({ ...pool, now: pool.now(), accountId, managedMachineId: managedId,
+                    provider: 'e2b', resourceTier, funding });
                 await enroll();
                 await db.managedMachine.update({ where: { id: managedId }, data: {
                     observation: { availability: 'present', power: 'stopped', observedAt: Date.now() },
@@ -150,6 +160,7 @@ describe('Private hosted preset enrollment', () => {
                 expect(url.href).toBe(`https://private-broker.test${PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1}`);
                 expect(new Headers(init.headers).get('authorization')).toBe('Bearer worker-submit-token');
                 const request = JSON.parse(String(init.body));
+                if (request.operation === 'managed.provision.funding') return Response.json({ resourceTier, maxLeaseSeconds });
                 if (request.operation === 'managed.provision') {
                     if (guestState === 'refused') return Response.json({ ok: false, error: 'provider_unavailable',
                         errorCode: 'provider_unavailable' }, { status: 409 });
@@ -166,7 +177,7 @@ describe('Private hosted preset enrollment', () => {
             vi.stubGlobal('fetch', brokerCalls);
             const workerErrors: unknown[] = [];
             const worker = startHostedPresetWorker({
-                serverRole: 'all', onError: error => workerErrors.push(error),
+                serverRole: 'all', onError: error => workerErrors.push(error), sandboxPool: pool,
                 provisionSandbox: async () => { throw new Error('Public provider must not handle this allocation'); },
             });
             try {
@@ -181,11 +192,13 @@ describe('Private hosted preset enrollment', () => {
                     state: 'failed', errorCode: 'provider_unavailable',
                 });
                 expect(await db.machine.findUnique({ where: { id: machineId } })).toBeNull();
-                expect(await db.hostedSandboxLease.count({ where: { managedMachineId: managedId } })).toBe(0);
+                expect(await db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } }))
+                    .toMatchObject({ status: 'reserved', settledCredits: 0 });
                 const workerRequests = readBrokerRequests();
                 const exactCleanup = { operation: 'managed.lifecycle', intent: 'cleanup', managedId, operationId: arm.operationId };
                 expect(workerRequests).toEqual([
-                    expect.objectContaining({ operation: 'managed.provision', managedId, operationId: arm.operationId }),
+                    expect.objectContaining({ operation: 'managed.provision.funding', managedId, operationId: arm.operationId }),
+                    expect.objectContaining({ operation: 'managed.provision', managedId, operationId: arm.operationId, leaseExpiresAt: expiresAt }),
                     expect.objectContaining(exactCleanup),
                 ]);
                 await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
@@ -202,13 +215,17 @@ describe('Private hosted preset enrollment', () => {
                 return;
             }
             expect(workerErrors).toEqual([]);
+            expect(await db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } }))
+                .toMatchObject({ status: 'running', expiresAt: new Date(expiresAt), providerResourceId: nativeResource.sandboxId });
             const registration = await enroll();
             expect(registration).toMatchObject({ managedId, enrolledMachineId: machineId, installationId,
                 nativeRegistration: { kind: 'hosted', installationBinding, token: expect.any(String) } });
             const brokerCorrelation = { v: 1, brokerId: arm.brokerId, armId: arm.armId, runId, managedId, operationId: arm.operationId };
             expect(readBrokerRequests()).toEqual([
                 ...(guestState === 'stopped' ? [{ ...brokerCorrelation, operation: 'managed.lifecycle', intent: 'start' }] : []),
-                { ...brokerCorrelation, operation: 'managed.provision', triggerId: arm.triggerId, occurrence: body.occurrence },
+                ...(guestState === 'new' ? [{ ...brokerCorrelation, operation: 'managed.provision.funding',
+                    triggerId: arm.triggerId, occurrence: body.occurrence }] : []),
+                { ...brokerCorrelation, operation: 'managed.provision', triggerId: arm.triggerId, occurrence: body.occurrence, leaseExpiresAt: expiresAt },
                 { ...brokerCorrelation, operation: 'managed.provision.complete', token: expect.any(String),
                     intentRevision: registration.nativeRegistrationIntentRevision },
             ]);

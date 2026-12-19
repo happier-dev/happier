@@ -19,6 +19,18 @@ const resourceSizes = {
     '16vcpu_32gb': HOSTED_COMPUTE_SIZES.xlarge,
 } as const;
 export type SandboxResourceTier = keyof typeof resourceSizes;
+/** The ledger records the same fixed resource identity for acquisition and cleanup. */
+export function extractHostedSandboxProviderResourceId(nativeResource: unknown, fallback: string): string {
+    if (nativeResource && typeof nativeResource === 'object' && !Array.isArray(nativeResource)) {
+        const record = nativeResource as Record<string, unknown>;
+        for (const key of ['sandboxId', 'id', 'machineId', 'resourceId'] as const) {
+            const value = record[key];
+            if (typeof value === 'string' && value.trim().length > 0) return value;
+        }
+    }
+    return fallback;
+}
+
 const hostedComputeSizeToTier = {
     small: 'standard_2vcpu_4gb',
     standard: 'large_4vcpu_8gb',

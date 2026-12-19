@@ -18,6 +18,7 @@ import { RestrictedArmingDelegationV1Schema } from '../../deployments/machineSec
 import { MachineInstallationBindingV2Schema } from '../identity/machineInstallationBindingV1.js';
 import { MachineInstallationPublicFactsV1Schema } from '../identity/installationKeySchemas.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../peer/mediation/strictBase64Url.js';
+import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { AcquireResultV1Schema } from './providerFactsV1.js';
 
 export const PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 = '/v1/private/managed-machines/arm';
@@ -222,8 +223,19 @@ const operationCorrelation = () => ({
   managedId: DeploymentIdentifierV1Schema,
 });
 
+export const PrivateProvisionBrokerFundingRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...operationCorrelation(), operation: z.literal('managed.provision.funding'),
+}));
+export type PrivateProvisionBrokerFundingRequestV1 = z.infer<typeof PrivateProvisionBrokerFundingRequestV1Schema>;
+
+export const PrivateProvisionBrokerFundingTermsV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceTier: z.string().check(z.minLength(1)),
+  maxLeaseSeconds: z.number().check(z.int(), z.positive()),
+}));
+
 export const PrivateProvisionBrokerOperationRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...operationCorrelation(), operation: z.literal('managed.provision'),
+  leaseExpiresAt: z.number().check(z.int(), z.positive()),
 }));
 export type PrivateProvisionBrokerOperationRequestV1 = z.infer<typeof PrivateProvisionBrokerOperationRequestV1Schema>;
 
@@ -267,13 +279,14 @@ const lifecycleCorrelation = () => ({
 export const PrivateProvisionBrokerLifecycleRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...lifecycleCorrelation(),
   operation: z.literal('managed.lifecycle'),
-  intent: z.enum(['start', 'cleanup']),
+  intent: z.enum(['start', 'stop', 'cleanup']),
 }));
 export type PrivateProvisionBrokerLifecycleRequestV1 = z.infer<typeof PrivateProvisionBrokerLifecycleRequestV1Schema>;
 
 export const PrivateProvisionBrokerLifecycleResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ state: z.literal('started') }),
-  z.strictObject({ state: z.literal('cleaned') }),
+  z.strictObject({ state: z.literal('stopped') }),
+  z.strictObject({ state: z.literal('cleaned'), providerResource: z.optional(StrictJsonValueSchema) }),
   z.strictObject({ state: z.literal('cleanup_pending'), reason: z.literal('private_allocation_active') }),
 ]));
 export type PrivateProvisionBrokerLifecycleResultV1 = z.infer<typeof PrivateProvisionBrokerLifecycleResultV1Schema>;

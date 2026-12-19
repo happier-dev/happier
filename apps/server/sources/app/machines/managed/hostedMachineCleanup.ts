@@ -18,7 +18,7 @@ import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
+import { extractHostedSandboxProviderResourceId, recordHostedSandboxResourceInTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
 import { openHostedProvider, openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
@@ -142,11 +142,19 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
         managedMachineId: string;
         endedAt: Date;
         activeStatus: 'settled' | 'hibernated';
+        confirmedProviderResource?: unknown;
     }>,
 ): Promise<void> {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
     if (!lease || (lease.status !== 'reserved' && lease.status !== 'running')) return;
-    await settleLoadedHostedSandboxLeaseInTx(tx, lease, {
+    let providerResourceId = lease.providerResourceId;
+    if (lease.status === 'reserved' && providerResourceId === null && isJsonObject(input.confirmedProviderResource)) {
+        providerResourceId = extractHostedSandboxProviderResourceId(input.confirmedProviderResource, input.managedMachineId);
+        await recordHostedSandboxResourceInTx(tx, {
+            leaseId: lease.id, fenceToken: lease.fenceToken, providerResourceId, resource: input.confirmedProviderResource,
+        });
+    }
+    await settleLoadedHostedSandboxLeaseInTx(tx, { ...lease, providerResourceId }, {
         fenceToken: lease.fenceToken,
         endedAt: input.endedAt,
         status: lease.status === 'running' ? input.activeStatus : 'failed',
@@ -158,6 +166,11 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
     if (!snapshot.success || snapshot.data.t !== 'encrypted') return false;
     const result = await submitPrivateProvisionLifecycle(row, 'cleanup', io.signal);
     if (result.state !== 'cleaned') return false;
+
+    const endedAt = (io.now ?? (() => new Date()))();
+    await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+        managedMachineId: row.id, endedAt, activeStatus: 'settled', confirmedProviderResource: result.providerResource,
+    }));
 
     const target = { homeId: row.homeId, managedId: row.id };
     const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';
@@ -174,7 +187,7 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
         ...correlation,
         presetContent: snapshot.data,
         result: { kind: 'confirmed' },
-        observation: { availability: 'absent', storage: 'lost', observedAt: (io.now ?? (() => new Date()))().getTime() },
+        observation: { availability: 'absent', storage: 'lost', observedAt: endedAt.getTime() },
     });
     return reported.machine.allocation === 'confirmed-absent';
 }

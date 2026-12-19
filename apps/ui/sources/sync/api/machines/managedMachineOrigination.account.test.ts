@@ -3,6 +3,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { recordPresentUserApprovalV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
@@ -80,6 +81,53 @@ describe('Account managed creation through the app Action executor', () => {
             expect(result).toEqual({ ok: true, result: read });
             expect(requests).toEqual([{ action: actionId, input, requestId }]);
         }
+    });
+
+    it('routes Stop for a Home-managed encrypted guest without foreground provider access', async () => {
+        const serverUrl = 'https://account-managed-home-stop.test';
+        const homeId = 'srv_account_managed_home_stop';
+        const profile = await upsertAndActivateServer({ serverUrl });
+        await setServerProfileIdentityForUrl(serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, {
+            token: createAccountTokenForTests('owner', { currentAccount: true }),
+        });
+        const machine = { id: 'guest', homeId, custodianAccountId: 'owner', allocation: 'bound', creationState: 'active',
+            enrolledMachineId: 'installation-machine', homeStop: true, desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            preset: { id: 'private-preset', revision: 1, contentEncryptionMode: 'e2ee' } };
+        const presetContent = { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64)) }, recipientEnvelope: null };
+        const requests: unknown[] = [];
+        setRuntimeFetch(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/actions/get')) return Response.json({ machine, presetContent });
+            if (path.endsWith('/admit-control')) {
+                requests.push(JSON.parse(String(init?.body)));
+                return Response.json({ machine: { ...machine, desired: 'stop', intentRevision: 5 },
+                    presetContent: { content: presetContent.content, recipients: [] }, replayed: false });
+            }
+            throw new Error(`Unexpected foreground request: ${path}`);
+        });
+        onTestFinished(resetRuntimeFetch);
+        const account = await captureLazyActionAccountContext(profile.id);
+        onTestFinished(() => account.dispose());
+        const actionId = MANAGED_POWER_SET_ACTION_ID_V1;
+        const input = { homeId, managedId: machine.id, expectedRevision: 4, intent: 'stop', when: 'now' } as const;
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            prepareHostReviewedChildren: request => prepareUiManagedProvisionerAdmission(request, account),
+            managedMachineAction: async request => {
+                const result = await executeManagedMachineNativeAction({ account, ...request });
+                return result.ok ? result.result : result;
+            },
+        }));
+        const requestId = 'stop-private-guest';
+        const context = bindPresentUserActionConfirmation(actionId, input, {
+            surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner', serverId: profile.id, serverIdentityId: homeId,
+            actionRequestId: requestId, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
+        });
+        const result = await executor.execute(actionId, input, context);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
+            result: { kind: 'accepted', managedId: machine.id, intentRevision: 5 } });
+        expect(requests).toEqual([{ action: actionId, input, requestId }]);
     });
 
     it('preserves the typed unsupported dimension from an admitted Account resize', async () => {

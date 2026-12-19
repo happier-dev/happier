@@ -158,6 +158,7 @@ export type PrivateProvisionConsumeInput = PrivateProvisionArmSelector & Readonl
     scheduledFor: number;
     operationId: string;
     digest: string;
+    leaseExpiresAt: number;
     reservation: PrivateProvisionReservation;
 }>;
 export type PrivateProvisionPersistedOperation = Readonly<{
@@ -525,7 +526,9 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             wholePositive(input.templateVersion, 'templateVersion');
             wholePositive(input.scheduledFor, 'scheduledFor');
             assertReservation(input.reservation);
-            const expiresAt = allocationExpiresAt(now(), input.reservation.maxLeaseSeconds);
+            wholePositive(input.leaseExpiresAt, 'leaseExpiresAt');
+            const admittedAt = now();
+            const expiresAt = Math.min(input.leaseExpiresAt, allocationExpiresAt(admittedAt, input.reservation.maxLeaseSeconds));
             const { rows } = await pool.query<ArmRow & FundingRow>(`WITH active AS (
                 SELECT a.broker_id, a.home_id, a.account_id, a.funding_grant_id, a.arm_id, a.automation_id,
                     a.template_version, a.trigger_id, a.serialized_arm, a.withdrawn, f.billing_adjustment_key,
@@ -539,7 +542,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                     AND a.arm_id = $5 AND a.automation_id = $6 AND a.template_version = $7 AND a.trigger_id = $8
                     AND NOT a.withdrawn AND NOT f.withdrawn AND f.provider_id = $12 AND f.resource_tier = $13
                     AND f.rate_micros_per_hour = $14 AND f.max_lease_seconds = $15 AND f.reserved_credits = $16 AND f.max_spend_micros = $17
-                    AND p.e2b_template_id = $18
+                    AND p.e2b_template_id = $18 AND $19::bigint > $20::bigint
                 FOR UPDATE OF a, f
             ), consumed AS (
                 INSERT INTO broker_provision_operation (
@@ -553,7 +556,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                 input.templateVersion, input.triggerId, input.scheduledFor, input.operationId, input.digest,
                 input.reservation.providerId, input.reservation.resourceTier, input.reservation.rateMicrosPerHour,
                 input.reservation.maxLeaseSeconds, input.reservation.reservedCredits, input.reservation.maxSpendMicros,
-                input.reservation.e2bTemplateId, expiresAt,
+                input.reservation.e2bTemplateId, expiresAt, admittedAt,
             ]);
             if (rows[0]) return { kind: 'consumed', arm: armFromRow(rows[0]), fundingGrant: fundingFromRow(rows[0]), expiresAt };
             const previous = await readOperation(input.operationId);

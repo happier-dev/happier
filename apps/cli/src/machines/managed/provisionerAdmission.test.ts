@@ -6,8 +6,10 @@ import {
   type ApprovalRequestV2,
 } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions';
+import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { executeCliManagedAccountPower } from './accountPower';
 import { prepareCliManagedProvisionerAdmission } from './provisionerAdmission';
-import { ManagedGetOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedGetOutputV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { GuestCliIdentityV1Schema } from '@happier-dev/protocol/features';
 import { executeManagedMachinePolicyAction } from '@/daemon/startup/managedMachinePolicyAction';
@@ -39,6 +41,31 @@ it.each(['machines.managed.bootstrap.retry', 'machines.managed.delete'] as const
   expect(await prepare()).toBeNull();
   expect(await prepare(true)).toBeNull();
   expect(features).not.toHaveBeenCalled();
+});
+
+it('passes Home-managed Stop to admission without opening an encrypted preset', async () => {
+  const machine = { id: 'managed', homeId: 'home', custodianAccountId: 'owner', homeStop: true,
+    preset: { id: 'preset', revision: 0, contentEncryptionMode: 'e2ee' }, enrolledMachineId: 'guest',
+    allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 2,
+    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as const;
+  const presetContent = { content: { t: 'encrypted', c: Buffer.alloc(48).toString('base64') }, recipientEnvelope: null };
+  const structural = unwrapManagedMachineReadV1(ManagedGetOutputV1Schema.parse({ machine, presetContent }));
+  const input = { homeId: 'home', managedId: 'managed', intent: 'stop', when: 'now', expectedRevision: 2 } as const;
+  const actionId = MANAGED_POWER_SET_ACTION_ID_V1;
+  const context = { surface: 'cli', actionRequestId: 'home-stop' } as const;
+  const serverUrl = 'https://home.example';
+  await expect(prepareCliManagedProvisionerAdmission({ actionId, input, context }, {
+    serverUrl, managedMachineAction: async () => ({ machine, presetContent }),
+  })).resolves.toBeNull();
+  await expect(executeCliManagedAccountPower({ body: input, context, serverUrl, credentials: { token: 'test', encryption: null },
+    readMachine: async () => structural,
+    post: async (path, body, schema) => {
+      expect(path).toBe('admit-control');
+      expect(body).toEqual({ action: actionId, input, requestId: 'home-stop' });
+      return schema.parse({ machine: { ...machine, desired: 'stop', intentRevision: 3 },
+        presetContent: { content: presetContent.content, recipients: [] }, replayed: false });
+    },
+  })).resolves.toMatchObject({ kind: 'accepted', managedId: 'managed', intentRevision: 3 });
 });
 
 it('admits an accepted-input Start without feeding the opened E2EE Machine to the public read parser', async () => {

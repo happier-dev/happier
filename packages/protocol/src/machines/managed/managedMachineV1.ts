@@ -291,6 +291,7 @@ export const ManagedOpaquePresetMachineV1Schema = lazyDefinition(() => {
     recovery: z.optional(z.never()),
     devcontainerChild: z.optional(z.never()),
     preset: z.nonoptional(preset),
+    homeStop: z.optional(z.literal(true)),
     machineSetup: z.optional(ManagedOpaqueMachineSetupStateV1Schema),
     observation: z.optional(ManagedOpaquePresetObservationV1Schema),
   }).check(z.superRefine((value, context) => {
@@ -306,6 +307,12 @@ export const ManagedOpaquePresetMachineV1Schema = lazyDefinition(() => {
   }));
 });
 export type ManagedOpaquePresetMachineV1 = z.infer<typeof ManagedOpaquePresetMachineV1Schema>;
+
+/** A structural Home fact consumed before a foreground power effect is prepared. */
+export function isManagedHomeStopV1(machine: ManagedMachineV1, request: Readonly<{ intent?: unknown; when?: unknown }>): boolean {
+  return isManagedOpaquePresetMachineV1(machine) && machine.homeStop === true
+    && request.intent === 'stop' && request.when === 'now';
+}
 
 /** Public rows retain legacy full reads alongside the current opaque preset projection. */
 export const ManagedMachineV1Schema = lazyDefinition(() => z.union([

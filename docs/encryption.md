@@ -4935,6 +4935,15 @@ app can say who keeps a saved set's access. It holds only the arm's kind
 back as `hosted`. The arming owner derives it from ids; the read returns no
 grant or sealed bytes.
 
+For a funded private provision Run, Home reads the exact armed occurrence's tier
+and maximum duration from the authenticated Broker operation endpoint. Home
+reserves Sandbox credits before allocating. The Broker caps the allocation at
+the earlier of Home's lease expiry and the operator grant's deadline. Customer
+metering begins after the Broker confirms guest setup. Managed Machines Stop
+and plan lapse suspend the sandbox through the Broker. After confirmed cleanup,
+the ledger records measured provider spend even if setup failed. A failed setup
+releases the hold without debiting customer credits.
+
 Scheduled hosted Data View delivery (`hostedDelivery`) is exempt from the
 Account's hosted escrow setting and uses the View's delivery consent. Opting
 out also withdraws existing scheduled delivery arms. Current View consent can

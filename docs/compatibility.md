@@ -1,5 +1,20 @@
 # Compatibility and version skew
 
+## Broker-funded Workflow Machines (unreleased 0.3)
+
+Load matching Home, Broker, app and CLI builds for the private E2B pilot. The
+Home reads the pinned funding terms before reserving credits and carries the
+reservation expiry on provision. An earlier Broker refuses the terms read with
+`broker_operation_unavailable`. The updated Home creates no allocation on that
+path. Signed arms issued before the update can still be used with a matching
+Broker. No saved-arm or ledger migration is required.
+
+The Home's opaque Machine projection can carry `homeStop` for a Broker-backed
+Machine. Updated clients send Stop to Home without opening the provider or
+preset credentials. Earlier strict development clients require an update to
+read pilot Machines that carry this field.
+
+
 ## Browser extension automation capability (unreleased 0.3)
 
 The extension's native hello already publishes `capabilities.cdpAutomation`.

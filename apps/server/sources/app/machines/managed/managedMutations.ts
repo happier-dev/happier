@@ -47,8 +47,9 @@ import {
     readManagedController, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, requireManagedHomeInTx, resolveManagedMachineRoleInTx,
     hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey,
 } from "./managedRows";
-import { readStoredOpaquePresetLaunch } from './managedMachineProjection';
+import { hasManagedHomeStop, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readManagedWakeControllerPublicationAccountIdsInTx } from './managedWakeAvailability';
 import { closeInstalledMachinePublishersInTx, readInstalledMachinePublisherAccountIdsInTx,
     readInstalledMachinePublisherSessionIdsInTx } from '@/app/presence/sessionPublisherPresence';
@@ -311,8 +312,10 @@ export async function admitManagedControl(params: Readonly<{
                 ...(!isStoredOpaquePresetMachine(row) && admitted.currentAdmission.resizeProvisioner
                     ? { resizeProvisioner: admitted.currentAdmission.resizeProvisioner } : {}) };
         }
-        if (!controller && request.action === MANAGED_POWER_SET_ACTION_ID_V1
-            && request.input.when === 'now' && request.input.intent === 'stop') {
+        const immediateStop = request.action === MANAGED_POWER_SET_ACTION_ID_V1
+            && request.input.when === 'now' && request.input.intent === 'stop';
+        const homeStop = immediateStop && hasManagedHomeStop(row, admitted);
+        if (!controller && immediateStop && !homeStop) {
             throw new ManagedMachineError('controller_unavailable');
         }
         await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller });
@@ -471,6 +474,10 @@ export async function admitManagedControl(params: Readonly<{
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, row);
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
+        if (homeStop && current.enrolledMachineId) {
+            const machineId = current.enrolledMachineId;
+            afterTx(tx, () => emitHostedPresetWake({ kind: 'machine', machineId }));
+        }
         const retainedControl = readManagedAdmissionState(current.admittedInput).currentAdmission;
         return { ...await projectControl(current), replayed: false,
             ...(!isStoredOpaquePresetMachine(current) && retainedControl?.kind === 'control' && retainedControl.resizeProvisioner

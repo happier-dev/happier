@@ -136,6 +136,10 @@ export const managedMachineProjectionSelect = {
 } satisfies Partial<Record<keyof StoredManagedMachine, true>>;
 type ManagedMachineProjectionRow = Pick<StoredManagedMachine, keyof typeof managedMachineProjectionSelect>;
 
+export function hasManagedHomeStop(row: Pick<StoredManagedMachine, 'controllerMachineId'>, admitted: Pick<StoredManagedAdmission, 'privateProvisionBroker'>): boolean {
+    return row.controllerMachineId === null && admitted.privateProvisionBroker?.receipt !== undefined;
+}
+
 function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
     const admission = readManagedAdmissionState(row.admittedInput);
     const submitted = admission.submittedEffect;
@@ -175,7 +179,7 @@ function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
         ...(admission.creationScopeRetention ? { creationScopeRetention: admission.creationScopeRetention } : {}),
         ...(row.cleanup !== null ? { cleanup: row.cleanup } : {}),
     };
-    return { structural, enrollmentIdentity, workspaceAttachment: admission.workspaceAttachment };
+    return { structural, enrollmentIdentity, workspaceAttachment: admission.workspaceAttachment, homeStop: hasManagedHomeStop(row, admission) };
 }
 
 // Retain at most 2 MiB of declaration text (including the parsed projection).
@@ -259,9 +263,10 @@ const managedOpaquePresetReadSchema = lazyDefinition(() =>
 /** Project an already selected opaque row without opening its private content. */
 export function projectManagedMachineOpaque(row: ManagedMachineProjectionRow, admittedLaunch?: StoredOpaquePresetLaunch): ManagedOpaquePresetMachineV1 {
     const storedOpaquePreset = admittedLaunch ?? readStoredOpaquePresetLaunch(row.launch);
-    const { structural } = projectManagedMachineStructural(row);
+    const { structural, homeStop } = projectManagedMachineStructural(row);
     const projection = {
         ...structural,
+        ...(homeStop ? { homeStop: true as const } : {}),
         ...(structural.preset ? { preset: { ...structural.preset, contentEncryptionMode: storedOpaquePreset.contentEncryptionMode } } : {}),
     };
     const withLifecycle = {

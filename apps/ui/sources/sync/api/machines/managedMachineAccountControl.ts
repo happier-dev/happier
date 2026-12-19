@@ -1,4 +1,4 @@
-import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineControllerError, createManagedNativeObservationWait, prepareManagedMachineDeleteIntent, settleManagedMachineDeleteIntent,
     assertManagedPowerIntentConfirmed, executeManagedMachinePowerIntent, projectManagedDeleteTailnetWarning, settleManagedMachineResize, settleManagedNativeIntent } from '@happier-dev/cli-common/machines/managed';
 import { ManagedControlAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerSubmitOutputV1Schema,
@@ -6,7 +6,7 @@ import { ManagedControlAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema, M
     type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectActionFailureCauseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedHomeStopV1, isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { decodePlainMachineStoredContent, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { admitMachineRowPlainMode } from '@happier-dev/sync-client';
@@ -60,6 +60,10 @@ export async function executeUiManagedAccountControl(params: Readonly<{
         const admission = await post('admit-control', ManagedControlAdmissionInputV1Schema.parse({ ...control, requestId }),
             ManagedAdmissionOutputV1Schema);
         const admittedMachine = admission.machine;
+        if (control.action === MANAGED_POWER_SET_ACTION_ID_V1 && isManagedHomeStopV1(admittedMachine, control.input)) {
+            return { ok: true, result: { kind: 'accepted', managedId: admittedMachine.id, intentRevision: admittedMachine.intentRevision,
+                ...(params.context.operationAcceptance ? { operation: { operationId: params.context.operationAcceptance.operationId } } : {}) } };
+        }
         const opaqueCarrier = isUiManagedOpaquePresetCarrier(admission) ? admission : null;
         if (isManagedOpaquePresetMachineV1(admittedMachine) && !opaqueCarrier) return failure('content_unavailable');
         const opaque = opaqueCarrier === null ? null : await hydrateUiManagedOpaquePreset({ account: params.account,
