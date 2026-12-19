@@ -2,7 +2,7 @@ import type { RequesterAccountContentDemand } from '../auth/accountApiTokenCrede
 import { PROJECT_STARTER_ACTION_SPECS_V1 } from './specs/projectStarters.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { lazyActionSpecArray, lazyActionSpecRecord, memoizeActionSpecValue, registerLoadedActionSpecsModule, type ActionSpecArrayConcat } from './lazyActionSpecValue.js';
-import { ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_MCP_TOOL_BINDINGS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
+import { ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS, ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_MCP_TOOL_BINDINGS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
 import type { ExternalActionRequestEnvelope, ExternalActionTargetV1 } from './externalActionApi.js';
 
 
@@ -2137,6 +2137,11 @@ export function listActionSpecMcpToolBindings(): readonly (readonly [name: strin
   // The generator derives every id from this catalog (actionSpecFamilies.test.ts checks it); typing the
   // ~1,200 literals against the ActionId union in place exceeds TypeScript's union limit (TS2590).
   return ACTION_SPEC_MCP_TOOL_BINDINGS as readonly (readonly [name: string, id: ActionId])[];
+}
+
+/** Candidate bindings only. Admission still applies the current surface, settings and policy. */
+export function listDefaultDirectMcpToolActionIds(surface: 'agent' | 'mcp'): readonly ActionId[] {
+  return ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS[surface];
 }
 
 export { listActionSpecRpcRegistrations, type ActionSpecRpcRegistration } from './actionRpcRegistrations.generated.js';

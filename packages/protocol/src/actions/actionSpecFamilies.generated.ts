@@ -2023,3 +2023,9 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["prompts_invocation_delete", "prompts.invocation.delete"],
   ["session_pending_next", "session.pending.next"],
 ];
+
+/** Default direct candidates only. Runtime settings and admission still apply. */
+export const ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS = {
+  agent: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","session.tasks.set","session.needs_you.raise"],
+  mcp: ["tools.search","tools.describe","tools.call","action.spec.search","action.spec.get","session.message.send","session.tasks.set","session.needs_you.raise","session.list","session.activity.get","approval.request.list","approval.request.decide"],
+} as const;

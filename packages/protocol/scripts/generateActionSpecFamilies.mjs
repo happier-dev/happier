@@ -158,7 +158,7 @@ function renderAsyncModule({ familyEntries }, idsByFamily, resolveSpecifier = (s
 }
 
 function renderModule({ readers, imports }, idsByFamily, resolveSpecifier = (specifier) => specifier,
-  uiPlacementIds = {}, mcpToolBindings = []) {
+  uiPlacementIds = {}, mcpToolBindings = [], directToolIds = {}) {
   const bySpecifier = new Map();
   for (const [local, { specifier, imported }] of imports) {
     if (!bySpecifier.has(specifier)) bySpecifier.set(specifier, []);
@@ -192,6 +192,11 @@ function renderModule({ readers, imports }, idsByFamily, resolveSpecifier = (spe
     'export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id: string])[] = [',
     ...mcpToolBindings.map(([name, id]) => `  [${JSON.stringify(name)}, ${JSON.stringify(id)}],`),
     '];',
+    '',
+    '/** Default direct candidates only. Runtime settings and admission still apply. */',
+    'export const ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS = {',
+    ...['agent', 'mcp'].map(surface => `  ${surface}: ${JSON.stringify(directToolIds[surface] ?? [])},`),
+    '} as const;',
     '',
   ].join('\n');
 }
@@ -244,13 +249,17 @@ function readFamilyIds(families, oneShot) {
     writeFileSync(probePath, probe);
     const script = `const m = await import(${JSON.stringify(pathToFileURL(probePath).href)});`
       + `const c = await import(${JSON.stringify(pathToFileURL(CATALOG_PATH).href)});`
+      + `const { getDefaultActionToolExposureMode } = await import(${JSON.stringify(pathToFileURL(join(actionsDir, 'actionSurfaceAvailability.ts')).href)});`
       + 'const placements = {}; for (const spec of c.listActionSpecs()) { if (spec.surfaces.ui !== true) continue;'
       + ' for (const placement of spec.placements ?? []) (placements[placement] ??= []).push(spec.id); }'
       + 'const mcpToolBindings = c.listActionSpecBindingDeclarations().flatMap(({id, bindings}) => {'
       + ' const name = bindings?.mcpToolName?.trim(); return name ? [[name, id]] : []; });'
+      + 'const directToolIds = {}; for (const surface of ["agent", "mcp"]) {'
+      + ' directToolIds[surface] = c.listActionSpecs().filter(spec => spec.bindings?.mcpToolName?.trim()'
+      + ' && getDefaultActionToolExposureMode(spec, surface) === "direct").map(spec => spec.id); }'
       + 'const rpcRegistrations = c.listActionSpecBindingDeclarations().flatMap(({id, surfaces, bindings}) => {'
       + " return surfaces.rpc && typeof bindings?.rpcMethod === 'string' && bindings.rpcMethod.length ? [[id, bindings]] : []; });"
-      + 'console.log(JSON.stringify({ families: m.ACTION_SPEC_FAMILY_READERS.map((read) => read().map((row) => row.id)), placements, mcpToolBindings, rpcRegistrations }));';
+      + 'console.log(JSON.stringify({ families: m.ACTION_SPEC_FAMILY_READERS.map((read) => read().map((row) => row.id)), placements, mcpToolBindings, directToolIds, rpcRegistrations }));';
     const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', script], {
       cwd: PACKAGE_ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
       // The direct tsx loader does not see the source runtime's one-shot policy.
@@ -267,7 +276,7 @@ export function renderCatalogOutputs({ oneShot = false } = {}) {
   const families = readActionSpecCatalogFamilies();
   const facts = readFamilyIds(families, oneShot);
   return new Map([
-    [OUTPUT_PATH, renderModule(families, facts.families, undefined, facts.placements, facts.mcpToolBindings)],
+    [OUTPUT_PATH, renderModule(families, facts.families, undefined, facts.placements, facts.mcpToolBindings, facts.directToolIds)],
     [ASYNC_OUTPUT_PATH, renderAsyncModule(families, facts.families)],
     [RPC_OUTPUT_PATH, renderRpcRegistrations(facts.rpcRegistrations)],
   ]);

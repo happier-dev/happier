@@ -31,6 +31,11 @@ export function isSessionToolsBootstrapAction(id: string): boolean {
 export type HappierBuiltInToolSurface = 'mcp' | 'cli' | 'agent' | 'voice';
 
 type ActionToolEntry = Readonly<{
+  provenance: 'first_party';
+  id: ActionId;
+  toolName: string;
+}> | Readonly<{
+  provenance: 'external';
   id: string;
   toolId?: string;
   toolName: string;
@@ -48,7 +53,6 @@ type ActionToolEntry = Readonly<{
   promptGuidelines?: readonly string[];
   availability?: unknown;
   toolExposure?: ProjectedPluginToolCatalogEntry['toolExposure'];
-  provenance: ResolvedContributionProvenance;
 }>;
 
 /** One projection's lookup indexes; plugin policy is read anew for each projection. */
@@ -62,27 +66,15 @@ type ActionToolCatalogAvailability = ActionSurfaceAvailability & Readonly<{
   provenance: ResolvedContributionProvenance | 'unknown';
 }>;
 
-// The name-to-id lookup needs only declared bindings. Full tool projections
-// resolve schemas for the same bindings when a caller actually needs them.
+// Reserve every declared name, including hidden Actions, without loading its family.
 const readBuiltInActionToolIds = memoizeActionSpecValue(() => new Map(listActionSpecMcpToolBindings()));
 
 const readBuiltInActionIdSet = memoizeActionSpecValue(() => new Set<string>(readBuiltInActionToolIds().values()));
 
 const readBuiltInActionTools = memoizeActionSpecValue(() => {
-  const entries = Object.freeze(Array.from(readBuiltInActionToolIds(), ([toolName, id]) => {
-    const spec = getActionSpec(id);
-    return {
-      id,
-      toolName,
-      surfaces: spec.surfaces,
-      title: spec.title,
-      description: spec.description ?? spec.title,
-      inputSchema: spec.surfaceBindings?.mcp?.inputSchema ?? spec.inputSchema,
-      ...(spec.examples ? { examples: spec.examples } : {}),
-      // Built-in tools bind contextual defaults from their own spec on demand.
-      provenance: 'first_party' as const,
-    };
-  }));
+  const entries = Object.freeze(Array.from(readBuiltInActionToolIds(), ([toolName, id]) => ({
+    id, toolName, provenance: 'first_party' as const,
+  })));
   return {
     entries,
     catalog: indexActionToolEntries(entries),
@@ -208,6 +200,11 @@ const EMPTY_PLUGIN_TOOL_CATALOG_LOOKUP: PluginToolCatalogLookup = Object.freeze(
 
 const cachedPluginToolLookupByCatalog = new WeakMap<readonly ProjectedPluginToolCatalogEntry[], PluginToolCatalogLookup>();
 
+// Only runtime snapshots keep the same names, bindings and surfaces for their lifetime.
+function isStableToolCatalog(tools: readonly ProjectedPluginToolCatalogEntry[]): boolean {
+  return Object.isFrozen(tools) && tools.every(tool => Object.isFrozen(tool) && Object.isFrozen(tool.surfaces));
+}
+
 function buildPluginToolAvailabilityMeta(tool: ProjectedPluginToolCatalogEntry): PluginToolAvailabilityMeta {
   const surfaces: Readonly<ActionSurfaces> = Object.freeze({
     mcp: tool.surfaces.includes('mcp'),
@@ -246,7 +243,7 @@ export function readPluginToolCatalogLookup(
     }
   }
   const built: PluginToolCatalogLookup = Object.freeze({ byToolName, byActionId, metaByActionId });
-  cachedPluginToolLookupByCatalog.set(pluginToolCatalog, built);
+  if (isStableToolCatalog(pluginToolCatalog)) cachedPluginToolLookupByCatalog.set(pluginToolCatalog, built);
   return built;
 }
 
@@ -256,18 +253,6 @@ export function createActionToolCatalog(params?: Readonly<{
   registry?: ResolvedContributionRegistry;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>): ActionToolCatalog {
-  const explicitCatalog = params?.pluginToolCatalog;
-  if (explicitCatalog !== undefined) {
-    if (explicitCatalog.length === 0) return readBuiltInActionTools().catalog;
-    const cached = cachedCatalogByPluginToolCatalog.get(explicitCatalog);
-    if (cached) return cached;
-    const built = indexActionToolEntries([
-      ...readBuiltInActionTools().entries,
-      ...explicitCatalog.map(toPluginToolEntry),
-    ]);
-    cachedCatalogByPluginToolCatalog.set(explicitCatalog, built);
-    return built;
-  }
   const pluginToolCatalog = readPluginToolCatalog(params);
   if (pluginToolCatalog.length === 0) return readBuiltInActionTools().catalog;
   const cached = cachedCatalogByPluginToolCatalog.get(pluginToolCatalog);
@@ -276,7 +261,7 @@ export function createActionToolCatalog(params?: Readonly<{
     ...readBuiltInActionTools().entries,
     ...pluginToolCatalog.map(toPluginToolEntry),
   ]);
-  cachedCatalogByPluginToolCatalog.set(pluginToolCatalog, built);
+  if (isStableToolCatalog(pluginToolCatalog)) cachedCatalogByPluginToolCatalog.set(pluginToolCatalog, built);
   return built;
 }
 
@@ -414,7 +399,7 @@ export function resolveActionToolCatalogAvailability(params: Readonly<{
 
   if (catalog) {
     const projectedTool = params.toolName ? catalog.byToolName.get(params.toolName) : catalog.byId.get(actionId);
-    if (projectedTool?.id === actionId) {
+    if (projectedTool?.provenance === 'external' && projectedTool.id === actionId) {
       return resolveDiscoveredPluginActionAvailability({
         actionId, surface, actionsSettings: params.actionsSettings,
         surfaces: { ...projectedTool.surfaces, ui: false, voice: false, rpc: false, api: false, plugin: false },
@@ -704,7 +689,7 @@ export function createActionToolNameToIdMap(params?: Readonly<{
   return new Map(
     catalog.entries
       .filter((entry) => (
-        entry.surfaces[surface] === true
+        (entry.provenance === 'first_party' ? getActionSpec(entry.id).surfaces : entry.surfaces)[surface] === true
         && isActionDirectToolAvailableOnToolSurface({
           actionId: entry.id,
           toolName: entry.toolName,

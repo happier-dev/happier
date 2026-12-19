@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
-import { getActionSpec, listActionSpecBindingDeclarations, listActionSpecMcpToolBindings, listActionSpecs } from './actionSpecs.js';
+import { getActionSpec, listActionSpecBindingDeclarations, listActionSpecMcpToolBindings, listActionSpecs, listDefaultDirectMcpToolActionIds } from './actionSpecs.js';
+import { getDefaultActionToolExposureMode } from './actionSurfaceAvailability.js';
 
 const REGENERATE = 'stale: run node packages/protocol/scripts/generateActionSpecFamilies.mjs';
 
@@ -56,6 +57,11 @@ describe('Action spec family routing', () => {
     expect(listActionSpecMcpToolBindings(), REGENERATE).toEqual(expected);
     const names = listActionSpecMcpToolBindings().map(([name]) => name);
     expect(new Set(names).size).toBe(names.length);
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(listDefaultDirectMcpToolActionIds(surface), REGENERATE).toEqual(listActionSpecs()
+        .filter(spec => spec.bindings?.mcpToolName?.trim() && getDefaultActionToolExposureMode(spec, surface) === 'direct')
+        .map(spec => spec.id));
+    }
   });
 
   it('lists UI placement ids exactly as the normalized catalog declares them', () => {

@@ -2,11 +2,92 @@ import { describe, expect, it } from 'vitest';
 import { performance } from 'node:perf_hooks';
 import { ActionsSettingsV1Schema, type ActionId } from '@happier-dev/protocol';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
-import { createHappierToolInventory } from './listBuiltInHappierTools';
+import { createHappierToolInventory, isBuiltInHappierToolAdmitted } from './listBuiltInHappierTools';
 import { prepareHappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { z } from 'zod/mini';
+import { listActionSpecMcpToolBindings, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readCachedActionSpec } from '@happier-dev/protocol/actions/actionSpecNormalization';
+import { getDefaultActionToolExposureMode } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
+import { SESSION_RUN_PROMPT_READ_ACTION_IDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { HAPPIER_BUILT_IN_TOOLS } from './catalog';
+import { createActionToolCatalog, getActionToolIdForToolName, filterBuiltInToolsForSurface, isSessionToolsBootstrapAction, listPluginActionBackedTools } from './actionToolCatalog';
 
 describe('native tool inventory cost', () => {
+  it('keeps full-catalog exposure and name precedence without normalizing unrelated Actions for Agent startup', () => {
+    const plugin: ProjectedPluginToolCatalogEntry = {
+      toolId: 'acme.inventory/read', actionId: 'acme.inventory/actions/read', name: 'acme_read',
+      title: 'Read', description: 'Read', inputSchema: { type: 'object', properties: {} },
+      surfaces: ['agent', 'mcp', 'cli'], toolExposure: { agent: 'direct', mcp: 'direct', cli: 'direct' },
+    };
+    const pluginToolCatalog = [plugin, { ...plugin, name: 'discussion_get', toolId: 'acme.inventory/collision' }];
+    const bindings = listActionSpecMcpToolBindings();
+    const cold = bindings.filter(([, id]) => !readCachedActionSpec(id));
+    const defaults = createHappierToolInventory({ surface: 'agent', pluginToolCatalog, actionsSettings: null });
+    const materialized = cold.filter(([, id]) => readCachedActionSpec(id));
+    expect(defaults.actionToolNameToId.get(plugin.name)).toBe(plugin.actionId);
+    expect(defaults.actionToolNameToId.get('action_spec_get')).toBe('action.spec.get');
+    expect(defaults.actionToolNameToId.has('discussion_get')).toBe(false);
+
+    // Warm the full reference only after observing the real cold inventory.
+    const catalog = createActionToolCatalog({ pluginToolCatalog });
+    const all = [...HAPPIER_BUILT_IN_TOOLS, ...listPluginActionBackedTools({ pluginToolCatalog }, catalog)];
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'discussion.get': { toolExposureModes: { agent: 'direct', mcp: 'direct' } },
+      'discussion.list': { toolExposureModes: { agent: 'discoverable_only' } },
+      'action.spec.get': { enabled: false },
+    } });
+    for (const surface of ['agent', 'mcp', 'cli', 'voice'] as const) {
+      for (const actionsSettings of [null, settings]) {
+        const params = { surface, actionsSettings, pluginToolCatalog, isActionEnabled: (id: ActionId) => !isSessionToolsBootstrapAction(id),
+          requiredDirectActionIds: actionsSettings ? SESSION_RUN_PROMPT_READ_ACTION_IDS_V1 : [] };
+        const expected = filterBuiltInToolsForSurface(all, params, catalog);
+        const actual = createHappierToolInventory(params);
+        expect(actual.tools.map(tool => [tool.name, tool.actionId])).toEqual(expected.map(tool => [tool.name, tool.actionId]));
+        for (const name of ['discussion_get', 'action_spec_get', plugin.name]) {
+          expect(isBuiltInHappierToolAdmitted(name, params)).toBe(expected.some(tool => tool.name === name));
+        }
+        if (surface === 'agent' && actionsSettings) {
+          expect(actual.actionToolNameToId.get('discussion_get')).toBe('discussion.get');
+          expect(actual.actionToolNameToId.has('discussion_list')).toBe(false);
+          expect([...actual.actionToolNameToId.values()]).toContain('session.transcript.get');
+          expect(actual.actionToolNameToId.has('action_spec_get')).toBe(false);
+        }
+      }
+    }
+    const unrelated = ([, id]: (typeof bindings)[number]) => id !== 'session.title.set'
+      && getDefaultActionToolExposureMode(getActionSpec(id), 'agent') !== 'direct';
+    expect(cold.some(unrelated)).toBe(true);
+    console.info({ cold: cold.length, materialized: materialized.length, tools: defaults.tools.length });
+    expect(materialized.filter(unrelated)).toHaveLength(0);
+  });
+
+  it.each(['agent', 'mcp'] as const)('keeps the Home identity binding and order without promoting the Team Action on %s', (surface) => {
+    const name = 'teams_identity_connections_list';
+    const home: ActionId = 'home.identity.connections.list';
+    const team: ActionId = 'teams.identity.connections.list';
+    const pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[] = [];
+    const catalog = createActionToolCatalog({ pluginToolCatalog });
+    for (const exposure of ['explicit', 'required', 'team', 'hidden'] as const) {
+      const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'session.tags.list': { toolExposureModes: { [surface]: 'direct' } },
+        ...(exposure === 'explicit' ? { [home]: { toolExposureModes: { [surface]: 'direct' } } } : {}),
+        ...(exposure === 'team' ? { [team]: { toolExposureModes: { [surface]: 'direct' } } } : {}),
+        ...(exposure === 'hidden' ? { [home]: { toolExposureModes: { [surface]: 'discoverable_only' } } } : {}),
+      } });
+      const params = { surface, pluginToolCatalog, actionsSettings, requiredDirectActionIds: exposure === 'required' || exposure === 'hidden' ? [home] : [],
+        isActionEnabled: (id: ActionId) => !isSessionToolsBootstrapAction(id) };
+      const expected = filterBuiltInToolsForSurface(HAPPIER_BUILT_IN_TOOLS, params, catalog);
+      const winner = expected.find(tool => tool.name === name);
+      const actual = createHappierToolInventory(params);
+      expect(winner?.actionId).toBe(exposure === 'explicit' || (exposure === 'required' && surface === 'agent') ? home : undefined);
+      expect(actual.actionToolNameToId.has('session_tags_list')).toBe(true);
+      expect(actual.tools.map(tool => tool.name)).toEqual(expected.map(tool => tool.name));
+      expect(actual.actionToolNameToId.get(name)).toBe(winner?.actionId);
+      expect(actual.tools.find(tool => tool.name === name)?.inputSchema).toBe(winner?.inputSchema);
+      expect(isBuiltInHappierToolAdmitted(name, params)).toBe(Boolean(winner));
+    }
+  });
+
   it('projects catalog replacement without retaining a previous inventory index', () => {
     const declaration: ProjectedPluginToolCatalogEntry = {
       toolId: 'acme.inventory/read', actionId: 'acme.inventory/actions/read', name: 'acme_read',
@@ -14,11 +95,14 @@ describe('native tool inventory cost', () => {
       title: 'Read', description: 'Read', surfaces: ['mcp'], inputSchema: { type: 'object', properties: {} },
     };
     const pluginToolCatalog = [declaration];
+    expect(getActionToolIdForToolName(declaration.name, { pluginToolCatalog })).toBe(declaration.actionId);
     const before = createHappierToolInventory({ surface: 'mcp', pluginToolCatalog, actionsSettings: null });
     const replacement: ProjectedPluginToolCatalogEntry = { ...declaration, name: 'acme_read_next', inputSchema: {
       type: 'object', properties: { label: { type: 'string' } }, required: ['label'],
     } };
     pluginToolCatalog.splice(0, 1, replacement);
+    expect.soft(getActionToolIdForToolName(declaration.name, { pluginToolCatalog })).toBeNull();
+    expect.soft(getActionToolIdForToolName(replacement.name, { pluginToolCatalog })).toBe(declaration.actionId);
     const after = createHappierToolInventory({ surface: 'mcp', pluginToolCatalog, actionsSettings: null });
     expect(after.actionToolNameToId.has('acme_read')).toBe(false);
     expect(after.tools.find(tool => tool.name === replacement.name)?.inputSchema).toBe(replacement.inputSchema);

@@ -1,4 +1,4 @@
-import { HAPPIER_BUILT_IN_TOOLS } from './catalog';
+import { listBuiltInToolCandidates } from './catalog';
 import {
   filterBuiltInToolsForSurface,
   listPluginActionBackedTools,
@@ -107,7 +107,7 @@ function admitHappierTools(params: HappierToolAdmissionParams | undefined, onlyT
   };
   const catalog = createActionToolCatalog(params);
   const candidates = [
-    ...HAPPIER_BUILT_IN_TOOLS,
+    ...listBuiltInToolCandidates(surface, actionsSettings, params?.requiredDirectActionIds),
     ...listPluginActionBackedTools({
       registry: params?.registry,
       pluginToolCatalog: params?.pluginToolCatalog,
