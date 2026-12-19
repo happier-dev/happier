@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ActionIdSchema } from './actionIds.js';
-import { getActionSpec } from './actionSpecs.js';
+import { getActionSpec, readExternalActionRequesterAccountContentDemandV1 } from './actionSpecs.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { createActionExecutor } from './actionExecutor.js';
@@ -8,9 +8,22 @@ import { ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV2 }
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { createUsageSourceActionPort } from './executor/usageSourceActions.js';
 import type { UsageSourceV1 } from '../usage/usageSources.js';
+import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
 import { describeApprovalRequestFields, projectApprovalRequestForPublicRead } from './actionApprovalPresentation.js';
 
 describe('Usage source Action admission', () => {
+  it('demands Account content only for valid disposition writes and broad Sources reads', () => {
+    const inventory = { serverId: 'home', machineId: 'machine' };
+    const exact = { ...inventory, sourceId: 'source' };
+    const demand = (actionId: string, input: unknown) => readExternalActionRequesterAccountContentDemandV1({ actionId, input });
+
+    expect(demand(USAGE_SOURCE_DISCOVER_ACTION_ID, inventory)).toBe(true);
+    expect(demand(USAGE_SOURCE_GET_ACTION_ID, inventory)).toBe(true);
+    expect(demand(USAGE_SOURCE_GET_ACTION_ID, exact)).toBe(false);
+    expect(demand(USAGE_SOURCE_DISMISS_ACTION_ID, { ...exact, dismissed: false })).toBe(true);
+    expect(demand(USAGE_SOURCE_GET_ACTION_ID, { ...inventory, sourceId: 7 })).toBe(false);
+  });
+
   it('keeps grouped source status and pending counts with exact selector recovery', async () => {
     const first: UsageSourceV1 = { serverId: 'home', machineId: 'machine', sourceId: 'first',
       agent: { pluginId: 'happier.agent.claude', localId: 'claude' }, root: { kind: 'default', path: '/private/source' },

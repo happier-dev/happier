@@ -2,7 +2,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../../usage/usageSourcesActionIdsV1.js';
 import { USAGE_SOURCE_ACTION_INPUT_SCHEMAS as inputs, USAGE_SOURCE_ACTION_OUTPUT_SCHEMAS as outputs,
-  USAGE_SOURCE_CONSENT_DISCLOSURE, type UsageSourceActionId } from '../../usage/usageSources.js';
+  USAGE_SOURCE_CONSENT_DISCLOSURE, usageSourceInventoryReadsDismissals, type UsageSourceActionId } from '../../usage/usageSources.js';
 
 type SourceSpec<K extends UsageSourceActionId> = PreNormalizedActionSpec & Readonly<{
   id: K; inputSchema: (typeof inputs)[K]; outputSchema: (typeof outputs)[K];
@@ -26,6 +26,12 @@ function spec<K extends UsageSourceActionId>(id: K, title: string, summary: stri
     } } : {}),
     requiredAuthority: 'account_automation', executionPlacement: dismiss ? 'account' : 'machine', placements: [],
     ...(dismiss ? { originalExecution: { daemonIngressSurfaces: [] } } : {}),
+    ...(dismiss || id === USAGE_SOURCE_DISCOVER_ACTION_ID || id === USAGE_SOURCE_GET_ACTION_ID ? {
+      // Inventory and dismissal share the requester's Account KV disposition.
+      // An exact source read is served entirely by the Machine collector.
+      requesterAccountContentDemandForInput: id === USAGE_SOURCE_GET_ACTION_ID
+        ? usageSourceInventoryReadsDismissals : () => true,
+    } : {}),
     ...(id === USAGE_SOURCE_ROOT_SET_ACTION_ID ? { approvalInputCustody: 'live_only' as const } : {}),
     ...(!dismiss && id !== USAGE_SOURCE_HISTORY_DELETE_ACTION_ID ? { approvalResultCustody: 'live_only' as const } : {}),
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: !dismiss },

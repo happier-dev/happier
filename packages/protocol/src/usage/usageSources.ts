@@ -54,6 +54,12 @@ export function buildUsageSourceDismissalsKvKey(machineId: string): string {
   return usageSourceDismissalsKvPrefix + encodeURIComponent(machineId);
 }
 
+/** Broad inventory reads merge Account disposition. Exact source reads stay on the Machine. */
+export function usageSourceInventoryReadsDismissals(admittedInput: unknown): boolean {
+  return typeof admittedInput === 'object' && admittedInput !== null
+    && (!('sourceId' in admittedInput) || admittedInput.sourceId === undefined);
+}
+
 export function isUsageSourceDismissalsKvKey(key: string): boolean {
   if (!key.startsWith(usageSourceDismissalsKvPrefix)) return false;
   try {

@@ -25,8 +25,7 @@ import { createPrepareDeployment } from '@/workspaces/prepareDeployment';
 import { resolveAdmittedRepositoryWorkspace } from '@/workspaces/admittedRepositoryWorkspace';
 import { createMachineUpdatesRolloutActionDeps } from '@/machines/setup/composeMachineUpdates';
 import { createCombinedMachineSetupActionDeps, createMachineSetupApplyDispatcher } from '@/machines/setup/composeMachineSetup';
-import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { readRequesterAccountEncryptionMaterialSnapshot, readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountEncryptionMaterialSnapshot, readRequesterDeploymentArtifactStore, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1231,14 +1230,16 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const denied = await admitAccountStorage(request.input.serverId, context);
       if (denied) throw createActionExecuteFailureError(denied);
       const authorization = context.externalActionExecutionAuthorization;
-      const requester = readRequesterAccountActionTransportContext(authorization);
-      const credentials = authorization ? requester?.credentials : params.credentials;
-      if (!credentials || authorization && (!requester || !authorization.requesterHttpProjection)) {
+      const requesterHttp = authorization?.requesterHttpProjection;
+      const signedContent = authorization ? requireSignedRequesterAccountContentCredentials(authorization) : null;
+      if (signedContent && !signedContent.ok) throw createActionExecuteFailureError(signedContent);
+      const credentials = signedContent ? signedContent.credentials : params.credentials;
+      if (!credentials || authorization && !requesterHttp) {
         throw createActionExecuteFailureError(executionRunActionFailure('requester_account_context_unavailable'));
       }
       const { createCliAccountKvJsonTransport } = await import('@/api/client/accountKvJsonTransport');
       return createCliAccountKvJsonTransport({ credentials, key,
-        serverBaseUrl: requester?.serverHttpBaseUrl ?? todoHomeBaseUrl,
+        serverBaseUrl: requesterHttp?.serverHttpBaseUrl ?? todoHomeBaseUrl,
         ...(context.signal ? { signal: context.signal } : {}),
         resolveAuthorizationHeaders: http => resolveAccountStorageHeaders(context, request.actionId, http),
       });

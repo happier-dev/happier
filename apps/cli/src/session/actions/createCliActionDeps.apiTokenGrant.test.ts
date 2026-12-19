@@ -20,9 +20,38 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { USAGE_SOURCE_DISMISS_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 
 describe('CLI grant source attribution', () => {
   afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
+
+  it('refuses scoped Sources Restore without requester Account content custody', async () => {
+    const actionId = USAGE_SOURCE_DISMISS_ACTION_ID;
+    const serverId = 'sources-home';
+    const home = 'https://sources-home.example';
+    const target = { kind: 'machine' as const, machineId: 'sources-machine' };
+    const input = { serverId, machineId: target.machineId, sourceId: 'native-source', dismissed: false };
+    const envelope = { v: 1 as const, requestId: 'scoped-source-restore', target, input };
+    const credential = { accountId: 'requester', principalId: 'requester', credentialId: 'source-token',
+      grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } } };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'source-requester-execution-proof', binding: {
+      ...credential, serverIdentityId: serverId, machineId: target.machineId, custodianAccountId: 'custodian',
+      installationId: 'installation', actionId, requestId: envelope.requestId, target,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), accountEncryptionMode: 'e2ee',
+    } });
+    const createRequestHeaders = vi.fn(async () => ({ 'x-signed-requester': 'proof' }));
+    const deps = createCliActionDeps({ token: 'installed-token', credentials: { token: 'installed-token', encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null, serverId, serverHttpBaseUrl: home, serverIdentityId: serverId });
+
+    // At the signed transport boundary the requester has HTTP proof, but no Account content custody.
+    await expect(deps.usageSourceAction!({ actionId, input }, { surface: 'api', authority: 'account_automation',
+      externalActionTarget: target, externalActionCredential: credential, externalActionExecutionAuthorization: {
+        ...authorization, requesterHttpProjection: { accountId: credential.accountId, serverId, serverIdentityId: serverId,
+          serverHttpBaseUrl: home, accountEncryptionMode: 'e2ee', isCurrent: async () => true, createRequestHeaders },
+      },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(createRequestHeaders).not.toHaveBeenCalled();
+  });
 
   it('retains signed requester custody and the captured Home when linking an acknowledged Review', async () => {
     const actionId = 'review.start';

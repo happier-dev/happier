@@ -5,14 +5,16 @@ import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoveryS
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import {
-  UsageSourcesActionListV1Schema, UsageSourceResultV1Schema,
+  UsageSourceDismissResultV1Schema, UsageSourcesActionListV1Schema, UsageSourceResultV1Schema,
   type UsageSourceActionId, type UsageSourceActionInputById,
 } from '@happier-dev/protocol/usage/usageSources';
 import {
   USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID,
-  USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID,
+  USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID,
 } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -120,39 +122,156 @@ test.describe('ui e2e: usage dashboard', () => {
     return plainHome ??= startUsageHome('plain', run.testDir('usage-dashboard-plain-home'));
   }
 
-  test.beforeAll(async () => {
-    const uiWebEnv = {
-      ...process.env,
-      EXPO_PUBLIC_DEBUG: '1',
-      EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: storageScope,
-      HAPPIER_E2E_UI_WEB_MODE: process.env.HAPPIER_E2E_UI_WEB_MODE ?? 'export',
-      HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS ?? '900000',
-      HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS:
-        process.env.HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS ?? '600000',
-      HAPPIER_E2E_UI_WEB_EXPORT_FALLBACK_TO_METRO: '0',
-      HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS ?? '480000',
-    };
-    test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiWebEnv));
-    await mkdir(suiteDir, { recursive: true });
-
-    server = await startUsageHome('e2ee', suiteDir);
-
-    ui = await startUiWeb({
-      testDir: suiteDir,
-      env: {
-        ...uiWebEnv,
-        EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
-      },
-    });
-
-    uiBaseUrl = normalizeLoopbackBaseUrl(ui.baseUrl);
+  test('protects native source dismissal across signed Plain Accounts', { tag: '@usage' }, async () => {
+    test.setTimeout(540_000);
+    const home = await startUsageHome('plain', run.testDir('usage-sources-signed-plain-home'));
+    try {
+      await exerciseSources({ mode: 'plain', serverUrl: home.baseUrl, webUrl: home.baseUrl });
+    } finally {
+      await home.stop();
+    }
   });
 
-  test.afterAll(async () => {
-    test.setTimeout(120_000);
-    await ui?.stop().catch(() => {});
-    await server?.stop().catch(() => {});
-    await plainHome?.then(plain => plain.stop()).catch(() => {});
+  test.describe('mounted', () => {
+    test.beforeAll(async () => {
+      const uiWebEnv = {
+        ...process.env,
+        EXPO_PUBLIC_DEBUG: '1',
+        EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: storageScope,
+        HAPPIER_E2E_UI_WEB_MODE: process.env.HAPPIER_E2E_UI_WEB_MODE ?? 'export',
+        HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS ?? '900000',
+        HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS:
+          process.env.HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS ?? '600000',
+        HAPPIER_E2E_UI_WEB_EXPORT_FALLBACK_TO_METRO: '0',
+        HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS ?? '480000',
+      };
+      test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiWebEnv));
+      await mkdir(suiteDir, { recursive: true });
+
+      server = await startUsageHome('e2ee', suiteDir);
+
+      ui = await startUiWeb({
+        testDir: suiteDir,
+        env: {
+          ...uiWebEnv,
+          EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
+        },
+      });
+
+      uiBaseUrl = normalizeLoopbackBaseUrl(ui.baseUrl);
+    });
+
+    test.afterAll(async () => {
+      test.setTimeout(120_000);
+      await ui?.stop().catch(() => {});
+      await server?.stop().catch(() => {});
+      await plainHome?.then(plain => plain.stop()).catch(() => {});
+    });
+
+    test('reads and customizes Usage, admits an outside source, and saves a private Recap', readsAndCustomizesUsage);
+    test('generates a story from native Usage and exports the same total as PNG', { tag: '@usage' }, async ({ page }) => {
+      test.setTimeout(540_000);
+      if (!server || !uiBaseUrl) throw new Error('missing fixtures');
+      const serverUrl = server.baseUrl;
+      const webUrl = uiBaseUrl;
+      const account = await createUsageAccount(serverUrl, 'e2ee');
+      await installAuthBootstrapStorageSnapshot(page, account.authSnapshot);
+
+      const testDir = run.testDir('usage-recap-story');
+      const cliHomeDir = join(testDir, 'cli-home');
+      const workspace = join(testDir, 'workspace');
+      await mkdir(workspace, { recursive: true });
+      const paired = await enrollUsageTerminal(page, testDir, cliHomeDir, account);
+      const nativeExecutable = await writeFakeCodexAppServerScript({
+        dir: testDir, requestLogPath: join(testDir, 'vendor-requests.jsonl'),
+        turnResponseUsage: { inputTokens: 17, outputTokens: 7, totalTokens: 24 },
+      });
+      const env = {
+        ...withWorkspaceSourceRuntime(process.env), CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
+        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+        HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: webUrl,
+        HAPPIER_CODEX_APP_SERVER_BIN: nativeExecutable, HAPPIER_CODEX_PATH: nativeExecutable, HAPPIER_CODEX_BACKEND_MODE: 'appServer',
+      };
+      const daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, env, requireMachineControlReady: true });
+      try {
+        // Only the vendor response is scripted. The native runtime is
+        // responsible for accounting, Home for reading it, and Usage for the story.
+        const startMs = Date.now();
+        const session = await runCliJson({ testDir, cliHomeDir, serverUrl, webappUrl: webUrl, env, label: 'recap-native-turn', acceptedExitCodes: [1],
+          args: ['session', 'create', '--path', workspace, '--agent', 'codex', '--machine-id', paired.machineId,
+            '--terminal-json', '{"mode":"plain"}', '--prompt', 'Count this turn in Recap.', '--json'],
+        });
+        if (!session.ok) {
+          const error = session.error;
+          const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+            ? error.code : 'unknown';
+          const cause = ActionFailureCauseV1Schema.safeParse(
+            error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined,
+          );
+          const reason = cause.success ? [cause.data.phase, cause.data.errorCode].filter(Boolean).join(' ') : '';
+          throw new Error(`Could not start the Recap witness turn (${[code, reason].filter(Boolean).join(', ')})`);
+        }
+        await expect.poll(async () => {
+          const response = await fetchJson<unknown>(`${serverUrl}/v2/usage/query`, {
+            method: 'POST', headers: account.headers,
+            body: JSON.stringify({ dateRange: { startMs, endMs: Date.now() } }),
+          });
+          expect(response.status).toBe(200);
+          return UsageAnalyticsQueryResponseSchema.parse(response.data).totals.tokens.total;
+        }, { timeout: 60_000 }).toBe(24);
+
+        await test.step('Read the downloaded story PNG', async () => {
+          const recapUrl = `${webUrl}/settings/usage?happier_hmr=0&layoutId=${recap}&metric=tokens`;
+          await gotoDomContentLoadedWithRetries(page, recapUrl);
+          await waitForAuthenticatedRouteUi({ page, targetUrl: recapUrl, expectedPathname: '/settings/usage',
+            requiredTestIds: ['usage-page.header', `${widget(recap, 'usage_recap')}.frame.title`],
+          });
+          const recapBody = `${widget(recap, 'usage_recap')}.body`;
+          await page.getByTestId(`${recapBody}.play`).click();
+          const story = page.getByTestId('usage-recap-story-slide-usage');
+          await expect(story.getByTestId('usage-recap-story-facts')).toHaveAccessibleName(/\b24\b/u);
+          await page.getByTestId('usage-recap-story-share').click();
+          await expect(story).toHaveCount(0);
+          await page.getByTestId('usage-recap-format:story').click();
+          for (const field of ['names', 'dollars']) {
+            await expect(page.getByTestId(`usage-recap-field-${field}.switch`)).toHaveAttribute('aria-checked', 'false');
+          }
+          const readPaintedText = await recordCanvasPngText(page);
+          const save = page.getByTestId('usage-recap-composer.save');
+          const saveImage = async () => {
+            const [download] = await Promise.all([
+              page.waitForEvent('download'),
+              save.click(),
+            ]);
+            expect(download.suggestedFilename()).toMatch(/-story-.*\.png$/u);
+            const imagePath = await download.path();
+            if (!imagePath) throw new Error('Recap download has no local PNG');
+            const png = await readFile(imagePath);
+            expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+            const text = await readPaintedText(png);
+            await expect(page.getByTestId('usage-recap-image.modal')).toHaveCount(0);
+            await expect(save).toBeEnabled();
+            return { png, text };
+          };
+          const exported = await saveImage();
+          expect(exported.text).toMatch(/\b24\b/u);
+          expect(exported.text).not.toContain('gpt-5.4');
+          expect(exported.text).not.toMatch(/[$€£]/u);
+          expect(exported.png.readUInt32BE(16)).toBeLessThan(exported.png.readUInt32BE(20));
+        });
+      } finally {
+        await daemon.stop();
+      }
+    });
+
+    for (const mode of ['plain', 'e2ee'] as const) {
+      test(`imports, stops and deletes one source while keeping another (${mode})`, { tag: '@usage' }, async ({ page }) => {
+        test.setTimeout(540_000);
+        if (!uiBaseUrl) throw new Error('missing Web fixture');
+        const { baseUrl: serverUrl } = await selectUsageHome(mode);
+        await exerciseSources({ mode, serverUrl, webUrl: uiBaseUrl, page });
+      });
+    }
   });
 
   async function createUsageAccount(serverUrl: string, mode: 'e2ee' | 'plain') {
@@ -208,11 +327,11 @@ test.describe('ui e2e: usage dashboard', () => {
     return { serverUrl, homeId, auth, headers: requestHeaders(auth.token), authSnapshot, authMode };
   }
 
-  function enrollUsageTerminal(page: Page, testDir: string, cliHome: string, account: Awaited<ReturnType<typeof createUsageAccount>>) {
+  function enrollUsageTerminal(page: Page | undefined, testDir: string, cliHome: string, account: Awaited<ReturnType<typeof createUsageAccount>>) {
     if (account.authMode === 'tokenOnly') {
       return seedCliTokenOnlyAuthForServer({ cliHome, serverUrl: account.serverUrl, token: account.terminal.token });
     }
-    if (!uiBaseUrl) throw new Error('Missing Web fixture for terminal enrollment');
+    if (!page || !uiBaseUrl) throw new Error('Missing Web fixture for terminal enrollment');
     const sourceEnv = withWorkspaceSourceRuntime(process.env);
     return enrollProjectDaemonHome({
       testDir, homeDir: cliHome, serverUrl: account.serverUrl, webappUrl: uiBaseUrl, serverId: account.homeId,
@@ -239,7 +358,7 @@ test.describe('ui e2e: usage dashboard', () => {
     return result.data;
   }
 
-  test('reads and customizes Usage, admits an outside source, and saves a private Recap', async ({ page }) => {
+  async function readsAndCustomizesUsage({ page }: { page: Page }) {
     test.setTimeout(540_000);
     if (!server || !uiBaseUrl) throw new Error('missing fixtures');
 
@@ -620,195 +739,207 @@ test.describe('ui e2e: usage dashboard', () => {
     } catch (error) {
       throw appendBrowserDiagnostics(error, diagnostics());
     }
-  });
+  }
 
-  test('generates a story from native Usage and exports the same total as PNG', { tag: '@usage' }, async ({ page }) => {
-    test.setTimeout(540_000);
-    if (!server || !uiBaseUrl) throw new Error('missing fixtures');
-    const serverUrl = server.baseUrl;
-    const webUrl = uiBaseUrl;
-    const account = await createUsageAccount(serverUrl, 'e2ee');
-    await installAuthBootstrapStorageSnapshot(page, account.authSnapshot);
+  async function exerciseSources({ mode, serverUrl, webUrl, page }: {
+    mode: 'plain' | 'e2ee';
+    serverUrl: string;
+    webUrl: string;
+    page?: Page;
+  }) {
+    const testDir = run.testDir(page ? `usage-sources-${mode}` : 'usage-sources-signed-plain');
+    const now = Date.now();
+    const day = 86_400_000;
+    const account = await createUsageAccount(serverUrl, mode);
+    const { headers, authSnapshot } = account;
+    const cliHome = join(testDir, 'usage-cli');
+    const claudeHome = join(testDir, 'claude-native');
+    const codexHome = join(testDir, 'codex-native');
+    const claudeProject = join(claudeHome, 'projects', 'seeded-project');
+    const codexSessions = join(codexHome, 'sessions');
+    await mkdir(claudeProject, { recursive: true });
+    await mkdir(codexSessions, { recursive: true });
+    const timestamp = new Date(now - 60_000).toISOString();
+    await writeFile(join(claudeProject, 'seeded.jsonl'), `${JSON.stringify({
+      type: 'assistant', timestamp, sessionId: 'claude-native-fixture', uuid: 'claude-native-record',
+      message: { id: 'claude-native-inference', model: 'claude-sonnet-4-20250514',
+        usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+    })}\n`);
+    const nativeId = 'usage-dashboard-native';
+    const nativeLog = [
+      { type: 'session_meta', timestamp, payload: { id: nativeId } },
+      { type: 'token_usage_record', timestamp, payload: {
+        thread_id: nativeId, response_id: 'usage-dashboard-native-inference', model: 'gpt-5.4',
+        usage: { input_tokens: 41, output_tokens: 23, total_tokens: 64 },
+      } },
+    ].map(record => JSON.stringify(record)).join('\n');
+    await writeFile(join(codexSessions, 'rollout-seeded.jsonl'), `${nativeLog}\n`);
 
-    const testDir = run.testDir('usage-recap-story');
-    const cliHomeDir = join(testDir, 'cli-home');
-    const workspace = join(testDir, 'workspace');
-    await mkdir(workspace, { recursive: true });
-    const paired = await enrollUsageTerminal(page, testDir, cliHomeDir, account);
-    const nativeExecutable = await writeFakeCodexAppServerScript({
-      dir: testDir, requestLogPath: join(testDir, 'vendor-requests.jsonl'),
-      turnResponseUsage: { inputTokens: 17, outputTokens: 7, totalTokens: 24 },
-    });
-    const env = {
-      ...withWorkspaceSourceRuntime(process.env), CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
-      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-      HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: webUrl,
-      HAPPIER_CODEX_APP_SERVER_BIN: nativeExecutable, HAPPIER_CODEX_PATH: nativeExecutable, HAPPIER_CODEX_BACKEND_MODE: 'appServer',
+    const totals = async () => {
+      const response = await fetchJson<unknown>(`${serverUrl}/v2/usage/query`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ dateRange: { startMs: now - 30 * day, endMs: Date.now() }, breakdowns: ['source'] }),
+      });
+      expect(response.status).toBe(200);
+      const { totals, breakdowns } = UsageAnalyticsQueryResponseSchema.parse(response.data);
+      const sourceTokens = (source: string) => breakdowns?.source?.find(row => row.key === source)?.tokens.total ?? 0;
+      return {
+        total: totals.tokens.total,
+        claudeNative: sourceTokens('claude-assistant-usage'),
+        codexNative: sourceTokens('codex-native-accounting'),
+      };
     };
-    const daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, env, requireMachineControlReady: true });
+    const beforeImport = { total: 0, claudeNative: 0, codexNative: 0 };
+    if (page) await installAuthBootstrapStorageSnapshot(page, authSnapshot);
+    const enrollment = await enrollUsageTerminal(page, testDir, cliHome, account);
+    const daemonEnv = {
+      ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
+      HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: webUrl,
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+      HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
+      CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome,
+    };
+    const daemon = await startTestDaemon({
+      testDir, happyHomeDir: cliHome, env: daemonEnv, requireMachineControlReady: true,
+    });
     try {
-      // Only the vendor response is scripted. The native runtime is
-      // responsible for accounting, Home for reading it, and Usage for the story.
-      const startMs = Date.now();
-      const session = await runCliJson({ testDir, cliHomeDir, serverUrl, webappUrl: webUrl, env, label: 'recap-native-turn', acceptedExitCodes: [1],
-        args: ['session', 'create', '--path', workspace, '--agent', 'codex', '--machine-id', paired.machineId,
-          '--terminal-json', '{"mode":"plain"}', '--prompt', 'Count this turn in Recap.', '--json'],
-      });
-      if (!session.ok) {
-        const error = session.error;
-        const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
-          ? error.code : 'unknown';
-        const cause = ActionFailureCauseV1Schema.safeParse(
-          error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined,
-        );
-        const reason = cause.success ? [cause.data.phase, cause.data.errorCode].filter(Boolean).join(' ') : '';
-        throw new Error(`Could not start the Recap witness turn (${[code, reason].filter(Boolean).join(', ')})`);
-      }
-      await expect.poll(async () => {
-        const response = await fetchJson<unknown>(`${serverUrl}/v2/usage/query`, {
-          method: 'POST', headers: account.headers,
-          body: JSON.stringify({ dateRange: { startMs, endMs: Date.now() } }),
-        });
-        expect(response.status).toBe(200);
-        return UsageAnalyticsQueryResponseSchema.parse(response.data).totals.tokens.total;
-      }, { timeout: 60_000 }).toBe(24);
-
-      await test.step('Read the downloaded story PNG', async () => {
-        const recapUrl = `${webUrl}/settings/usage?happier_hmr=0&layoutId=${recap}&metric=tokens`;
-        await gotoDomContentLoadedWithRetries(page, recapUrl);
-        await waitForAuthenticatedRouteUi({ page, targetUrl: recapUrl, expectedPathname: '/settings/usage',
-          requiredTestIds: ['usage-page.header', `${widget(recap, 'usage_recap')}.frame.title`],
-        });
-        const recapBody = `${widget(recap, 'usage_recap')}.body`;
-        await page.getByTestId(`${recapBody}.play`).click();
-        const story = page.getByTestId('usage-recap-story-slide-usage');
-        await expect(story.getByTestId('usage-recap-story-facts')).toHaveAccessibleName(/\b24\b/u);
-        await page.getByTestId('usage-recap-story-share').click();
-        await expect(story).toHaveCount(0);
-        await page.getByTestId('usage-recap-format:story').click();
-        for (const field of ['names', 'dollars']) {
-          await expect(page.getByTestId(`usage-recap-field-${field}.switch`)).toHaveAttribute('aria-checked', 'false');
+      const cli = {
+        testDir, cliHomeDir: cliHome, serverUrl, webappUrl: webUrl, env: daemonEnv,
+      };
+      const target = { serverId: enrollment.serverId, machineId: enrollment.machineId };
+      const inventory = UsageSourcesActionListV1Schema.parse(await invokeNativeUsage(cli, USAGE_SOURCE_DISCOVER_ACTION_ID, target)).sources;
+      const claudeSource = inventory.find(source => source.accountingSources?.includes('claude-assistant-usage'));
+      const codexSource = inventory.find(source => source.accountingSources?.includes('codex-native-accounting'));
+      if (!claudeSource || !codexSource) throw new Error('The Machine did not discover both native usage sources');
+      expect(claudeSource.discoveredFileCount).toBe(1);
+      expect(codexSource.discoveredFileCount).toBe(1);
+      const codex = { ...target, sourceId: codexSource.sourceId };
+      const claude = { ...target, sourceId: claudeSource.sourceId };
+      await test.step('Keep source disposition on the requesting Account through read, dismissal and reopening', async () => {
+        async function expectDismissed(dismissed: boolean) {
+          const current = UsageSourcesActionListV1Schema.parse(await invokeNativeUsage(cli, USAGE_SOURCE_GET_ACTION_ID, target));
+          expect(current.sources.some(row => row.sourceId === codex.sourceId)).toBe(!dismissed);
+          expect(current.sources.some(row => row.sourceId === claude.sourceId)).toBe(true);
+          expect(current.dismissedSources?.some(row => row.sourceId === codex.sourceId) ?? false).toBe(dismissed);
         }
-        const readPaintedText = await recordCanvasPngText(page);
-        const save = page.getByTestId('usage-recap-composer.save');
-        const saveImage = async () => {
-          const [download] = await Promise.all([
-            page.waitForEvent('download'),
-            save.click(),
-          ]);
-          expect(download.suggestedFilename()).toMatch(/-story-.*\.png$/u);
-          const imagePath = await download.path();
-          if (!imagePath) throw new Error('Recap download has no local PNG');
-          const png = await readFile(imagePath);
-          expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
-          const text = await readPaintedText(png);
-          await expect(page.getByTestId('usage-recap-image.modal')).toHaveCount(0);
-          await expect(save).toBeEnabled();
-          return { png, text };
+        if (mode === 'plain') {
+          const step = page ? 'Sources: dismiss using the signed requester'
+            : 'Sources: prove signed requester isolation and owner readback';
+          await test.step(step, async () => {
+            async function mintScopedToken(accountHeaders: typeof headers) {
+              const response = await fetchJson<unknown>(`${serverUrl}${ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1}`, {
+                method: 'POST', headers: accountHeaders, body: JSON.stringify({ tokenId: randomUUID(),
+                  label: { content: { t: 'plain', v: 'Scoped Sources fixture' }, recipients: [] },
+                  grant: { v: 1, actions: { families: [], ids: [USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID] },
+                    targets: null, approve: true, origins: [], models: null, permissionModes: null, create: null },
+                }),
+              });
+              expect(response.status).toBe(200);
+              return AccountApiTokensCreateActionOutputV1Schema.parse(response.data).token;
+            }
+            async function scoped<Action extends typeof USAGE_SOURCE_GET_ACTION_ID | typeof USAGE_SOURCE_DISMISS_ACTION_ID>(
+              token: string, action: Action, input: UsageSourceActionInputById[Action],
+            ) {
+              const response = await fetchJson<unknown>(`${serverUrl}${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${action}`, {
+                method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ v: 1, requestId: randomUUID(), input,
+                  target: { kind: 'machine', machineId: enrollment.machineId } }),
+              });
+              expect(response.status, action).toBe(200);
+              return ExternalActionResponseEnvelopeV1Schema.parse(response.data).execution;
+            }
+            const token = await mintScopedToken(headers);
+            const read = await scoped(token, USAGE_SOURCE_GET_ACTION_ID, codex);
+            if (!read.ok) throw new Error(`Scoped Sources ${USAGE_SOURCE_GET_ACTION_ID} refused: ${read.errorCode}`);
+            expect(UsageSourcesActionListV1Schema.parse(read.result).sources.map(row => row.sourceId)).toEqual([codex.sourceId]);
+            const dismiss = await scoped(token, USAGE_SOURCE_DISMISS_ACTION_ID, { ...codex, dismissed: true });
+            if (!dismiss.ok) throw new Error(`Scoped Sources ${USAGE_SOURCE_DISMISS_ACTION_ID} refused: ${dismiss.errorCode}`);
+            expect(UsageSourceDismissResultV1Schema.parse(dismiss.result).status).toBe('dismissed');
+
+            if (page) return;
+
+            const other = await createUsageAccount(serverUrl, 'plain');
+            const [installed, requester] = await Promise.all([headers, other.headers].map(accountHeaders =>
+              fetchJson<{ id: string }>(`${serverUrl}/v1/account/profile`, { headers: accountHeaders })));
+            expect(installed.status).toBe(200);
+            expect(requester.status).toBe(200);
+            expect(installed.data.id).toBeTruthy();
+            expect(requester.data.id).toBeTruthy();
+            expect(requester.data.id).not.toBe(installed.data.id);
+            const otherToken = await mintScopedToken(other.headers);
+            const foreignRead = await scoped(otherToken, USAGE_SOURCE_GET_ACTION_ID, codex);
+            const foreignRestore = await scoped(otherToken, USAGE_SOURCE_DISMISS_ACTION_ID, { ...codex, dismissed: false });
+            for (const result of [foreignRead, foreignRestore]) {
+              expect(result).toMatchObject({ ok: false, errorCode: 'target_not_local' });
+              expect(result).not.toHaveProperty('result');
+            }
+
+            const scopedInventory = await scoped(token, USAGE_SOURCE_GET_ACTION_ID, target);
+            if (!scopedInventory.ok) throw new Error(`Scoped Sources inventory refused: ${scopedInventory.errorCode}`);
+            const retained = UsageSourcesActionListV1Schema.parse(scopedInventory.result);
+            expect(retained.dismissalReadWarning).toBeUndefined();
+            expect(retained.dismissedSources?.map(row => row.sourceId)).toContain(codex.sourceId);
+            expect(retained.sources.map(row => row.sourceId)).toContain(claude.sourceId);
+            await expectDismissed(true);
+          });
+        }
+
+        if (!page) return;
+        const query = new URLSearchParams({ happier_hmr: '0', layoutId: sources, server: serverUrl });
+        const targetUrl = `${webUrl}/settings/usage?${query}`;
+        const sourcesWidget = widget(sources, 'usage_sources');
+        const machine = `${sourcesWidget}.body.machine.${enrollment.machineId}`;
+        const source = `${machine}.source.${codex.sourceId}`;
+        const openSources = async () => {
+          const title = `${sourcesWidget}.frame.title`;
+          await test.step('Sources: open the signed route', async () => {
+            await gotoDomContentLoadedWithRetries(page, targetUrl);
+            await waitForAuthenticatedRouteUi({ page, targetUrl, expectedPathname: '/settings/usage',
+              requiredTestIds: ['usage-page.header', title] });
+          });
+          await test.step('Sources: scroll the frame and reveal its Machine row', async () => {
+            await page.getByTestId(title).scrollIntoViewIfNeeded();
+            await page.getByTestId(machine).scrollIntoViewIfNeeded();
+          });
         };
-        const exported = await saveImage();
-        expect(exported.text).toMatch(/\b24\b/u);
-        expect(exported.text).not.toContain('gpt-5.4');
-        expect(exported.text).not.toMatch(/[$€£]/u);
-        expect(exported.png.readUInt32BE(16)).toBeLessThan(exported.png.readUInt32BE(20));
+        if (mode === 'e2ee') {
+          await openSources();
+          await test.step('Sources: dismiss on the App and verify through the CLI', async () => {
+            await page.getByTestId(`${source}.options`).click();
+            await page.getByTestId(`${source}.notNow`).click();
+            await expect(page.getByTestId(`${source}.add`)).toHaveCount(0);
+            await expectDismissed(true);
+          });
+        }
+        await openSources();
+        await test.step('Sources: reveal the dismissed row after reopening', async () => {
+          await page.getByTestId(`${machine}.dismissed.toggle`).click();
+          await expect(page.getByTestId(`${source}.restore`)).toBeVisible();
+        });
+        await test.step('Sources: restore on the App and verify through the CLI', async () => {
+          await page.getByTestId(`${source}.restore`).click();
+          await expect(page.getByTestId(`${source}.add`)).toBeVisible();
+          await expectDismissed(false);
+        });
       });
+      if (!page) return;
+      expect(await totals()).toEqual(beforeImport);
+      await invokeNativeUsage(cli, USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...codex, enabled: true });
+      const imported = { ...beforeImport, total: 64, codexNative: 64 };
+      await expect.poll(totals).toEqual(imported);
+      await invokeNativeUsage(cli, USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...claude, enabled: true });
+      const bothSources = { ...imported, total: 79, claudeNative: 15 };
+      await expect.poll(totals).toEqual(bothSources);
+
+      const stopped = await invokeNativeUsage(cli, USAGE_SOURCE_STOP_ACTION_ID, codex);
+      expect(UsageSourceResultV1Schema.parse(stopped).source.consent).toBe('disabled');
+      expect(await totals()).toEqual(bothSources);
+
+      await invokeNativeUsage(cli, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, codex);
+      await expect.poll(totals).toEqual({ ...beforeImport, total: 15, claudeNative: 15 });
     } finally {
       await daemon.stop();
     }
-  });
-
-  for (const mode of ['plain', 'e2ee'] as const) {
-    test(`imports, stops and deletes one source while keeping another (${mode})`, { tag: '@usage' }, async ({ page }) => {
-      test.setTimeout(540_000);
-      if (!uiBaseUrl) throw new Error('missing Web fixture');
-      const { baseUrl: serverUrl } = await selectUsageHome(mode);
-      const webUrl = uiBaseUrl;
-      const testDir = run.testDir(`usage-sources-${mode}`);
-      const now = Date.now();
-      const day = 86_400_000;
-      const account = await createUsageAccount(serverUrl, mode);
-      const { headers, authSnapshot } = account;
-      const cliHome = join(testDir, 'usage-cli');
-      const claudeHome = join(testDir, 'claude-native');
-      const codexHome = join(testDir, 'codex-native');
-      const claudeProject = join(claudeHome, 'projects', 'seeded-project');
-      const codexSessions = join(codexHome, 'sessions');
-      await mkdir(claudeProject, { recursive: true });
-      await mkdir(codexSessions, { recursive: true });
-      const timestamp = new Date(now - 60_000).toISOString();
-      await writeFile(join(claudeProject, 'seeded.jsonl'), `${JSON.stringify({
-        type: 'assistant', timestamp, sessionId: 'claude-native-fixture', uuid: 'claude-native-record',
-        message: { id: 'claude-native-inference', model: 'claude-sonnet-4-20250514',
-          usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
-      })}\n`);
-      const nativeId = 'usage-dashboard-native';
-      const nativeLog = [
-        { type: 'session_meta', timestamp, payload: { id: nativeId } },
-        { type: 'token_usage_record', timestamp, payload: {
-          thread_id: nativeId, response_id: 'usage-dashboard-native-inference', model: 'gpt-5.4',
-          usage: { input_tokens: 41, output_tokens: 23, total_tokens: 64 },
-        } },
-      ].map(record => JSON.stringify(record)).join('\n');
-      await writeFile(join(codexSessions, 'rollout-seeded.jsonl'), `${nativeLog}\n`);
-
-      const totals = async () => {
-        const response = await fetchJson<unknown>(`${serverUrl}/v2/usage/query`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ dateRange: { startMs: now - 30 * day, endMs: Date.now() }, breakdowns: ['source'] }),
-        });
-        expect(response.status).toBe(200);
-        const { totals, breakdowns } = UsageAnalyticsQueryResponseSchema.parse(response.data);
-        const sourceTokens = (source: string) => breakdowns?.source?.find(row => row.key === source)?.tokens.total ?? 0;
-        return {
-          total: totals.tokens.total,
-          claudeNative: sourceTokens('claude-assistant-usage'),
-          codexNative: sourceTokens('codex-native-accounting'),
-        };
-      };
-      const beforeImport = { total: 0, claudeNative: 0, codexNative: 0 };
-      await installAuthBootstrapStorageSnapshot(page, authSnapshot);
-      const enrollment = await enrollUsageTerminal(page, testDir, cliHome, account);
-      const daemonEnv = {
-        ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
-        HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: webUrl,
-        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
-        CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome,
-      };
-      const daemon = await startTestDaemon({
-        testDir, happyHomeDir: cliHome, env: daemonEnv, requireMachineControlReady: true,
-      });
-      try {
-        const cli = {
-          testDir, cliHomeDir: cliHome, serverUrl, webappUrl: webUrl, env: daemonEnv,
-          };
-        const target = { serverId: enrollment.serverId, machineId: enrollment.machineId };
-        const inventory = UsageSourcesActionListV1Schema.parse(await invokeNativeUsage(cli, USAGE_SOURCE_DISCOVER_ACTION_ID, target)).sources;
-        const claudeSource = inventory.find(source => source.accountingSources?.includes('claude-assistant-usage'));
-        const codexSource = inventory.find(source => source.accountingSources?.includes('codex-native-accounting'));
-        if (!claudeSource || !codexSource) throw new Error('The Machine did not discover both native usage sources');
-        expect(claudeSource.discoveredFileCount).toBe(1);
-        expect(codexSource.discoveredFileCount).toBe(1);
-        const codex = { ...target, sourceId: codexSource.sourceId };
-        const claude = { ...target, sourceId: claudeSource.sourceId };
-        expect(await totals()).toEqual(beforeImport);
-        await invokeNativeUsage(cli, USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...codex, enabled: true });
-        const imported = { ...beforeImport, total: 64, codexNative: 64 };
-        await expect.poll(totals).toEqual(imported);
-        await invokeNativeUsage(cli, USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...claude, enabled: true });
-        const bothSources = { ...imported, total: 79, claudeNative: 15 };
-        await expect.poll(totals).toEqual(bothSources);
-
-        const stopped = await invokeNativeUsage(cli, USAGE_SOURCE_STOP_ACTION_ID, codex);
-        expect(UsageSourceResultV1Schema.parse(stopped).source.consent).toBe('disabled');
-        expect(await totals()).toEqual(bothSources);
-
-        await invokeNativeUsage(cli, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, codex);
-        await expect.poll(totals).toEqual({ ...beforeImport, total: 15, claudeNative: 15 });
-      } finally {
-        await daemon.stop();
-      }
-    });
   }
 });
