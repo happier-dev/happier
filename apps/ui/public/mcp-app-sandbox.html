@@ -5,7 +5,7 @@
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
 <!-- srcdoc loads without an outward document request; all later network frame navigations are blocked. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' blob: data: https:; style-src 'unsafe-inline' data: https:; img-src blob: data: https:; font-src data: https:; media-src blob: data: https:; connect-src 'self' data: https:; frame-src 'none'; object-src blob:; form-action 'none'; worker-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: data: https:; style-src 'unsafe-inline' data: https:; img-src blob: data: https:; font-src data: https:; media-src blob: data: https:; connect-src 'self' data: https:; frame-src 'none'; object-src blob:; form-action 'none'; worker-src 'none'; base-uri 'none'">
 <style>html,body,iframe{border:0;display:block;height:100%;margin:0;width:100%}body{overflow:hidden}</style>
 </head>
 <body>
@@ -23,7 +23,7 @@
     const reserved = 'ui/notifications/sandbox-';
     const notice = (name) => host.postMessage({ jsonrpc: '2.0', method: reserved + name, params: {} }, hostOrigin);
 
-    function load({ html, _meta, mode, sandbox, title }) {
+    function load({ html, _meta, mode, sandbox, allow, title }) {
         hostedHtml = mode === 'hosted-html';
         if (hostedHtml && typeof html === 'string') _meta = { contentSecurityPolicy: '' };
         if (typeof html !== 'string' || typeof _meta?.contentSecurityPolicy !== 'string') return;
@@ -34,6 +34,8 @@
         frame.title = hostedHtml && typeof title === 'string' ? title : 'MCP App';
         frame.setAttribute('sandbox', hostedHtml && typeof sandbox === 'string' ? sandbox.replace(/\ballow-same-origin\b/g, '') : 'allow-scripts');
         frame.referrerPolicy = 'no-referrer';
+        // Only a hosted plugin document carries host-decided grants (fullscreen); MCP Apps get none.
+        if (hostedHtml && allow === 'fullscreen') frame.allow = allow;
         // The markup stays serialized here. Its scripts execute only in the opaque view.
         frame.srcdoc = '<!doctype html><meta charset="utf-8">' + csp.outerHTML + html;
         let loaded = false;

@@ -123,7 +123,9 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   const contentCsp = !egressCeiling && generatedNonce === undefined ? null : generatedNonce === undefined
     ? buildArtifactHtmlContentCspV1(options.networkOff === true ? { network: 'none' }
       : options.requestedCapabilities ?? bundle.requestedCapabilities)
-    : `default-src 'none'; script-src 'nonce-${generatedNonce}'; style-src data:; img-src ${generatedImageSources}; font-src data:; media-src 'none'; connect-src data:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
+    // Trusted plugin UI may compile WebAssembly (e.g. terminal players); script
+    // execution stays bound to the verified archive nonce, and eval stays off.
+    : `default-src 'none'; script-src 'nonce-${generatedNonce}'${egressCeiling ? '' : " 'wasm-unsafe-eval'"}; style-src data:; img-src ${generatedImageSources}; font-src data:; media-src 'none'; connect-src data:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
   const textDecoder = new TextDecoder('utf-8', { fatal: true });
   const textEncoder = new TextEncoder();
   const text = (path: string): string => textDecoder.decode(decodeBase64(bundle.files[path].contentBase64));
@@ -376,8 +378,12 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   // descendants. Intersect with the existing no-network policy: its inline
   // allowance cannot bypass the first policy's nonce requirement, while its
   // data-only script source cannot be bypassed by copying the mount nonce.
+  // Both policies carry the trusted generated renderer's exact image sources.
   const generatedUrlCeiling = generatedNonce === undefined ? ''
-    : `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_HTML_CONTENT_CSP_V1.replace('img-src data:', `img-src ${generatedImageSources}`)}">`;
+    : `<meta http-equiv="Content-Security-Policy" content="${egressCeiling ? ARTIFACT_HTML_CONTENT_CSP_V1
+      : ARTIFACT_HTML_CONTENT_CSP_V1
+        .replace("script-src 'unsafe-inline' data:", "script-src 'unsafe-inline' 'wasm-unsafe-eval' data:")
+        .replace('img-src data:', `img-src ${generatedImageSources}`)}">`;
   // The page may follow the viewer's light or dark theme: one that styles `prefers-color-scheme` does, one that sets its
   // own colours keeps them, and the browser's default ink and controls match the theme. An author's own choice stands.
   const authoredColorScheme = head.childNodes.some(node => 'tagName' in node && node.tagName === 'meta'

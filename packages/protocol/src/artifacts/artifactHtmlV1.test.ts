@@ -115,6 +115,21 @@ describe('Artifact HTML bundle V1', () => {
     expect(html).not.toContain('<p nonce=');
     expect(html).not.toContain('nonce="authored"');
   });
+  it('lets trusted generated plugin UI compile WebAssembly while scripts stay nonce-bound', () => {
+    const bundle = artifactHtmlBundleFromBodyV1('<p>Player</p>');
+    const plugin = buildArtifactHtmlDocumentV1(bundle, { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true });
+    // Every policy applies: each one must admit WebAssembly or compilation is refused.
+    const policies = (html: string) => [...html.matchAll(/http-equiv="Content-Security-Policy" content="([^"]*)"/gu)].map(match => match[1]);
+    const pluginPolicies = policies(plugin);
+    expect(pluginPolicies[0]).toContain("script-src 'nonce-mount-nonce' 'wasm-unsafe-eval';");
+    expect(pluginPolicies[0]).not.toMatch(/'unsafe-eval'|unsafe-inline/u);
+    expect(pluginPolicies.length).toBeGreaterThan(1);
+    for (const policy of pluginPolicies) expect(policy).toMatch(/script-src [^;]*'wasm-unsafe-eval'/u);
+    for (const policy of pluginPolicies) expect(policy).not.toContain("'unsafe-eval'");
+    const other = buildArtifactHtmlDocumentV1(bundle, { generatedArtifactNonce: 'mount-nonce' });
+    expect(policies(other)[0]).toContain("script-src 'nonce-mount-nonce';");
+    for (const policy of policies(other)) expect(policy).not.toContain('wasm-unsafe-eval');
+  });
   it('permits declared image origins in both trusted generated policies and keeps offline documents offline', () => {
     const bundle = artifactHtmlBundleFromBodyV1('<p>Photo editor</p>');
     const origin = 'https://images.unsplash.com';
