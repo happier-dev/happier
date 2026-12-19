@@ -11,6 +11,7 @@ import {
   describeReviewRoundQualityV1,
   REVIEW_ARTIFACT_KIND_V1,
   type ReviewArtifactV1,
+  type ReviewRunReferenceV1,
 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 
@@ -21,12 +22,13 @@ import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewSt
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
 import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
-import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionFailure, presentActionExecutionResult, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatReviewCommentAnchor, resolveReviewCommentBodyPromptDefault } from '../content';
 import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeEntryHistoryPresentation';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -46,6 +48,7 @@ import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/component
 import { useReviewFindingsModel, type ReviewFindingDecisionTarget } from '../finding/useReviewFindingsModel';
 import { ReviewQuestions, ReviewFollowUpDock } from '../finding/ReviewQuestions';
 import { useReviewQuestionRuns, type ReviewRoundRunRead } from './useReviewQuestionRuns';
+import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
@@ -553,10 +556,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     }) ?? [];
   }, [canEdit, human, lastRoundPeople]);
   const newRound = useReviewNewRound({ scope, record, canEdit, people: newRoundPeople });
-  // A running Review is stopped through the Workflow run that runs it, by the run's own Stop (U8 R6 RN1).
   const runningWorkflowRunId = round?.state === 'running'
     ? reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId) : null;
-  const [stopAction, setStopAction] = React.useState<PageHeaderPrimaryAction | null>(null);
+  const directRun = canEdit && round?.state === 'running' && !runningWorkflowRunId
+    ? round.runs.find(run => run.kind === 'execution') : undefined;
   const decide = React.useCallback((target: ReviewFindingDecisionTarget, decision: 'accept' | 'reject' | 'defer') =>
     comments.decide(target.comment.id, decision), [comments.decide]);
   // Every reviewer the Review named across its rounds: one name per reviewer in every round, notice and Retry title.
@@ -571,7 +574,18 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // The round's reviewer runs: questions on Findings, who ran and how it ended on Runs and Activity, and which
   // reviewer didn't finish on the page's notice line.
   const questionRuns = useReviewQuestionRuns({ runs: round?.runs, round, roster, accountLifetime: binding,
-    enabled: presented && (activeTab === 'findings' || (round?.state === 'running' && (activeTab === 'runs' || activeTab === 'activity'))) });
+    enabled: presented && (activeTab === 'findings' || (round?.state === 'running' && (activeTab !== 'changes' || directRun !== undefined))),
+    includeStructured: activeTab !== 'changes' });
+  const directRunState = directRun ? questionRuns.runs.get(directRun.runId)?.run : undefined;
+  const stoppableDirectRun = directRun && directRunState && isExecutionRunActive(directRunState) ? directRun : undefined;
+  const stopTargetKey = canEdit && runningWorkflowRunId ? JSON.stringify([selectionKey, runningWorkflowRunId])
+    : stoppableDirectRun && binding ? JSON.stringify([selectionKey, stoppableDirectRun]) : null;
+  const [stopControl, setStopControl] = React.useState<Readonly<{ key: string; action: PageHeaderPrimaryAction }> | null>(null);
+  const setStopAction = React.useCallback((action: PageHeaderPrimaryAction | null) => {
+    if (stopTargetKey === null) return;
+    setStopControl(current => action ? { key: stopTargetKey, action } : current?.key === stopTargetKey ? null : current);
+  }, [stopTargetKey]);
+  const stopAction = stopTargetKey !== null && stopControl?.key === stopTargetKey ? stopControl.action : null;
   // The reviewers' overview paragraphs lead the Findings tab; the findings open one section gap below them, or at the
   // panel's own gap under the tabs when there is none (one decision for both the overviews and the gap).
   const overviewMembers = questionRuns.members.filter(member => member.overviewMarkdown.trim() !== '');
@@ -802,7 +816,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // Runs does not demand the findings page.
   const findingsKnown = !scope || activeTab === 'runs' || comments.status === 'loaded' || comments.status === 'failed';
   const primaryAction = canSubmit ? { title: t('reviewWalkthrough.detail.submitReview'), onPress: () => setSubmitOpen(true) }
-    : runningWorkflowRunId && stopAction ? stopAction
+    : stopAction ? stopAction
     : personPending || !findingsKnown ? null
     : implementAction ?? settledNewRoundAction;
   // A finding's standing words: its round status and captured scope, then (a Hunt's) its standing across runs.
@@ -989,7 +1003,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         const count = findings.rows.filter(row => keys.has(row.rowId) && row.decision === 'accept' && !row.fixed).length;
         const selectedImplement = implementAction && count > 0 ? { ...implementAction,
           title: t('runPage.review.implementFixes', { count }) } : null;
-        const selectedPrimary = canSubmit || runningWorkflowRunId && stopAction || personPending || !findingsKnown
+        const selectedPrimary = canSubmit || stopAction || personPending || !findingsKnown
           ? primaryAction : selectedImplement ?? settledNewRoundAction;
         return { primaryAction: selectedPrimary, menu: headerMenu.flatMap(item => item.id === 'implement'
           ? selectedImplement ? [{ ...item, title: selectedImplement.title }] : []
@@ -1063,7 +1077,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </React.Suspense> : null}
     </ReviewDetailView>
     {activeTab === 'findings' ? bulkBar : null}
-    {runningWorkflowRunId && canEdit ? <ReviewRunStop runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction} /> : null}
+    {stopTargetKey && runningWorkflowRunId
+      ? <ReviewRunStop key={stopTargetKey} runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction} />
+      : stopTargetKey && stoppableDirectRun && binding
+        ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} lifetime={binding} onAction={setStopAction} />
+        : null}
     </View>
     ); }}</ReviewArtifactPageContent>
   );
@@ -1286,6 +1304,33 @@ function ReviewRunStopControl(props: Readonly<{ run: WorkflowRunSummaryV1; lifet
       testID: 'review-detail:stop', loading: pending === 'cancel', disabled: pending !== null,
       onPress: () => { void submit('cancel'); } } : null);
   }, [onAction, pending, stoppable, submit]);
+  return null;
+}
+
+function ReviewExecutionRunStop(props: Readonly<{
+  run: Extract<ReviewRunReferenceV1, { kind: 'execution' }>;
+  lifetime: ServerAccountScopeLifetime;
+  onAction: (action: PageHeaderPrimaryAction | null) => void;
+}>) {
+  const { run, lifetime, onAction } = props;
+  const { executeForPresentation, ready } = useMountedActionExecution(lifetime.scope, { accountLifetime: lifetime });
+  const [pending, setPending] = React.useState(false);
+  const stop = React.useCallback(async () => {
+    setPending(true);
+    try {
+      const result = await executeForPresentation('execution.run.stop', { sessionId: run.sessionId ?? null, runId: run.runId },
+        { executionRunTargetMachineId: run.machineId });
+      if (result) presentActionExecutionResult(result);
+    } finally {
+      setPending(false);
+    }
+  }, [executeForPresentation, run.machineId, run.runId, run.sessionId]);
+  React.useEffect(() => {
+    onAction(ready ? { title: t('workflows.transcriptCard.stopReviewing'), icon: 'stop', presentation: 'secondary',
+      testID: 'review-detail:stop', loading: pending, disabled: pending,
+      onPress: () => { void stop(); } } : null);
+  }, [onAction, pending, ready, stop]);
+  React.useEffect(() => () => onAction(null), [onAction]);
   return null;
 }
 

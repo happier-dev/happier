@@ -30,7 +30,10 @@ afterEach(async () => {
   fixture = undefined;
 });
 
-it('keeps the Run refusal on the addressed detached reviewer in Review Detail', async () => {
+it.each([
+  { name: 'keeps the Run refusal on the addressed detached reviewer', running: false },
+  { name: 'stops the selected round’s addressed detached reviewer', running: true },
+])('$name in Review Detail', async ({ running }) => {
   const reviewId = 'opening-review';
   const reviewTitle = 'Review to inspect';
   const runId = 'reviewer-child-run';
@@ -38,7 +41,7 @@ it('keeps the Run refusal on the addressed detached reviewer in Review Detail', 
     runId, callId: 'reviewer-call', sidechainId: 'reviewer-side', intent: 'review',
     backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default',
     retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
-    status: 'succeeded', startedAtMs: 1,
+    status: running ? 'running' : 'succeeded', startedAtMs: 1,
   });
   fixture = await createSessionFilesViewFixture({
     serverUrl: 'https://refused-review-run.test', machineId: 'reviewer-machine',
@@ -46,10 +49,11 @@ it('keeps the Run refusal on the addressed detached reviewer in Review Detail', 
       ? Response.json({ items: [], cursor: null }) : Response.json({}, { status: 404 }),
     rpc: request => {
       if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) return { ok: true, status: 'cancelled' };
       if (request.method !== SESSION_RPC_METHODS.EXECUTION_RUN_GET) return undefined;
       const input = ExecutionRunGetRequestSchema.parse(request.payload);
       expect(input.runId).toBe(runId);
-      return input.includeStructured ? { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' } : { run: deniedRun };
+      return !running && input.includeStructured ? { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' } : { run: deniedRun };
     },
   });
   const { scope } = fixture;
@@ -57,10 +61,10 @@ it('keeps the Run refusal on the addressed detached reviewer in Review Detail', 
     id: reviewId, sourceServerId: scope.serverId, title: reviewTitle, isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: reviewTitle },
     body: JSON.stringify({ v: 1, rounds: [{
-      ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+      ordinal: 1, state: running ? 'running' : 'completed', startedAt: 1, finishedAt: running ? null : 2,
       reviewerIds: ['reviewer'], reviewerDisplayNames: { reviewer: 'Security reviewer' },
       runs: [{ kind: 'execution', machineId: scope.machineId, runId }],
-      reviewerOutcomes: [{ reviewerId: 'reviewer', outcome: 'completed', runId }],
+      ...(running ? {} : { reviewerOutcomes: [{ reviewerId: 'reviewer', outcome: 'completed', runId }] }),
     }] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
   };
@@ -79,6 +83,20 @@ it('keeps the Run refusal on the addressed detached reviewer in Review Detail', 
   const screen = await fixture.render(<OpenReview />);
   try {
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:panel:findings')).not.toBeNull());
+    if (running) {
+      await vi.waitFor(() => expect(fixture.requests).toContainEqual(expect.objectContaining({
+        method: SESSION_RPC_METHODS.EXECUTION_RUN_GET, targetId: scope.machineId,
+        payload: expect.objectContaining({ runId }),
+      })), { timeout: 5000 });
+      await act(async () => {});
+      expect(screen.findHostByTestId('review-detail:stop'), 'the selected running execution offers Stop').not.toBeNull();
+      await screen.pressByTestIdAsync('review-detail:stop');
+      await vi.waitFor(() => expect(fixture.requests).toContainEqual(expect.objectContaining({
+        method: SESSION_RPC_METHODS.EXECUTION_RUN_STOP, targetId: scope.machineId,
+        payload: expect.objectContaining({ runId }),
+      })));
+      return;
+    }
     const command = commands.find(row => row.description?.includes('Open a Review tab'))?.command;
     if (command?.kind !== 'hostLocal') throw new Error('Missing mounted Review tab command');
     await act(async () => {
