@@ -900,6 +900,7 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                         && response.request().method() === 'POST'),
                     accept.click(),
                 ]);
+                expect(new URL(approved.url()).origin === new URL(serverUrl).origin, 'approval reached the selected Home').toBe(true);
                 expect(currentness.value(), 'additional currentness reads after Accept').toBe(0);
                 expect(publicFeatures.value() + accountFeatures.value(), 'additional features reads after Accept').toBe(0);
                 expect(homeSocketOpens, 'additional Home WebSocket opens after Accept').toBe(0);
@@ -960,12 +961,27 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
         await openLink(cli.connectUrl);
         const approve = page.getByTestId('terminal-connect-approve');
         await expectTerminal(approve).toBeEnabled();
-        expect(envelope?.machineName).toBeTruthy();
+        if (!envelope?.machineName) throw new Error('The descriptor did not name the fixture Machine');
         await expectTerminal(page.getByText('The terminal name comes from this link.')).toBeVisible();
         expect(observe()).toEqual({ reads: 1, approvals: 0 });
+        if (process.env.HAPPIER_FIRST_OPEN_CAPTURE_DIR) {
+            for (const { look, viewport, colorScheme } of [connectLooks[0], connectLooks[3]]) {
+                await page.setViewportSize(viewport);
+                await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+                await captureConnectFrame(page, 'terminal-consent', look);
+                await page.getByTestId('terminal-connect-details').click();
+                await captureConnectFrame(page, 'terminal-details', look);
+                await page.getByTestId('terminal-connect-how-back').click();
+            }
+            await page.setViewportSize({ width: 1440, height: 900 });
+            await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+        }
         const approved = await acceptWithoutRepeatingDetails(page);
         expect(approved.status()).toBe(200);
-        expect(await approved.json()).toMatchObject({ installationBinding: 'stored', machineId: expect.any(String) });
+        const binding = await approved.json();
+        if (binding.installationBinding !== 'stored' || typeof binding.machineId !== 'string' || !binding.machineId) {
+            throw new Error('The selected Home did not return a stored Machine binding');
+        }
         await expectTerminalHome(page);
         await expect(page.getByTestId('terminal-connect-continue')).toHaveCount(0);
         await cli.waitForSuccess();
@@ -973,21 +989,39 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
 
         await test.step('firstOpen.06.F1 | the Machine control settles after the CLI registers', async () => {
             const machine = page.getByTestId('agent-input-machine-chip');
-            await expectTerminal(machine).toHaveAccessibleName('Joining');
+            const selectedMachineName = envelope.machineName;
+            const registeredMachineUrl = new URL(`/v1/machines/${encodeURIComponent(binding.machineId)}`, serverUrl);
+            const readApprovedMachine = () => fetch(registeredMachineUrl, {
+                headers: { authorization: `Bearer ${token}` },
+            });
+            await expectTerminal(machine).toHaveAccessibleName(selectedMachineName);
             await expect(machine).toBeEnabled();
+            const beforeDaemon = await readApprovedMachine();
+            expect([200, 404]).toContain(beforeDaemon.status);
+            if (beforeDaemon.ok) {
+                const { machine: pendingMachine } = await beforeDaemon.json();
+                expect(pendingMachine?.id === binding.machineId && pendingMachine.active === false,
+                    'any existing record for the admitted Machine is offline before the daemon starts').toBe(true);
+            }
             const draft = page.getByTestId('hub-composer.intent').getByTestId('new-session-composer-input');
             const restingComposer = page.getByTestId('hub-composer.open');
             if (await restingComposer.isVisible()) await restingComposer.click();
             await draft.fill('A draft while the Machine joins');
-            await expectTerminal(machine).toHaveAccessibleName('Joining');
+            await expectTerminal(machine).toHaveAccessibleName(selectedMachineName);
             daemon = await startTestDaemon({
                 testDir: testInfo.outputPath('terminal-daemon'),
                 happyHomeDir: testInfo.outputPath(join('terminal', 'cli-home')),
                 env: { ...cliEnv, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: uiBaseUrl, HAPPIER_DISABLE_CAFFEINATE: '1' },
                 requireMachineControlReady: true,
             });
-            await expectTerminal(machine).toBeVisible();
-            await expectTerminal(machine).not.toHaveAccessibleName('Joining');
+            await expect.poll(async () => {
+                const registration = await readApprovedMachine();
+                if (!registration.ok) return false;
+                const { machine: registeredMachine } = await registration.json();
+                return registeredMachine?.id === binding.machineId && registeredMachine.active === true;
+            }, { message: 'the selected Home registered the admitted Machine as online', timeout: 60_000 }).toBe(true);
+            await expectTerminal(machine).toHaveAccessibleName(selectedMachineName);
+            await expect(draft).toHaveText('A draft while the Machine joins');
             expect(observe()).toEqual({ reads: 1, approvals: 1 });
         });
 
@@ -1005,6 +1039,7 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                 await expectTerminal(page).toHaveURL(url => url.pathname === '/scan/terminal');
             });
             await test.step('waiting for the scanner sheet and choosing paste', async () => {
+                await page.bringToFront();
                 await expectTerminal(page.getByTestId('scan-terminal-wizard')).toBeVisible();
                 const enterUrl = page.getByTestId('scan-terminal-enter-url');
                 await expectTerminal(enterUrl).toBeVisible();
@@ -1054,6 +1089,7 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                     const readsBefore = status.value();
                     stage = 'admitting the terminal link';
                     await openLink(href, signedOut);
+                    await signedOut.evaluate(() => { document.documentElement.dataset.firstOpenDocument = 'terminal'; });
                     const signIn = signedOut.getByTestId('terminal-connect-sign-in');
                     await expectTerminal(signIn).toBeEnabled();
                     const linkNameHint = signedOut.getByText('The terminal name comes from this link.');
@@ -1074,9 +1110,12 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                     stage = 'approving the admitted request';
                     expect((await acceptWithoutRepeatingDetails(signedOut)).status()).toBe(200);
                     await expectTerminalHome(signedOut);
+                    expect(await signedOut.evaluate(() => document.documentElement.dataset.firstOpenDocument === 'terminal'),
+                        'sign-in and approval returned to Home in the same document').toBe(true);
                     await nextCli.waitForSuccess();
                     expect(status.value()).toBe(readsBefore + 1);
                     expect(consent.value()).toBe(1);
+                    console.log(`Terminal ${form} sign-in returned to the same document with one status read and one approval`);
                 } catch {
                     throw new Error(`The ${form} sign-in journey failed while ${stage}`);
                 } finally {
@@ -1161,22 +1200,54 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
             let restrictedCli: Awaited<ReturnType<typeof startCli>> | undefined;
             let stage = 'pairing through the Home-displayed code';
             try {
+                console.log('Terminal journey reached fresh phone authorization');
                 const joining = await phone.newPage();
                 await joining.bringToFront();
                 await test.step('authorizing the phone from the link form', async () => {
-                    await gotoCommittedWithRetries(joining, homeAppUrl('/restore?view=link').href);
+                    stage = 'opening the phone’s Home enrollment link form';
+                    await openApp(joining, '/restore?entryIntent=enter_home');
+                    const openPaste = joining.getByTestId('restore-enter-pairing-link');
+                    await expectTerminal(openPaste).toBeEnabled();
+                    await openPaste.click();
+                    await expectTerminal(joining.getByTestId('pairing-link-entry-form')).toBeVisible();
+                    const targetOrigin = new URL(serverUrl).origin;
+                    const observedPost = (response: Response, path: string) => {
+                        const url = new URL(response.url());
+                        return url.origin === targetOrigin && url.pathname === path && response.request().method() === 'POST';
+                    };
+                    const registered = joining.waitForResponse(response => observedPost(response, '/v1/auth/pairing/request'), { timeout: 60_000 });
                     const authorization = joining.waitForResponse(async response => {
-                        if (new URL(response.url()).pathname !== '/v2/auth/account/request' || !response.ok()) return false;
+                        if (!observedPost(response, '/v2/auth/account/request') || !response.ok()) return false;
                         const result: { state?: unknown } = await response.json();
                         return result.state === 'authorized';
                     }, { timeout: 60_000 });
-                    authorization.catch(() => {});
+                    void registered.catch(() => {});
+                    void authorization.catch(() => {});
                     const input = joining.getByTestId('restore-pairing-link-input');
+                    stage = 'registering the phone on the selected Home';
+                    // Enter one character first so this exercises the form's submitted path.
+                    await input.pressSequentially(phoneLink.slice(0, 1));
                     await input.fill(phoneLink);
+                    await joining.getByTestId('restore-pairing-link-submit').click();
+                    const registration = await registered;
+                    if (registration.status() !== 200) {
+                        stage = `registering the phone on the selected Home (HTTP ${registration.status()})`;
+                        throw new Error('The selected Home rejected the enrollment request');
+                    }
+                    const request = registration.request().postDataJSON();
+                    expect(request.homeServerIdentityId === descriptor.data.homeServerIdentityId,
+                        'phone enrollment was bound to the selected Home identity').toBe(true);
+                    stage = 'settling the registered phone on the trusted Home';
+                    // The running app pauses trusted polling while its tab is hidden.
+                    await page.bringToFront();
+                    await expectTerminal(page.getByTestId('add-phone-complete')).toBeVisible();
+                    await joining.bringToFront();
                     await authorization;
+                    stage = 'returning from phone enrollment to the root shell';
                     await expect.poll(() => new URL(joining.url()).pathname, { timeout: 60_000 }).toBe('/');
                 });
                 stage = 'opening Home from the enrolled phone';
+                console.log('Terminal journey reached enrolled phone Home');
                 await test.step(stage, async () => {
                     await joining.getByTestId('phone-launcher-button').filter({ visible: true }).click();
                     await joining.getByTestId('phone-launcher-home').click();
@@ -1189,6 +1260,7 @@ test('firstOpen.F13.terminal | firstOpen.06 ship journey connects a Machine and 
                     return accountId;
                 });
                 if (!original || original !== paired) throw new Error('The phone opened a different Account');
+                console.log('Terminal journey reopened the same signed Account on phone');
                 stage = 'recovering to Home from a malformed terminal link on the enrolled phone';
                 await test.step(stage, () => recoverToPhoneHome(joining, malformed.href));
                 await test.step('firstOpen.06.F1 | a paired credential returns to Home with the Team restriction notice', async () => {
