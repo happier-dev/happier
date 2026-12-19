@@ -1,9 +1,11 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveSessionCreationTagV1, FeaturesResponseSchema, SessionSpawnNewInputV2Schema, SessionSpawnNewResultV1Schema, normalizeActionsSettingsV1, type ActionExecutorContext } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 
@@ -99,6 +101,7 @@ describe('daemon RPC to protected Session input admission composition', () => {
   let fixtureHome: string;
   let envScope: ReturnType<typeof createEnvKeyScope>;
   let installation: Awaited<ReturnType<typeof readOrCreateInstallationIdentity>>;
+  let settingsCiphertext: string | undefined;
   const readAccountHttp = (url: string) => {
     const path = new URL(url).pathname;
     if (path === '/v1/features' || path === '/v1/features/authenticated') return FeaturesResponseSchema.parse({
@@ -137,12 +140,12 @@ describe('daemon RPC to protected Session input admission composition', () => {
           role: 'manage', resourceMode: accountMode, accessState: 'ready' },
       } };
     }
-    if (path === '/v2/account/settings') return { version: 0, content: sealAccountSettingsV2RawContent({
+    if (path === '/v2/account/settings') return { version: 0, content: settingsCiphertext === undefined ? sealAccountSettingsV2RawContent({
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       credentials: accountMode === 'plain' ? { ...credentials, encryption: null } : credentials,
       raw: {}, envelopeKind: accountMode === 'plain' ? 'plain' : 'encrypted',
       randomBytes,
-    }) };
+    }) : { t: 'encrypted', c: settingsCiphertext } };
     if (path === `/v2/sessions/${sessionId}`) return { session: { ...createSessionNotificationContextFixture(sessionId), ...sessionRecord } };
     return undefined;
   };
@@ -192,6 +195,7 @@ describe('daemon RPC to protected Session input admission composition', () => {
     boundary.readCredentials.mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId }));
     accountMode = 'e2ee';
+    settingsCiphertext = undefined;
     boundary.createSocket.mockImplementation(() => {
       return createApiSessionSocketStub({
       emitWithAck: async (event, payload) => {
@@ -295,6 +299,61 @@ describe('daemon RPC to protected Session input admission composition', () => {
       connectedServices: { v: 2, bindingsByServiceId: {} }, initialInput: { text: 'first protected prompt' },
     });
   }
+
+  it('returns the Settings owner refusal through the requester Session Start RPC', async () => {
+    settingsCiphertext = sealAccountScopedBlobCiphertext({
+      kind: 'account_settings',
+      material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(8) },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      payload: {},
+      randomBytes,
+    });
+    const machineKey = resolveAccountContentSecretKey(accountCrypto.material);
+    const spawnLifecycleHandler = vi.fn(async () => { throw new Error('Unexpected Session launch'); });
+    const handlers = new Map<string, RpcHandler>();
+    registerSessionSpawnNewRpcHandlers({
+      rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
+      requesterBootstrapBoundary: {
+        serverId: configuration.activeServerId,
+        serverHttpBaseUrl: configuration.serverUrl,
+        happyHomeDir: fixtureHome,
+        getObservedServerIdentityId: () => 'srv_session_admission',
+        spawnLifecycleHandler,
+      },
+    });
+    const spawn = handlers.get(RPC_METHODS.SESSION_SPAWN_NEW);
+    if (!spawn) throw new Error('Expected public Session creation RPC');
+    const response = await spawn({
+      kind: 'requester_session_bootstrap_v1',
+      input: spawnInput(),
+      requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: {
+        token: credentials.token,
+        encryption: {
+          machineKey: encodeBase64(machineKey),
+          publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey),
+        },
+      } },
+    }, {
+      signal: new AbortController().signal,
+      callerAuthority: 'present_user',
+      machineAdmission: {
+        actorAccountId: 'account-admission-test',
+        custodianAccountId: 'account-admission-test',
+        machineId, installationId: installation.installationId, role: 'manage', encryptionMode: 'e2ee',
+      },
+      verifyMachineAdmissionCurrent: async () => true,
+    });
+    expect(axios.get).toHaveBeenCalledWith(
+      expect.stringMatching(/\/v2\/account\/settings$/),
+      expect.anything(),
+    );
+    expect(spawnLifecycleHandler).not.toHaveBeenCalled();
+    expect(ActionExecuteFailureSchema.parse(response)).toMatchObject({
+      ok: false,
+      errorCode: 'ACCOUNT_SETTINGS_DECRYPT_FAILED',
+      error: 'ACCOUNT_SETTINGS_DECRYPT_FAILED',
+    });
+  });
 
   it.each([
     { requester: 'owner', currentness: 'current' },

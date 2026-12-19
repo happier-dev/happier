@@ -39,6 +39,7 @@ import { admitRequesterSessionBootstrap } from '@/daemon/sessionEncryption/reque
 import { createMachineSessionDirectTargetTransport, createMachineSessionTargetPreparation } from './sessionServerStartLifecycleAdapter';
 import type { MachineWorkspaceSyncRpcService } from '@/api/machine/rpcHandlers.workspaceSync';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ResolveRequesterSessionRuntimeContext, RequesterSessionRuntimeContext, AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { readDefaultSessionIdFromRpcInput } from './registerActionSpecRpcHandlers';
@@ -471,7 +472,12 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
         }
         let custody: Awaited<ReturnType<typeof admitRequesterSessionBootstrap>>;
         try { custody = await admitRequesterSessionBootstrap({ bootstrap: requesterBootstrap, boundary, context }); }
-        catch { custody = null; }
+        catch (error) {
+            if (!context.signal.aborted && readActionErrorCodeV1(error)) {
+                return sessionControlThrownFailure(error, 'session.requester_bootstrap.custody');
+            }
+            custody = null;
+        }
         if (!custody) return { ok: false, errorCode: context.signal.aborted ? 'cancelled' : 'target_unavailable',
             error: context.signal.aborted ? 'cancelled' : 'target_unavailable' };
         if (parsed.data.scope === 'workflow_trigger') {
