@@ -257,6 +257,12 @@ remains an authentication refusal even with HTTP 400. Known typed refusals take
 precedence; provider prose is never copied into this typed cause. The host consumes
 the projected reason when choosing the public issue source.
 
+For Cursor Cloud creation refusals in 0.3 development, transcript history and
+the App show the usage limit when the adapter supplies a structured
+`usage_limit_exceeded` code. The transcript keeps the code and any decoded
+request ID, and the App shows both under Technical details. The transcript
+uses host-authored wording and omits the provider response text.
+
 Native Codex user messages share one ingress parser for attached-client events and
 external history. Text annotations, skill/file references, and image/audio URL,
 file-id or local-path parts survive as opaque `nativeContent` on user-only

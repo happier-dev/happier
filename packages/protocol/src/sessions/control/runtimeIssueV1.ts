@@ -612,9 +612,18 @@ export function projectProviderSessionFailureCause(
   phase: NonNullable<SessionRuntimeIssueV1['failureCause']>['phase'],
   facts: Readonly<{ code?: string | null; diagnosticCode?: string; httpStatus?: number | null; retryable?: boolean; authenticationEvidence?: string }>,
 ): SessionRuntimeIssueV1['failureCause'] {
-  const retained = readSessionRuntimeFailureCause(error, phase)
+  const decoded = readSessionRuntimeFailureCause(error, phase)
     ?? (facts.code || facts.httpStatus != null || facts.retryable !== undefined
       ? projectSessionRuntimeFailureCause(error, phase, 'agent.turn') : undefined);
+  const requestId = NonBlankOpaqueIdentifierSchema.safeParse(readDataField(readDataField(error, 'details'), 'requestId')).data;
+  const classificationCode = facts.code ?? facts.diagnosticCode;
+  const retained = requestId === undefined || decoded?.requestId !== undefined ? decoded : {
+    ...(decoded ?? {
+      phase, failureReason: 'unclassified_provider_error' as const,
+      ...(classificationCode ? { providerErrorCode: classificationCode } : {}),
+    }),
+    requestId,
+  };
   if (retained && retained.failureReason !== 'unknown' && retained.failureReason !== 'unclassified_provider_error') return retained;
   // Native adapters already decoded these facts at their wire boundary. Keep
   // them even when they do not establish a classified refusal.
@@ -625,7 +634,6 @@ export function projectProviderSessionFailureCause(
     ...(facts.retryable === undefined || retained?.retryable !== undefined ? {} : { retryable: facts.retryable }),
   } : retained;
   // An outer runtime diagnostic code can classify a refusal, but is not a decoded vendor fact.
-  const classificationCode = facts.code ?? facts.diagnosticCode;
   const attestationDenied = classificationCode === 'client_attestation_denied';
   const codeAuthenticationFailure = Boolean(classificationCode && classifyProviderOutputFailure(classificationCode).authenticationError);
   if (attestationDenied || codeAuthenticationFailure || facts.httpStatus === 401 || facts.httpStatus === 403
