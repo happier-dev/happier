@@ -20,6 +20,7 @@ import { createAdmissionBroker, readAdmissionMemorySample } from './admission_br
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { requestAdmissionSample, runAdmissionCommand } from './admission_client.mjs';
 import * as admissionClient from './admission_client.mjs';
+import { admitWorkerDiskBudget, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, HEAVYWEIGHT_COMMAND_RESOURCES } from '../dev_targets/command_resources.mjs';
 import { resolveCommandWorkspaceLocks, resolveRemoteCommandPolicy } from '../dev_targets/remote_commands.mjs';
 
@@ -200,6 +201,46 @@ test('admitted callbacks preserve their result and failure, and refusal never ru
     await assert.rejects(admissionClient.runAdmittedTask({ ...options, noWait: true },
       async () => assert.fail('a refused callback ran')), { code: 'HSTACK_MEMORY_BUSY' });
     assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount, 0);
+  });
+
+test('a finite checkout and an exact phase contend for the same worker filesystem',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await restartFixture(t);
+    const root = fixture.native.admissionRoot;
+    const diskOptions = request => ({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'root-filesystem', availableBytes: 29_000_000_000, totalBytes: 50_000_000_000 }) });
+    const memoryKiB = 128 * 1024 * 1024;
+    const broker = createAdmissionBroker({ root, oldLockPath: join(fixture.root, 'old-admission.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
+      readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
+      readCpuCapacity: () => 128, readCpuPressure: () => 0,
+      admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
+      checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)) });
+    await broker.start();
+    t.after(() => broker.close());
+
+    const machine = 'fixture';
+    const cacheBaseDir = join(fixture.root, 'cache');
+    const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: root,
+      HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: machine, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000' };
+    const checkoutEntered = Promise.withResolvers();
+    const finishCheckout = Promise.withResolvers();
+    const checkout = admissionClient.runHostAdmittedTask({ className: 'runtime-build',
+      repoDir: join(fixture.root, 'seat'), cacheBaseDir, requiredAdditionalBytes: 7_757_864_960, env }, async () => {
+      checkoutEntered.resolve();
+      await finishCheckout.promise;
+    });
+    checkout.catch(checkoutEntered.reject);
+    const exact = action => admissionClient.runAdmittedTask({ root, machine, className: 'focused-validation', floorKiB: 1,
+      repoDir: join(fixture.root, 'exact'), cacheBaseDir, env, noWait: true }, action);
+    try {
+      await checkoutEntered.promise;
+      await assert.rejects(exact(async () => 'exact phase entered while seat held disk'), { code: 'HSTACK_DISK_UNAVAILABLE' });
+    } finally {
+      finishCheckout.resolve();
+      await checkout;
+    }
+    assert.equal(await exact(async () => 'exact phase entered after seat finished'), 'exact phase entered after seat finished');
   });
 
 test('two exact worktree jobs jointly acquire capacity and any free slot without blocking unrelated work',

@@ -823,6 +823,11 @@ link reports broker unavailability instead of starting the requesting replica's
 version. Repair the link or mirror to resume. Older clients without this lookup
 must drain before relying on the binding across all replicas.
 
+The worker broker shares disk reservations per filesystem across the OS
+account's checkouts. A finite producer with a measured disk footprint can
+pass its additional write budget to `runHostAdmittedTask` and hold the grant
+until its callback settles.
+
 In current 0.3 development, the Linux host admission broker owns capacity and
 arrival order within each priority tier, with head-floor reservation and backfill. CPU reservations share
 that queue and each slot's lifetime with memory. The broker reads the OS's

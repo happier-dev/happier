@@ -2726,6 +2726,9 @@ export function createAdmissionBroker({ root,
         || (request.minimumFreeBytes !== undefined
           && (!Number.isSafeInteger(request.minimumFreeBytes) || request.minimumFreeBytes < 0))
         || (request.requireDiskFloor === true && (request.minimumFreeBytes === undefined || !request.cacheBaseDir))
+        || (request.requiredAdditionalBytes !== undefined
+          && (!Number.isSafeInteger(request.requiredAdditionalBytes) || request.requiredAdditionalBytes < 0
+            || (request.requiredAdditionalBytes > 0 && !request.cacheBaseDir)))
         || (request.scratchRoot !== undefined && typeof request.scratchRoot !== 'string')
         || (request.diskScratch !== undefined && (typeof request.diskScratch !== 'string' || !isAbsolute(request.diskScratch)))
         || !Number.isSafeInteger(request.pid) || request.pid <= 1 || typeof request.className !== 'string'
