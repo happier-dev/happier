@@ -70,3 +70,41 @@ test('PR workflow provenance uses the exact base SHA rather than substituting it
   assert.ok(report.runs.length > 0);
   assert.ok(report.runs.every(row => row.side === 'candidate'), 'missing artifact must never rebuild the base');
 });
+
+test('release performance planning skips setup without a reachable release tag and admits a tagged baseline', async t => {
+  const { root: scratch } = await createTempFixture(t, { prefix: 'happier-release-performance-baseline-' });
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: scratch, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '--quiet');
+  const commit = message => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', message);
+  commit('baseline');
+  commit('candidate');
+  const candidate = git('rev-parse', 'HEAD');
+  const event = join(scratch, 'event.json');
+  const output = join(scratch, 'output');
+  const summary = join(scratch, 'summary');
+  await writeFile(event, '{}');
+  const plan = () => spawnSync(process.execPath, ['scripts/pipeline/perf/run-workflow.mjs', '--release', '--plan'], {
+    cwd: new URL('../../', import.meta.url),
+    encoding: 'utf8',
+    env: { ...process.env, GIT_DIR: join(scratch, '.git'), GIT_WORK_TREE: scratch,
+      GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+  });
+
+  const absent = plan();
+  assert.equal(absent.status, 0, absent.stderr);
+  assert.deepEqual(JSON.parse(absent.stdout), { selected: false, baseline: '', candidate });
+  assert.match(await readFile(output, 'utf8'), /^selected=false$/m);
+  assert.match(await readFile(summary, 'utf8'), /no reachable release tag/i);
+
+  git('tag', 'cli-v0.3.0', 'HEAD^');
+  await writeFile(output, '');
+  const tagged = plan();
+  assert.equal(tagged.status, 0, tagged.stderr);
+  assert.deepEqual(JSON.parse(tagged.stdout), { selected: true, baseline: 'cli-v0.3.0', candidate });
+  assert.match(await readFile(output, 'utf8'), /^baseline=cli-v0\.3\.0$/m);
+});
