@@ -20481,7 +20481,7 @@ settingsSession: {
         openScripts: "Otwórz Skrypty",
         canceled: "Anulowano otwieranie",
         checkingOutcome: "Maszyna nie potwierdziła, co się stało.",
-        inspectUnknown: ({ addProject }: { addProject: string }) => `Brak identyfikatora operacji. Sprawdź folder docelowy i listę projektów na pierwotnej maszynie. Jeśli projektu tam nie ma, zamknij to okno i zacznij od nowa od „${addProject}”. Nic nie zostanie ponowione ani usunięte.`,
+        inspectUnknown: ({ addProject }: { addProject: string }) => `Poszukaj projektu na liście projektów lub w folderze na maszynie. Jeśli go tam nie ma, zamknij to okno i zacznij od nowa od „${addProject}”. Nic nie zostanie ponowione ani usunięte.`,
         check: "Sprawdź",
         opened: ({ machine }: { machine: string }) => `Otwarto na ${machine}. Nie działa tu żaden agent.`,
         newSession: "Nowa sesja",

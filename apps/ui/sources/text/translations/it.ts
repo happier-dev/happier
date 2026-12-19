@@ -20655,7 +20655,7 @@ settingsSession: {
         openScripts: "Apri Script",
         canceled: "Apertura annullata",
         checkingOutcome: "La macchina non ha confermato cosa è successo.",
-        inspectUnknown: ({ addProject }: { addProject: string }) => `Non è disponibile un riferimento all’operazione. Controlla la cartella di destinazione e l’elenco dei progetti sulla macchina originale. Se il progetto non c’è, chiudi questa finestra e ricomincia da “${addProject}”. Nulla verrà ripetuto o eliminato.`,
+        inspectUnknown: ({ addProject }: { addProject: string }) => `Cerca il progetto in Progetti o nella cartella sulla macchina. Se non c’è, chiudi questa finestra e ricomincia da “${addProject}”. Non verrà effettuato alcun nuovo tentativo e non verrà eliminato nulla.`,
         check: "Controlla",
         opened: ({ machine }: { machine: string }) => `Aperto su ${machine}. Qui non è in esecuzione nessun agente.`,
         newSession: "Nuova sessione",

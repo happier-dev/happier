@@ -20565,7 +20565,7 @@ settingsSession: {
         openScripts: "スクリプトを開く",
         canceled: "開くのを取り消しました",
         checkingOutcome: "マシンから結果が確認されていません。",
-        inspectUnknown: ({ addProject }: { addProject: string }) => `操作の参照情報がありません。元のマシンで保存先フォルダーとプロジェクト一覧を確認してください。プロジェクトがない場合は、この画面を閉じて「${addProject}」からやり直してください。再実行や削除は行いません。`,
+        inspectUnknown: ({ addProject }: { addProject: string }) => `「プロジェクト」またはマシン上のフォルダーでプロジェクトを確認してください。見つからない場合は、この画面を閉じて「${addProject}」からやり直してください。再試行や削除は行いません。`,
         check: "確認",
         opened: ({ machine }: { machine: string }) => `${machine} で開きました。ここではエージェントは動いていません。`,
         newSession: "新しいセッション",

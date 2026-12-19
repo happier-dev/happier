@@ -23396,7 +23396,7 @@ const enProjects = {
       openScripts: "Open Scripts",
       canceled: "Opening canceled",
       checkingOutcome: "The machine hasn’t confirmed what happened.",
-      inspectUnknown: ({ addProject }: { addProject: string }) => `No operation handle is available. Inspect the destination folder and Projects list on the original machine. If the project isn’t there, close this and start again from ${addProject}. Nothing will be retried or deleted.`,
+      inspectUnknown: ({ addProject }: { addProject: string }) => `Look for it in Projects or in the folder on the machine. If it isn’t there, close this and start again from ${addProject}. Nothing will be retried or deleted.`,
       check: "Check",
       opened: ({ machine }: { machine: string }) => `Open on ${machine}. No agent is running here.`,
       newSession: "New session",
