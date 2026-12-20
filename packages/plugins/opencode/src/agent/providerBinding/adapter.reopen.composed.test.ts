@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { ZAI_PROVIDER_CONTRIBUTION } from '../../../../zai/src/provider/contribution.js';
 import { OPENROUTER_PROVIDER_CONTRIBUTION } from '../../../../openrouter/src/provider/contribution.js';
@@ -6,6 +6,7 @@ import { parseOpenRouterModelCatalog } from '../../../../openrouter/src/provider
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { ProviderConnectionV1Schema } from '@happier-dev/protocol/providers/connections/v1';
 import type { ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
+import type { AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   projectProviderModelReasoningForAgent, PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption,
 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -217,12 +218,15 @@ describe('OpenCode Provider thinking selection across Session reopen', () => {
       let nativeModel: unknown = modelRef;
       const usedModels: unknown[] = [];
       let nativeCreates = 0;
+      let nativeEvents: ReadableStreamDefaultController<Uint8Array> | undefined;
+      let readModels: AgentSessionModelsSource['read'] | undefined;
       const ctx = createContextFixture({
         managedServerBaseUrl: 'http://127.0.0.1:49199',
         managedServerRequest: async request => {
           const path = request.pathAndQuery.split('?')[0];
           if (path === '/api/event') {
             const body = new ReadableStream<Uint8Array>({ start(controller) {
+              nativeEvents = controller;
               const event = { type: 'server.connected', location: { directory: '/repo' }, data: {} };
               controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
               request.signal?.addEventListener('abort', () => controller.close(), { once: true });
@@ -250,6 +254,7 @@ describe('OpenCode Provider thinking selection across Session reopen', () => {
       });
       const assembly = await createOpenCodeServerRuntimeAssembly({
         ctx, env, directory: '/repo', happierSessionId: 'happy-provider', endpoint: { mode: 'managed-spawn' },
+        models: { bind(source) { readModels = source.read; return { dispose() {} }; } },
         request: {
           ...(kind === 'resume' ? { kind, providerSessionId: 'oc-provider-session' } : { kind }),
           sessionId: 'happy-provider', cwd: '/repo',
@@ -267,6 +272,17 @@ describe('OpenCode Provider thinking selection across Session reopen', () => {
         })).resolves.toMatchObject({ status: 'admitted' });
         expect(usedModels).toEqual([{ ...modelRef, variant: savedChoice }]);
         expect(nativeCreates).toBe(kind === 'create' ? 1 : 0);
+        if (!nativeEvents) throw new Error('Missing OpenCode server event stream');
+        const assistant = { type: 'message.updated', location: { directory: '/repo' }, data: { info: {
+          id: `assistant-${kind}`, role: 'assistant', sessionID: 'oc-provider-session',
+          parentID: `oc-thinking-input-${kind}`, providerID: modelRef.providerID, modelID: modelRef.id,
+          time: { created: Date.now() },
+        } } };
+        nativeEvents.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(assistant)}\n\n`));
+        await vi.waitFor(() => expect(readModels?.()).toMatchObject({
+          currentModelId: model.id,
+          currentReasoningEffort: { providerConnectionId: connectionId, modelId: model.id, value: savedChoice },
+        }));
       } finally {
         await assembly.runtime.dispose();
       }

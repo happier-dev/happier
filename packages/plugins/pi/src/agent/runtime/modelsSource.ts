@@ -7,6 +7,7 @@ import { buildPiRuntimeModelsSnapshot } from '../models/catalog.js';
 import type { parsePiModelDiscoveryRecord } from '../models/discoveryExtension.js';
 
 export function createPiSessionModelsSource(params: Readonly<{
+  providerConnectionId?: string;
   providerModelId?: string;
   readState(): Promise<unknown>;
   onError(error: unknown): void;
@@ -44,7 +45,8 @@ export function createPiSessionModelsSource(params: Readonly<{
         params.onError(new Error(`Pi model discovery failed: ${result.refreshErrorMessage ?? result.error}`));
         return;
       }
-      publish(buildPiRuntimeModelsSnapshot({ providerModelId: params.providerModelId, state, availableModels: result, previous: snapshot, observedAt: Date.now() }));
+      publish(buildPiRuntimeModelsSnapshot({ providerModelId: params.providerModelId, providerConnectionId: params.providerConnectionId,
+        state, availableModels: result, previous: snapshot, observedAt: Date.now() }));
     },
     async refresh() {
       if (disposed) return;
@@ -53,7 +55,7 @@ export function createPiSessionModelsSource(params: Readonly<{
         const nextState = await params.readState();
         if (disposed || generation !== refreshGeneration) return;
         state = nextState;
-        publish(buildPiRuntimeModelsSnapshot({ providerModelId: params.providerModelId, state, previous: snapshot }));
+        publish(buildPiRuntimeModelsSnapshot({ providerModelId: params.providerModelId, providerConnectionId: params.providerConnectionId, state, previous: snapshot }));
       } catch (error) {
         params.onError(error);
       }

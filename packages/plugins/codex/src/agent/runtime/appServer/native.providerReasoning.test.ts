@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionModelsSource, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -50,8 +50,11 @@ it('retains the DeepSeek Off choice in the Codex Responses turn after reopening'
     credential: { kind: 'apiKey', transport, value: 'fixture-key' },
   });
   if (nativeBinding.kind !== 'engineConfig') throw new Error('Expected Codex engine config');
+  let readModels: AgentSessionModelsSource['read'] | undefined;
   const fixture = {
     threadStartModel: model.id,
+    turnStartModel: model.id,
+    models: { bind(source: AgentSessionModelsSource) { readModels = source.read; return { dispose() {} }; } },
     configuration: configurationFor({}),
     providerBinding: {
       connectionId, model,
@@ -82,6 +85,10 @@ it('retains the DeepSeek Off choice in the Codex Responses turn after reopening'
         await vi.waitFor(() => expect(events).toContainEqual(
           expect.objectContaining({ kind: 'turn-complete', turnId: id }),
         ));
+        expect(readModels?.()).toMatchObject({
+          currentModelId: model.id,
+          currentReasoningEffort: { providerConnectionId: connectionId, modelId: model.id, value: 'none' },
+        });
       } finally {
         watch.dispose();
       }

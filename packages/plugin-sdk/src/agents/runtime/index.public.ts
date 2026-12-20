@@ -295,6 +295,7 @@ export type { AgentSessionModelOption } from '../../agentRuntime/projections.js'
 export type { AgentSessionModelOptionChoice } from '../../agentRuntime/projections.js';
 export type { AgentSessionModelsService } from '../../agentRuntime/projections.js';
 export type { AgentSessionModelsSnapshot } from '../../agentRuntime/projections.js';
+export { projectAgentSessionModelsSnapshot } from '../../agentRuntime/projections.js';
 export type { AgentSessionModelsSource } from '../../agentRuntime/projections.js';
 export type { AgentSessionModesService } from '../../agentRuntime/projections.js';
 export type { AgentSessionModesSnapshot } from '../../agentRuntime/projections.js';

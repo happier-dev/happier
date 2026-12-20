@@ -198,7 +198,7 @@ function applyRuntimeReasoningEffort(
   binding: Metadata['providerBindingV1'],
 ): SessionModelsState {
   const effort = runtime.currentReasoningEffort;
-  if (!effort || !binding || effort.providerConnectionId !== binding.connectionId
+  if (!effort || !binding?.model || effort.providerConnectionId !== binding.connectionId
     || effort.modelId !== binding.model.id || effort.modelId !== state.currentModelId
     || runtime.currentModelEvidence === 'request_ack'
     || (runtime.currentModelId !== effort.modelId && !(runtime.currentModelId === null && effort.value === null))) {

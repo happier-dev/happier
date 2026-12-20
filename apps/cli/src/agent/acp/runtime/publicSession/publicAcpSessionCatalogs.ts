@@ -7,6 +7,7 @@ import type {
   AgentSessionModesSource,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectAgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import { VENDOR_PERMISSION_MODE_CONFIG_CATEGORY } from '@happier-dev/agents';
 import { isProviderSourceModelCatalogConfidenceUsable } from '@/providers/modelManagement/sourceCatalog';
 import { isDeepStrictEqual } from 'node:util';
@@ -63,7 +64,7 @@ export function createPublicAcpSessionCatalogs(params: Readonly<{
     const currentModelEvidence = state
       ? state.currentModelEvidence ?? 'provider_observed'
       : modelSnapshot.currentModelEvidence;
-    modelSnapshot = Object.freeze({
+    modelSnapshot = projectAgentSessionModelsSnapshot({
       observedAt: modelObservedAt,
       ...(params.catalogConfidence === undefined ? {} : { catalogConfidence: params.catalogConfidence }),
       models,

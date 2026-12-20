@@ -1072,13 +1072,26 @@ export function createCodexAppServerRuntime(
       return { dispose: () => { modelListeners.delete(listener); } };
     },
   });
-  const publishCurrentModel = (observedModelId: string | null, requestedModelId: string | null = null): void => {
+  const publishCurrentModel = (
+    observedModelId: string | null,
+    requestedModelId: string | null = null,
+    appliedEffort?: string | null,
+  ): void => {
     const modelId = observedModelId ?? requestedModelId;
     if (!modelId) return;
-    const evidence = observedModelId ? 'provider_observed' : 'request_ack';
-    if (modelsSnapshot.currentModelId === modelId
-      && (modelsSnapshot.currentModelEvidence === evidence || evidence === 'request_ack')) return;
-    modelsSnapshot = { ...modelsSnapshot, currentModelId: modelId, currentModelEvidence: evidence };
+    const sameModel = modelsSnapshot.currentModelId === modelId;
+    const evidence = observedModelId || (sameModel && modelsSnapshot.currentModelEvidence === 'provider_observed')
+      ? 'provider_observed' : 'request_ack';
+    const { currentReasoningEffort: previousEffort, ...snapshot } = modelsSnapshot;
+    const connectionId = params.initialProviderConnectionId;
+    const value = appliedEffort === undefined ? previousEffort?.value ?? null : appliedEffort;
+    const currentReasoningEffort = connectionId && providerReasoningEffortOption
+      && modelId === params.initialProviderModel?.id && evidence === 'provider_observed'
+      ? previousEffort?.value === value ? previousEffort : { modelId, providerConnectionId: connectionId, value }
+      : undefined;
+    if (sameModel && modelsSnapshot.currentModelEvidence === evidence && previousEffort === currentReasoningEffort) return;
+    modelsSnapshot = { ...snapshot, currentModelId: modelId, currentModelEvidence: evidence,
+      ...(currentReasoningEffort ? { currentReasoningEffort } : {}) };
     for (const listener of modelListeners) listener(modelsSnapshot);
   };
   let currentPermissionPolicyOverride: CodexAppServerPolicy | null = null;
@@ -3323,7 +3336,7 @@ export function createCodexAppServerRuntime(
       };
       const started = await requestTurnStart(requestParams);
       const observedModel = 'value' in started ? readModelId(started.value) : null;
-      publishCurrentModel(observedModel, trimStringValue(requestParams.model));
+      publishCurrentModel(observedModel, trimStringValue(requestParams.model), effectiveReasoningEffort);
       const { agentTurnId } = started;
       nativeReadyThreadId = activeTurn.threadId;
       publishThreadIdentity(activeTurn.threadId);

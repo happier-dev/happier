@@ -382,6 +382,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const modelId = readNonBlankOpaqueIdentifier(info.modelID);
     return providerId && modelId ? `${providerId}/${modelId}` : null;
   };
+  const observeAppliedProviderVariant = (model: OpenCodePromptModel | null, variant: string | null): void => {
+    if (!params.providerModelId || (model && readNativeModelId(model) !== params.providerModelId)
+      || modelCatalog.appliedProviderVariant === variant) return;
+    modelCatalog = { ...modelCatalog, appliedProviderVariant: variant };
+    publishRuntimeEvent({ kind: 'model-catalog-observed', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: Date.now() });
+  };
   const observeNativeSelection = (model: NonNullable<ReturnType<typeof readOpenCodeV2ModelRef>>, committed: boolean): void => {
     const currentModelId = `${model.providerID}/${model.modelID}`;
     if (modelCatalog.currentModelId === currentModelId && selectedNativeVariant === model.variant) return;
@@ -2716,6 +2722,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
               ...(meta?.delivery ? { delivery: meta.delivery } : {}),
             })]);
             if (meta?.delivery !== 'steer') assertPromptTurnStillOwnsDispatch();
+            observeAppliedProviderVariant(modelForPrompt, variantForPrompt);
           } finally {
             messageHandlers.delete(retirePendingCallback);
             if (nativeCommandTurnId === turnId) nativeCommandResponsePending = false;
@@ -2786,6 +2793,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           if (pendingPromptAcceptance === awaitingResponse) pendingPromptAcceptance = null;
         }
         assertPromptTurnStillOwnsDispatch();
+        observeAppliedProviderVariant(modelForPrompt, variantForPrompt);
         void refreshCommandCatalog().catch((error: unknown) => params.ctx.logger.warn('opencode_command_catalog_read_failed', { error }));
         const admittedMessageId = committedProviderUserMessageId
           ?? readNonBlankOpaqueIdentifier(asRecord(promptSubmission)?.id);
@@ -3043,6 +3051,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (promptConfigUpdate.variant) {
         await client.sessionSetModel({ sessionId: providerSessionId, model: followsNativeSelection ? null : promptModel, variant: promptConfigUpdate.variant });
         state.promptVariant = promptConfigUpdate.variant;
+        if (params.dialect === 'v2') observeAppliedProviderVariant(promptModel, promptConfigUpdate.variant);
       }
       if (promptConfigUpdate.hasConfig) {
         state.promptConfig = promptConfigUpdate.config;

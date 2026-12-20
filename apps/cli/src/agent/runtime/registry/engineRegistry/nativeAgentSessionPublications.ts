@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { projectAgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentSessionRuntimeEvent,
   AgentSessionActiveInputBinding,
@@ -125,13 +126,9 @@ export function createNativeAgentSessionPublications(params: Readonly<{
       },
     });
   };
-  const modelPublication = createCatalogPublication<AgentSessionModelsSnapshot>(Object.freeze({ models: null }), (snapshot) => Object.freeze({
+  const modelPublication = createCatalogPublication<AgentSessionModelsSnapshot>(Object.freeze({ models: null }), (snapshot) => projectAgentSessionModelsSnapshot({
+    ...snapshot,
     models: isProviderSourceModelCatalogConfidenceUsable(snapshot.catalogConfidence) ? snapshot.models : [],
-    ...(snapshot.catalogConfidence === undefined ? {} : { catalogConfidence: snapshot.catalogConfidence }),
-    ...(snapshot.observedAt === undefined ? {} : { observedAt: snapshot.observedAt }),
-    ...(snapshot.currentModelId === undefined ? {} : { currentModelId: snapshot.currentModelId }),
-    ...(snapshot.currentModelEvidence === undefined ? {} : { currentModelEvidence: snapshot.currentModelEvidence }),
-    ...(snapshot.currentReasoningEffort === undefined ? {} : { currentReasoningEffort: snapshot.currentReasoningEffort }),
   }));
   const modePublication = createCatalogPublication<AgentSessionModesSnapshot>(Object.freeze({ modes: null }), (snapshot) => Object.freeze({
     modes: snapshot.modes,

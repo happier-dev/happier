@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createPiSessionModelsSource } from '../../../../../../packages/plugins/pi/src/agent/runtime/modelsSource';
 
 import type { Metadata } from '@/api/types';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
@@ -107,6 +108,38 @@ function sessionRunnerRuntime(
 }
 
 describe('createSessionRuntimeModelsPublisher', () => {
+  it('publishes the Provider-bound Pi state effort over the catalog default', async () => {
+    const connectionId = ProviderConnectionIdSchema.parse('pc_pi_effort');
+    const model = { id: 'vendor/reasoner', name: 'Reasoner', modelOptions: [{
+      id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high',
+      options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+    }] };
+    const session = createSession(createTestMetadata({
+      providerBindingV1: {
+        v: 1, connectionId, contributionKey: null, connectionRevision: 1, model,
+        protocol: 'openai-responses', materialization: 'spawnEnv',
+        compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'security',
+        displaySnapshot: { providerName: 'Provider', connectionName: 'Work',
+          connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+      },
+      sessionModelsV1: { v: 1, agentId: 'pi', updatedAt: 1, currentModelId: model.id, availableModels: [model] },
+    }));
+    const source = createPiSessionModelsSource({ providerModelId: model.id, providerConnectionId: connectionId,
+      readState: async () => ({ model: { provider: 'happier-provider', id: model.id }, thinkingLevel: 'low' }),
+      onError: error => { throw error; },
+    });
+    const publisher = createSessionRuntimeModelsPublisher({ agentId: 'pi', session, source });
+    const readEffort = () => session.getMetadataSnapshot().sessionModelsV1?.availableModels[0]?.modelOptions?.[0]?.currentValue;
+    try {
+      await publisher.flush();
+      expect(readEffort()).toBe('high');
+      await source.refresh();
+      await publisher.flush();
+      expect(readEffort()).toBe('low');
+      expect(session.getMetadataSnapshot().providerBindingV1?.model?.modelOptions?.[0]?.currentValue).toBe('high');
+    } finally { publisher.dispose(); source.dispose(); }
+  });
+
   it('projects catalog telemetry independently of exact runtime proof', async () => {
     const source = createSource();
     const session = createSession(createTestMetadata());

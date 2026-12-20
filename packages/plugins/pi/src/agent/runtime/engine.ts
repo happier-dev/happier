@@ -153,6 +153,7 @@ async function openPiSession(
           cwd: request.cwd,
           env: prepared.launchEnvironment.values,
           providerModelId: request.providerBinding?.model.id,
+          providerConnectionId: request.providerBinding?.connectionId,
           providerModelAcceptsImageInput: readPiProviderModelImageSupport(request.providerBinding?.model),
           unsetEnvKeys: prepared.launchEnvironment.unset,
           permissionMode,

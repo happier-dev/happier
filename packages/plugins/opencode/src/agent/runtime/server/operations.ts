@@ -9,6 +9,7 @@ export type OpenCodeModelCatalogSnapshot = Readonly<{
   currentModelId?: string | null;
   currentModelEvidence?: AgentSessionModelsSnapshot['currentModelEvidence'];
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
+  appliedProviderVariant?: string | null;
 }>;
 
 export type OpenCodeModeCatalogSnapshot = Readonly<{

@@ -33,6 +33,7 @@ import {
 import * as claudeNativeRuntimeModule from './nativeRuntime.js';
 import { createClaudeAgentSdkTurnOperations } from './remote/sdk/session.js';
 import type { ClaudeUsageObservation } from '../usage/types.js';
+import type { ClaudeEffectiveModelEvidence } from './effectiveModelEvidence.js';
 import type { ClaudeProviderEvent } from './providerEvents.js';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
@@ -49,20 +50,12 @@ function deferred<T>() {
 function createNativeOperations(sessionId: string): Readonly<{
   runtime: ClaudeNativeSessionOperations;
   publish(event: ClaudeProviderEvent): void;
-  publishEffectiveModel(evidence: Readonly<{
-    modelId: string;
-    displayName?: string;
-    contextWindowTokens?: number;
-  }>): void;
+  publishEffectiveModel(evidence: ClaudeEffectiveModelEvidence): void;
   publishUsage(observation: ClaudeUsageObservation): void;
 }> {
   const listeners = new Set<(event: ClaudeProviderEvent) => void>();
   const canonicalListeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
-  const effectiveModelListeners = new Set<(evidence: Readonly<{
-    modelId: string;
-    displayName?: string;
-    contextWindowTokens?: number;
-  }>) => void>();
+  const effectiveModelListeners = new Set<(evidence: ClaudeEffectiveModelEvidence) => void>();
   const usageListeners = new Set<(observation: ClaudeUsageObservation) => void>();
   return {
     publish(event) {
@@ -1908,6 +1901,11 @@ describe('createClaudeNativeRuntime', () => {
       expect(source?.read()).toEqual({
         observedAt: 0,
         currentModelId: null,
+        currentReasoningEffort: {
+          modelId: baseRequest.providerBinding.model.id,
+          providerConnectionId: baseRequest.providerBinding.connectionId,
+          value: null,
+        },
         models: [{
           id: 'deepseek-ai/DeepSeek-V3.1',
           name: 'DeepSeek V3.1',
@@ -1924,14 +1922,16 @@ describe('createClaudeNativeRuntime', () => {
     },
   );
 
-  it('forwards only explicitly supported Provider reasoning values', async () => {
+  it.each(['account', 'team'] as const)('forwards only supported reasoning values for a %s Provider binding', async (owner) => {
     const native = createNativeOperations('session-provider-reasoning');
     const updateProviderConfiguration = vi.fn(async () => ({ status: 'applied' as const }));
     const runtime = createTestClaudeNativeRuntime({
       openSession: () => ({ ...native.runtime, updateProviderConfiguration }),
     });
+    const connectionId = ProviderConnectionIdSchema.parse('pc_deepseek');
     const providerBinding = {
-      connectionId: ProviderConnectionIdSchema.parse('pc_deepseek'),
+      ...(owner === 'account' ? { connectionId }
+        : { source: { kind: 'team_resource' as const, resourceId: 'team-deepseek', resourceRevision: 1 } }),
       model: {
         id: 'deepseek-ai/DeepSeek-V3.1',
         name: 'DeepSeek V3.1',
@@ -1960,13 +1960,18 @@ describe('createClaudeNativeRuntime', () => {
       permissionIntent: { value: 'default' as const, updatedAtMs: 1 },
       options: {},
     };
+    const bindModels = vi.fn<AgentSessionRuntimeContext['session']['services']['models']['bind']>(() => ({ dispose() {} }));
+    const sessionContext = {
+      ...context,
+      session: { services: { ...context.session.services, models: { bind: bindModels } } },
+    } as unknown as AgentSessionRuntimeContext;
     const session = await runtime.sessions.open({
       kind: 'create',
       sessionId: 'session-provider-reasoning',
       cwd: '/repo',
       configuration: baseConfiguration,
       providerBinding,
-    }, context as unknown as AgentSessionRuntimeContext);
+    }, sessionContext);
 
     await expect(session.updateConfiguration?.({
       ...baseConfiguration,
@@ -1977,6 +1982,15 @@ describe('createClaudeNativeRuntime', () => {
     expect(updateProviderConfiguration).toHaveBeenLastCalledWith(expect.objectContaining({
       configOption: { id: 'reasoning_effort', value: 'high' },
     }));
+
+    native.publishEffectiveModel({ modelId: providerBinding.model.id, reasoningEffort: 'high' });
+    const snapshot = bindModels.mock.calls[0]?.[0].read();
+    expect(snapshot).toBeDefined();
+    if (owner === 'account') {
+      expect(snapshot?.currentReasoningEffort).toEqual({ modelId: providerBinding.model.id, providerConnectionId: connectionId, value: 'high' });
+    } else {
+      expect(snapshot).not.toHaveProperty('currentReasoningEffort');
+    }
 
     updateProviderConfiguration.mockClear();
     await expect(session.updateConfiguration?.({
@@ -2077,6 +2091,7 @@ describe('createClaudeNativeRuntime', () => {
       observedAt: 0,
       currentModelId: currentBinding.model.id,
       currentModelEvidence: 'provider_observed',
+      currentReasoningEffort: { modelId: currentBinding.model.id, providerConnectionId: currentBinding.connectionId, value: null },
       models: [currentBinding.model],
     });
 
@@ -2159,6 +2174,7 @@ describe('createClaudeNativeRuntime', () => {
       observedAt: 0,
       currentModelId: currentBinding.model.id,
       currentModelEvidence: 'provider_observed',
+      currentReasoningEffort: { modelId: currentBinding.model.id, providerConnectionId: currentBinding.connectionId, value: null },
       models: [currentBinding.model],
     });
 
@@ -2266,6 +2282,7 @@ describe('createClaudeNativeRuntime', () => {
     expect(modelSource?.read()).toEqual({
       observedAt: 0,
       currentModelId: null,
+      currentReasoningEffort: { modelId: nextBinding.model.id, providerConnectionId: nextBinding.connectionId, value: null },
       models: [nextBinding.model],
     });
 
@@ -2277,6 +2294,7 @@ describe('createClaudeNativeRuntime', () => {
     expect(modelSource?.read()).toEqual({
       observedAt: 0,
       currentModelId: null,
+      currentReasoningEffort: { modelId: nextBinding.model.id, providerConnectionId: nextBinding.connectionId, value: null },
       models: [nextBinding.model],
     });
 
@@ -2288,6 +2306,7 @@ describe('createClaudeNativeRuntime', () => {
     expect(modelSource?.read()).toEqual({
       observedAt: 0,
       currentModelId: null,
+      currentReasoningEffort: { modelId: deferredBinding.model.id, providerConnectionId: deferredBinding.connectionId, value: null },
       models: [deferredBinding.model],
     });
 
@@ -2299,6 +2318,7 @@ describe('createClaudeNativeRuntime', () => {
     expect(modelSource?.read()).toEqual({
       observedAt: 0,
       currentModelId: null,
+      currentReasoningEffort: { modelId: deferredBinding.model.id, providerConnectionId: deferredBinding.connectionId, value: null },
       models: [deferredBinding.model],
     });
 

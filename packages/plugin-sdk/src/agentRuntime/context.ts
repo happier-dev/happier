@@ -506,6 +506,18 @@ export type AgentSessionModelsSnapshot = Readonly<{
   currentModelEvidence?: 'provider_observed' | 'request_ack' | 'provider_selection_committed';
 }>;
 
+/** Forward the runtime's model facts without deriving evidence from catalog membership. */
+export function projectAgentSessionModelsSnapshot(snapshot: AgentSessionModelsSnapshot): AgentSessionModelsSnapshot {
+  return Object.freeze({
+    models: snapshot.models,
+    ...(snapshot.catalogConfidence === undefined ? {} : { catalogConfidence: snapshot.catalogConfidence }),
+    ...(snapshot.observedAt === undefined ? {} : { observedAt: snapshot.observedAt }),
+    ...(snapshot.currentModelId === undefined ? {} : { currentModelId: snapshot.currentModelId }),
+    ...(snapshot.currentModelEvidence === undefined ? {} : { currentModelEvidence: snapshot.currentModelEvidence }),
+    ...(snapshot.currentReasoningEffort === undefined ? {} : { currentReasoningEffort: snapshot.currentReasoningEffort }),
+  });
+}
+
 export type AgentSessionModelsSource = Readonly<{
   read(): AgentSessionModelsSnapshot;
   subscribe(listener: (snapshot: AgentSessionModelsSnapshot) => void): Disposable;

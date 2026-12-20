@@ -569,7 +569,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   function readModels() {
     const binding = currentProviderBinding;
     const effort = binding ? null : observedEffort;
-    const currentReasoningEffort = binding && (currentModelId === null || currentModelId === binding.model.id)
+    const currentReasoningEffort = binding?.connectionId && (currentModelId === null || currentModelId === binding.model.id)
       ? { modelId: binding.model.id, providerConnectionId: binding.connectionId,
           value: observedEffort?.modelId === binding.model.id ? observedEffort.value : null }
       : undefined;
