@@ -18,7 +18,9 @@ export const HOSTED_DEPLOY_LEARNING_WORKFLOW = `plugin:${SEO_PLUGIN_ID}/${SEO_DE
 
 type LearningSchedule = PluginActionResultById['workflow.trigger.list']['sets'][number];
 
-export async function readHostedDeployLearningSchedules(siteIds: ReadonlySet<string>, read: LearningRead, signal: AbortSignal) {
+export async function readHostedDeployLearningSchedules(
+    siteIds: ReadonlySet<string>, read: LearningRead, signal: AbortSignal,
+): Promise<Array<{ siteId: string; set: LearningSchedule }>> {
     if (!siteIds.size) return [];
     const triggers = await read('workflow.trigger.list', { workflow: HOSTED_DEPLOY_LEARNING_WORKFLOW }, { signal });
     if (isPluginActionApprovalRequestCreated(triggers)) return [];
