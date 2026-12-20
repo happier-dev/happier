@@ -795,6 +795,8 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
     kind: 'acp';
     command: AgentPreflightSessionControlsCommandV1;
     authenticationMethodId?: string;
+    /** Use the opened Session's model picker negotiation when discovering native model IDs. */
+    parameterizedModelPicker?: boolean;
     /** Reuse the native Session mode policy when inspecting a temporary ACP Session. */
     resolveSessionModeIds?: AgentAcpRuntimeOptions['resolveSessionModeIds'];
     sessionModesWhenOmitted?: AgentAcpRuntimeOptions['sessionModesWhenOmitted'];

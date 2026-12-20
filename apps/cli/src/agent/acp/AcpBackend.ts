@@ -109,6 +109,7 @@ import {
   createAcpClientFsMethods,
   isAcpFsEnabled,
 } from './fs/acpClientFsMethods';
+import { buildAcpModelPickerMetadata } from './connection/acpModelPickerMetadata';
 import {
   makeAbortError,
   resolveIdleWithoutAssistantMessageTimeoutMs,
@@ -1691,12 +1692,11 @@ export class AcpBackend implements CatalogAcpBackend {
       // timeout, disconnect, or transport failure is therefore ambiguous and must not trigger
       // another request on this connection. The existing catch path cleans up the ambiguous
       // connection/process before a caller may explicitly choose a fresh start attempt.
+      const pickerMetadata = buildAcpModelPickerMetadata(this.options.parameterizedModelPicker);
       const newSessionRequest: NewSessionRequest = {
         cwd: this.options.cwd,
         mcpServers: this.buildAcpMcpServersForSessionRequest(),
-        ...(typeof this.options.parameterizedModelPicker === 'boolean'
-          ? { _meta: { parameterizedModelPicker: this.options.parameterizedModelPicker } }
-          : {}),
+        ...(pickerMetadata ? { _meta: pickerMetadata } : {}),
       };
 
       logger.debug(`[AcpBackend] Creating new session...`);

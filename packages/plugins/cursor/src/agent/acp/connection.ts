@@ -20,7 +20,7 @@ import { resolveCursorAcpToolName, sanitizeCursorDiffContent } from './transport
 
 const SKILLS_PLUGIN_DIRECTORY_FLAG = '--plugin-dir';
 
-const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
+export const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
   parameterizedModelPicker: true,
   modelConfigOptionId: 'model',
   toolNameResolver: resolveCursorAcpToolName,

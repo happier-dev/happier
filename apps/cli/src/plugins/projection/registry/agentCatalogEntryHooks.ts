@@ -1438,6 +1438,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             async (client, signal) => await inspect({
                 client, signal, cwd: context.cwd,
                 configOptionOverrides: context.configOptionOverrides,
+                parameterizedModelPicker: catalogs.parameterizedModelPicker,
                 resolveSessionModeIds: catalogs.resolveSessionModeIds,
                 sessionModesWhenOmitted: catalogs.sessionModesWhenOmitted,
                 readOnlyPermissionModeConfigOptionId,

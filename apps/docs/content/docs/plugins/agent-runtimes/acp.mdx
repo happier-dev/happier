@@ -141,6 +141,11 @@ change the model catalog. The observed model's controls appear with that model.
 The optional catalog-root `modelConfigOptionId` carries the resolved selector id
 to clients; absence means unresolved and does not authorize client inference.
 
+If your ACP Agent advertises different model IDs for a parameterized picker, use
+the same `parameterizedModelPicker` value in the runtime definition and the ACP
+preflight catalog declaration. This makes the draft picker offer the same model
+IDs the Agent accepts when opening a Session.
+
 The composer preserves the full config catalog, including native ids, category,
 labels, descriptions, flat choices and groups. Initial snapshots, successful
 setter responses and config notifications use the same owner. A full returned
