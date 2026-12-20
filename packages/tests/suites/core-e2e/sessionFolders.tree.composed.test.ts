@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -12,7 +13,9 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SESSION_FOLDER_MAX_DEPTH, type SessionFolderWorkspaceRefV1 } from '@happier-dev/protocol/sessions/folders/folderSettings';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
+import { readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
+import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { createSession, fetchSessionV2 } from '../../src/testkit/sessions';
@@ -277,9 +280,12 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
 
   it('accepts a Session only inside its own Project folder', async () => {
     const machine = await prepareSession();
-    const { sessionId } = machine.sessionControl;
+    const { sessionId, metadata } = machine.sessionControl;
+    const rootPath = normalizeWorkspaceRootPathV1(await realpath(machine.workspaceDir));
+    if (!rootPath) throw new Error('The temporary checkout must have a qualified root path');
     const project: SessionFolderWorkspaceRefV1 = { t: 'workspaceScope', serverId: fixture.serverId,
-      machineId: machine.target.machineId, rootPath: machine.workspaceDir };
+      machineId: machine.target.machineId, rootPath };
+    expect(readSessionFolderProjectFactsV1({ serverId: fixture.serverId, metadata }).workspace).toEqual(project);
     const makeProjectFolder = async (name: string, scope: SessionFolderWorkspaceRefV1) =>
       SessionSectionResultV1Schema.parse(await invoke(person, 'session.folders.create', { name, project: scope })).folder;
     fixture.takeRequestObservations();
@@ -292,7 +298,7 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
       .toMatchObject({ results: [{ ok: true, sessionId, folderId: child.folderId }] });
     expect(organizationWrites()).toEqual([expect.objectContaining({ method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 })]);
 
-    const other = await makeProjectFolder('Elsewhere', { ...project, rootPath: join(machine.workspaceDir, '..', 'other-project') });
+    const other = await makeProjectFolder('Elsewhere', { ...project, rootPath: join(rootPath, '..', 'other-project') });
     fixture.takeRequestObservations();
     expect(await person('session.folder.set', { sessionIds: [sessionId], folderId: other.folderId }))
       .toMatchObject({ ok: false, errorCode: 'folder_project_mismatch' });
