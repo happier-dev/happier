@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { expect, fromRepo, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
+import { readHuntReview, saveReviewHunt } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
+
+const { buildReviewTriageTransitionRequestV1 } = await fromRepo('packages/protocol/src/reviews/comments/triageTransition.ts');
+
+await replayReviewJourney('P02-F8', async ({ action, browser, open, cwd }) => {
+  const hunt = await saveReviewHunt({ action, cwd });
+  const unrelated = await saveReviewHunt({ action, cwd });
+  async function run(saved) {
+    const runId = await saved.start();
+    const { coldRun, review } = await readHuntReview(action, runId);
+    assert.equal(coldRun.state, 'succeeded');
+    assert.equal(review.state, 'completed');
+    const { reviewId } = review;
+    const { items } = await action('reviews.comments.list', { reviewId, limit: 20 });
+    const findings = items.filter(item => item.findingIdentity);
+    assert.equal(findings.length, 1);
+    return { runId, reviewId, finding: findings[0] };
+  }
+  const earlier = await run(hunt);
+  const control = await run(unrelated);
+  const current = await run(hunt);
+  assert.equal(earlier.finding.findingIdentity, current.finding.findingIdentity);
+  assert.equal(control.finding.findingIdentity, current.finding.findingIdentity);
+  const readFinding = async item => (await action('reviews.comments.get', {
+    reviewId: item.reviewId, commentId: item.finding.id, includeHistory: true,
+  })).comment;
+  await action('reviews.comments.transition', { reviewId: earlier.reviewId,
+    ...buildReviewTriageTransitionRequestV1({ comment: await readFinding(earlier),
+      decision: 'accept', clientMutationId: randomUUID() }) });
+  const history = await action('review.history.list', {
+    workflowId: hunt.definitionId, reviewId: current.reviewId,
+  });
+  assert.equal(history.previousReviewId, earlier.reviewId);
+  const occurrence = history.items.find(row => row.findingIdentity === current.finding.findingIdentity);
+  assert.equal(occurrence?.priorReviewCount, 1);
+  assert.equal(occurrence.priorRunCount, 1);
+  assert.equal((await readFinding(earlier)).reviewTriageStatus, 'accept');
+  assert.equal((await readFinding(current)).reviewTriageStatus ?? null, null);
+  assert.equal((await readFinding(control)).reviewTriageStatus ?? null, null);
+
+  async function openFromHistory(page, item) {
+    await open(page, '/workflows/runs');
+    await visible(page, `workflow-runs:row:${item.runId}`).click();
+    await page.waitForURL(url => url.pathname === `/workflows/runs/${item.runId}`);
+    await expect(visible(page, 'workflow-run-screen')).toBeVisible();
+    if (item === current) {
+      await expect(visible(page, 'workflow-run-review').getByText(/Also in 1 earlier run/i)).toBeVisible();
+    }
+    await visible(page, 'workflow-run-open-result').or(visible(page, 'review-summary:open')).last().click();
+    await page.waitForURL(url => url.pathname.includes(item.reviewId));
+  }
+  await browser('earlier appearance through ordinary Hunt History', async page => {
+    await openFromHistory(page, current);
+    await expect(visible(page, `review-finding-decision:${current.finding.id}`)).toHaveText(/Pending/i);
+    await visible(page, `review-finding-toggle:${current.finding.id}`).click();
+    await expect(visible(page, `review-finding-seen-link:${current.finding.id}:${control.finding.id}`)).toHaveCount(0);
+    await visible(page, `review-finding-seen-link:${current.finding.id}:${earlier.finding.id}`).click();
+    await page.waitForURL(url => url.pathname.includes(earlier.reviewId));
+    await expect(visible(page, `review-finding-decision:${earlier.finding.id}`)).toHaveText(/Implement fix/i);
+  });
+  await browser('cold earlier Hunt reopen', async page => {
+    await openFromHistory(page, earlier);
+    await expect(visible(page, `review-finding-decision:${earlier.finding.id}`)).toHaveText(/Implement fix/i);
+  });
+});

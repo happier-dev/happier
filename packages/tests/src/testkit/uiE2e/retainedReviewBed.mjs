@@ -1,0 +1,245 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+
+// hstack-exec runs from the installed checkout. A spec may live in a sparse lane.
+const repo = pathToFileURL(`${resolve('.')}/`);
+export const fromRepo = path => import(new URL(path, repo).href);
+const require = createRequire(new URL('packages/tests/package.json', repo));
+const { chromium, expect } = require('@playwright/test');
+
+export { expect };
+export const visible = (page, id) => page.getByTestId(id).filter({ visible: true }).last();
+const browserTimeout = 120_000;
+
+function origin(raw, name) {
+  const url = new URL(raw);
+  assert.equal(url.href, `${url.origin}/`, `${name} must be an origin`);
+  assert.equal(url.protocol, 'https:', `${name} must use TLS`);
+  return url.origin;
+}
+
+export async function replayReviewJourney(journey, run, options = {}) {
+  const { values } = parseArgs({ options: {
+    app: { type: 'string' }, home: { type: 'string' }, stack: { type: 'string' },
+    'browser-target': { type: 'string' }, 'team-issuer-cli-home': { type: 'string' },
+  } });
+  const app = origin(values.app, 'App');
+  const home = origin(values.home, 'Home');
+  assert.ok(values.stack, 'Pass the retained Stack name with --stack');
+  const stackName = values.stack;
+  const [
+    { resolveControlledQaBrowserTarget }, { runQaBrowserSession }, { readStackEnvObject },
+    { authenticateAndStartDaemon }, { runCliJson }, { resolveCliTestLaunchSpec },
+    { captureAuthBootstrapStorageSnapshot, installAuthBootstrapStorageSnapshot },
+    { fakeClaudeFixturePath }, { createGitRepoWithChanges },
+  ] = await Promise.all([
+    fromRepo('apps/stack/scripts/utils/dev_targets/service_placement.mjs'),
+    fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser.mjs'),
+    fromRepo('apps/stack/scripts/stack/stack_environment.mjs'),
+    fromRepo('packages/tests/src/testkit/uiE2e/authenticateAndStartDaemon.ts'),
+    fromRepo('packages/tests/src/testkit/uiE2e/cliJson.ts'),
+    fromRepo('packages/tests/src/testkit/process/cliLaunchSpec.ts'),
+    fromRepo('packages/tests/src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage.ts'),
+    fromRepo('packages/tests/src/testkit/fakeClaude.ts'),
+    fromRepo('packages/tests/src/testkit/uiE2e/gitRepoFixtures.ts'),
+  ]);
+  const features = await fetch(new URL('/v1/features', home), { redirect: 'error' });
+  assert.equal(features.status, 200);
+  const homeId = (await features.json()).capabilities?.serverIdentity?.serverIdentityId;
+  assert.match(homeId, /^srv_[\w-]+$/);
+  const { env: stackEnv } = await readStackEnvObject(stackName);
+  const browserEnv = { ...process.env, ...stackEnv };
+  const stamp = Date.now().toString(36);
+  const testDir = await mkdtemp(join(tmpdir(), `reviews-${journey.toLowerCase()}-`));
+  let step = 'initialize';
+  let browserStep = 0;
+  let cliStep = 0;
+  const accounts = [];
+  let failure;
+  const cleanup = [];
+  const disposers = [];
+  const cwd = join(testDir, 'repository');
+  const uiUrl = (path = '/') => {
+    const url = new URL(path, app);
+    url.searchParams.set('server', home);
+    url.searchParams.set('serverId', homeId);
+    url.searchParams.set('happier_hmr', '0');
+    return url.href;
+  };
+  const cliEnv = {
+    ...process.env,
+    HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+    HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+    HAPPIER_CLAUDE_DYNAMIC_MODEL_PROBE_ENABLED: '0',
+    HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
+    HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: 'review-json',
+    HAPPIER_E2E_FAKE_CLAUDE_LOG: join(testDir, 'claude.jsonl'),
+  };
+  if (options.setupAgent) {
+    Object.assign(cliEnv, await options.setupAgent({ testDir, cwd,
+      fakeClaudePath: fileURLToPath(new URL('../../fixtures/fake-claude-code-cli.js', import.meta.url)) }));
+  }
+  const cliLaunchSpec = await resolveCliTestLaunchSpec({ testDir, env: cliEnv }, {
+    preferSourceEntrypoint: true, skipSharedDepsBuild: true,
+  });
+  const cli = async (cliHomeDir, label, args, expectedRefusal) => {
+    // Run-owned waits have no enclosing CLI or test-case timer.
+    const envelope = await runCliJson({ testDir, cliHomeDir, serverUrl: home, webappUrl: app,
+      env: cliEnv, cliLaunchSpec, label: `${++cliStep}-${label}`, timeoutMs: null,
+      args: [...args, '--json'], acceptedExitCodes: [1] });
+    const data = envelope.data?.result ?? envelope.data;
+    if (!envelope.ok || data?.ok === false) {
+      const error = envelope.error ?? data;
+      const cause = error?.failureCause ?? error?.details?.failureCause;
+      const code = error?.code ?? error?.errorCode;
+      if (expectedRefusal) {
+        assert.ok([code, cause?.errorCode, error?.details?.error, error?.details?.errorCode]
+          .includes(expectedRefusal), `${label} refused with ${code ?? 'no code'}`);
+        return;
+      }
+      console.error(JSON.stringify({ journey, step, command: label, code: error?.code ?? error?.errorCode,
+        cause: cause?.errorCode, phase: cause?.phase, requestId: error?.requestId }));
+      throw new Error(`${label} refused`);
+    }
+    assert.equal(expectedRefusal, undefined, `${label} unexpectedly succeeded`);
+    return data;
+  };
+
+  async function managedBrowser(label, fn, auth) {
+    step = label;
+    console.log(JSON.stringify({ journey, step, homeId }));
+    const { target, authority } = await resolveControlledQaBrowserTarget({ stackName,
+      targetName: values['browser-target'], env: browserEnv });
+    const lifecycle = new EventEmitter();
+    const abort = signal => lifecycle.emit(signal);
+    const onInterrupt = () => abort('SIGINT');
+    const onTerminate = () => abort('SIGTERM');
+    process.on('SIGINT', onInterrupt);
+    process.on('SIGTERM', onTerminate);
+    let body;
+    let browserError;
+    try {
+      await runQaBrowserSession({ target, stackName, stackBaseDir: authority.producerStackBaseDir,
+        sessionName: `reviews-${journey.toLowerCase()}-${stamp}-${++browserStep}`,
+        url: uiUrl(), extraUrls: [home], env: browserEnv, onReady: seat => {
+          body = (async () => {
+            const client = await chromium.connectOverCDP(seat.cdpHttpUrl);
+            try {
+              const page = await client.contexts()[0].newPage();
+              await page.setViewportSize({ width: 414, height: 900 });
+              page.setDefaultTimeout(browserTimeout);
+              if (auth) await installAuthBootstrapStorageSnapshot(page, auth);
+              return await fn(page);
+            } finally {
+              await client.close();
+            }
+          })().catch(error => { browserError = error; }).finally(onInterrupt);
+        } }, { signalSource: lifecycle });
+      await body;
+      if (browserError) throw browserError;
+      assert.ok(body, 'Managed browser exited before running the browser step');
+    } finally {
+      process.off('SIGINT', onInterrupt);
+      process.off('SIGTERM', onTerminate);
+    }
+    return body;
+  }
+
+  const open = async (page, path) => page.goto(uiUrl(path), { waitUntil: 'commit' });
+
+  async function createAccount(label, prepareAccount) {
+    const cliHomeDir = join(testDir, label);
+    await mkdir(cliHomeDir);
+    const record = {};
+    accounts.push(record);
+    const command = (commandLabel, args) => cli(cliHomeDir, commandLabel, args);
+    const readProfile = () => command('profile', ['account', 'profile', 'get', '--server-id', homeId]);
+    const assertExactAccount = async () => {
+      const profile = await readProfile();
+      assert.equal(profile.profile?.id ?? profile.id, record.accountId,
+        'CLI and browser must open the same fresh Account');
+    };
+    const action = (id, input, { machine, directory, expectRefusal } = {}) => cli(cliHomeDir, id,
+      ['actions', 'invoke', id, '--server-id', homeId,
+        ...(machine ? ['--machine-id', record.machineId] : []),
+        ...(directory ? ['--project-directory', directory] : []),
+        '--yes', '--input-json', JSON.stringify(input)], expectRefusal);
+    record.erase = async () => {
+      await assertExactAccount();
+      const erased = await action('account.delete', { serverId: homeId, accountId: record.accountId });
+      assert.equal(erased.status, 'deleted', 'Disposable Account erasure must finish');
+    };
+    await managedBrowser(`ordinary sign-up and Terminal Connect (${label})`, async page => {
+      const profile = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.origin === home && url.pathname === '/v1/account/profile' && response.ok();
+      });
+      // A failure before Profile must keep its own cause.
+      void profile.catch(() => {});
+      record.daemon = await authenticateAndStartDaemon({ page, testDir: cliHomeDir, cliHomeDir,
+        serverUrl: home, uiBaseUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
+        beforeTerminalConnect: async () => {
+          ({ id: record.accountId } = await (await profile).json());
+          assert.ok(record.accountId, 'Ordinary sign-up must return a signed Profile');
+          record.auth = await captureAuthBootstrapStorageSnapshot(page);
+          await prepareAccount?.(page, open);
+          record.auth = await captureAuthBootstrapStorageSnapshot(page);
+        } });
+    });
+    await assertExactAccount();
+    const roster = await command('machine-roster', ['machines', 'list', '--server-id', homeId]);
+    const machines = roster.machines.filter(machine => machine.active === true);
+    assert.equal(machines.length, 1, 'Expected one active Machine on the new Account');
+    record.machineId = machines[0].id;
+    return { action, command, browser: (stepLabel, fn) => managedBrowser(stepLabel, fn, record.auth),
+      accountId: record.accountId, machineId: record.machineId };
+  }
+
+  try {
+    await createGitRepoWithChanges({ repoDir: cwd, fileCount: 1 });
+    const owner = await createAccount('owner', options.prepareAccount);
+    step = 'journey';
+    const issuerAction = values['team-issuer-cli-home'] ? (id, input) => cli(
+      resolve(values['team-issuer-cli-home']), id,
+      ['actions', 'invoke', id, '--server-id', homeId, '--yes', '--input-json', JSON.stringify(input)],
+    ) : undefined;
+    await run({ ...owner, createAccount, open, cwd, testDir, app, home, homeId,
+      issuerAction, dispose: fn => disposers.push(fn) });
+  } catch (error) {
+    failure = error;
+    console.error(JSON.stringify({ journey, step, result: 'FAIL', name: error.name,
+      code: error.code ?? null, check: error.stack?.split('\n').find(line =>
+        line.includes('/packages/tests/') && line.includes('.mjs:'))?.trim() }));
+  } finally {
+    for (const dispose of disposers.reverse()) {
+      try { await dispose(); } catch (error) { cleanup.push(error); }
+    }
+    for (const record of accounts.reverse()) {
+      if (record.daemon) {
+        try { await record.daemon.stop(); } catch (error) { cleanup.push(error); }
+      }
+      if (record.accountId) {
+        try { await record.erase(); }
+        catch (error) {
+          cleanup.push(error);
+          console.error(JSON.stringify({ journey, accountId: record.accountId, cleanup: error.name }));
+        }
+      }
+    }
+    if (failure || cleanup.length) console.log(JSON.stringify({ journey, testDir,
+      cleanup: cleanup.map(error => error.name) }));
+    else await rm(testDir, { recursive: true, force: true });
+  }
+  if (failure) {
+    process.exitCode = 1;
+    return;
+  }
+  if (cleanup.length) throw new AggregateError(cleanup, 'Disposable fixture cleanup failed');
+  console.log(JSON.stringify({ journey, result: 'PASS', homeId }));
+}

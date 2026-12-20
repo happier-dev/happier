@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { fromRepo, visible } from './retainedReviewBed.mjs';
+
+const reviewers = [{ kind: 'engine', engineId: 'claude', modelId: 'claude-sonnet-4-5', connectedServices: null }];
+
+export async function finishDetachedReview({ action, cwd }) {
+  const { readReviewStartActionResultV1 } = await fromRepo('packages/protocol/src/actions/specs/executionRunCompletion.ts');
+  const started = readReviewStartActionResultV1(await action('review.start', {
+    target: { kind: 'detached' }, cwd, scope: 'repository',
+    instructions: 'Review the disposable repository.', reviewers,
+  }, { machine: true }), { reviewers });
+  assert.equal(started.kind, 'native');
+  assert.equal(started.runs.length, 1);
+  assert.ok(started.reviewRound);
+  const { reviewId } = started.reviewRound;
+  const [{ runId }] = started.runs;
+  await waitForReviewRun(action, runId);
+  return { reviewId, runId };
+}
+
+export async function saveReviewHunt({ action, cwd }) {
+  const { REPOSITORY_REVIEW_WORKFLOW_V1 } = await fromRepo('packages/protocol/src/workflows/builtins/repositoryReview.ts');
+  const definitionId = randomUUID();
+  await action('workflow.definition.create', { definitionId, definition: REPOSITORY_REVIEW_WORKFLOW_V1,
+    metadata: { title: `Review Hunt ${definitionId}` } });
+  const saved = await action('workflow.definition.get', { definitionId });
+  assert.equal(saved.definitionId, definitionId);
+  assert.ok(saved.revision);
+  const source = { kind: 'saved', definitionId, revision: saved.revision };
+  const inputs = { cwd, reviewers, instructions: 'Review the disposable repository.' };
+  return { definitionId, start: async () => {
+    const runId = randomUUID();
+    const started = await action('workflow.run.start', { runId, source, inputs }, { machine: true, directory: cwd });
+    assert.equal(started.run?.id, runId);
+    return runId;
+  } };
+}
+
+export async function readHuntReview(action, runId) {
+  const terminal = await action('workflow.run.wait', { runId, conditions: ['terminal'] });
+  assert.equal(terminal.observation, 'terminal');
+  const coldRun = (await action('workflow.run.get', { runId })).run;
+  assert.equal(coldRun.id, runId);
+  const { items } = await action('reviews.list', { workflowRunId: runId, limit: 10 });
+  assert.equal(items.length, 1);
+  const [review] = items;
+  assert.equal(review.workflowRunId, runId);
+  return { coldRun, review };
+}
+
+export const reviewRow = (page, reviewId) => visible(page, `reviews:row:${reviewId}`)
+  .or(visible(page, `reviews:column:row:${reviewId}`));
+
+export async function readReviewArtifact(action, reviewId) {
+  const { ReviewArtifactBodyV1Schema } = await fromRepo('packages/protocol/src/reviews/reviewArtifactV1.ts');
+  const { artifact } = await action('artifact.get', { artifactId: reviewId });
+  return ReviewArtifactBodyV1Schema.parse(typeof artifact.body === 'string' ? JSON.parse(artifact.body) : artifact.body);
+}
+
+export async function createSourceSession({ command, homeId, machineId, cwd }, selection = {}) {
+  const result = await command('create-source-session', ['session', 'create', '--server-id', homeId,
+    '--machine-id', machineId, '--path', cwd, '--agent', selection.engineId ?? 'claude',
+    ...(selection.modelId ? ['--model', selection.modelId] : []),
+    ...(selection.providerConnectionId ? ['--provider-connection', selection.providerConnectionId] : []),
+    '--permission-mode', 'read_only', '--title', 'Disposable Review source Session',
+    '--spawn-attempt-id', randomUUID(), '--prompt', selection.prompt ?? 'Reply with a short readiness confirmation.', '--wait']);
+  const sessionId = result.sessionId ?? result.session?.id;
+  assert.ok(sessionId);
+  return sessionId;
+}
+
+export async function openNewRound(page) {
+  const newRound = page.getByRole('button', { name: 'New round', exact: true }).filter({ visible: true }).last();
+  await visible(page, 'review-detail:header').waitFor();
+  if (!await newRound.isVisible()) await visible(page, 'review-detail:more').click();
+  await newRound.or(visible(page, 'review-detail:new-round')).last().click();
+}
+
+export async function workflowTerminal(action, runId, state) {
+  const { WorkflowRunWaitResultV1Schema, WorkflowRunGetResultV1Schema } = await fromRepo('packages/protocol/src/workflows/actionsV1.ts');
+  const terminal = WorkflowRunWaitResultV1Schema.parse(await action('workflow.run.wait', {
+    runId, conditions: ['terminal'],
+  }));
+  assert.equal(terminal.observation, 'terminal');
+  const { run } = WorkflowRunGetResultV1Schema.parse(await action('workflow.run.get', { runId }));
+  assert.equal(run.id, runId);
+  assert.equal(run.state, state);
+  return run;
+}
+
+export async function waitForReviewRun(action, runId, sessionId = null) {
+  const { ExecutionRunWaitResultSchema } = await fromRepo('packages/protocol/src/execution/runs/responseSchemas.ts');
+  const finished = ExecutionRunWaitResultSchema.parse(await action('execution.run.wait', {
+    sessionId, runId,
+  }, { machine: true }));
+  assert.equal(finished.status, 'succeeded');
+  return finished;
+}
+
+export async function nextDetachedRound(action, previousRunId, reviewId, ordinal) {
+  const { ReviewNativeNewRoundResultV1Schema } = await fromRepo('packages/protocol/src/reviews/reviewRoundActionsV1.ts');
+  const next = ReviewNativeNewRoundResultV1Schema.parse(await action('review.new_round', {
+    runId: previousRunId, target: { kind: 'detached' }, fresh: true,
+  }, { machine: true }));
+  assert.equal(next.reviewRound.reviewId, reviewId);
+  assert.equal(next.reviewRound.roundOrdinal, ordinal);
+  assert.notEqual(next.runId, previousRunId);
+  await waitForReviewRun(action, next.runId);
+  return next;
+}
