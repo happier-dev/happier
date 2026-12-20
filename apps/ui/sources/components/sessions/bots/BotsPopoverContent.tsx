@@ -50,7 +50,8 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
-import { useSessionListQueryHomeSupportByServerId, useSessionListQuerySourceState } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
+import { SessionListQueryHomeIdentityRefusal } from '../shell/SessionListQueryHomeIdentityRefusal';
+import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionOrganizationListViewStateForServers, projectAvailableSessionTagLabels } from '@/sync/domains/session/organization/viewState';
 import { useStorage, useSessionListRowRenderablesForItems, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
@@ -173,22 +174,24 @@ function BotRosterReports(props: Readonly<{
   item: SessionIndexItem;
 }>) {
   const serverId = props.item.serverId ?? '';
-  const homeIds = React.useMemo(() => [serverId], [serverId]);
-  const support = useSessionListQueryHomeSupportByServerId(homeIds, true);
   const homes = React.useMemo(() => [{ serverId, queryMembership: 'rowOnly' as const, query: {
     v: 1 as const, storage: 'active' as const, includeInactive: true,
     scope: 'all_accessible' as const, attention: 'any' as const, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
     underSessionId: props.lead.id,
   } }], [props.lead.id, serverId]);
-  const query = useSessionListQuerySourceState({ enabled: support[serverId] === true, homes });
+  const query = useSessionListQueryHomeStates({ enabled: serverId !== '', homes });
   const state = query.statesByServerId[serverId];
   const cursor = state?.phase === 'ready' && (state.hasNext || state.attentionHasNext)
     ? `${state.nextCursor}:${state.attentionNextCursor}` : '';
   React.useEffect(() => {
     if (cursor) fireAndForget(query.loadNext(), { tag: 'BotsRoster.managedSessions.loadNext' });
   }, [cursor, query]);
+  if (state?.failureReason === 'identity_conflict') {
+    return <SessionListQueryHomeIdentityRefusal serverId={serverId} testID={`bots-roster.managedSessions:${props.lead.id}.home-identity`} />;
+  }
   return <>
-    {support[serverId] === true && !query.coverageComplete ? <SurfaceFreshnessLine
+    {state && state.phase !== 'idle' && state.phase !== 'not_selected' && state.failureReason !== 'unsupported'
+      && !query.coverageComplete ? <SurfaceFreshnessLine
       testID={`bots-roster.managedSessions:${props.lead.id}.partial`}
       reason={t('bots.partial')}
       action={{ label: t('common.retry'), onPress: () => fireAndForget(query.retry(), { tag: 'BotsRoster.managedSessions.retry' }) }}
@@ -363,6 +366,9 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
   }, [pagingSignature, query]);
 
   const presentation = pane.queryPresentation;
+  const identityConflictHomeIds = Object.entries(query?.statesByServerId ?? {})
+    .filter(([, state]) => state?.failureReason === 'identity_conflict')
+    .map(([serverId]) => serverId);
   const offlineHome =
     presentation?.kind === 'partial'
       ? (presentation.unavailableHomes.find((home) => home.reason === 'offline')
@@ -382,7 +388,8 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
   // A roster still arriving says so beneath the Bots it already has: on a cold load they come in over
   // several pages, and without the line the partial roster reads as the whole one.
   const loading = pane.showLoading || presentation?.kind === 'initial_loading' || paging;
-  const empty = rows.length === 0 && !loading && !offlineHome && presentation?.kind !== 'error';
+  const empty = rows.length === 0 && !loading && !offlineHome && presentation?.kind !== 'error'
+    && identityConflictHomeIds.length === 0;
 
   const offerVisible = useAskHappierOfferVisible();
   const offer = useAskHappierOfferChoices();
@@ -419,7 +426,12 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
     if (query) fireAndForget(query.retry(), { tag: 'BotsRoster.retry' });
   }, [query]);
 
-  const freshnessLine = failed || incomplete ? (
+  const freshnessLine = identityConflictHomeIds.length > 0 ? (
+    <View style={styles.line}>
+      {identityConflictHomeIds.map(serverId => <SessionListQueryHomeIdentityRefusal key={serverId}
+        serverId={serverId} testID={`bots-roster.home-identity:${serverId}`} />)}
+    </View>
+  ) : failed || incomplete ? (
     <View style={styles.line}>
       <SurfaceFreshnessLine
         testID={failed ? 'bots-roster.partial' : 'bots-roster.unreadable'}

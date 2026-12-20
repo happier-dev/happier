@@ -1,9 +1,6 @@
 import * as React from 'react';
 
-import {
-    useSessionListQueryHomeStates,
-    useSessionListQueryHomeSupportByServerId,
-} from '@/sync/domains/session/listing/useSessionListQuerySourceState';
+import { useSessionListQueryHomeStates } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
@@ -19,11 +16,9 @@ export function useSessionArchivedReports(params: Readonly<{
     sessionId: string;
     serverId: string | null;
     enabled: boolean;
-}>): Readonly<{ loading: boolean }> {
+}>): Readonly<{ loading: boolean; identityConflictServerId: string | null }> {
     const serverId = params.serverId?.trim() ?? '';
     const active = params.enabled && serverId !== '';
-    const homeIds = React.useMemo(() => [serverId], [serverId]);
-    const support = useSessionListQueryHomeSupportByServerId(homeIds, active);
     const homes = React.useMemo(() => [{
         serverId,
         queryMembership: 'rowOnly' as const,
@@ -33,7 +28,7 @@ export function useSessionArchivedReports(params: Readonly<{
             underSessionId: params.sessionId,
         },
     }], [params.sessionId, serverId]);
-    const query = useSessionListQueryHomeStates({ enabled: active && support[serverId] === true, homes });
+    const query = useSessionListQueryHomeStates({ enabled: active, homes });
     const state = query.statesByServerId[serverId];
     const cursor = active && state?.phase === 'ready' && (state.hasNext || state.attentionHasNext)
         ? `${state.nextCursor}:${state.attentionNextCursor}` : '';
@@ -41,8 +36,9 @@ export function useSessionArchivedReports(params: Readonly<{
     React.useEffect(() => {
         if (cursor) fireAndForget(loadNext(), { tag: 'SessionWork.archivedReports.loadNext' });
     }, [cursor, loadNext]);
-    // Until the first answer (the Home's support, then the query's first page), the pane cannot say whether
-    // this Session ever led anything. A Home that answers "no", or a query that settled, ends the wait.
     const settled = state !== undefined && state.phase !== 'idle' && state.phase !== 'loading';
-    return { loading: active && support[serverId] !== false && !settled };
+    return {
+        loading: active && query.supportByServerId[serverId] !== false && !settled,
+        identityConflictServerId: active && state?.failureReason === 'identity_conflict' ? serverId : null,
+    };
 }

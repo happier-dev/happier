@@ -25,6 +25,7 @@ import {
 import { readWorkKindLabel } from './sessionListFilterEditorModel';
 import { getMyWorkKindOptions } from './sessionListViewFilters';
 import { buildSessionListFilterTagOptions } from './sessionListFilterTagOptions';
+import { SessionListQueryHomeIdentityRefusal } from '../SessionListQueryHomeIdentityRefusal';
 import { useSessionListFilter, type SessionListFilterEditorProps } from './SessionListFilterEditor';
 import { toStoredSessionListFilter } from './storedSessionListFilter';
 import { useSessionListSpaceNavigation } from './useSessionListSpaceNavigation';
@@ -251,11 +252,14 @@ export function useSessionListSpaceChrome(
     ? 'all' : controller.filters.show.length === 1 ? controller.filters.show[0] : null;
   // The words and the editor write the same in-memory draft for this space. Words on the column's plane with the ink
   // selection fill (lab A-30, BUILD-MAP row 13), each under its whole name: a band wider than the column scrolls.
-  const filterTokens = React.useMemo(() => !showKinds && filter.activeCount === 0 ? null : <>
+  const { identityConflictHomeIds } = controller;
+  const filterTokens = React.useMemo(() => !showKinds && filter.activeCount === 0 && !identityConflictHomeIds?.length ? null : <>
+    {identityConflictHomeIds?.map(serverId => <SessionListQueryHomeIdentityRefusal key={serverId}
+      serverId={serverId} testID={`session-list-filter-home-identity:${serverId}`} />)}
     {showKinds ? <SegmentedTabBar tabs={kinds} activeTabId={selectedKind} onSelectTab={selectKind} presentation="plain" plainDensity={compactKinds ? 'compact' : 'default'}
       overflow="scroll" testIDPrefix="session-list-kinds" accessibilityLabel={t('sessionsList.conditionKinds')} /> : null}
     {filter.activeCount === 0 ? null : <ScopedFilterTokens build={filter.build} testIDPrefix="session-list-filter" />}
-  </>, [compactKinds, filter.activeCount, filter.build, kinds, selectKind, selectedKind, showKinds]);
+  </>, [compactKinds, filter.activeCount, filter.build, identityConflictHomeIds, kinds, selectKind, selectedKind, showKinds]);
 
   const selectedIndex = controller.spaces.findIndex((space) => space.id === controller.selectedSpaceId);
   const spaceCount = controller.spaces.length;

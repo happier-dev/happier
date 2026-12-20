@@ -40,7 +40,7 @@ function Harness({ kinds = ['sessions', 'runs', 'discussions', 'reviews'] }: { k
             filters: retained.filters, displayFilters: retained.filters, defaultFilters: defaults, contextDefaultFilters: defaults, updateFilters: retained.updateFilters, setSearchQuery: vi.fn(),
             removeAuthoritativelyDeletedSelections: vi.fn(), resetFilters: vi.fn(), includeInactive: true,
             navigationRequest: null, acknowledgeNavigationRequest: vi.fn(),
-            corpusStorage: 'active', setIncludeInactive: vi.fn(), setSource: vi.fn(), queryEnabled: true,
+            corpusStorage: 'active', setIncludeInactive: vi.fn(), setSource: vi.fn(), queryEnabled: true, identityConflictHomeIds: [],
             corpusPresentation: 'semantic_query', queryHomes: [], pagingHomes: [], followingAvailable: true,
             sourceAvailable: true, homeOptions: [{ serverId: 'home-a', label: 'Home A' }],
             viewContext: { kind: 'global' }, viewContextKey: 'global', retentionScopeKey: 'home-a',

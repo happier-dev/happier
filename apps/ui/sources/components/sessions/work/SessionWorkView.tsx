@@ -36,6 +36,7 @@ import { retryMachineReachability } from '@/components/workspaces/reachability/c
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
+import { SessionListQueryHomeIdentityRefusal } from '../shell/SessionListQueryHomeIdentityRefusal';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -364,7 +365,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         archivedLoading: archivedReports.loading,
     });
     // The invitation is for a Session that never started anything: an archived child is something it did.
-    const nothingStarted = nothingYet && archivedCount === 0;
+    const nothingStarted = nothingYet && archivedCount === 0 && archivedReports.identityConflictServerId === null;
     const controlsAvailable = presented && stepRunId === null && !nothingYet;
     const closeDetailsTab = pane.closeDetailsTab;
     const openDetailsTab = pane.openDetailsTab;
@@ -573,6 +574,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     reason={t('sessionWork.runsStale')}
                     action={{ label: t('common.retry'), onPress: sources.managedRuns.retry }}
                 />
+            ) : null}
+            {archivedReports.identityConflictServerId ? (
+                <SessionListQueryHomeIdentityRefusal serverId={archivedReports.identityConflictServerId} testID="session-work-archive-home-identity" />
             ) : null}
             <WorkViewportContext.Provider value={workViewport.viewport}>
                 <ScrollView

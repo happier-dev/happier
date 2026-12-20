@@ -11,6 +11,7 @@ import { buildSessionListFilterTagOptions } from './sessionListFilterTagOptions'
 import type { SessionListViewContext } from './sessionListViewFilters';
 import {
     buildSessionListFilterHomeOptions,
+    findSelectedHomeIdentityConflicts,
     resolveSelectedHomeFeatureAvailability,
 } from './useSessionListViewFilterController';
 
@@ -32,9 +33,11 @@ export function useSessionListFilterEditorOptions(
         homeOptions: homes,
         organizationProjectionsByServerId: organizationProjections,
     }), [homes, organizationProjections]);
-    const queryEnabled = resolveSelectedHomeFeatureAvailability(
-        selectedServerIds,
-        useSessionListQueryHomeSupportByServerId(selectedServerIds, true),
+    const homeSupport = useSessionListQueryHomeSupportByServerId(selectedServerIds, true);
+    const queryEnabled = resolveSelectedHomeFeatureAvailability(selectedServerIds, homeSupport);
+    const identityConflictHomeIds = React.useMemo(
+        () => findSelectedHomeIdentityConflicts(selectedServerIds, homeSupport),
+        [selectedServerIds, homeSupport],
     );
     const followingAvailable = resolveSelectedHomeFeatureAvailability(
         selectedServerIds,
@@ -51,6 +54,7 @@ export function useSessionListFilterEditorOptions(
         organizationProjectionsByServerId: organizationProjections,
         teamAudienceContext: GLOBAL_CONTEXT,
         queryEnabled,
+        identityConflictHomeIds,
         followingAvailable,
         sourceAvailable,
     };

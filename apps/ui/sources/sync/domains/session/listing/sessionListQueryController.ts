@@ -76,6 +76,33 @@ export type SessionListQueryHomeState = Readonly<{
     selectionUnavailable?: boolean;
 }>;
 
+const EMPTY_QUERY_HOME_STATE: SessionListQueryHomeState = {
+    requestedQueryKey: '',
+    appliedQueryKey: null,
+    addresses: [],
+    nextCursor: null,
+    hasNext: false,
+    attentionNextCursor: null,
+    attentionHasNext: false,
+    phase: 'idle',
+    freshnessAt: null,
+    homeObservation: { phase: 'idle', lastSuccessAt: null },
+    failureReason: null,
+    failureCode: null,
+    appliedSourceKind: null,
+};
+
+export function projectSessionListQueryIdentityRefusal(requestedQueryKey: string): SessionListQueryHomeState {
+    return {
+        ...EMPTY_QUERY_HOME_STATE,
+        requestedQueryKey,
+        phase: 'error',
+        homeObservation: { phase: 'error', lastSuccessAt: null },
+        failureReason: 'identity_conflict',
+        failureCode: 'identity_conflict',
+    };
+}
+
 /**
  * Canonical list membership this page belongs to. Ordinary and archived GET pages
  * and the strict query are request adapters over one per-Home pagination owner, not
@@ -310,21 +337,7 @@ export function createSessionListQueryHomeController(params: Readonly<{
     let placementsDuringRead: Map<string, Readonly<{ facts: SessionListRowPlacementFacts; readSortKey: (sessionId: string) => number | null }>> | null = null;
     let committedIds: readonly string[] = [];
     let committedCoverage: SessionListQueryMembershipCoverage | undefined;
-    let state: SessionListQueryHomeState = {
-        requestedQueryKey: '',
-        appliedQueryKey: null,
-        addresses: [],
-        nextCursor: null,
-        hasNext: false,
-        attentionNextCursor: null,
-        attentionHasNext: false,
-        phase: 'idle',
-        freshnessAt: null,
-        homeObservation: { phase: 'idle', lastSuccessAt: null },
-        failureReason: null,
-        failureCode: null,
-        appliedSourceKind: null,
-    };
+    let state = EMPTY_QUERY_HOME_STATE;
 
     /**
      * Query identity is derived here, never accepted from a caller: two callers
@@ -743,7 +756,7 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 publishPhase(nextQueryKey, nextInput.deferRead ? 'idle' : 'not_selected');
                 return;
             }
-            if (nextInput.online === false) {
+            if (nextInput.online === false && nextInput.supported !== 'identity_conflict') {
                 const previousPlan = resolvePageRequestPlan(previousInput);
                 if (previousPlan) {
                     offlineHold = inFlight === null && !refreshQueued && state.phase === 'ready'

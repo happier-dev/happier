@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { SessionListQueryHomeIdentityRefusal } from '../SessionListQueryHomeIdentityRefusal';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { collectionConditionValueLabels } from '@happier-dev/plugin-ui/components';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
@@ -100,6 +101,7 @@ export type SessionListFilterEditorProps = Readonly<{
     includeInactive: boolean;
     inactiveVisibilityAvailable?: boolean;
     queryEnabled: boolean;
+    identityConflictHomeIds?: readonly string[];
     followingAvailable: boolean;
     sourceAvailable: boolean;
     homes: readonly SessionListFilterHomeOption[];
@@ -732,6 +734,8 @@ export const SessionListFilterEditor = React.memo(function SessionListFilterEdit
         <View testID={`${prefix}-filter`} style={styles.root}>
             <ScopedFilterMenu build={filter.build} trigger="well" activeCount={filter.activeCount}
                 open={open} onOpenChange={setOpen} testID={`${prefix}-filter-open`} />
+            {props.identityConflictHomeIds?.map(serverId => <SessionListQueryHomeIdentityRefusal key={serverId}
+                serverId={serverId} testID={`${prefix}-filter-home-identity:${serverId}`} />)}
             {filter.activeCount > 0 ? <ScopedFilterTokens build={filter.build} testIDPrefix={`${prefix}-filter`} /> : null}
         </View>
     );

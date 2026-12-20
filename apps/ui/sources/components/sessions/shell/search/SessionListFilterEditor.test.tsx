@@ -173,7 +173,7 @@ describe('the Sessions filter menu', () => {
             filters: defaults, displayFilters: defaults, defaultFilters: defaults, contextDefaultFilters: defaults, updateFilters: vi.fn(), setSearchQuery: vi.fn(),
             removeAuthoritativelyDeletedSelections: vi.fn(), resetFilters: vi.fn(), includeInactive: true,
             navigationRequest: null, acknowledgeNavigationRequest: vi.fn(),
-            corpusStorage: 'active', setIncludeInactive: vi.fn(), setSource: vi.fn(), queryEnabled: true,
+            corpusStorage: 'active', setIncludeInactive: vi.fn(), setSource: vi.fn(), queryEnabled: true, identityConflictHomeIds: [],
             corpusPresentation: 'semantic_query', queryHomes: [], pagingHomes: [], followingAvailable: true,
             sourceAvailable: true, homeOptions: [{ serverId: 'home-a', label: 'Home A' }],
             viewContext: { kind: 'global' }, viewContextKey: 'global', retentionScopeKey: 'home-a',

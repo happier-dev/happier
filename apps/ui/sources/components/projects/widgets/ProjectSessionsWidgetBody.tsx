@@ -5,6 +5,7 @@ import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presen
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SessionListQueryHomeIdentityRefusal } from '@/components/sessions/shell/SessionListQueryHomeIdentityRefusal';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -56,6 +57,8 @@ export function ProjectSessionsWidgetBody(
   );
   const failed =
     presentation.kind === 'error' || presentation.kind === 'partial';
+  const conflictingHome = Object.entries(query.statesByServerId)
+    .find(([, state]) => state?.failureReason === 'identity_conflict')?.[0];
 
   if (items.length === 0) {
     if (
@@ -143,7 +146,9 @@ export function ProjectSessionsWidgetBody(
           />
         );
       })}
-      {failed ? (
+      {conflictingHome ? (
+        <SessionListQueryHomeIdentityRefusal serverId={conflictingHome} testID={`${props.testID}.home-identity`} />
+      ) : failed ? (
         <SurfaceStateCard
           testID={`${props.testID}.error`}
           {...(items.length === 0 ? { replacesContent: true } : { size: 'line' as const })}
