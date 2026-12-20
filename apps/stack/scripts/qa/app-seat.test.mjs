@@ -207,22 +207,23 @@ test('seat list reports the newest journal activity across the seat’s service 
   assert.equal(listIdle('both'), 'unknown');
 });
 
-test('stopping an owned pair releases both ingress routes and the Stack port while keeping its checkout', t => {
+test('stopping an owned pair releases Stack port custody even after its checkout is gone', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-home-port-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
   const seat = join(root, 'app-seats', 'mine');
-  const scripts = join(seat, 'checkout', 'apps', 'stack', 'scripts');
   const stack = join(root, 'stack-state', 'app-seat-mine');
-  for (const dir of [bin, scripts, join(scripts, 'utils', 'stack'), stack]) mkdirSync(dir, { recursive: true });
-  const pin = join(stack, 'pin-fixture');
-  const reservation = join(stack, 'reservation-fixture');
-  writeFileSync(pin, '19480');
-  writeFileSync(reservation, '19480 app-seat-mine');
+  const reservations = join(root, 'stack-state', '.service-port-reservations');
+  for (const dir of [bin, seat, stack, reservations]) mkdirSync(dir, { recursive: true });
+  const pin = join(stack, 'env');
+  const reservation = join(reservations, '19480.stack');
+  writeFileSync(pin, 'HAPPIER_STACK_SERVER_PORT=19480\nHAPPIER_STACK_RUNTIME_MODE=source\n');
+  writeFileSync(reservation, 'app-seat-mine server\n');
   writeFileSync(join(seat, 'owner'), 'lane-a\nboth\n');
   writeFileSync(join(seat, 'ports'), '9480 19480\n9481 19481\n9482 19482\n');
   writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 3\n', { mode: 0o755 });
-  const config = JSON.stringify({ Web: Object.fromEntries([9480, 9481, 9482].map(port => [
+  writeFileSync(join(bin, 'ss'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const config = JSON.stringify({ TCP: Object.fromEntries([9480, 9481, 9482].map(port => [port, { HTTPS: true }])), Web: Object.fromEntries([9480, 9481, 9482].map(port => [
     `nl3.test:${port}`, { Handlers: { '/': { Proxy: `http://127.0.0.1:${port === 9482 ? 39482 : port + 10000}` } } },
   ])) });
   writeFileSync(join(bin, 'sudo'), `#!/bin/sh
@@ -232,30 +233,57 @@ test('stopping an owned pair releases both ingress routes and the Stack port whi
       *) exit 88;;
     esac
   `, { mode: 0o755 });
-  // The retired checkout supplies the Stack CLI and its port database.
-  writeFileSync(join(scripts, 'repo_local.mjs'), `
-    import { unlinkSync } from 'node:fs';
-    import assert from 'node:assert/strict';
-    assert.deepEqual(process.argv.slice(2), ['stack', 'env', 'app-seat-mine', 'unset', 'HAPPIER_STACK_SERVER_PORT']);
-    unlinkSync(process.env.TEST_PIN);
-  `);
-  writeFileSync(join(scripts, 'utils', 'stack', 'runtime_ports.mjs'), `
-    import { unlinkSync } from 'node:fs';
-    export async function releaseStackServicePortReservations({stackName}) {
-      if (stackName !== 'app-seat-mine') throw new Error('wrong owner');
-      unlinkSync(process.env.TEST_RESERVATION);
-    }
-  `);
-  const result = spawnSync('bash', [new URL('./app-seat-worker.sh', import.meta.url).pathname, 'stop', root, 'lane-a', 'mine'], {
-    env: { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_PIN: pin, TEST_RESERVATION: reservation,
+  const run = () => spawnSync('bash', [worker, 'stop', root, 'lane-a', 'mine'], {
+    env: { ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_QA_SEAT_STACK_REPO: new URL('../../../../', import.meta.url).pathname,
       TEST_SERVE: join(root, 'serve') },
     encoding: 'utf8',
   });
+  const result = run();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(execFileSync('cat', [join(root, 'serve')], { encoding: 'utf8' }), '--https=9480 off\n--https=9481 off\n');
-  assert.equal(existsSync(pin), false);
+  assert.equal(readFileSync(pin, 'utf8'), 'HAPPIER_STACK_RUNTIME_MODE=source\n');
   assert.equal(existsSync(reservation), false);
-  assert.equal(existsSync(scripts), true);
+  assert.equal(existsSync(join(seat, 'ports')), false);
+  assert.equal(run().status, 0);
+  assert.equal(readFileSync(join(root, 'serve'), 'utf8'), '--https=9480 off\n--https=9481 off\n');
+});
+
+test('port recovery releases an orphan route and exact Stack pin while retaining live and foreign routes', t => {
+  const root = mkdtempSync(join(tmpdir(), 'app-seat-port-recovery-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  const owned = join(root, 'app-seats', 'resuming');
+  const orphanStack = join(root, 'stack-state', 'app-seat-old-home');
+  for (const dir of [bin, owned, orphanStack]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(owned, 'ports'), '9482 19482\n');
+  writeFileSync(join(orphanStack, 'env'), 'HAPPIER_STACK_SERVER_PORT=19480\n');
+  const proxies = { 9480: 19480, 9481: 19481, 9482: 19482, 9483: 39843 };
+  const config = JSON.stringify({
+    TCP: Object.fromEntries(Object.keys(proxies).map(port => [port, { HTTPS: true }])),
+    Web: Object.fromEntries(Object.entries(proxies).map(([port, backend]) => [
+      `nl4.test:${port}`, { Handlers: { '/': { Proxy: `http://127.0.0.1:${backend}` } } },
+    ])),
+  });
+  const serveLog = join(root, 'serve');
+  writeFileSync(join(bin, 'sudo'), `#!/bin/sh
+    case "$4" in
+      status) printf '%s\\n' '${config}';;
+      --bg) printf '%s %s\\n' "$5" "$6" >> "$TEST_SERVE";;
+      *) exit 88;;
+    esac
+  `, { mode: 0o755 });
+  writeFileSync(join(bin, 'ss'), '#!/bin/sh\ncase "$*" in *19481*) echo LISTEN;; esac\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nprintf "ActiveState=inactive\\nMainPID=0\\nControlPID=0\\n"\n', { mode: 0o755 });
+  const run = (...args) => spawnSync('bash', [worker, 'reclaim-ports', root, ...args], {
+    env: { ...process.env, PATH: bin + ':' + process.env.PATH, TEST_SERVE: serveLog,
+      HAPPIER_QA_SEAT_STACK_REPO: new URL('../../../../', import.meta.url).pathname },
+    encoding: 'utf8',
+  });
+  const reclaimed = run('old-home', '--', '9480');
+  assert.equal(reclaimed.status, 0, reclaimed.stderr);
+  assert.doesNotMatch(readFileSync(join(orphanStack, 'env'), 'utf8'), /HAPPIER_STACK_SERVER_PORT/);
+  assert.notEqual(run('--', '9481', '9482', '9483').status, 0);
+  assert.equal(readFileSync(serveLog, 'utf8'), '--https=9480 off\n');
 });
 
 test('owned stop retires a disposable checkout after its last user and can keep it for reuse', t => {

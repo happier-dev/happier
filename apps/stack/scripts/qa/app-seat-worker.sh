@@ -107,12 +107,8 @@ list_seats() {
   done
 }
 
-retire_legacy_checkout() (
-  local state=$1 seat=$2 label=$3 checkout="$2/checkout" unit properties key value active main_pid control_pid
-  flock 8 || fail "Could not lock legacy seat $label"
-  [[ -f "$seat/stopped" && ! -e "$seat/checkout.lock" && ! -L "$seat/checkout.lock" ]] ||
-    fail "Seat $label must be stopped and have a legacy checkout"
-  [[ -d "$checkout" && ! -L "$checkout" ]] || fail "No legacy checkout for $label"
+require_inactive_seat_units() {
+  local label=$1 unit properties key value active main_pid control_pid
   for unit in "$(seat_unit "$label" home)" "$(seat_unit "$label" app)" "app-seat-$label-install.service"; do
     active= main_pid= control_pid=
     properties=$(systemctl --user show "$unit" -p ActiveState -p MainPID -p ControlPID) ||
@@ -131,6 +127,15 @@ retire_legacy_checkout() (
       fail "Seat $label has a live or unverified unit $unit (PID $pid, state $active)"
     fi
   done
+}
+
+retire_legacy_checkout() (
+  local state=$1 seat=$2 label=$3 checkout="$2/checkout"
+  flock 8 || fail "Could not lock legacy seat $label"
+  [[ -f "$seat/stopped" && ! -e "$seat/checkout.lock" && ! -L "$seat/checkout.lock" ]] ||
+    fail "Seat $label must be stopped and have a legacy checkout"
+  [[ -d "$checkout" && ! -L "$checkout" ]] || fail "No legacy checkout for $label"
+  require_inactive_seat_units "$label"
   # A legacy borrower can lack the current checkout lock. Observe the host's
   # pathnames with privilege, then remove the Git worktree as the seat user.
   sudo -n -- "$(command -v node)" --input-type=module -e "${HAPPIER_QA_CHECKOUT_PATHNAMES:?Missing checkout pathname observer}
@@ -141,8 +146,112 @@ retire_legacy_checkout() (
   printf 'Retired legacy checkout %s\n' "$label"
 ) 8>>"$2/operation.lock"
 
+valid_seat_port() {
+  [[ $1 =~ ^[0-9]{4}$ ]] && (( 10#$1 >= 9480 && 10#$1 <= 9599 ))
+}
+
+seat_route_kind() {
+  local port=$1 backend=$2 config
+  config=$(sudo -n tailscale serve status --json) || return
+  node -e '
+    const [json, port, backend] = process.argv.slice(1);
+    const config = JSON.parse(json) ?? {};
+    const rules = Object.entries(config.Web ?? {}).filter(([key]) => key.endsWith(":" + port));
+    const tcp = config.TCP?.[port];
+    if (!tcp && rules.length === 0) console.log("absent");
+    else if (tcp?.HTTPS === true && rules.length === 1 && !config.AllowFunnel?.[rules[0][0]] &&
+      Object.keys(rules[0][1].Handlers ?? {}).length === 1 &&
+      rules[0][1].Handlers["/"]?.Proxy === "http://127.0.0.1:" + backend) console.log("seat");
+    else console.log("foreign");
+  ' "$config" "$port" "$backend"
+}
+
+# The caller holds the same pair lock as claim_seat_port until teardown settles.
+release_seat_ingress() {
+  local state=$1 port=$2 backend=$3 action=$4 kind sockets record pairs
+  kind=$(seat_route_kind "$port" "$backend") || fail "Could not inspect Serve on $port"
+  if [[ $kind == foreign ]]; then
+    [[ $action == stop ]] || fail "Port $port has a different or shared Serve route"
+    return
+  fi
+  if [[ $kind == absent && $action == stop ]]; then return; fi
+  for record in "$state"/*/ports; do
+    [[ -f "$record" && ! -e "${record%/ports}/stopped" ]] || continue
+    pairs=$(<"$record") || fail "Could not read the seat claim in $record"
+    if [[ $'\n'"$pairs"$'\n' == *$'\n'"$port $backend"$'\n'* ]]; then
+      fail "Port pair $port/$backend belongs to an unstopped seat: ${record%/ports}"
+    fi
+  done
+  sockets=$(ss -ltnH "sport = :$backend") || fail "Could not inspect listeners on $backend"
+  [[ -z "$sockets" ]] || fail "Port pair $port/$backend still has a backend listener"
+  if [[ $kind == seat ]]; then
+    sudo -n tailscale serve --bg "--https=$port" off >&2 || fail "Could not remove Serve on $port"
+    printf 'Released Serve pair %s/%s\n' "$port" "$backend"
+  fi
+}
+
+release_seat_stack_ports() {
+  local storage=$1 stack=$2 expected_pin=${3-}
+  [[ -d "$storage/$stack" ]] || return 0
+  node --input-type=module - "${HAPPIER_QA_SEAT_STACK_REPO:?Missing Stack port owner checkout}" "$storage" "$stack" "$expected_pin" <<'JS'
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [, , repo, storage, stack, expectedPin] = process.argv;
+const stackModule = path => import(pathToFileURL(join(repo, 'apps/stack/scripts', path)));
+const [
+  { ensureEnvFilePruned },
+  { readPinnedServerPortFromEnvFile },
+  { releaseStackServicePortReservations },
+] = await Promise.all([
+  stackModule('utils/env/env_file.mjs'),
+  stackModule('utils/server/port.mjs'),
+  stackModule('utils/stack/runtime_ports.mjs'),
+]);
+const envPath = join(storage, stack, 'env');
+if (expectedPin) {
+  const actualPin = await readPinnedServerPortFromEnvFile(envPath);
+  if (actualPin === null) process.exit(0);
+  if (actualPin !== Number(expectedPin)) throw new Error(`${stack} holds port ${actualPin}, not ${expectedPin}`);
+}
+await releaseStackServicePortReservations({ stackStorageDir: storage, stackName: stack });
+await ensureEnvFilePruned({ envPath, removeKeys: ['HAPPIER_STACK_SERVER_PORT'] });
+if (expectedPin) console.log(`Released Stack pin ${expectedPin} for ${stack}`);
+JS
+}
+
+reclaim_seat_ports() {
+  local root=$1 state="$1/app-seats" port backend label result=0
+  shift
+  local -a orphan_labels=()
+  while [[ $# -gt 0 && $1 != -- ]]; do
+    [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#1} -le 40 ]] || fail 'Invalid orphan Stack label'
+    orphan_labels+=("$1")
+    shift
+  done
+  [[ $# -ge 2 && $1 == -- ]] || fail 'Pass at least one seat ingress port'
+  shift
+  (( ${#orphan_labels[@]} == 0 || $# == 1 )) || fail 'Orphan Stack pins require one ingress port'
+  for port; do valid_seat_port "$port" || fail "Invalid seat port $port"; done
+  for port; do
+    backend=$((port + 10000))
+    (
+      flock 9 || fail "Could not lock port pair $port/$backend"
+      for label in "${orphan_labels[@]}"; do
+        [[ ! -e "$state/$label" && ! -L "$state/$label" ]] || fail "Seat $label has a record"
+        require_inactive_seat_units "$label"
+      done
+      release_seat_ingress "$state" "$port" "$backend" reclaim
+      for label in "${orphan_labels[@]}"; do
+        release_seat_stack_ports "$root/stack-state" "app-seat-$label" "$backend" ||
+          fail "Could not release the Stack pin for $label"
+      done
+    ) 9>"$state/port-$port.lock" || result=1
+  done
+  return "$result"
+}
+
 stop_seat() {
-  local state="$1/app-seats" owner=$2 label=$3 mode unit port backend config first=true
+  local state="$1/app-seats" owner=$2 label=$3 mode unit port backend
   local keep_checkout=${4-}
   local seat="$state/$label" stack="app-seat-$label"
   local storage="$1/stack-state"
@@ -154,41 +263,30 @@ stop_seat() {
   mode=$(sed -n '2p' "$seat/owner")
   unit=$(seat_unit "$label" "$mode")
   (
-    flock 8
-    touch "$seat/stopped"
+    flock 8 || fail "Could not lock seat $label"
+    touch "$seat/stopped" || fail "Could not mark seat $label stopped"
     if systemctl --user is-active --quiet "app-seat-$label-install.service"; then
-      systemctl --user stop "app-seat-$label-install.service"
+      systemctl --user stop "app-seat-$label-install.service" || fail "Could not stop the $label installer"
     fi
-    if systemctl --user is-active --quiet "$unit"; then systemctl --user stop "$unit"; fi
+    if systemctl --user is-active --quiet "$unit"; then
+      systemctl --user stop "$unit" || fail "Could not stop $unit"
+    fi
+    if [[ $mode == both ]] && systemctl --user is-active --quiet "$(seat_unit "$label" app)"; then
+      systemctl --user stop "$(seat_unit "$label" app)" || fail "Could not stop the $label Metro unit"
+    fi
     rm -f -- "$seat/urls"
-  ) 8>"$seat/operation.lock"
+  ) 8>"$seat/operation.lock" || return "$?"
   if [[ -f "$seat/ports" ]]; then
-    while read -r port backend; do (
-      flock 9
-      config=$(sudo -n tailscale serve status --json)
-      if node -e '
-        const [config, port, backend] = process.argv.slice(1);
-        const rules = Object.entries(JSON.parse(config)?.Web ?? {}).filter(([key]) => key.endsWith(":" + port));
-        process.exit(rules.length === 1 && Object.keys(rules[0][1].Handlers ?? {}).length === 1 &&
-          rules[0][1].Handlers["/"]?.Proxy === "http://127.0.0.1:" + backend ? 0 : 1);
-      ' "$config" "$port" "$backend"; then
-        sudo -n tailscale serve --bg "--https=$port" off >&2
-      fi
-      if [[ $first == true && $mode != app && -d "$storage/$stack" && -d "$seat/checkout" ]]; then
-        cd "$seat/checkout"
-        export HAPPIER_STACK_STORAGE_DIR="$storage"
-        node apps/stack/scripts/repo_local.mjs stack env "$stack" unset HAPPIER_STACK_SERVER_PORT >&2
-        node --input-type=module -e '
-          import { releaseStackServicePortReservations } from "./apps/stack/scripts/utils/stack/runtime_ports.mjs";
-          await releaseStackServicePortReservations({
-            stackStorageDir: process.env.HAPPIER_STACK_STORAGE_DIR, stackName: process.argv[1],
-          });
-        ' "$stack"
-      fi
-    ) 9>"$state/port-$port.lock"
-      first=false
+    while read -r port backend; do
+      valid_seat_port "$port" && [[ $backend == "$((port + 10000))" ]] || fail "Invalid port pair recorded for $label"
+      (
+        flock 9 || fail "Could not lock port pair $port/$backend"
+        release_seat_ingress "$state" "$port" "$backend" stop >&2
+      ) 9>"$state/port-$port.lock" || return "$?"
     done < "$seat/ports"
   fi
+  release_seat_stack_ports "$storage" "$stack" || fail "Could not release the Stack ports for $label"
+  rm -f -- "$seat/ports" || fail "Could not remove the port claim for $label"
   # Older checkouts may have borrowers that do not take a checkout lock.
   if [[ $keep_checkout != --keep-checkout && -f "$seat/checkout.lock" ]]; then (
     if ! flock -n 7; then
@@ -434,5 +532,6 @@ case "$1" in
   start) shift; start_seat "$@" ;;
   list) shift; list_seats "$@" ;;
   stop) shift; stop_seat "$@" ;;
+  reclaim-ports) shift; reclaim_seat_ports "$@" ;;
   *) fail 'Unknown seat operation' ;;
 esac

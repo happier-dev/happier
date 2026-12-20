@@ -9,6 +9,7 @@ usage() {
     "       home also accepts --with-ui, --home-env=HAPPIER_FEATURE_NAME=VALUE, and peer origin self" \
     "       $0 list --owner=LANE [--target=NAME]" \
     "       $0 stop --owner=LANE [--target=NAME] [--keep-checkout|--retire-legacy] LABEL" \
+    "       $0 reclaim-ports --target=NAME [--orphan-stack=LABEL] PORT..." \
     "       $0 placement [--target=NAME]"
 }
 valid_label() { [[ $1 =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#1} -le 40 ]]; }
@@ -19,11 +20,12 @@ worker=$(<"$here/app-seat-worker.sh")
 mode=app target_override= owner=
 case "${1-}" in
   -h|--help) usage; exit 0 ;;
-  start|app|home|list|stop|placement) mode=$1; shift ;;
+  start|app|home|list|stop|placement|reclaim-ports) mode=$1; shift ;;
 esac
 args=()
 home_ui=false
 home_env=()
+orphan_stacks=()
 only=both home_peer= app_peer= checkout_action=
 while (($#)); do
   case "$1" in
@@ -38,6 +40,9 @@ while (($#)); do
       [[ $mode == stop && -z "$checkout_action" ]] || fail 'Choose one checkout option with stop'
       checkout_action=$1 ;;
     --with-ui) [[ $mode == home ]] || fail 'Only Home seats have --with-ui'; home_ui=true ;;
+    --orphan-stack=*)
+      [[ $mode == reclaim-ports ]] && valid_label "${1#*=}" || fail 'Pass a valid orphan Stack label with reclaim-ports'
+      orphan_stacks+=("${1#*=}") ;;
     --home-env=*)
       [[ ( $mode == home || $mode == start ) && ${1#*=} =~ ^HAPPIER_FEATURE_[A-Z0-9_]+=[a-zA-Z0-9_-]+$ ]] || fail 'Use --home-env=HAPPIER_FEATURE_NAME=VALUE'
       home_env+=("${1#*=}")
@@ -65,6 +70,9 @@ remote() {
   else
     ssh_args+=(-n)
     command="bash -c $(shell_quote "$worker") app-seat"
+    if [[ $1 == stop || $1 == reclaim-ports ]]; then
+      command="HAPPIER_QA_SEAT_STACK_REPO=$(shell_quote "$executor_dir") $command"
+    fi
     if [[ $1 == stop && $checkout_action == --retire-legacy ]]; then
       command="HAPPIER_QA_CHECKOUT_PATHNAMES=$(shell_quote "$(<"$here/../utils/proc/process_pathnames.mjs")") $command"
     fi
@@ -79,6 +87,13 @@ if [[ $mode == placement ]]; then
   printf '%s\n' "${selection%%$'\t'*}"
   exit
 fi
+if [[ $mode == reclaim-ports ]]; then
+  [[ -n "$target_override" && -z "$owner" && $# -gt 0 ]] || fail 'Pass one target and the exact ingress ports to reclaim'
+  target=$(node "$placement" configured "$target_override")
+  IFS=$'\t' read -r target ssh_host ssh_config target_home executor_dir <<< "$target"
+  remote reclaim-ports "$target_home" "${orphan_stacks[@]}" -- "$@"
+  exit
+fi
 if [[ $mode == list || $mode == stop ]]; then
   valid_label "$owner" || fail 'Pass your lane as --owner'
   if [[ $mode == stop ]]; then
@@ -91,18 +106,18 @@ if [[ $mode == list || $mode == stop ]]; then
   [[ -n "$targets" ]] || fail 'No configured seat workers'
   if [[ $mode == stop && -z "$target_override" ]]; then
     found=
-    while IFS=$'\t' read -r target ssh_host ssh_config target_home; do
+    while IFS=$'\t' read -r target ssh_host ssh_config target_home executor_dir; do
       output=$(remote list "$target_home" "$owner" "$1") || fail "Could not check $target. Retry with --target for a known seat."
       [[ -n "$output" ]] || continue
       [[ -z "$found" ]] || fail 'This lane has that label on multiple workers. Pass --target.'
-      found="$target"$'\t'"$ssh_host"$'\t'"$ssh_config"$'\t'"$target_home"
+      found="$target"$'\t'"$ssh_host"$'\t'"$ssh_config"$'\t'"$target_home"$'\t'"$executor_dir"
     done <<< "$targets"
     [[ -n "$found" ]] || fail "No seat $1 owned by $owner"
     targets=$found
   fi
   if [[ -n "$checkout_action" ]]; then set -- "$@" "$checkout_action"; fi
   code=0
-  while IFS=$'\t' read -r target ssh_host ssh_config target_home; do
+  while IFS=$'\t' read -r target ssh_host ssh_config target_home executor_dir; do
     if output=$(remote "$mode" "$target_home" "$owner" "$@"); then
       if [[ -n "$output" ]]; then printf '%s\n' "$output" | sed "s/^/$target\t/"; fi
     else

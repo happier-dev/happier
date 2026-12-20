@@ -17,6 +17,7 @@ const [
 
 const env = { ...process.env };
 applyPackageManagerCachePaths(env);
+env.HAPPIER_QA_SEAT_STACK_REPO = executorDir;
 if (diskFloor !== '-') env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES = diskFloor;
 
 // Largest measured installed nl3 checkout (dhf-home-1219, Dec 19).

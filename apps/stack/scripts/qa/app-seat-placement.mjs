@@ -122,7 +122,7 @@ async function probe(target) {
 }
 
 if (operation === 'configured') {
-  for (const target of targets) console.log(fields(target).join('\t'));
+  for (const target of targets) console.log([...fields(target), target.executorRepoDir ?? target.repoDir].join('\t'));
 } else {
   const [selected] = (await Promise.all(targets.map(probe))).filter(Boolean)
     .sort((a, b) => Number(a.onController) - Number(b.onController)

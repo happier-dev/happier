@@ -130,7 +130,7 @@ Use journal age as a review cue and verify ownership before deciding to stop a s
 Stop finds the lane's label across the default
 workers and requires `--target` if a label is ambiguous or a worker is unreachable.
 Stop checks the recorded lane, removes the seat's own routes and units, and
-releases its Home port reservation. It removes the disposable Git worktree
+releases its Stack port reservation even after the checkout is gone. It removes the disposable Git worktree
 and keeps its install log and Stack storage. Use `stop --keep-checkout` if you
 plan to reuse the installation. If another unit or launch is still using the
 checkout, retry the same stop when it exits. For a stopped checkout that predates
@@ -144,6 +144,12 @@ use `journalctl --user -u app-seat-<label>-metro.service -n 100 --no-pager` for 
 or the corresponding `app-seat-<label>-server.service` for Home. Existing seats
 launched before owner metadata was recorded still need their lane to verify
 the original unit and HTTPS route before stopping it.
+
+For an audited stale ingress, use `app-seat.sh reclaim-ports --target=NAME PORT...`.
+The worker locks each pair and verifies the exact App Seat Serve route, an empty
+backend, and the absence of an unstopped seat claim. An audited old Stack with
+no seat record can release its matching pin with `--orphan-stack=LABEL` and one
+port. The worker checks that the Stack has no seat record or active seat units.
 
 The worker's finite host admission reserves disk for the Git store, seat and
 Stack directories, and the canonical pnpm store before startup writes begin.
