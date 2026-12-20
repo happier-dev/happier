@@ -577,6 +577,7 @@
     "sources/app/(app)/settings/home/[serverId]/runtime.tsx",
     "sources/app/(app)/settings/home/[serverId]/server-settings.tsx",
     "sources/app/(app)/settings/home/[serverId]/sign-in-providers.tsx",
+    "sources/app/(app)/settings/home/[serverId]/sign-in-providers/certificate/[section].tsx",
     "sources/app/(app)/settings/home/[serverId]/sign-in-providers/connections/[connectionId].tsx",
     "sources/app/(app)/settings/home/[serverId]/sign-in-providers/connections/new.tsx",
     "sources/app/(app)/settings/home/[serverId]/sign-in-providers/github-apps/[registrationId]/edit.tsx",

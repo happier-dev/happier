@@ -148,6 +148,11 @@ export function homeAdministrationWorkosSetupPath(serverId: string): `/settings/
     return `${homeAdministrationSignInProvidersPath(serverId)}/connections/new`;
 }
 
+/** One Certificate setting as its own page on a phone (Plan 2 U1); the wide card opens it in place. */
+export function homeAdministrationCertificateSectionPath(serverId: string, section: string): `/settings/home/${string}/sign-in-providers/certificate/${string}` {
+    return `${homeAdministrationSignInProvidersPath(serverId)}/certificate/${encodeURIComponent(section)}`;
+}
+
 export function homeAdministrationIdentityProviderPath(serverId: string, providerId: string): `/settings/home/${string}/sign-in-providers/identity/${string}` {
     return `${homeAdministrationSignInProvidersPath(serverId)}/identity/${encodeURIComponent(providerId)}`;
 }

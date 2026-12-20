@@ -1,0 +1,452 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { HomeGovernanceProjectionV1, HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
+import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Switch } from '@/components/ui/forms/Switch';
+import { StringListField } from '@/components/ui/forms/StringListField';
+import { Item } from '@/components/ui/lists/Item';
+import { ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import { NoticeLine } from '@/components/ui/lists/NoticeLine';
+import { SetupSteps } from '@/components/ui/setupBlocks/SetupSteps';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { t } from '@/text';
+
+import type { HomeAdministrationContext } from '../../governance/homeAdministrationContext';
+import { homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
+import { HomeIrohModeRow } from '../../governance/HomeIrohModeRow';
+import { homeAdmissionModeLabel } from '../../governance/homeGovernanceLabels';
+import type { HomeSettingDraftValue } from '../../governance/homeSettingDraft';
+import {
+    homeCertificateIdentityOptions,
+    homeSignInMethodName,
+    readHomeCertificateAccountType,
+    readHomeCertificateIdentitySource,
+    readHomeCertificateNewAccounts,
+    type HomeCertificateIdentitySource,
+} from './homeCertificatePresentation';
+import {
+    draftedEmailDomains,
+    draftedIssuers,
+    draftedTrustedProxies,
+    readHomeAdmission,
+    readHomeCertificateAutomatic,
+    stageEmailDomains,
+    stageHomeCertificateAutomatic,
+    stageIssuers,
+    stageTrustedProxies,
+    type HomeCertificateEntries,
+    type HomeCertificateSectionId,
+} from './homeCertificateSettings';
+import { homeCertificateDraftActions } from './homeCertificateDraft';
+import { useHomeCertificateReach } from './homeCertificateReach';
+import type { HomeCertificateEditor } from './useHomeCertificateEditor';
+
+/** The address spellings that reach this computer itself: any local program, not only a gateway. */
+const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost', '127.0.0.0/8']);
+const HEADER_FIELDS = ['email', 'upn', 'subject', 'fingerprint', 'issuer'] as const;
+
+type SectionProps = Readonly<{
+    context: HomeAdministrationContext;
+    serverId: string;
+    editor: HomeCertificateEditor;
+    entries: HomeCertificateEntries;
+    projection: HomeGovernanceProjectionV1;
+    testID: string;
+}>;
+
+/** A key this card may write: the owner edits, the Home accepts writes, the deployment does not fix it. */
+function canWrite(editor: HomeCertificateEditor, entry: HomeSettingEntryV1 | undefined): entry is HomeSettingEntryV1 {
+    return entry !== undefined && editor.editable && !editor.writing && !entry.fixed && entry.editable === 'home';
+}
+
+/** A boolean staged only when it differs from what is saved. */
+function stagedBoolean(entry: HomeSettingEntryV1, next: boolean): HomeSettingDraftValue | null {
+    return (entry.value === true) === next ? null : { kind: 'value', value: next };
+}
+
+/** One labelled group inside a setting's body ("Only these issuers"), on the body's text edge. */
+function BodyGroup(props: Readonly<{ title?: string; hint?: string; children?: React.ReactNode }>) {
+    return (
+        <View style={styles.group}>
+            {props.title ? <Text style={styles.groupTitle} accessibilityRole="header">{props.title}</Text> : null}
+            {props.children}
+            {props.hint ? <Text style={styles.hint}>{props.hint}</Text> : null}
+        </View>
+    );
+}
+
+/** A Home-wide page this setting belongs to, named as the phrase that leads there. */
+export function HomeCertificateLink(props: Readonly<{ label: string; href: string; testID: string }>) {
+    const router = useRouter();
+    return (
+        <Text
+            testID={props.testID}
+            accessibilityRole="link"
+            style={styles.link}
+            onPress={() => router.push(props.href as never)}
+        >
+            {props.label}
+        </Text>
+    );
+}
+
+/**
+ * A saved list edited one entry per field: the draft holds only real entries, so a just-added or emptied field lives
+ * here until it has text (it never reaches Save as an empty value).
+ */
+function DraftListField(props: Readonly<Omit<React.ComponentProps<typeof StringListField>, 'onChange'> & { onChange: (values: readonly string[]) => void }>) {
+    const { values, onChange, ...rest } = props;
+    const [blank, setBlank] = React.useState(0);
+    const shown = React.useMemo(() => (blank > 0 ? [...values, ...Array.from({ length: blank }, () => '')] : values), [blank, values]);
+    const change = React.useCallback((next: string[]) => {
+        const filled = next.filter((value) => value.trim() !== '');
+        setBlank(next.length - filled.length);
+        onChange(filled);
+    }, [onChange]);
+    return <StringListField {...rest} values={shown} onChange={change} />;
+}
+
+function FieldErrors(props: Readonly<{ editor: HomeCertificateEditor; keys: readonly (string | undefined)[]; testID: string }>) {
+    const { theme } = useUnistyles();
+    const messages = props.keys.flatMap((key) => (key && props.editor.errors[key] ? [props.editor.errors[key]] : []));
+    return (
+        <>
+            {messages.map((message) => (
+                <NoticeLine key={message} testID={`${props.testID}.error`} iconName="warning-circle" iconColor={theme.colors.state.danger.foreground} title={message} wrap />
+            ))}
+        </>
+    );
+}
+
+/** What the gateway must do before Happier trusts it, and what it sends (setup step 1; the top of Your gateway). */
+function GatewayReadyPart(props: SectionProps) {
+    const { entries, testID } = props;
+    const headerTemplate = React.useMemo(
+        () => entries.headers.map((entry, index) => `${String(entry.value ?? entry.declaration?.default ?? '')}: <${HEADER_FIELDS[index] ?? 'value'}>`).join('\n'),
+        [entries.headers],
+    );
+    const steps = React.useMemo(() => [
+        { key: 'verify', title: t('homeGovernance.certificate.gatewayStepVerify') },
+        { key: 'strip', title: t('homeGovernance.certificate.gatewayStepStrip') },
+        { key: 'only-gateway', title: t('homeGovernance.certificate.gatewayStepOnlyGateway') },
+        { key: 'other-way-in', title: t('homeGovernance.certificate.gatewayStepOtherWayIn') },
+    ], []);
+    return (
+        <>
+            <SetupSteps steps={steps} testID={`${testID}.steps`} />
+            <BodyGroup title={t('homeGovernance.certificate.gatewaySends')}>
+                <Text style={styles.choiceTitle}>{t('homeGovernance.certificate.inputHeaders')}</Text>
+                <Text style={styles.hint}>{t('homeGovernance.certificate.inputHeadersDescription')}</Text>
+                {headerTemplate ? (
+                    <>
+                        <Text style={styles.caption}>{t('homeGovernance.certificate.headersTemplate')}</Text>
+                        <CodeBlockView code={headerTemplate} showHeaderRow={false} wrap selectable showCopyButton />
+                    </>
+                ) : null}
+            </BodyGroup>
+        </>
+    );
+}
+
+/** Which gateway this Home trusts: its issuers and its own addresses (setup step 2; the rest of Your gateway). */
+function GatewayTrustPart(props: SectionProps) {
+    const { editor, entries, testID } = props;
+    const { theme } = useUnistyles();
+    const values = editor.values;
+    const issuers = draftedIssuers(entries, values);
+    const proxies = draftedTrustedProxies(entries, values);
+    const proxyList = proxies.kind === 'list' ? proxies.addresses : [];
+    const trust = entries.trustForwardedHeaders;
+    const trustFixedOff = trust?.fixed === true && trust.value !== true;
+    const issuersEntry = entries.allowedIssuers;
+    const proxiesEntry = entries.trustedProxies;
+    return (
+        <>
+            {issuersEntry ? (
+                <BodyGroup title={t('homeGovernance.certificate.onlyTheseIssuers')} hint={t('homeGovernance.certificate.issuersHint')}>
+                    <DraftListField
+                        testID={`${testID}.issuers`}
+                        values={issuers}
+                        disabled={!canWrite(editor, issuersEntry)}
+                        onChange={(next) => editor.stage(issuersEntry.key, stageIssuers(issuersEntry, next))}
+                        itemLabel={() => t('homeGovernance.certificate.issuer')}
+                        removeLabel={() => t('homeGovernance.certificate.removeIssuer')}
+                        addLabel={t('homeGovernance.certificate.addIssuer')}
+                    />
+                    <FieldErrors editor={editor} keys={[issuersEntry.key]} testID={`${testID}.issuers`} />
+                </BodyGroup>
+            ) : null}
+            {proxiesEntry ? (
+                <BodyGroup title={t('homeGovernance.certificate.trustedProxies')} hint={t('homeGovernance.certificate.proxiesHint')}>
+                    <DraftListField
+                        testID={`${testID}.proxies`}
+                        monospace
+                        values={proxyList}
+                        disabled={!canWrite(editor, proxiesEntry)}
+                        onChange={(next) => editor.stage(proxiesEntry.key, stageTrustedProxies(proxiesEntry, next))}
+                        itemLabel={() => t('homeGovernance.certificate.proxyAddress')}
+                        removeLabel={() => t('homeGovernance.certificate.removeAddress')}
+                        addLabel={t('homeGovernance.certificate.addAddress')}
+                    />
+                    <FieldErrors editor={editor} keys={[proxiesEntry.key]} testID={`${testID}.proxies`} />
+                    {proxies.kind === 'all' ? (
+                        <NoticeLine testID={`${testID}.trusts-all`} iconName="warning" iconColor={theme.colors.state.warning.foreground} title={t('homeGovernance.certificate.trustsEveryAddressWarning')} wrap />
+                    ) : null}
+                    {proxyList.some((address) => LOOPBACK.has(address)) ? (
+                        <NoticeLine testID={`${testID}.loopback`} iconName="warning" iconColor={theme.colors.state.warning.foreground} title={t('homeGovernance.certificate.loopbackWarning')} wrap />
+                    ) : null}
+                </BodyGroup>
+            ) : null}
+            {trustFixedOff ? (
+                <NoticeLine testID={`${testID}.forwarded-fixed`} iconName="lock" iconColor={theme.colors.text.secondary} title={t('homeGovernance.certificate.forwardedFixedOff')} wrap />
+            ) : (
+                <NoticeLine testID={`${testID}.forwarded-note`} iconName="info" iconColor={theme.colors.text.secondary} title={t('homeGovernance.certificate.forwardedTrustNote')} wrap />
+            )}
+        </>
+    );
+}
+
+function GatewaySection(props: SectionProps) {
+    const { editor, testID } = props;
+    const reach = useHomeCertificateReach();
+    return (
+        <>
+            <GatewayReadyPart {...props} />
+            <GatewayTrustPart {...props} />
+            {reach?.reach ? (
+                <View style={styles.group}>
+                    <ItemGroup header="none">
+                        <HomeIrohModeRow
+                            testID={`${testID}.iroh`}
+                            context={props.context}
+                            reach={reach.reach}
+                            adoptReach={reach.adoptReach}
+                            reload={reach.reload}
+                            title={t('homeGovernance.reach.directConnectionsRow')}
+                            blockedReason={editor.dirty ? t('homeGovernance.certificate.irohSaveFirst') : null}
+                        />
+                    </ItemGroup>
+                    <Text style={styles.hint}>{t('homeGovernance.certificate.irohApplies')}</Text>
+                </View>
+            ) : null}
+        </>
+    );
+}
+
+function RecogniseSection(props: SectionProps) {
+    const { editor, entries, testID } = props;
+    const { theme } = useUnistyles();
+    const fieldTheme = usePluginUiTheme(theme);
+    const entry = entries.identitySource;
+    const options = React.useMemo(() => homeCertificateIdentityOptions(entry), [entry]);
+    const chosen = readHomeCertificateIdentitySource(entries, editor.values);
+    const domainsEntry = entries.allowedEmailDomains;
+    const domains = draftedEmailDomains(entries, editor.values);
+    if (!entry) return null;
+    const writable = canWrite(editor, entry);
+    const emailDetail = (
+        <View style={styles.optionDetail}>
+            <NoticeLine testID={`${testID}.email-warning`} iconName="warning" iconColor={theme.colors.state.warning.foreground} title={t('homeGovernance.certificate.identityEmailWarning')} wrap />
+            {domainsEntry ? (
+                <BodyGroup title={t('homeGovernance.certificate.allowedDomains')} hint={t('homeGovernance.certificate.allowedDomainsHint')}>
+                    <DraftListField
+                        testID={`${testID}.domains`}
+                        values={domains}
+                        disabled={!canWrite(editor, domainsEntry)}
+                        onChange={(next) => editor.stage(domainsEntry.key, stageEmailDomains(domainsEntry, next))}
+                        itemLabel={() => t('homeGovernance.certificate.domain')}
+                        removeLabel={() => t('homeGovernance.certificate.removeDomain')}
+                        addLabel={t('homeGovernance.certificate.addDomain')}
+                    />
+                    <FieldErrors editor={editor} keys={[domainsEntry.key]} testID={`${testID}.domains`} />
+                </BodyGroup>
+            ) : null}
+        </View>
+    );
+    return (
+        <>
+            <HappierRadioChoiceList<HomeCertificateIdentitySource>
+                theme={fieldTheme}
+                presentation="compact"
+                accessibilityLabel={t('homeGovernance.certificate.recogniseTitle')}
+                testIDPrefix={`${testID}.source`}
+                disabled={!writable}
+                value={chosen}
+                onChange={(id) => editor.stage(entry.key, entry.value === id ? null : { kind: 'value', value: id })}
+                options={options.map((option) => ({
+                    id: option.id,
+                    title: option.title,
+                    description: option.description,
+                    ...(option.id === 'san_email' && chosen === 'san_email' ? { detail: emailDetail } : {}),
+                }))}
+            />
+            <FieldErrors editor={editor} keys={[entry.key]} testID={`${testID}.source`} />
+        </>
+    );
+}
+
+function OpeningSection(props: SectionProps) {
+    const { editor, entries, projection, testID } = props;
+    const automatic = readHomeCertificateAutomatic(entries, editor.values);
+    const enabledEntry = entries.autoRedirectEnabled;
+    const providerEntry = entries.autoRedirectProvider;
+    const writable = canWrite(editor, enabledEntry) && canWrite(editor, providerEntry);
+    const other = automatic.otherProviderId ? homeSignInMethodName(projection, automatic.otherProviderId) : null;
+    const body = automatic.certificate
+        ? t('homeGovernance.certificate.openingOnBody')
+        : other
+            ? t('homeGovernance.certificate.openingOtherBody', { provider: other })
+            : t('homeGovernance.certificate.openingOffBody');
+    return (
+        <Item
+            testID={`${testID}.automatic`}
+            title={t('homeGovernance.certificate.signInAutomatically')}
+            subtitle={body}
+            subtitleLines={0}
+            rightElement={(
+                <Switch
+                    testID={`${testID}.automatic-switch`}
+                    value={automatic.certificate}
+                    disabled={!writable}
+                    accessibilityLabel={t('homeGovernance.certificate.signInAutomatically')}
+                    onValueChange={(on) => homeCertificateDraftActions.replaceValues(editor.store, stageHomeCertificateAutomatic(entries, editor.store.getState().values, on))}
+                />
+            )}
+            showDivider={false}
+        />
+    );
+}
+
+function NewAccountsSection(props: SectionProps) {
+    const { editor, entries, projection, serverId, testID } = props;
+    const entry = entries.autoProvision;
+    const admission = readHomeAdmission(projection);
+    const kind = readHomeCertificateNewAccounts(entries, editor.values, projection);
+    const subtitle = kind === 'nobody'
+        ? t('homeGovernance.certificate.createAccountNobody')
+        : kind === 'only_connected'
+            ? t('homeGovernance.certificate.createAccountOff')
+            : admission === 'invitation_only'
+                ? t('homeGovernance.certificate.createAccountInvited')
+                : t('homeGovernance.certificate.createAccountForAnyone');
+    return (
+        <>
+            {entry ? (
+                <Item
+                    testID={`${testID}.create`}
+                    title={t('homeGovernance.certificate.createAccount')}
+                    subtitle={subtitle}
+                    subtitleLines={0}
+                    rightElement={(
+                        <Switch
+                            testID={`${testID}.create-switch`}
+                            value={kind === 'create'}
+                            disabled={!canWrite(editor, entry) || kind === 'nobody'}
+                            accessibilityLabel={t('homeGovernance.certificate.createAccount')}
+                            onValueChange={(on) => editor.stage(entry.key, stagedBoolean(entry, on))}
+                        />
+                    )}
+                    showDivider={false}
+                />
+            ) : null}
+            <Text style={styles.hint}>
+                {admission ? `${t('homeGovernance.certificate.whoCanJoin', { who: homeAdmissionModeLabel(admission) })} ` : null}
+                <HomeCertificateLink testID={`${testID}.policies`} label={t('homeGovernance.certificate.changeInPolicies')} href={homeAdministrationPoliciesPath(serverId)} />
+            </Text>
+        </>
+    );
+}
+
+function AccountTypeSection(props: SectionProps) {
+    const { projection, serverId, testID } = props;
+    const type = readHomeCertificateAccountType(projection);
+    return (
+        <>
+            <Text style={styles.bodyText}>
+                {type === 'e2ee' ? t('homeGovernance.certificate.accountE2eeBody') : t('homeGovernance.certificate.accountPlainBody')}
+            </Text>
+            <Text style={styles.hint}>
+                {`${t('homeGovernance.certificate.accountTypeApplies')} `}
+                <HomeCertificateLink testID={`${testID}.policies`} label={t('homeGovernance.certificate.seePolicies')} href={homeAdministrationPoliciesPath(serverId)} />
+            </Text>
+        </>
+    );
+}
+
+/** The first setup's own steps: Your gateway in two (ready, then trust), then two settings as the card has them. */
+export type HomeCertificateSetupStep = 'ready' | 'trust' | 'recognise' | 'opening';
+
+/** One first-setup step's content, the same parts and draft as the saved card's settings. */
+export const HomeCertificateSetupBody = React.memo(function HomeCertificateSetupBody(props: SectionProps & Readonly<{ step: HomeCertificateSetupStep }>) {
+    const { step, ...rest } = props;
+    return (
+        <View style={styles.body} testID={rest.testID}>
+            {step === 'ready' ? <GatewayReadyPart {...rest} />
+                : step === 'trust' ? <GatewayTrustPart {...rest} />
+                    : step === 'recognise' ? <RecogniseSection {...rest} />
+                        : <OpeningSection {...rest} />}
+        </View>
+    );
+});
+
+/** What one Certificate setting holds open: the same content as a wide row's body and a phone's setting page. */
+export const HomeCertificateSectionBody = React.memo(function HomeCertificateSectionBody(props: SectionProps & Readonly<{ section: HomeCertificateSectionId }>) {
+    const { section, ...rest } = props;
+    return (
+        <View style={styles.body} testID={rest.testID}>
+            {section === 'gateway' ? <GatewaySection {...rest} />
+                : section === 'recognise' ? <RecogniseSection {...rest} />
+                    : section === 'opening' ? <OpeningSection {...rest} />
+                        : section === 'newAccounts' ? <NewAccountsSection {...rest} />
+                            : <AccountTypeSection {...rest} />}
+        </View>
+    );
+});
+
+const styles = StyleSheet.create((theme) => ({
+    body: {
+        gap: theme.space.s16,
+    },
+    bodyText: {
+        ...Typography.default('regular'),
+        ...ITEM_SUBTITLE_TEXT_METRICS.comfortable,
+        color: theme.colors.text.primary,
+    },
+    group: {
+        gap: theme.space.s8,
+    },
+    groupTitle: {
+        ...Typography.default('semiBold'),
+        ...ITEM_TITLE_TEXT_METRICS.cozy,
+        color: theme.colors.text.primary,
+    },
+    choiceTitle: {
+        ...Typography.default('regular'),
+        ...ITEM_TITLE_TEXT_METRICS.cozy,
+        color: theme.colors.text.primary,
+    },
+    caption: {
+        ...Typography.default('regular'),
+        ...ITEM_SUBTITLE_TEXT_METRICS.comfortable,
+        color: theme.colors.text.tertiary,
+    },
+    hint: {
+        ...Typography.default('regular'),
+        ...ITEM_SUBTITLE_TEXT_METRICS.comfortable,
+        color: theme.colors.text.secondary,
+    },
+    optionDetail: {
+        gap: theme.space.s12,
+    },
+    link: {
+        ...Typography.default('semiBold'),
+        color: theme.colors.text.primary,
+    },
+}));

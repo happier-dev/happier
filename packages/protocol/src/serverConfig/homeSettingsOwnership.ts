@@ -17,7 +17,30 @@ export function isHomeGovernanceSettingKey(key: string): boolean {
     return governanceKeys.has(key);
 }
 
-/** AM-12: these registry groups are rehosted on Sign-in providers, with the same settings writer. */
-export function isHomeSignInPlatformSetting(entry: Readonly<{ group?: string }>): boolean {
+/**
+ * The certificate sign-in settings the Sign-in providers Certificate editor owns (Plan 2 U1 "Settings ownership"):
+ * how people are recognised, which issuers and domains count, what the gateway forwards and whether a first
+ * sign-in creates an account. The method switch stays with governance (`HOME_AUTH_METHOD_ENABLE_KEYS.mtls`); the
+ * trusted proxy list stays the shared Home key its own Server settings row also edits.
+ */
+export const HOME_CERTIFICATE_SETTING_KEYS = Object.freeze({
+    autoProvision: 'HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION',
+    trustForwardedHeaders: 'HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS',
+    identitySource: 'HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE',
+    allowedEmailDomains: 'HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS',
+    allowedIssuers: 'HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS',
+    forwardedEmailHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER',
+    forwardedUpnHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_UPN_HEADER',
+    forwardedSubjectHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_SUBJECT_HEADER',
+    forwardedFingerprintHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER',
+    forwardedIssuerHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_ISSUER_HEADER',
+});
+export const HOME_TRUSTED_PROXIES_KEY = 'HAPPIER_SERVER_TRUST_PROXY';
+
+const certificateKeys: ReadonlySet<string> = new Set(Object.values(HOME_CERTIFICATE_SETTING_KEYS));
+
+/** AM-12: these registry groups (and the certificate keys) are rehosted on Sign-in providers, with the same settings writer. */
+export function isHomeSignInPlatformSetting(entry: Readonly<{ group?: string; key?: string }>): boolean {
+    if (entry.key !== undefined && certificateKeys.has(entry.key)) return true;
     return entry.group === 'workos' || entry.group === 'github' || entry.group === 'oauth';
 }

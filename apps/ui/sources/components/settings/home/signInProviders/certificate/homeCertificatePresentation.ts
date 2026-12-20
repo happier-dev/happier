@@ -1,0 +1,191 @@
+import type { HomeGovernanceProjectionV1, HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
+
+import { t } from '@/text';
+
+import type { HomeSettingDraft } from '../../governance/homeSettingDraft';
+import {
+    draftedTrustedProxies,
+    draftedValue,
+    readHomeAccountTypes,
+    readHomeAdmission,
+    readHomeCertificateAutomatic,
+    type HomeCertificateEntries,
+    type HomeCertificateSectionId,
+    type HomeCertificateState,
+} from './homeCertificateSettings';
+
+/**
+ * What the Certificate card says (Plan 2 U1, lab `certificate-final-1220` hc1–hc5): the row's one state line, each
+ * inner row's closed value and the choices a Home offers. Words only; which facts they describe is
+ * `homeCertificateSettings`.
+ */
+export function homeCertificateStateLine(state: HomeCertificateState): string {
+    switch (state.kind) {
+        case 'not_set_up':
+            return t('homeGovernance.certificate.stateNotSetUp');
+        case 'needs_address':
+            return t('homeGovernance.certificate.stateNeedsAddress');
+        case 'trusts_every_address':
+            return t('homeGovernance.certificate.stateTrustsEveryAddress');
+        case 'restart_needed':
+            return t('homeGovernance.certificate.stateRestartNeeded');
+        case 'locked':
+            return state.on ? t('homeGovernance.certificate.stateLockedOn') : t('homeGovernance.certificate.stateLockedOff');
+        case 'on':
+            return t('homeGovernance.certificate.stateOn');
+        case 'off':
+            return t('homeGovernance.certificate.stateOff');
+    }
+}
+
+/** The fields a Home can recognise people by, in the order the card lists them. */
+const IDENTITY_SOURCES = ['san_email', 'san_upn', 'ad_sid', 'subject_cn', 'fingerprint'] as const;
+export type HomeCertificateIdentitySource = (typeof IDENTITY_SOURCES)[number];
+
+export type HomeCertificateIdentityOption = Readonly<{
+    id: HomeCertificateIdentitySource;
+    title: string;
+    /** The closed row's value: the title without its abbreviation. */
+    short: string;
+    description: string;
+}>;
+
+function identityOption(id: HomeCertificateIdentitySource): HomeCertificateIdentityOption {
+    switch (id) {
+        case 'san_email':
+            return { id, title: t('homeGovernance.certificate.identityEmail'), short: t('homeGovernance.certificate.identityEmail'), description: t('homeGovernance.certificate.identityEmailDescription') };
+        case 'san_upn':
+            return { id, title: t('homeGovernance.certificate.identityUpn'), short: t('homeGovernance.certificate.identityUpnShort'), description: t('homeGovernance.certificate.identityUpnDescription') };
+        case 'ad_sid':
+            return { id, title: t('homeGovernance.certificate.identityAdSid'), short: t('homeGovernance.certificate.identityAdSidShort'), description: t('homeGovernance.certificate.identityAdSidDescription') };
+        case 'subject_cn':
+            return { id, title: t('homeGovernance.certificate.identityCn'), short: t('homeGovernance.certificate.identityCnShort'), description: t('homeGovernance.certificate.identityCnDescription') };
+        case 'fingerprint':
+            return { id, title: t('homeGovernance.certificate.identityFingerprint'), short: t('homeGovernance.certificate.identityFingerprint'), description: t('homeGovernance.certificate.identityFingerprintDescription') };
+    }
+}
+
+function isIdentitySource(value: unknown): value is HomeCertificateIdentitySource {
+    return typeof value === 'string' && (IDENTITY_SOURCES as readonly string[]).includes(value);
+}
+
+/**
+ * The fields this Home accepts, from its own declaration: a field the server does not offer is never shown, and one
+ * this client has no words for is left out rather than shown as a key.
+ */
+export function homeCertificateIdentityOptions(entry: HomeSettingEntryV1 | undefined): readonly HomeCertificateIdentityOption[] {
+    const offered = entry?.declaration?.bounds?.values ?? [];
+    return IDENTITY_SOURCES.filter((id) => offered.includes(id)).map(identityOption);
+}
+
+export function readHomeCertificateIdentitySource(entries: HomeCertificateEntries, draft: HomeSettingDraft): HomeCertificateIdentitySource | null {
+    const value = draftedValue(entries.identitySource, draft);
+    return isIdentitySource(value) ? value : null;
+}
+
+/** Whether a certificate creates an account at first sign-in, as the Home's admission allows it. */
+export type HomeCertificateNewAccounts = 'create' | 'only_connected' | 'nobody';
+
+export function readHomeCertificateNewAccounts(
+    entries: HomeCertificateEntries,
+    draft: HomeSettingDraft,
+    projection: HomeGovernanceProjectionV1,
+): HomeCertificateNewAccounts {
+    if (readHomeAdmission(projection) === 'closed') return 'nobody';
+    return draftedValue(entries.autoProvision, draft) === true ? 'create' : 'only_connected';
+}
+
+/** The account type a certificate creates: the Home's recommendation, else the one it permits. */
+export function readHomeCertificateAccountType(projection: HomeGovernanceProjectionV1): 'e2ee' | 'plain' {
+    const types = readHomeAccountTypes(projection);
+    return types.recommended ?? types.permitted[0] ?? 'e2ee';
+}
+
+/** A sign-in method as Policies names it. */
+export function homeSignInMethodName(projection: HomeGovernanceProjectionV1, id: string): string {
+    const method = projection.authenticationOptions.methods.find((candidate) => candidate.id === id);
+    return method?.displayName ?? id;
+}
+
+export type HomeCertificateSectionFacts = Readonly<{
+    entries: HomeCertificateEntries;
+    draft: HomeSettingDraft;
+    projection: HomeGovernanceProjectionV1;
+    /** The section has staged edits: its value is what Save would write. */
+    dirty: boolean;
+}>;
+
+/** Each inner row's closed value (lab hc1–hc5), prefixed "Not saved" while its draft differs from what is saved. */
+export function homeCertificateSectionValue(section: HomeCertificateSectionId, facts: HomeCertificateSectionFacts): string {
+    const value = sectionValue(section, facts);
+    return facts.dirty ? t('homeGovernance.certificate.notSaved', { value }) : value;
+}
+
+function sectionValue(section: HomeCertificateSectionId, facts: HomeCertificateSectionFacts): string {
+    const { entries, draft, projection } = facts;
+    switch (section) {
+        case 'gateway':
+            return draftedTrustedProxies(entries, draft).kind === 'list' && (entries.trustForwardedHeaders?.value === true || facts.dirty)
+                ? t('homeGovernance.certificate.inputHeaders')
+                : t('homeGovernance.certificate.needsSetup');
+        case 'recognise': {
+            const source = readHomeCertificateIdentitySource(entries, draft);
+            return source ? identityOption(source).short : t('homeGovernance.certificate.needsSetup');
+        }
+        case 'opening': {
+            const automatic = readHomeCertificateAutomatic(entries, draft);
+            if (automatic.certificate) return t('homeGovernance.certificate.signInAutomatically');
+            if (automatic.otherProviderId) {
+                return t('homeGovernance.certificate.otherSignsInAutomatically', { provider: homeSignInMethodName(projection, automatic.otherProviderId) });
+            }
+            return t('homeGovernance.certificate.showAllWays');
+        }
+        case 'newAccounts':
+            return newAccountsLabel(readHomeCertificateNewAccounts(entries, draft, projection));
+        case 'accountType':
+            return readHomeCertificateAccountType(projection) === 'e2ee'
+                ? t('homeGovernance.certificate.accountE2ee')
+                : t('homeGovernance.certificate.accountPlain');
+    }
+}
+
+function newAccountsLabel(kind: HomeCertificateNewAccounts): string {
+    switch (kind) {
+        case 'create':
+            return t('homeGovernance.certificate.newAccountsCreated');
+        case 'only_connected':
+            return t('homeGovernance.certificate.newAccountsOnlyConnected');
+        case 'nobody':
+            return t('homeGovernance.certificate.newAccountsNobody');
+    }
+}
+
+export function homeCertificateSectionTitle(section: HomeCertificateSectionId): string {
+    switch (section) {
+        case 'gateway':
+            return t('homeGovernance.certificate.gatewayTitle');
+        case 'recognise':
+            return t('homeGovernance.certificate.recogniseTitle');
+        case 'opening':
+            return t('homeGovernance.certificate.openingTitle');
+        case 'newAccounts':
+            return t('homeGovernance.certificate.newAccountsTitle');
+        case 'accountType':
+            return t('homeGovernance.certificate.accountTypeTitle');
+    }
+}
+
+export function homeCertificateSectionDescription(section: HomeCertificateSectionId): string {
+    switch (section) {
+        case 'gateway':
+            return t('homeGovernance.certificate.gatewayDescription');
+        case 'recognise':
+            return t('homeGovernance.certificate.recogniseDescription');
+        case 'opening':
+            return t('homeGovernance.certificate.openingDescription');
+        case 'newAccounts':
+            return t('homeGovernance.certificate.newAccountsDescription');
+        case 'accountType':
+            return t('homeGovernance.certificate.accountTypeDescription');
+    }
+}

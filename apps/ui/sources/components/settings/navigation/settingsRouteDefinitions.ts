@@ -102,6 +102,7 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     // Identity providers and GitHub Apps live under Sign-in providers; the Policies routes above
     // only redirect links saved before the move.
     { name: 'sign-in-providers', navigator: 'home/[serverId]', titleKey: 'homeGovernance.signInProviders.title' },
+    { name: 'sign-in-providers/certificate/[section]', navigator: 'home/[serverId]', titleKey: 'homeGovernance.certificate.title' },
     { name: 'sign-in-providers/connections/new', navigator: 'home/[serverId]', titleKey: 'identityAdministration.homeWorkosAdd' },
     { name: 'sign-in-providers/connections/[connectionId]', navigator: 'home/[serverId]', titleKey: 'identityAdministration.workosConnectionSection' },
     { name: 'sign-in-providers/identity/new', navigator: 'home/[serverId]', titleKey: 'identityAdministration.createTitle' },

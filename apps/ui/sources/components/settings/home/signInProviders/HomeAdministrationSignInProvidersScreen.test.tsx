@@ -585,3 +585,90 @@ describe('Sign-in providers page', () => {
         expect(screen.findByTestId('home-sign-in-platform:workos.save')).toBeNull();
     });
 });
+
+describe('Certificate on Sign-in platforms', () => {
+    const MTLS = 'HAPPIER_FEATURE_AUTH_MTLS__';
+    const certificateEntries = (overrides: Readonly<Record<string, Partial<HomeSettingEntryV1>>> = {}) => Object.entries({
+        [`${MTLS}IDENTITY_SOURCE`]: { value: 'san_email', source: 'home', declaration: { type: 'enum', section: 'features', group: 'mtls', bounds: { values: ['san_email', 'fingerprint'] } } },
+        [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: false, declaration: { type: 'boolean', section: 'features', group: 'mtls' } },
+        [`${MTLS}AUTO_PROVISION`]: { value: false, declaration: { type: 'boolean', section: 'features', group: 'mtls' } },
+        HAPPIER_SERVER_TRUST_PROXY: { apply: 'restart', applied: { value: null, pending: false }, declaration: { type: 'string', section: 'server' } },
+    } satisfies Record<string, Partial<HomeSettingEntryV1>>).map(([key, base]) => homeSettingEntryFixture(key, { ...base, ...overrides[key] } as Partial<HomeSettingEntryV1>));
+    const governanceWithCertificate = () => {
+        const projection = homeGovernanceProjectionFixture();
+        projection.authenticationOptions = {
+            ...projection.authenticationOptions,
+            methods: [...projection.authenticationOptions.methods, { id: 'mtls', actions: [{ id: 'login', enabled: false, mode: 'either' }] }],
+        };
+        return projection;
+    };
+    const ROW = 'home-sign-in-platform:certificate';
+    const PROXIES = `${ROW}.section:gateway.body.proxies`;
+
+    it('stages the gateway in place and saves its addresses with the forwarded trust in one write', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate.example', accountId: 'owner-1' });
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: certificateEntries() }) });
+        harness.answer(serverId, '/v1/home/settings/set', {
+            body: homeSettingsProjectionFixture({
+                revision: 8,
+                entries: certificateEntries({
+                    [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+                    HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: null, pending: true } },
+                }),
+            }),
+        });
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.stateNeedsAddress');
+
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:gateway.header`);
+        await screen.pressByTestIdAsync(`${PROXIES}.add`);
+        await act(async () => { screen.changeTextByTestId(`${PROXIES}.item.0`, '10.20.0.4'); });
+        // Staging writes nothing; the card says what is not saved yet.
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSavedFooter');
+
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor('/v1/home/settings/set').map((request) => request.input)).toEqual([{
+                expectedRevision: 7,
+                values: { HAPPIER_SERVER_TRUST_PROXY: '10.20.0.4', [`${MTLS}TRUST_FORWARDED_HEADERS`]: true },
+            }]);
+            expect(screen.getTextContent()).toContain('homeGovernance.certificate.stateRestartNeeded');
+        });
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter');
+    });
+
+    it('cancels every staged certificate edit with no write and asks before leaving with one', async () => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-cancel.example', accountId: 'owner-1' });
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 2, entries: certificateEntries() }) });
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.body.source:fingerprint`);
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.notSaved');
+
+        const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
+        const { Modal } = await import('@/modal');
+        const alert = vi.mocked(Modal.alert);
+        alert.mockClear();
+        alert.mockImplementationOnce((_title, _message, buttons) => {
+            buttons?.find((button) => button.style === 'cancel')?.onPress?.();
+        });
+        const leave = vi.fn();
+        await act(async () => { await runGuardedNavigation(leave); });
+        expect(alert).toHaveBeenCalledOnce();
+        expect(leave).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync(`${ROW}.cancel`);
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSaved');
+        await act(async () => { await runGuardedNavigation(leave); });
+        expect(leave).toHaveBeenCalledOnce();
+        expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+    });
+});

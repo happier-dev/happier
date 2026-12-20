@@ -65,6 +65,8 @@ import {
   type HomeSignInPlatformId,
 } from './homeSignInPlatforms';
 import { HOME_SIGN_IN_PROVIDERS_SETTINGS } from './homeSignInProvidersSettings';
+import { HomeCertificatePlatformRow } from './certificate/HomeCertificatePlatformRow';
+import { selectHomeCertificateEntries } from './certificate/homeCertificateSettings';
 
 const ROW_TESTID = 'home-sign-in-platform-setting';
 const NO_DRAFTS: Readonly<Record<string, never>> = Object.freeze({});
@@ -606,8 +608,13 @@ export const HomeSignInPlatformsSection = React.memo(
             (action) => action.id === 'login' && action.enabled,
           ),
       );
+    // Certificate is the third platform: its own card, shown when the Home reports its settings (Plan 2 U1).
+    const certificate = React.useMemo(
+      () => (settings ? selectHomeCertificateEntries(settings) !== null : false),
+      [settings],
+    );
     if (!context.projection.capabilities.viewAdministration) return null;
-    if (platforms !== null && platforms.length === 0) return null;
+    if (platforms !== null && platforms.length === 0 && !certificate) return null;
     return (
       <SettingSection
         section={HOME_SIGN_IN_PROVIDERS_SETTINGS.sectionRefs.signInPlatforms}
@@ -651,10 +658,13 @@ export const HomeSignInPlatformsSection = React.memo(
                 home={home}
                 readOnly={readOnly}
                 githubSignInOn={githubSignInOn}
-                showDivider={index < platforms.length - 1}
+                showDivider={index < platforms.length - 1 || certificate}
               />
             ))
           )}
+          {platforms !== null && certificate ? (
+            <HomeCertificatePlatformRow context={context} home={home} />
+          ) : null}
         </ItemGroup>
       </SettingSection>
     );

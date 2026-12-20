@@ -1,0 +1,299 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import { NoticeLine } from '@/components/ui/lists/NoticeLine';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { StatusDot } from '@/components/ui/status/StatusDot';
+import { StatusPill } from '@/components/ui/status/StatusPill';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
+import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { useWorkflowCardModal } from '@/components/workflows/run/useWorkflowCardModal';
+
+import type { HomeAdministrationContext } from '../../governance/homeAdministrationContext';
+import { homeAdministrationCertificateSectionPath, homeAdministrationPoliciesPath } from '../../governance/homeAdministrationRoutes';
+import { useHomeSettingsDraft } from '../../governance/HomeSettingsDraftBoundary';
+import { homeCertificateDraftActions, useHomeCertificateDraft } from './homeCertificateDraft';
+import {
+    homeCertificateSectionDescription,
+    homeCertificateSectionTitle,
+    homeCertificateSectionValue,
+    homeCertificateStateLine,
+} from './homeCertificatePresentation';
+import { HOME_CERTIFICATE_SECTIONS, type HomeCertificateSectionId, type HomeCertificateState } from './homeCertificateSettings';
+import { HomeCertificateLink, HomeCertificateSectionBody } from './HomeCertificateSections';
+import { HOME_CERTIFICATE_SETUP_CHROME, HomeCertificateSetupSheet, homeCertificateSetupDismissGuard } from './HomeCertificateSetupSheet';
+import { useHomeCertificateEditor, type HomeCertificateEditor } from './useHomeCertificateEditor';
+
+const SECTION_ICON: Readonly<Record<HomeCertificateSectionId, IconName>> = {
+    gateway: 'shield-check',
+    recognise: 'user-circle',
+    opening: 'sign-in',
+    newAccounts: 'user-plus',
+    accountType: 'lock',
+};
+
+const TESTID = 'home-sign-in-platform:certificate';
+
+function StateLeading(props: Readonly<{ state: HomeCertificateState }>) {
+    const { theme } = useUnistyles();
+    switch (props.state.kind) {
+        case 'restart_needed':
+            return <StatusPill variant="warning" label={t('homeSettings.row.pending')} />;
+        case 'needs_address':
+        case 'trusts_every_address':
+            return <StatusDot color={theme.colors.state.warning.foreground} />;
+        case 'locked':
+            return <Icon name="lock" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />;
+        case 'on':
+            return <StatusDot color={theme.colors.state.success.foreground} />;
+        default:
+            return null;
+    }
+}
+
+/** Cancel and Save under the card (or a phone's setting page): nothing applies until Save. */
+export const HomeCertificateSaveBar = React.memo(function HomeCertificateSaveBar(props: Readonly<{ editor: HomeCertificateEditor; testID: string }>) {
+    const { editor } = props;
+    const { theme } = useUnistyles();
+    return (
+        <>
+            {editor.failure ? (
+                <NoticeLine testID={`${props.testID}.failure`} iconName="warning-circle" iconColor={theme.colors.state.danger.foreground} title={editor.failure} wrap />
+            ) : null}
+            {editor.dirty ? (
+                <SectionButtonRow
+                    trailing={(
+                        <>
+                            <RoundButton
+                                testID={`${props.testID}.cancel`}
+                                size="small"
+                                display="inverted"
+                                title={t('common.cancel')}
+                                disabled={editor.writing}
+                                onPress={editor.cancel}
+                            />
+                            <RoundButton
+                                testID={`${props.testID}.save`}
+                                size="small"
+                                title={t('common.save')}
+                                loading={editor.writing}
+                                disabled={!editor.editable || editor.writing}
+                                onPress={() => { void editor.save(); }}
+                            />
+                        </>
+                    )}
+                >
+                    <Text style={styles.footnote}>{t('homeGovernance.certificate.notSavedFooter')}</Text>
+                </SectionButtonRow>
+            ) : null}
+        </>
+    );
+});
+
+/**
+ * Certificate on Sign-in platforms (Plan 2 U1, lab `certificate-final-1220` hc1–hc5): closed, its mark, name and one
+ * state line; open, what it is for and its five settings in one inner card. A wide window opens a setting in place, one
+ * at a time; a phone opens it as its own page with Back keeping the draft. One Cancel and Save under the card.
+ */
+export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePlatformRow(props: Readonly<{
+    context: HomeAdministrationContext;
+    home: HomeSettingsRead;
+    showDivider?: boolean;
+}>) {
+    const { context, home } = props;
+    const router = useRouter();
+    const phone = useDeviceType() === 'phone';
+    const editor = useHomeCertificateEditor(context, home);
+    const open = useHomeCertificateDraft(editor.store, (state) => state.open);
+    const [expanded, setExpanded] = React.useState(false);
+    useHomeSettingsDraft(editor.editable && editor.dirty, editor.cancel);
+    // First setup opens as a flow sheet over this page; it binds the same draft and Save as the card.
+    const [setupOpen, setSetupOpen] = React.useState(false);
+    const editorRef = React.useRef(editor);
+    editorRef.current = editor;
+    const setupProps = React.useMemo(() => ({ context, home }), [context, home]);
+    useWorkflowCardModal({
+        open: setupOpen,
+        component: HomeCertificateSetupSheet,
+        props: setupProps,
+        title: '',
+        testID: HOME_CERTIFICATE_SETUP_CHROME.testID,
+        chrome: HOME_CERTIFICATE_SETUP_CHROME,
+        webPlacement: 'top',
+        onRequestClose: () => setSetupOpen(false),
+        onDismissRequest: () => homeCertificateSetupDismissGuard(editorRef.current),
+    });
+    const { entries, state } = editor;
+    if (!entries || !state) return null;
+    const notSetUp = state.kind === 'not_set_up';
+    const serverId = context.scope.serverId;
+    const owner = context.projection.capabilities.manageHomeSettings;
+    const policiesHref = homeAdministrationPoliciesPath(serverId);
+    const lead = state.kind === 'locked'
+        ? t('homeGovernance.certificate.deploymentSetsIt')
+        : null;
+    const note = state.kind === 'locked'
+        ? t('homeGovernance.certificate.deploymentNote')
+        : owner ? null : t('homeGovernance.certificate.adminNote');
+
+    return (
+        <ExpandableItem
+            testID={TESTID}
+            expanded={expanded}
+            onExpandedChange={(next) => {
+                setExpanded(next);
+                // A closed card shows no setting: its open row (and Your gateway's reachability read) closes with it.
+                if (!next && open !== null) homeCertificateDraftActions.toggleOpen(editor.store, open);
+            }}
+            showDivider={props.showDivider}
+            header={(headerState) => (
+                <Item
+                    testID={`${TESTID}.header`}
+                    {...headerState.headerProps}
+                    icon={<Icon name="seal-check" />}
+                    title={t('homeGovernance.certificate.title')}
+                    subtitle={homeCertificateStateLine(state)}
+                    subtitleLeading={<StateLeading state={state} />}
+                    subtitleLines={0}
+                />
+            )}
+        >
+            {expanded ? (
+                <>
+                    <SectionContentRow>
+                        <Text style={styles.purpose}>
+                            {`${t('homeGovernance.certificate.purpose')} `}
+                            {lead ?? (
+                                <HomeCertificateLink
+                                    testID={`${TESTID}.policies`}
+                                    label={owner ? t('homeGovernance.certificate.turnOnOffInPolicies') : t('homeGovernance.certificate.ownerTurnsOnOffInPolicies')}
+                                    href={policiesHref}
+                                />
+                            )}
+                        </Text>
+                        {note ? <Text style={[styles.purpose, styles.note]}>{note}</Text> : null}
+                        {notSetUp && !editor.editable ? (
+                            <Text style={[styles.purpose, styles.note]}>
+                                {owner ? t('homeGovernance.certificate.notSetUpBody') : t('homeGovernance.certificate.notSetUpReadOnly')}
+                            </Text>
+                        ) : null}
+                    </SectionContentRow>
+                    {notSetUp && editor.editable ? (
+                        <SectionContentRow showDivider={false}>
+                            <SectionButtonRow
+                                trailing={(
+                                    <RoundButton
+                                        testID={`${TESTID}.set-up`}
+                                        size="small"
+                                        title={t('homeGovernance.certificate.setUp')}
+                                        onPress={() => setSetupOpen(true)}
+                                    />
+                                )}
+                            >
+                                <Text style={styles.footnote}>{t('homeGovernance.certificate.notSetUpBody')}</Text>
+                            </SectionButtonRow>
+                        </SectionContentRow>
+                    ) : null}
+                    {notSetUp ? null : (
+                        <>
+                            <View style={styles.inner}>
+                                <ItemGroup header="none" accessibilityLabel={t('homeGovernance.certificate.title')}>
+                                    {HOME_CERTIFICATE_SECTIONS.map((section, index) => {
+                                        const sectionDirty = editor.dirtySections.has(section);
+                                        const value = homeCertificateSectionValue(section, { entries, draft: editor.values, projection: context.projection, dirty: sectionDirty });
+                                        const testID = `${TESTID}.section:${section}`;
+                                        const last = index === HOME_CERTIFICATE_SECTIONS.length - 1;
+                                        if (phone) {
+                                            return (
+                                                <Item
+                                                    key={section}
+                                                    testID={testID}
+                                                    icon={<Icon name={SECTION_ICON[section]} />}
+                                                    title={homeCertificateSectionTitle(section)}
+                                                    subtitle={value}
+                                                    onPress={() => router.push(homeAdministrationCertificateSectionPath(serverId, section) as never)}
+                                                    showDivider={!last}
+                                                />
+                                            );
+                                        }
+                                        const isOpen = open === section;
+                                        return (
+                                            <ExpandableItem
+                                                key={section}
+                                                testID={testID}
+                                                expanded={isOpen}
+                                                onExpandedChange={() => homeCertificateDraftActions.toggleOpen(editor.store, section)}
+                                                showDivider={!last}
+                                                header={(headerState) => (
+                                                    <Item
+                                                        testID={`${testID}.header`}
+                                                        {...headerState.headerProps}
+                                                        icon={<Icon name={SECTION_ICON[section]} />}
+                                                        title={homeCertificateSectionTitle(section)}
+                                                        subtitle={isOpen ? homeCertificateSectionDescription(section) : value}
+                                                    />
+                                                )}
+                                            >
+                                                {isOpen ? (
+                                                    <SectionContentRow showDivider={false}>
+                                                        <HomeCertificateSectionBody
+                                                            section={section}
+                                                            context={context}
+                                                            serverId={serverId}
+                                                            editor={editor}
+                                                            entries={entries}
+                                                            projection={context.projection}
+                                                            testID={`${testID}.body`}
+                                                        />
+                                                    </SectionContentRow>
+                                                ) : null}
+                                            </ExpandableItem>
+                                        );
+                                    })}
+                                </ItemGroup>
+                            </View>
+                            <SectionContentRow showDivider={false}>
+                                <HomeCertificateSaveBar editor={editor} testID={TESTID} />
+                            </SectionContentRow>
+                        </>
+                    )}
+                </>
+            ) : null}
+        </ExpandableItem>
+    );
+});
+
+const styles = StyleSheet.create((theme) => ({
+    purpose: {
+        ...Typography.default('regular'),
+        ...ITEM_SUBTITLE_TEXT_METRICS.comfortable,
+        color: theme.colors.text.secondary,
+    },
+    note: {
+        marginTop: theme.space.s8,
+    },
+    // The inner card stands on the row's text edge, as the platform's own fields do.
+    inner: {
+        marginLeft: PAGE_LIST_METRICS.rowPaddingHorizontalPx + PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx,
+        marginRight: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+    },
+    footnote: {
+        flexShrink: 1,
+        ...Typography.default('regular'),
+        ...ITEM_SUBTITLE_TEXT_METRICS.comfortable,
+        color: theme.colors.text.secondary,
+    },
+}));

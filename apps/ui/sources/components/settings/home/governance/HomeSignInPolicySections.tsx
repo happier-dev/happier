@@ -19,8 +19,10 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Modal } from '@/modal';
 import { setHomeAuthenticationPolicies } from '@/sync/ops/home/homeGovernanceOperations';
+import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
 import { t } from '@/text';
 
+import { HomeCertificateAccountCreationRow } from '../signInProviders/certificate/HomeCertificateAccountCreationRow';
 import { homeCompanySignInHref, homeSignInPlatformForKeys, homeSignInPlatformHref, homeSignInPlatformMark } from '../signInProviders/homeSignInPlatforms';
 import { HomeDeploymentFixedNote } from './HomeDeploymentFixedNote';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
@@ -274,7 +276,11 @@ function accountModeSetDescription(set: AccountModeSet): string {
  * the same document confirmed. Narrowing saves straight away.
  */
 export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
-    props: Readonly<{ context: HomeAdministrationContext }>,
+    props: Readonly<{
+        context: HomeAdministrationContext;
+        /** The Home's settings read, for the values Policies shows but another page edits. */
+        home?: HomeSettingsRead;
+    }>,
 ) {
     const { context } = props;
     const router = useRouter();
@@ -577,6 +583,14 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                     disabled={!interactive}
                 />}</SettingAnchor>
                 {wideningCard('admission')}
+                {props.home ? (
+                    <HomeCertificateAccountCreationRow
+                        serverId={context.scope.serverId}
+                        home={props.home}
+                        projection={context.projection}
+                        admission={selected.admission}
+                    />
+                ) : null}
                 {anonymous ? (
                     <SettingAnchor setting={HOME_AUTHENTICATION_SETTINGS.settings.anonymousSignup}><Item
                         testID="home-policy-auth-anonymous"
