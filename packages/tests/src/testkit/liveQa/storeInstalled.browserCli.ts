@@ -238,6 +238,8 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.equal(await targets.count(), 1);
         const machineId = (await targets.first().getAttribute('data-testid'))?.split('.').at(-1);
         assert(machineId);
+        const machineName = await targets.first().getAttribute('aria-label');
+        assert(machineName);
         const name = `qa-installed-${randomUUID().slice(0, 8)}`;
         let projectSourceId: string | undefined;
         for (let index = 0; index <= pageSize; index++) {
@@ -298,6 +300,18 @@ async function replay(config: ReturnType<typeof configuration>) {
         await incompleteApps.waitFor();
         await appRow(populated.items[0].id).waitFor();
         await skill.waitFor();
+        step = 'qualify the loaded count when App coverage is incomplete';
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const column = visible('app-shell-column-toggle');
+        await column.waitFor();
+        if (await column.getAttribute('aria-label') === 'Expand') await column.click();
+        const present = visible('store.installed.present');
+        await present.waitFor();
+        const loadedCount = await present.innerText();
+        console.log(JSON.stringify({ transition: 'installed-loaded-count', apps: populated.items.length, loadedCount }));
+        const qualifiedCount = /^(\d+) managed items loaded so far\./.exec(loadedCount);
+        assert(qualifiedCount && Number(qualifiedCount[1]) >= populated.items.length + 1);
+        await page.setViewportSize({ width: 390, height: 844 });
         await page.unroute(inventory, incompleteInventory);
 
         step = 'recover native availability while the independently saved Skill stays visible';
@@ -315,22 +329,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         await appRow(first.items[0].id).waitFor();
         await skill.waitFor();
 
-        step = 'open the later App from native continuation';
-        await visible('store.installed.section.app.all').click();
-        read = inventoryRead(200);
-        await visible('store.installed.section.app.next').click();
-        const later: InventoryPage = await (await read).json();
-        assert.equal(later.items.length, 1);
-        const [selected] = later.items;
-        assert.equal(selected.projectSourceId, projectSourceId);
-        const selectedName = environmentNames.get(selected.id);
-        assert(selectedName);
         await page.unroute(inventory, paged);
-        await appRow(selected.id).click();
-        await page.waitForURL(url => url.pathname === `/deployments/${projectSourceId}`
-            && url.searchParams.get('deploymentEnvironment') === selected.id);
-        await visible('project-deployments.environment.header').getByText(selectedName, { exact: true }).waitFor();
-
         step = 'open Tools on the exact Machine';
         read = inventoryRead(200, machineId);
         await open(`/machines/${encodeURIComponent(machineId)}?${new URLSearchParams({ serverId: config.homeId, tab: 'tools' })}`);
@@ -343,6 +342,58 @@ async function replay(config: ReturnType<typeof configuration>) {
         await visible('machine.inventory.section.apps').scrollIntoViewIfNeeded();
         step = 'mount a native App row in the Machine Tools inventory';
         await page.getByTestId(/^machine\.inventory\.section\.apps\.row\./).filter({ visible: true }).first().waitFor();
+
+        step = 'open the Installed filter editor';
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await open('/plugins?view=installed');
+        await visible('installed.filter-filter-open').click();
+        step = 'select the exact Machine in Installed';
+        await page.getByPlaceholder('Add filter…', { exact: true }).filter({ visible: true }).fill(machineName);
+        await page.getByRole('menuitemcheckbox', { name: machineName }).filter({ visible: true }).click();
+        const scopeToken = visible('installed.filter-filter-token:machine');
+        const done = visible('installed.filter-editor-done');
+        if (await done.isVisible()) await done.click();
+        await scopeToken.waitFor();
+        const scopedRoute = new URL(page.url());
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.route(inventory, paged);
+        step = 'cold reopen the exact Machine scope and receive its first native page';
+        read = inventoryRead(200, machineId);
+        await open(scopedRoute.pathname + scopedRoute.search);
+        const scopedFirst: InventoryPage = await (await read).json();
+        assert.equal(scopedFirst.items.length, pageSize);
+        assert(scopedFirst.nextCursor);
+        assert(scopedFirst.items.every(row => environmentNames.has(row.id)));
+        await scopeToken.waitFor();
+        const exactScope = await scopeToken.innerText();
+        assert(exactScope.trim());
+        const search = page.locator('input[data-testid="store.installed.search"], [data-testid="store.installed.search"] input')
+            .filter({ visible: true }).first();
+        await search.fill(name);
+
+        step = 'page the search without losing the Machine scope';
+        await visible('store.installed.section.app.all').click();
+        const next = visible('store.installed.section.app.next');
+        await next.waitFor();
+        read = inventoryRead(200, machineId);
+        await next.click();
+        const continuation = await read;
+        assert.equal(new URL(continuation.url()).searchParams.get('cursor'), scopedFirst.nextCursor);
+        const later: InventoryPage = await continuation.json();
+        assert.equal(later.items.length, 1);
+        assert.equal(await scopeToken.innerText(), exactScope);
+        assert.equal(await search.inputValue(), name);
+        const [selected] = later.items;
+        assert.deepEqual(new Set([...scopedFirst.items, selected].map(row => row.id)), new Set(environmentNames.keys()));
+        assert.equal(selected.projectSourceId, projectSourceId);
+        const selectedName = environmentNames.get(selected.id);
+        assert(selectedName);
+        await appRow(selected.id).click();
+        await page.waitForURL(url => url.pathname === `/deployments/${projectSourceId}`
+            && url.searchParams.get('deploymentEnvironment') === selected.id);
+        await visible('project-deployments.environment.header').getByRole('heading', { name: selectedName, exact: true }).waitFor();
+        await page.unroute(inventory, paged);
+
         step = 'read the same Machine inventory and selected Environment through signed CLI';
         const listed = DeploymentActionOutputSchemasV1[listAction].parse(await invoke(listAction, { machineId }));
         assert(listed.ok);
@@ -353,7 +404,8 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.equal(exact.createdByAccountId, accountId);
         console.log(JSON.stringify({ journey: 'store-installed', result: 'passed', appSha: config.appSha,
             homeId: config.homeId, machineId, projectSourceId, environmentId: exact.id, availability: [200, 503, 200],
-            emptyCoverage: ['loading', 'available', 'partial', 'unavailable', 'available'], populatedPartial: true }));
+            emptyCoverage: ['loading', 'available', 'partial', 'unavailable', 'available'], loadedCount,
+            scopedPaging: { machineId, search: name, firstPage: scopedFirst.items.length, nextPage: later.items.length } }));
     } catch (error) {
         console.error(JSON.stringify({ journey: 'store-installed', result: 'failed', appSha: config.appSha,
             step, errorType: error instanceof Error ? error.name : 'unknown error',
