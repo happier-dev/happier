@@ -5,6 +5,7 @@ set -euo pipefail
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
   printf '%s\n' "Usage: $0 start --owner=LANE [--target=NAME] [--only=home|app] [--home=URL|--app=URL] LABEL" \
+    "       App-only start accepts --home-stack=STACK to follow that Home's loaded source cut" \
     "       $0 [app|home] [--target=NAME] [--owner=LANE] LABEL FULL_COMMIT PEER_ORIGIN" \
     "       home also accepts --with-ui, --home-env=HAPPIER_FEATURE_NAME=VALUE, and peer origin self" \
     "       $0 list --owner=LANE [--target=NAME]" \
@@ -26,7 +27,7 @@ args=()
 home_ui=false
 home_env=()
 orphan_stacks=()
-only=both home_peer= app_peer= checkout_action=
+only=both home_peer= app_peer= home_stack= checkout_action=
 while (($#)); do
   case "$1" in
     --target=*) target_override=${1#*=} ;;
@@ -35,6 +36,7 @@ while (($#)); do
     --owner) shift; [[ $# -gt 0 ]] || fail 'Missing owner'; owner=$1 ;;
     --only=home|--only=app) [[ $mode == start ]] || fail 'Use --only with start'; only=${1#*=} ;;
     --home=*) [[ $mode == start ]] || fail 'Use --home with start'; home_peer=${1#*=} ;;
+    --home-stack=*) [[ $mode == start ]] && valid_label "${1#*=}" || fail 'Pass a named Home Stack with --home-stack'; home_stack=${1#*=} ;;
     --app=*) [[ $mode == start ]] || fail 'Use --app with start'; app_peer=${1#*=} ;;
     --keep-checkout|--retire-legacy)
       [[ $mode == stop && -z "$checkout_action" ]] || fail 'Choose one checkout option with stop'
@@ -79,6 +81,23 @@ remote() {
   fi
   for arg; do command+=" $(shell_quote "$arg")"; done
   ssh "${ssh_args[@]}" "$ssh_host" "$command"
+}
+
+start_at_home_cut() {
+  coproc HOME_CUT { remote start "$@"; }
+  local worker_pid=$HOME_CUT_PID reply=${HOME_CUT[1]} output=${HOME_CUT[0]} marker cut
+  if ! IFS= read -r -u "$output" marker || [[ $marker != HSTACK_SEAT_HOME_CUT ]]; then
+    exec {reply}>&-
+    cat <&"$output" >/dev/null
+    wait "$worker_pid" || return
+    fail 'Seat worker did not request the named Home cut'
+  fi
+  if cut=$(node "$here/app-seat-home-cut.mjs" "$home_stack"); then
+    printf '%s\n' "$cut" >&"$reply"
+  fi
+  exec {reply}>&-
+  cat <&"$output"
+  wait "$worker_pid"
 }
 
 if [[ $mode == placement ]]; then
@@ -133,6 +152,7 @@ if [[ $mode == start ]]; then
   [[ $# == 1 ]] && valid_label "$owner" || fail 'Use start --owner=LANE LABEL'
   current_source=true
   mode=$only
+  [[ -z "$home_stack" || $mode == app ]] || fail '--home-stack requires --only=app'
   case "$mode" in
     both)
       [[ -z "$home_peer$app_peer" ]] || fail 'A paired bed supplies both origins'
@@ -145,6 +165,7 @@ if [[ $mode == start ]]; then
       home_origin=$home_peer ;;
   esac
   revision=current
+  if [[ -n "$home_stack" ]]; then revision=home-cut; fi
 else
   [[ $# == 3 ]] || { usage >&2; exit 1; }
   revision=$2
@@ -181,7 +202,12 @@ if [[ $current_source == false ]]; then
     printf 'Source bundle ready (%s bytes) from %s\n' "$(wc -c < "$bundle")" "$base" >&2
   fi
 fi
-result=$(remote start "$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" "$dns" "$home_ui" "$base" "$memory_high" "$memory_max" "${home_env[@]}" < "${bundle:-/dev/null}")
+start_args=("$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" "$dns" "$home_ui" "$base" "$memory_high" "$memory_max" "${home_env[@]}")
+if [[ -n "$home_stack" ]]; then
+  result=$(start_at_home_cut "${start_args[@]}")
+else
+  result=$(remote start "${start_args[@]}" < "${bundle:-/dev/null}")
+fi
 mapfile -t seat_result <<< "$result"
 if [[ $current_source == true ]]; then
   read -r source_marker revision <<< "${seat_result[${#seat_result[@]}-1]}"

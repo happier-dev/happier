@@ -100,7 +100,7 @@ test('seat admission spends the residual host budget after both jobs slices and 
       'for arg; do last=$arg; done',
       'case "$last" in',
       '  *" app-seat memory-current"*) printf "linux\\n524288000\\n209715200\\nnl4.test\\n%s\\nMemoryHigh=94489280512\\nMemoryMax=111669149696\\n%s\\n1.2\\n" "$SEAT_CURRENT" "$CONTROLLER_HOST";;',
-      '  "node --input-type=module -e "*) printf "%s\\n" "$last" > "$TEST_FINITE_START"; printf "https://nl4.test:9480\\n19480\\nnone\\n";;',
+      '  "node --input-type=module -e "*) printf "%s\\n" "$last" > "$TEST_FINITE_START"; printf "https://nl4.test:9480\\n19480\\nnone\\nSOURCE %040d\\n" 1;;',
       '  *" app-seat \'prepare\' "*) printf "%s\\n" "$last" > "$TEST_PREPARE";;',
       '  *" app-seat \'fetch-base\' "*) :;;',
       '  *" app-seat \'start\' "*) printf "https://nl4.test:9480\\n19480\\nnone\\n";;',
@@ -536,6 +536,11 @@ test('one command starts a paired bed at the revision acquired by the worker and
       'case "$last" in',
       '  *" app-seat memory-current"*) case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n200000000\\n%s\\n%s.test\\n0\\nMemoryHigh=161061273600\\nMemoryMax=infinity\\n%s-worker.test\\n.2\\n" "$m" "$host" "$host";;',
       '  "node --input-type=module -e "*"\'demo\' \'current\' "*" \'current\' "*) if [ "$host" != nl1 ]; then exit 86; fi; printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 "SOURCE $TEST_REVISION";;',
+      '  "node --input-type=module -e "*"\'named\' \'home-cut\' "*)',
+      '    cp "$TEST_NEXT_HOME_RELOAD" "$TEST_HOME_RELOAD"',
+      '    printf "HSTACK_SEAT_HOME_CUT\\n"',
+      '    read -r picked && [ "$picked" = "$TEST_NEXT_REVISION" ] || exit 87',
+      '    printf "%s\\n" https://nl1.test:9481 19481 none "SOURCE $picked";;',
       '  *" app-seat \'list\' "*) if [ "$host" = nl1 ]; then printf "demo\\tboth\\tactive\\t7s\\thttps://nl1.test:9480\\thttps://nl1.test:9481\\n"; fi;;',
       '  *" app-seat \'stop\' \'/worker/nl1\' \'lane-a\' \'demo\'") echo "Stopped demo";;',
       '  *) exit 84;;',
@@ -554,9 +559,18 @@ test('one command starts a paired bed at the revision acquired by the worker and
     name, platform: 'posix', ssh: name, repoDir: '/mirror', cliHomeDir: '/worker/' + name,
   })) }));
   const revision = '1234567890'.repeat(4);
+  const nextRevision = 'abcdef0123'.repeat(4);
+  const homeSource = join(root, 'stacks', 'home-x', 'source-runtime');
+  mkdirSync(homeSource, { recursive: true });
+  const homeReload = join(homeSource, 'reload.json');
+  const nextHomeReload = join(root, 'next-reload.json');
+  writeFileSync(homeReload, JSON.stringify({ status: 'ready', sourceCaptures: { server: { revision } } }));
+  writeFileSync(nextHomeReload, JSON.stringify({ status: 'ready', sourceCaptures: { server: { revision: nextRevision } } }));
   const probes = join(root, 'probes');
   const env = {
     ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config,
+    HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks'), TEST_HOME_RELOAD: homeReload, TEST_NEXT_REVISION: nextRevision,
+    TEST_NEXT_HOME_RELOAD: nextHomeReload,
     TEST_REVISION: revision, TEST_PROBES: probes, TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
   };
   const flow = (...args) => spawnSync('bash', [launcher, ...args, '--owner=lane-a'], { cwd: root, env, encoding: 'utf8' });
@@ -566,6 +580,9 @@ test('one command starts a paired bed at the revision acquired by the worker and
   assert.match(start.stdout, /APP https:\/\/nl1\.test:9481/);
   assert.match(start.stdout, new RegExp(revision));
   assert.equal(execFileSync('cat', [probes], { encoding: 'utf8' }), 'https://nl1.test:9480/health\nhttps://nl1.test:9481/\n');
+  const named = flow('start', '--only=app', '--home=https://nl1.test:9480', '--home-stack=home-x', 'named');
+  assert.equal(named.status, 0, named.stderr || named.stdout);
+  assert.match(named.stdout, new RegExp(`SOURCE ${nextRevision}`));
   const list = flow('list');
   assert.equal(list.status, 0, list.stderr);
   assert.match(list.stdout, /nl1\s+demo\s+both\s+active\s+7s\s+https:\/\/nl1\.test:9480\s+https:\/\/nl1\.test:9481/);

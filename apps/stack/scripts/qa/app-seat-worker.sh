@@ -523,7 +523,14 @@ start_seat() {
     acquired_ref=$(GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
       git -c credential.helper= ls-remote --exit-code "$seat_upstream" refs/heads/v0.3)
     read -r revision _ <<< "$acquired_ref"
-    [[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Origin returned no full commit for the acquired seat'
+  elif [[ $revision == home-cut && $base == home-cut ]]; then
+    # This subprocess runs only after the finite startup grant.
+    printf 'HSTACK_SEAT_HOME_CUT\n'
+    IFS= read -r revision || fail 'No ready revision returned for the named Home'
+    acquired_ref=$revision
+  fi
+  if [[ -n "$acquired_ref" ]]; then
+    [[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'No full commit for the acquired seat'
     launch_args[4]=$revision
     base=$revision
   fi
