@@ -549,11 +549,10 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
     const service = context.services.growthPlacement;
     if (!service) throw new PluginError({ code: 'growth_placement_unavailable' });
     const [history, crawlHeaders] = await Promise.all([
-        readCloudSearchHistory(service, site, 'gsc', context.signal),
+        readCloudSearchHistory(service, site, 'gsc', context.signal, input.comparisonOnly ? 'daily' : 'full'),
         cloudCrawlHeaders(service, site.id, context.signal),
     ]);
-    const allDaily = history.daily.map(row => ({ ...row, ctr: cloudNumber(row.ctr), position: cloudNumber(row.position) }));
-    const latestFinalDate = allDaily.reduce<string | null>((latest, row) => latest === null || row.date > latest ? row.date : latest, null);
+    const latestFinalDate = history.daily.at(-1)?.date ?? null;
     const filters = reportFilters(input.device, input.country);
     let client: ReturnType<typeof searchClient> | undefined;
     const search = async (groupBy: Dimension[], window: Window) => {
@@ -565,6 +564,7 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
         const deploy = crawls.find(crawl => crawl.deploymentId && crawl.crawlId === input.compareDeployCrawlId);
         return { deployComparison: await projectDeployComparison(deploy, latestFinalDate, search) };
     }
+    const allDaily = history.daily.map(row => ({ ...row, ctr: cloudNumber(row.ctr), position: cloudNumber(row.position) }));
     const latest = crawlHeaders.find(({ row }) => row.state === 'succeeded');
     const latestPages = latest ? await readCloudCrawlPageRows(service, site.id, latest, context.signal) : [];
     const { unobserved, deploys } = projectCloudSearchCrawls(history.dimensions, crawls, latestPages);

@@ -129,14 +129,21 @@ async function listNativeGscRows(service: GrowthPlacement, siteId: string, kind:
 }
 
 /** Read the transferred observations and overlay native Cloud GSC observations by their storage identity. */
-export async function readCloudSearchHistory(service: Pick<GrowthPlacement, 'listSiteRows'>, site: Pick<Site, 'id' | 'gscProperty' | 'bingProperty'>, source: Source, signal: AbortSignal) {
+export async function readCloudSearchHistory(
+    service: Pick<GrowthPlacement, 'listSiteRows'>,
+    site: Pick<Site, 'id' | 'gscProperty' | 'bingProperty'>,
+    source: Source,
+    signal: AbortSignal,
+    projection: 'full' | 'daily' = 'full',
+) {
     const property = searchProperty(site, source);
     const transfer = (table: 'search_daily' | 'search_dimensions') =>
         listCloudHistory(service, site.id, 'seoHistory', signal, transferPrefix(table, site.id, source));
+    const includeDimensions = projection === 'full';
     const [dayRows, dimensionRows, nativeDays, nativeDimensions] = await Promise.all([
-        transfer('search_daily'), transfer('search_dimensions'),
+        transfer('search_daily'), includeDimensions ? transfer('search_dimensions') : [],
         source === 'gsc' ? listNativeGscRows(service, site.id, 'gscDay', signal) : [],
-        source === 'gsc' ? listNativeGscRows(service, site.id, 'gscDimension', signal) : [],
+        source === 'gsc' && includeDimensions ? listNativeGscRows(service, site.id, 'gscDimension', signal) : [],
     ]);
     const importedDays = dayRows.map(item => {
         if (item.kind !== 'seoHistory' || item.value.table !== 'search_daily') throw new PluginError({ code: 'seo_history_row_invalid' });

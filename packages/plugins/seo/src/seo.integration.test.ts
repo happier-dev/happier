@@ -20,8 +20,9 @@ import { WorkflowTriggerAddRequestV1Schema } from '../../../protocol/src/workflo
 import { validateWorkflowDefinition } from '../../../protocol/src/workflows/workflowValidationV1.js';
 import { plugin } from './manifest.js';
 import { activateAccount } from './accountRuntime.js';
+import { activate as activateBing, bingAccount } from './bing.js';
 import { SEO_ACTION_IDS } from './seoActionIds.js';
-import { crawlMemberPrefix, readAuditSnapshot } from './crawlRepository.js';
+import { crawlMemberPrefix, readAuditSnapshot, transferPrefix } from './crawlRepository.js';
 import { exportSiteHistoryPage } from './growthHistoryTransfer.js';
 import { auditCrawl } from './audit.js';
 import { gscReportInput, gscSyncInput, reportSearch, syncSearch } from './gsc.js';
@@ -288,6 +289,7 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
     vendorRequest?: HttpService['request']; siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
     placementUnavailable?: boolean; cloudRows?: readonly JsonValue[]; cloudHistoryMoving?: boolean;
     cloudHistoryReads?: Array<{ kind: GrowthRow['kind']; idPrefix?: string; afterId?: string }>;
+    refuseCloudHistoryRead?: (kind: GrowthRow['kind'], idPrefix?: string) => boolean;
     growthPlacementService?: GrowthPlacementService; ambientMachineId?: string;
     mountedAccountMove?: boolean } = {}) {
     const { services, ...state } = storageAndHttpFixture(baseUrl, options.request, options.vendorRequest,
@@ -323,6 +325,9 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
             async listSiteRows(_siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string; idPrefix?: string }) {
                 options.cloudHistoryReads?.push({ kind, ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }),
                     ...(page.afterId === undefined ? {} : { afterId: page.afterId }) });
+                if (options.refuseCloudHistoryRead?.(kind, page.idPrefix)) {
+                    throw new PluginError({ code: 'fixture_search_dimensions_unavailable' });
+                }
                 return (options.cloudRows as readonly GrowthRow[])
                     .filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId)
                         && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)))
@@ -334,7 +339,14 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
             } } } : {}),
         ...(options.growthPlacementService ? { growthPlacement: options.growthPlacementService } : {}),
         ...(options.placementUnavailable ? { growthPlacement: undefined } : {}) } as unknown as PluginTestServicesFixture;
-    host = await createPluginTestkit({ manifest: plugin.manifest, module: { ...plugin, activateAccount }, services: fixture });
+    host = await createPluginTestkit({ manifest: plugin.manifest, services: fixture, module: {
+        activate: plugin.activate,
+        activateAccount(api, target) {
+            const bing = bingAccount.declaration.authentication.account;
+            if (target?.artifactId === bing.artifactId && target.exportName === bing.exportName) return activateBing(api);
+            return activateAccount(api, target);
+        },
+    } });
     disposals.push(() => host.dispose());
     const action = (id: string, input: JsonValue = {}) => host.invokeAction(id, input, placement);
     const saved = await action('sites/save', { displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl,
@@ -1568,8 +1580,13 @@ describe('SEO backend with SQLite and HTTP', () => {
                 id: JSON.stringify(['old-crawl', `${baseUrl}/old-${index}`]), value: { crawlId: 'old-crawl',
                     page: page(`${baseUrl}/old-${index}`) } })),
         ];
+        let searchDimensionsUnavailable = false;
+        const isDimensionRead = (kind: GrowthRow['kind'], idPrefix?: string) => kind === 'gscDimension'
+            || (kind === 'seoHistory' && idPrefix?.startsWith(transferPrefix('search_dimensions')) === true);
         const { site, host, sqlite, searchRequests } = await hostFixture(baseUrl, { cloudPlacement: true, cloudHistoryMoving: true,
-            cloudRows, cloudHistoryReads });
+            cloudRows, cloudHistoryReads,
+            refuseCloudHistoryRead: (kind, idPrefix) => searchDimensionsUnavailable && isDimensionRead(kind, idPrefix),
+        });
         for (const migration of seoDatabase.migrations) await migration.up(sqlite.db);
         await sqlite.db.execute(`INSERT INTO search_dimensions
             (site_id,source,property,dimension,key,window_start,window_end,clicks,impressions,ctr,position,incomplete,synced_at)
@@ -1593,6 +1610,8 @@ describe('SEO backend with SQLite and HTTP', () => {
         { surface: 'ui', requesterAccount: { accountId: 'requester' } }))
             .resolves.toMatchObject({ deployComparison: { status: 'comparable' } });
         const beforeFilteredDetail = searchRequests.length;
+        cloudHistoryReads.length = 0;
+        searchDimensionsUnavailable = true;
         const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
         const detail = (compareDeployCrawlId: string) => host.invokeAction(SEO_ACTION_IDS.gscReport, {
             siteId: site.id, compareDeployCrawlId, comparisonOnly: true, device: 'mobile', connectedAccount,
@@ -1603,6 +1622,7 @@ describe('SEO backend with SQLite and HTTP', () => {
         const beforePending = searchRequests.length;
         await expect(detail('recent-deploy-crawl')).resolves.toMatchObject({ deployComparison: { status: 'awaiting_final_data' } });
         expect(searchRequests).toHaveLength(beforePending);
+        expect(cloudHistoryReads.filter(read => isDimensionRead(read.kind, read.idPrefix))).toEqual([]);
         expect(sqlite.statements.length).toBe(before);
     });
 
