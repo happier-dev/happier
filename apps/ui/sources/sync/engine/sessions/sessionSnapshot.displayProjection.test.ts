@@ -8,6 +8,8 @@ import { sha512 } from '@noble/hashes/sha2.js';
 import { SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionDisplayV1, SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { SESSION_READ_BATCH_OWNER_METADATA_PROJECTION } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { storage } from '@/sync/domains/state/storage';
 import { createDeferred, renderHook } from '@/dev/testkit';
@@ -673,7 +675,7 @@ it.each(['missing', 'unreadable'] as const)('falls back to full owner documents 
     expect(storage.getState().sessions[id]).toBeUndefined();
 });
 
-it('opens missing layout-one display data for admitted query rows before requiring a visible row', async () => {
+function createHistoricalDisplayQueryFixture(options: Readonly<{ failBatch?: boolean; onBatchRead?: () => void }> = {}) {
     const serverId = 'historical-display-query-home';
     const regular = createPlainSessionCurrentProjectionRecordFixture({ id: 'historical', metadataVersion: 3,
         metadata: { name: 'Historical title', host: 'home', path: '/historical' } });
@@ -691,18 +693,23 @@ it('opens missing layout-one display data for admitted query rows before requiri
         sessions: [withoutDisplay(regular), withoutDisplay(hidden), { ...createCompactSessionListRowFixture(inline), viewer }],
         nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
     });
-    const openedBatches: string[][] = [];
+    const openedBatches: { ids: string[]; projection: string | null; accept: string | null }[] = [];
     const readRows = () => storage.getState().sessionListRowsByServerId[serverId] ?? {};
-    const refresh = () => fetchAndApplySessions({
+    const refresh = (signal?: AbortSignal) => fetchAndApplySessions({
         serverId, credentials: { token: 'historical-display-query' }, encryption: null, sessionDataKeys: new Map(),
+        signal,
         accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(), sessionListBackgroundHydrationMaxRows: 0,
         source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work', includeInactive: true,
             audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } },
         request: async (path, init) => {
             if (path === '/v2/sessions/query') return Response.json(wire);
-            if (path !== '/v2/sessions/read-batch') return Response.json({ error: 'unavailable' }, { status: 503 });
+            const url = new URL(path, 'https://historical-display-query.test');
+            if (url.pathname !== '/v2/sessions/read-batch' || options.failBatch) {
+                return Response.json({ error: 'unavailable' }, { status: 503 });
+            }
             const ids: string[] = JSON.parse(String(init.body)).sessionIds;
-            openedBatches.push(ids);
+            openedBatches.push({ ids, projection: url.searchParams.get('projection'), accept: new Headers(init.headers).get('accept') });
+            options.onBatchRead?.();
             return Response.json({ results: [regular, hidden].filter(record => ids.includes(record.id)).map(session => ({
                 sessionId: session.id, detail: { status: 200, body: { session } },
             })) });
@@ -713,17 +720,115 @@ it('opens missing layout-one display data for admitted query rows before requiri
         applySessions: rows => storage.getState().applySessions(rows), log: { log() {} },
     });
 
+    return { regular, hidden, inline, openedBatches, readRows, refresh };
+}
+
+it('opens missing layout-one display data through the owner projection without prefetching full Sessions', async () => {
+    const { regular, hidden, openedBatches, readRows, refresh } = createHistoricalDisplayQueryFixture();
     const result = await refresh();
     const visibleTitles = () => result.sessionIds.map(id => readRows()[id]!)
         .filter(isUserFacingSession).map(row => row.metadata?.name);
     expect(visibleTitles()).toEqual(['Historical title', 'Inline title']);
+    expect(readRows()[regular.id]?.viewer).toBeDefined();
     expect(readRows()[hidden.id]?.metadata?.hiddenSystemSession).toBe(true);
     expect(storage.getState().sessions[regular.id]).toBeUndefined();
-    expect(openedBatches).toEqual([[regular.id, hidden.id]]);
+    expect(openedBatches).toEqual([{
+        ids: [regular.id, hidden.id],
+        projection: SESSION_READ_BATCH_OWNER_METADATA_PROJECTION,
+        accept: SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE,
+    }]);
+
+    expect(result.prefetchedFullSessionReads.has(regular.id)).toBe(false);
+    expect(result.prefetchedFullSessionReads.has(hidden.id)).toBe(false);
 
     await refresh();
     expect(visibleTitles()).toEqual(['Historical title', 'Inline title']);
-    expect(openedBatches).toEqual([[regular.id, hidden.id]]);
+    expect(openedBatches).toHaveLength(1);
+});
+
+it('publishes the inline historical-page sibling when the owner batch is unavailable', async () => {
+    const { regular, inline, readRows, refresh } = createHistoricalDisplayQueryFixture({ failBatch: true });
+
+    const result = await refresh();
+
+    expect(result.sessionIds).toContain(inline.id);
+    expect(readRows()[inline.id]?.metadata?.name).toBe('Inline title');
+    expect(isUserFacingSession(readRows()[inline.id]!)).toBe(true);
+    expect(readRows()[regular.id]?.metadata?.name).toBeUndefined();
+    expect(isUserFacingSession(readRows()[regular.id]!)).toBe(false);
+    expect(result.prefetchedFullSessionReads.has(regular.id)).toBe(false);
+});
+
+it('propagates cancellation of an in-flight historical owner batch', async () => {
+    const controller = new AbortController();
+    const { openedBatches, refresh } = createHistoricalDisplayQueryFixture({ onBatchRead: () => controller.abort() });
+
+    await expect(refresh(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(openedBatches[0]?.projection).toBe(SESSION_READ_BATCH_OWNER_METADATA_PROJECTION);
+});
+
+it('opens historical encrypted owner names without hydrating Session keys and keeps the mismatched Account locked', async () => {
+    const serverId = 'historical-display-encrypted-home';
+    const secret = new Uint8Array(32).fill(81);
+    const otherAccountSecret = new Uint8Array(32).fill(82);
+    const dataKey = new Uint8Array(32).fill(83);
+    const ownerId = 'historical-owner';
+    const mismatchedId = 'historical-mismatched';
+    const encoder = await Encryption.create(secret);
+    const encryption = await Encryption.create(secret);
+    await encoder.initializeSessions(new Map([[ownerId, dataKey], [mismatchedId, dataKey]]), { serverId });
+    const dataEncryptionKey = encodeBase64(await encoder.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }));
+    const entries = [[ownerId, secret, 'Encrypted owner title'],
+        [mismatchedId, otherAccountSecret, 'Other Account title']] as const;
+    const records = await Promise.all(entries.map(async ([id, ownerSecret, name]) => ({
+        ...createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 3 }),
+        encryptionMode: 'e2ee' as const,
+        metadata: await encoder.getSessionEncryption(id)!.encryptRaw(SessionSharedMetadataV1Schema.parse({ v: 1 })),
+        dataEncryptionKey,
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'legacy', secret: ownerSecret },
+            ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name, host: 'home', path: '/private' } }),
+            randomBytes: size => new Uint8Array(size).fill(84),
+        }),
+    })));
+    const viewer = createSessionOwnerViewerFixture(createSessionFixture({ id: 'historical-encrypted-viewer' }));
+    const wire = SessionListQueryResponseV1Schema.parse({
+        sessions: records.map(record => ({ ...createCompactSessionListRowFixture(record), viewer })),
+        nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    });
+    const readRow = (id: string) => storage.getState().sessionListRowsByServerId[serverId]?.[id];
+    const sessionDataKeys = new Map<string, Uint8Array>();
+    const result = await fetchAndApplySessions({
+        serverId, credentials: { token: 'historical-encrypted-display-query', secret: encodeBase64(secret) },
+        encryption, sessionDataKeys, accountCurrentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+        sessionListBackgroundHydrationMaxRows: 0,
+        source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work', includeInactive: true,
+            audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } },
+        request: async (path, init) => {
+            if (path === '/v2/sessions/query') return Response.json(wire);
+            const url = new URL(path, 'https://historical-encrypted-display-query.test');
+            if (url.pathname !== '/v2/sessions/read-batch') return Response.json({ error: 'unavailable' }, { status: 503 });
+            const ids: string[] = JSON.parse(String(init.body)).sessionIds;
+            return Response.json({ results: records.filter(record => ids.includes(record.id)).map(session => ({
+                sessionId: session.id, detail: { status: 200, body: { session } },
+            })) });
+        },
+        getCurrentSessionListRenderable: readRow,
+        applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'query', mode: 'replace' }),
+        applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+        applySessions: rows => storage.getState().applySessions(rows), log: { log() {} },
+    });
+
+    expect(readRow(ownerId)?.metadata?.name).toBe('Encrypted owner title');
+    expect(isUserFacingSession(readRow(ownerId)!)).toBe(true);
+    expect(readRow(mismatchedId)?.metadataUnavailable).toBe(true);
+    expect(readRow(mismatchedId)?.metadata?.name).toBeUndefined();
+    expect(isUserFacingSession(readRow(mismatchedId)!)).toBe(false);
+    expect(sessionDataKeys.size).toBe(0);
+    expect(encryption.getSessionEncryption(ownerId)).toBeNull();
+    expect(encryption.getSessionEncryption(mismatchedId)).toBeNull();
+    expect(result.prefetchedFullSessionReads.size).toBe(0);
 });
 
 it('opens a shared audience display without requiring or carrying an owner leaf', async () => {

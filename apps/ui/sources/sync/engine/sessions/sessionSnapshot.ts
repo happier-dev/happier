@@ -22,7 +22,7 @@ import { resolveSessionListDocumentAdmissionScopes as resolveDocumentAdmissionSc
     hasCurrentSessionListDisplayMetadata } from '@/sync/domains/session/sessionDocumentAdmission';
 import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import type { AgentStateOpenResult } from '@/sync/encryption/sessionEncryption';
-import { readSessionParts } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
+import { readSessionParts, SessionPartsHttpError, SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { serverFetch } from '@/sync/http/client';
 import { bindAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
@@ -2196,18 +2196,24 @@ async function fetchAndApplySessionsWithOwnerContent(
         openedDisplayRows.clear();
         publishRenderablePage(renderables);
     }
-    const displayDemand = inlineDisplayOnly || !shouldApplyRenderables ? [] : sessions.filter(row => {
-        if (!isCompactSessionListRow(row) || !isSessionCurrent(row.id)) return false;
-        const current = readCurrentDisplay(row.id);
-        // An admitted historical owner row cannot enter the viewport while its
-        // visibility is undecided. Read the stored owner metadata in the same
-        // list batch. The viewport still owns any encrypted shared-content demand.
-        const needsQueryOwnerVisibility = isQuerySource && row.metadataLayoutVersion === 1
-            && row.metadataAudience === 'owner' && row.displayProjectionV1 == null
-            && (current?.metadataVersion !== row.metadataVersion
-                || current[SESSION_OWNER_METADATA_PROJECTION]?.kind !== 'owner');
-        return (hasDisplayDemand(row.id) || needsQueryOwnerVisibility) && needsDisplayHydration(row, current);
-    });
+    const displayDemand: CompactSessionListRow[] = [];
+    const queryOwnerVisibilityDemand: CompactSessionListRow[] = [];
+    if (!inlineDisplayOnly && shouldApplyRenderables) {
+        for (const row of sessions) {
+            if (!isCompactSessionListRow(row) || !isSessionCurrent(row.id)) continue;
+            const current = readCurrentDisplay(row.id);
+            if (hasDisplayDemand(row.id)) {
+                if (needsDisplayHydration(row, current)) displayDemand.push(row);
+            } else if (isQuerySource && row.metadataLayoutVersion === 1
+                && row.metadataAudience === 'owner' && row.displayProjectionV1 == null
+                && (current?.metadataVersion !== row.metadataVersion
+                    || current[SESSION_OWNER_METADATA_PROJECTION]?.kind !== 'owner')
+                && needsDisplayHydration(row, current)) {
+                // The historical row needs Account-owned visibility before it can enter the viewport.
+                queryOwnerVisibilityDemand.push(row);
+            }
+        }
+    }
     const displayDemandIds = new Set(displayDemand.map(row => row.id));
     const compactDemand = inlineDisplayOnly ? [] : sessions.filter(row => isCompactSessionListRow(row) && isSessionCurrent(row.id)
         && (!shouldApplyRenderables || displayDemandIds.has(row.id)
@@ -2216,14 +2222,17 @@ async function fetchAndApplySessionsWithOwnerContent(
                 currentRenderable: readCurrentDisplay(row.id),
                 isRequiredHydrationRow: requiredHydrationSessionIds.has(row.id) && !isListProjectionDemand,
                 fullDocumentDemand: !isListProjectionDemand, admissionScope, precomputedAdmission: readRowAdmission(row), ownerMetadataDemand }))));
-    if (compactDemand.length) {
-        const accessProjectionVersion = readSessionDetailAccessProjectionVersion(params.serverId);
-        const parts = await readSessionParts({ request: (path, init) => request(path, { ...init,
+    const accessProjectionVersion = compactDemand.length || queryOwnerVisibilityDemand.length
+        ? readSessionDetailAccessProjectionVersion(params.serverId) : undefined;
+    const snapshotRead = {
+        request: (path: string, init: RequestInit) => request(path, { ...init,
             headers: { ...Object.fromEntries(new Headers(init.headers)), Authorization: `Bearer ${credentials.token}` } }),
-            readTransport: params.readTransport, sessionIds: compactDemand.map(row => row.id), accessProjectionVersion,
-            includeSnapshot: true, includeTurns: false, includeMessages: false, signal: params.signal,
-            assertCurrent: () => { if (!shouldContinue()) throw Object.assign(new Error('Session list read superseded'), { name: 'AbortError' }); },
-        });
+        readTransport: params.readTransport, accessProjectionVersion,
+        includeSnapshot: true, includeTurns: false, includeMessages: false, signal: params.signal,
+        assertCurrent: () => { if (!shouldContinue()) throw Object.assign(new Error('Session list read superseded'), { name: 'AbortError' }); },
+    };
+    if (compactDemand.length) {
+        const parts = await readSessionParts({ ...snapshotRead, sessionIds: compactDemand.map(row => row.id) });
         for (const row of compactDemand) {
             const detail = parts.get(row.id)?.detail;
             if (!isSessionCurrent(row.id)) continue;
@@ -2236,38 +2245,64 @@ async function fetchAndApplySessionsWithOwnerContent(
             if (detail.body.observationCursor !== undefined) fullReadObservationCursors.set(row.id, detail.body.observationCursor);
         }
     }
+    const ownerVisibilityRows = new Map<string, V2SessionRecord>();
+    if (queryOwnerVisibilityDemand.length) {
+        try {
+            const parts = await readSessionParts({ ...snapshotRead, ownerMetadataOnly: true,
+                sessionIds: queryOwnerVisibilityDemand.map(row => row.id) });
+            for (const [id, part] of parts) {
+                if (part.detail?.status === 200 && isSessionCurrent(id)) ownerVisibilityRows.set(id, part.detail.body.session);
+            }
+        } catch (error) {
+            // A failed owner projection leaves visibility undecided. Inline siblings still have usable addresses.
+            if (!(error instanceof SessionPartsHttpError || error instanceof SessionPartsInvalidResponseError)) throw error;
+        }
+    }
     for (const row of sessions) {
         const sessionId = row.id;
         if (!isCompactSessionListRow(row)) fullRows.set(sessionId, row);
     }
-    if (!accountCurrentness && [...fullRows.values()].some(row => row.metadataLayoutVersion === 1
+    const snapshotRows = [...fullRows.values(), ...ownerVisibilityRows.values()];
+    if (!accountCurrentness && snapshotRows.some(row => row.metadataLayoutVersion === 1
         && readSessionAccessRole(row, { allowLegacy: true }) === 'owner' && row.ownerMetadata != null)) {
         accountCurrentness = await readAccountCurrentness();
         ownerContentReader.setCurrentness(accountCurrentness);
         if (!shouldContinue()) return buildFetchResult();
     }
-    if (accountCurrentness?.rotatedContentKeyFingerprint && [...fullRows.values()].some(row =>
+    if (accountCurrentness?.rotatedContentKeyFingerprint && snapshotRows.some(row =>
         row.metadataLayoutVersion === 1 && readSessionAccessRole(row, { allowLegacy: true }) === 'owner')) {
         await ownerContentReader.prepareRotatedMaterial(encryption, dataKeyHydrationSignal, historyRead);
-        await prepareRetainedOwnerMetadata(fullRows.values());
+        await prepareRetainedOwnerMetadata(snapshotRows);
     }
     // Detached hydration consumes the already decoded documents, with no access to the borrowed history keys.
     ownerContentReader.disposeHistory();
     if (!isDataKeyHydrationCurrent()) return buildFetchResult();
 
-    // Older/missing sidecars still use the same admitted full transport parts for
-    // owner names. Project their Account envelope without opening shared content.
-    for (const row of displayDemand) {
-        if (row.encryptionMode === 'plain' || hasDisplayDemand(row.id)) continue;
-        const fullRow = fullRows.get(row.id);
-        if (!fullRow || !isSessionCurrent(row.id) || !shouldContinue()) continue;
+    // Historical rows and encrypted rows whose display demand ended can show
+    // their Account-owned name without opening a Session key.
+    for (const row of [...queryOwnerVisibilityDemand, ...displayDemand]) {
+        const visibilityRow = ownerVisibilityRows.get(row.id)
+            ?? (row.encryptionMode !== 'plain' && !hasDisplayDemand(row.id) ? fullRows.get(row.id) : undefined);
+        if (!visibilityRow || !isSessionCurrent(row.id) || !shouldContinue()) continue;
         const previous = readCurrentDisplay(row.id);
-        if (previous && !classifySessionTupleApplyCurrentness(previous, fullRow).metadataCurrent) continue;
-        openedDisplayRows.set(row.id, {
-            ...buildRenderableFromRowAndCache(fullRow, credentials, accountCurrentness,
+        if (previous && !classifySessionTupleApplyCurrentness(previous, visibilityRow).metadataCurrent) continue;
+        const opened = {
+            ...buildRenderableFromRowAndCache(visibilityRow, credentials, accountCurrentness,
                 cachedSessionListEntries[row.id], params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader),
             [SESSION_LIST_DOCUMENT_ADMISSION]: documentAdmission(row, admissionScope),
-        });
+        };
+        // The narrow projection omits viewer and other page-owned state.
+        openedDisplayRows.set(row.id, previous && ownerVisibilityRows.has(row.id)
+            ? applySessionListRenderablePatch(previous, {
+                metadata: opened.metadata,
+                metadataLayoutVersion: opened.metadataLayoutVersion,
+                metadataVersion: opened.metadataVersion,
+                metadataUnavailable: opened.metadataUnavailable,
+                encryptedContentAvailability: opened.encryptedContentAvailability,
+                [SESSION_OWNER_METADATA_PROJECTION]: opened[SESSION_OWNER_METADATA_PROJECTION],
+                [SESSION_LIST_DOCUMENT_ADMISSION]: opened[SESSION_LIST_DOCUMENT_ADMISSION],
+            })
+            : opened);
     }
     if (openedDisplayRows.size && shouldContinue()) {
         if (params.applySessionListRenderablePatches) {
