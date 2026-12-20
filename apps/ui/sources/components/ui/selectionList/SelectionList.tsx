@@ -1314,13 +1314,15 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             Math.abs(current[slot] - height) <= 1 ? current : { ...current, [slot]: height }
         ));
     }, []);
-    const bodySlotsHeight = (props.bodyHeader != null ? bodySlotHeights.header : 0)
+    const seatInputInBody = props.inputPlacement === 'body';
+    const hasScrollingSearch = seatInputInBody && showSearchHeader;
+    const bodySlotsHeight = (props.bodyHeader != null || hasScrollingSearch ? bodySlotHeights.header : 0)
         + (props.bodyFooter != null ? bodySlotHeights.footer : 0);
     const measuredPopoverHeight = useSelectionListMeasuredPopoverHeight({
         enabled: measureNativeHeight,
         maxHeight: props.maxHeight,
         bodyExtraHeight: bodySlotsHeight,
-        headerExpected: showSearchHeader,
+        headerExpected: showSearchHeader && !seatInputInBody,
         footerExpected: keyboardHintsEnabled || props.footerAction != null || props.pinnedRow != null,
         shrinkDelayMs: STABILIZED_HEIGHT_SHRINK_DELAY_MS,
     });
@@ -1620,7 +1622,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         <View
             testID={selectionListTestId(resolvedTestId, 'headerFrame')}
             collapsable={false}
-            onLayout={measureNativeHeight ? measuredPopoverHeight.onHeaderLayout : undefined}
+            onLayout={measureNativeHeight && !seatInputInBody ? measuredPopoverHeight.onHeaderLayout : undefined}
             style={searchRegionDivided ? styles.searchRegionDivider : seatInputAsField
                 ? [styles.fieldZone, sectionGrid.listTiles && styles.fieldZoneOnTiles] : undefined}
         >
@@ -1720,7 +1722,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             optionPresentation={props.optionPresentation}
             selectionMark={rowSelectionMark}
             a11yPattern={popupA11yPattern}
-            bodyHeader={props.bodyHeader}
+            bodyHeader={hasScrollingSearch ? <>{props.bodyHeader}{searchHeaderZone}</> : props.bodyHeader}
             bodyFooter={props.bodyFooter}
             onBodySlotLayout={handleBodySlotLayout}
         />
@@ -1837,7 +1839,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 transitionKey={statusAnnouncement?.transitionKey ?? 'idle'}
                 statusTestID={selectionListTestId(resolvedTestId, 'status')}
             />
-            {seatInputAtBottom ? null : searchHeaderZone}
+            {seatInputAtBottom || seatInputInBody ? null : searchHeaderZone}
             {detailPaneActive ? (
                 <View style={styles.contentWithDetail}>
                     <View style={styles.contentBesideDetail}>{contentZone}</View>
