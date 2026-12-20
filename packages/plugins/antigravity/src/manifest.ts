@@ -180,6 +180,7 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
             open: ['create', 'resume'],
             delivery: ['newTurn', 'steer'],
             cancel: true,
+            configuration: true,
             executionRunContext: { versions: [1] },
           },
         }),
