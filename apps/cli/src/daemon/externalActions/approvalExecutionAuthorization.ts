@@ -74,9 +74,6 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       const consumesContent = doesExternalActionConsumeRequesterAccountContentV1({
         actionId: binding.actionId, input: actionInput, target: binding.target,
       });
-      // Home MCP metadata uses the requester's Account projection at ingress and replay.
-      // Standalone Plain PAT metadata retains its signed HTTP-only custody.
-      if (plain && !consumesContent && !binding.homeMcp) return { authorization: projected };
       // Rebuild the ingress owner's projection from the stored binding. It owns
       // keyless metadata and typed content refusal as well as PAT content custody.
       projected = Object.defineProperties({ ...projected }, Object.getOwnPropertyDescriptors(projected));

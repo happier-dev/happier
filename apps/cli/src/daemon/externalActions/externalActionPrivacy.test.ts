@@ -57,6 +57,7 @@ import { createDaemonApprovalExecutionAuthorizationPreparer } from './approvalEx
 import { registerDaemonExternalActionRoute } from './registerDaemonExternalActionRoute';
 import { executeExternalAction } from './executeExternalAction';
 import { readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { logger } from '@/ui/logger';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
@@ -112,7 +113,8 @@ function owner() {
 }
 
 describe('private external Action origins with the real CLI executor', () => {
-  it('reads the original requester’s Plain Project rows after Home MCP approval', () =>
+  it.each([{ credential: 'Home MCP', homeMcp: true }, { credential: 'standalone PAT' }])(
+    'reads the original requester’s Plain Project rows after $credential approval', ({ homeMcp }) =>
     withConfiguredDaemonTestHome({ prefix: 'plain-mcp-replay-' }, async () => {
       const installation = await readOrCreateInstallationIdentity();
       const actionId = 'projects.list';
@@ -120,7 +122,8 @@ describe('private external Action origins with the real CLI executor', () => {
       const envelope = { v: 1 as const, requestId: binding.requestId, target, input: actionArgs };
       const root = executionAuthorization(actionId, envelope);
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
-        custodianAccountId: 'machine-owner', installationId: installation.installationId, accountEncryptionMode: 'plain', homeMcp: true,
+        custodianAccountId: 'machine-owner', installationId: installation.installationId, accountEncryptionMode: 'plain',
+        ...(homeMcp ? { homeMcp } : {}),
       } });
       const workspace = { id: 'requester-project', serverId: binding.serverIdentityId, machineId: target.machineId,
         rootPath: '/requester/project', label: 'Requester Project', createdAtMs: 42, projectKey: 'requester-project' };
@@ -189,8 +192,11 @@ describe('private external Action origins with the real CLI executor', () => {
       try {
         prepared = await prepare({ authorization, approvedAction: { actionId, actionArgs } });
         expect(prepared?.authorization.requesterHttpProjection?.accountId).toBe(principal.accountId);
-        expect(prepared?.authorization.requesterAccountProjection !== undefined,
-          'A non-consuming Action receives no Account content projection in replay').toBe(false);
+        expect(prepared?.authorization.requesterAccountProjection).toMatchObject({
+          accountId: principal.accountId, accountEncryptionMode: 'plain',
+        });
+        expect(readRequesterTokenAccountKvCredentials(prepared!.authorization)?.encryption).toBeNull();
+        expect(readApiTokenDeploymentContentAccess(prepared!.authorization)).toBeNull();
       } finally {
         await prepared?.dispose?.();
         restore();
