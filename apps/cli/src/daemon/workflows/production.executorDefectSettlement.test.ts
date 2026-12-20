@@ -14,6 +14,7 @@ import {
   type WorkflowRunStorageOperation,
 } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { executeClaimedRun, type ClaimableRunPayload } from '@/daemon/automation/automationRunExecutor';
 import { createProductionWorkflowRunCoordinator } from './production';
@@ -308,7 +309,15 @@ describe('Workflow code/finish production execution and deterministic executor d
     }));
   });
 
-  it('executes Workflow code and finish blocks cleanly through the production durable store', async () => {
+  it.each([
+    { name: 'refuses Workflow code when the executor cannot request approval', waiveCommandApproval: false },
+    { name: 'executes Workflow code and finish blocks cleanly through the production durable store', waiveCommandApproval: true },
+  ])('$name', async ({ waiveCommandApproval }) => {
+    const settings = ActionsSettingsV1Schema.parse({
+      v: 1,
+      approvalWaivedSurfaces: { 'machines.command.run': ['cli'] },
+    });
+    const executor = createActionExecutor(waiveCommandApproval ? { readActionsSettings: () => settings } : {});
     const codeRunId = '00000000-0000-4000-8000-00000000f004';
     const { acceptedEnvelope: codeEnvelope } = await materializeWorkflow({
       runId: codeRunId,
@@ -347,7 +356,7 @@ describe('Workflow code/finish production execution and deterministic executor d
     });
     const codeCoordinate = makeCoordinator({
       storage: codeBoundary,
-      executor: createActionExecutor({}),
+      executor,
     });
 
     const codeOutcome = await codeCoordinate({
@@ -357,6 +366,10 @@ describe('Workflow code/finish production execution and deterministic executor d
       acceptedEnvelope: codeEnvelope,
       accountCurrentness: encryption.witness,
     });
+    if (!waiveCommandApproval) {
+      expect(codeOutcome).toMatchObject({ state: 'failed', reason: 'approvals_not_supported' });
+      return;
+    }
     expect(codeOutcome).toMatchObject({
       state: 'succeeded',
       finalOutput: { outcome: 'continue', selected: 'machine-2' },
@@ -391,7 +404,7 @@ describe('Workflow code/finish production execution and deterministic executor d
     });
     const finishCoordinate = makeCoordinator({
       storage: finishBoundary,
-      executor: createActionExecutor({}),
+      executor,
     });
 
     const finishOutcome = await finishCoordinate({
