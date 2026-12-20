@@ -167,7 +167,7 @@ function containsStableUsageLimitMessage(text: string): boolean {
 
 // Codex's unqualified reset notice is tied to the selected ChatGPT account.
 function readAccountUsageLimitScope(text: string): 'account' | undefined {
-  return /\byou(?:['’]ve|\s+have)\s+hit\s+your\s+usage\s+limit\.\s+try\s+again\s+at\b/iu.test(text)
+  return /\byou(?:['\u2019]ve|\s+have)\s+hit\s+your\s+usage\s+limit\.\s+try\s+again\s+at\b/iu.test(text)
     ? 'account'
     : undefined;
 }
