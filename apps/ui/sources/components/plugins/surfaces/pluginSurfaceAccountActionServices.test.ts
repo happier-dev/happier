@@ -856,6 +856,10 @@ describe('Account Action targeted-contribution services', () => {
             } });
             const selected = readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution(target.manifest.id);
             if (selected.kind !== 'available') throw new Error('The current Account target must be selected');
+            const invocation = { kind: 'clientPluginAction', clientActionBinding: {
+                pluginId: target.manifest.id, pluginVersion: target.manifest.version,
+                contributionLocalId: 'request', occurrenceId: selected.custodyId, sourceCustody: selected.sourceCustody,
+            } } as const;
             const parsed = ingestPluginManifestV2(source.manifest);
             if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
             const response = { status: 'sourceDeclarations', pluginId: target.manifest.id, sourceDeclarations: [{
@@ -893,8 +897,9 @@ describe('Account Action targeted-contribution services', () => {
                         qualifiedActionId: buildQualifiedPluginContributionKey(action), input: PluginJsonValueV2Schema.parse(value),
                         expectedContributorOccurrenceId: options.expectedContributorOccurrenceId,
                         executionSurface: 'ui', signal: options.signal, isCurrent: options.isCurrent,
+                        invocation,
                     });
-                    if (!result.supported || !result.result.ok) throw new Error('Machine Action transport refused');
+                    if (!result.supported || !result.result.ok) throw new Error(`Machine Action transport refused: ${JSON.stringify(result)}`);
                     return result.result.result;
                 },
             });
@@ -919,7 +924,7 @@ describe('Account Action targeted-contribution services', () => {
             releaseExecution.resolve();
             await completed;
             expect(executedRequest).toMatchObject({ qualifiedActionId: buildQualifiedPluginContributionKey({ pluginId: source.manifest.id, localId: 'inspect' }),
-                expectedContributorOccurrenceId: 'machine-source-current', input: { id: 'personal' } });
+                expectedContributorOccurrenceId: 'machine-source-current', invocation, input: { id: 'personal' } });
         } finally {
             cancellation.abort(); releaseRpc.resolve(); releaseExecution.resolve();
             observation?.dispose(); owner?.dispose(); machineRpc.mockReset();
