@@ -358,13 +358,15 @@ export async function setup(options: CliTestSetupOptions = {}) {
     ...options.dependencies,
   }
 
-  const buildMode = isCliTestBuildSkipped() ? 'none' : options.buildMode ?? 'full'
+  const buildSkipped = isCliTestBuildSkipped()
+  const buildMode = buildSkipped ? 'none' : options.buildMode ?? 'full'
   const projectRoot = dependencies.resolveProjectRoot()
 
   // POSIX public dispatch prepares current native source before charging the
-  // test payload. Windows has no such preflight; full/artifact setup retains
-  // its existing producer phase. Source collection itself must not compile.
-  if (buildMode === 'none' && dependencies.platform !== 'win32') {
+  // test payload. Windows has no such preflight by default; full/artifact setup
+  // retains its producer phase unless a caller explicitly says preparation was
+  // skipped. Source collection itself must not compile after that handoff.
+  if (buildSkipped || (buildMode === 'none' && dependencies.platform !== 'win32')) {
     await assertNativeCustodyCurrent(projectRoot)
   } else {
     await prepareNativeCustody(projectRoot, dependencies.runCommand)
