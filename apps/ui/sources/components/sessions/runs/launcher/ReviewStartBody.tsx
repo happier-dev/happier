@@ -16,7 +16,6 @@ import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { ReviewPersonRequirementControl } from '@/components/reviews/ReviewPersonRequirementControl';
 import { useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
-import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -121,6 +120,7 @@ export function ReviewStartBody(props: Props) {
     const accountLifetime = props.source.where?.accountLifetime;
     // A new Review previews the Team audience its Project gets; a further round keeps the Review's admitted audience.
     const whereTarget = props.source.where?.target;
+    const whereMachineId = whereTarget && isWorkflowProjectTarget(whereTarget) ? whereTarget.machineId : null;
     const audience = useReviewCreationAudience({ scope: accountLifetime?.scope ?? null,
         subject: props.consumerSessionId ? { kind: 'session', session: props.session ?? null }
             : whereTarget && isWorkflowProjectTarget(whereTarget)
@@ -144,11 +144,12 @@ export function ReviewStartBody(props: Props) {
     const presentReviewer = React.useCallback<ReviewStartStepsProps['presentReviewer']>(reviewer => {
         const choice = reviewer.kind === 'engine' ? props.choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId) : null;
         return { name: choice?.title ?? labelsByReviewer.get(reviewer) ?? (reviewer.kind === 'engine' ? reviewer.engineId : t('session.collaboration.discussion.controls.whoFilterPeople')),
-            mark: choice ? <ExecutionRunAgentMark agentId={choice.agentId} size={ICON_SIZE.sm} />
+            mark: choice ? <SessionAgentCatalogIdentityIcon agentId={choice.agentId} machineId={whereMachineId}
+                serverId={accountLifetime?.scope.serverId ?? null} size={ICON_SIZE.sm} />
                 : <ReviewerKindMark reviewer={reviewer} candidates={participantDiscovery?.candidates.candidates}
                     viewerAccountId={accountLifetime?.scope.accountId ?? null} />,
             warning: choice && reviewer.kind === 'engine' ? readReviewLauncherReviewerReason(reviewer, choice, props.inheritedModel) : undefined };
-    }, [props.choices, props.inheritedModel, labelsByReviewer, participantDiscovery, accountLifetime]);
+    }, [props.choices, props.inheritedModel, labelsByReviewer, participantDiscovery, accountLifetime, whereMachineId]);
     const costs: ReviewStartOptionsProps['costs'] = (props.costConsents ?? [])
         .map(({ stepIndex, reviewerIndex, choice, consent, accepted }) => ({ id: `${stepIndex}:${reviewerIndex}`, engine: choice.title,
             title: consent.title, description: consent.description, accepted,

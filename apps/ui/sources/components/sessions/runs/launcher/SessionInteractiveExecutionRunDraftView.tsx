@@ -50,6 +50,8 @@ import {
 } from '@/components/sessions/participants/composer/SessionParticipantComposer';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
+import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useExecutionRunMachineName } from '@/components/sessions/runs/details/useExecutionRunMachineName';
 import { presentActionExecutionFailure, readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveActionInputValidationError } from '@/sync/domains/actions/resolveActionInputValidationError';
@@ -1224,7 +1226,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 id: choice.targetKey, testID: `contextual-start-agent:${choice.agentId}`,
                 label: choice.title, disabled: choice.disabled,
                 ...(reason ? { subtitle: reason } : {}),
-                icon: <ExecutionRunAgentMark agentId={choice.agentId} size={16} />,
+                icon: <SessionAgentCatalogIdentityIcon agentId={choice.agentId} machineId={machineId} serverId={serverId} size={ICON_SIZE.md} />,
                 ...(choice.setup ? presentMachineAgentSetupListRow(choice.setup) : {}),
                 ...(intent !== 'review' && selectedChoice?.targetKey === choice.targetKey
                     && (draftModelSelection || options.inheritedDraftSelection || teamCredential.selected)
@@ -1238,7 +1240,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             machineHomeDir: session ? readSessionOwnerMetadataView(session)?.homeDir : null,
             testIDPrefix: 'run-start', choose: chooseContextualWorkspace },
     }), [accountLifetime, choosingReviewWorkspace, draftModelSelection, editable, exactModelPresentation.subtitle, intent, machine.name, reviewMachines,
-        options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, selectBackend,
+        options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, selectBackend, machineId, serverId,
         selectedChoice?.targetKey, session, addedReviewerInheritedModel, teamCredential.selected, whereTarget, workspace, chooseContextualWorkspace]);
     const contextualComposer = useContextualStartComposer(contextualSource,
         choosingReviewWorkspace ? RUN_GLOBAL_REVIEW_ADMISSIBLE
