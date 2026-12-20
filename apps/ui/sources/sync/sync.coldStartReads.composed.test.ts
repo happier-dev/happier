@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { readStoredSessionMessages } from '@happier-dev/session-core/messages';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -278,3 +279,109 @@ it('starts a cold Session deep link\'s route read before core readiness and appl
         disposeHome ??= (await restoring).dispose;
     }
 });
+
+it('catches up when the staged route batch carries a transcript from before reconnect', async () => {
+    const accountId = 'staged-transcript-reconnect';
+    const sessionId = 'staged-transcript-session';
+    const serverUrl = 'https://staged-transcript-reconnect.test';
+    const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+    const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { markSessionSurfaceHidden, markSessionSurfaceVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { invalidateServerReachabilitySupervisor } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+    const { sync } = await import('./syncEngine');
+    const batchStarted = createDeferred<{ transcript: string | null; includeTurns: boolean }>();
+    const batchRelease = createDeferred<void>();
+    const transcriptReads: Array<string | null> = [];
+    const sockets: import('socket.io-client').Socket[] = [];
+    const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, seq: 20 });
+    const message = (seq: number) => ({
+        id: `m${seq}`, seq, localId: null, sidechainId: null, createdAt: seq, updatedAt: seq,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `reply ${seq}` } } },
+    });
+    const page = (seqs: number[]) => ({
+        messages: seqs.map(message), hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    });
+    let serverSeq = 20;
+    setSocketInitialCurrentnessBoundary(() => createPlainAccountEncryptionCurrentnessFixture());
+    const restored = await restoreServerAccountForTest({ serverUrl, accountId,
+        configureSocket: socket => { sockets.push(socket); configureConnectedServerSocketBoundary(socket); },
+        request: async (input, init) => {
+            const url = new URL(String(input));
+            const path = url.pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+            if (path === '/v2/sessions/read-batch') {
+                const batch = JSON.parse(String(init?.body));
+                if (batch.includeSnapshot && batch.sessionIds.length === 1 && batch.sessionIds[0] === sessionId) {
+                    const snapshot = page([serverSeq]);
+                    batchStarted.resolve({
+                        transcript: url.searchParams.get('initialTranscript'), includeTurns: batch.includeTurns === true,
+                    });
+                    await batchRelease.promise;
+                    return Response.json({ results: [{
+                        sessionId,
+                        detail: { status: 200, body: { session } },
+                        turns: { status: 200, body: { v: 1, sessionId, updatedAt: 1, turns: [] } },
+                        messages: { status: 200, body: snapshot },
+                    }] });
+                }
+            }
+            if (path === `/v1/sessions/${sessionId}/messages`) {
+                const after = url.searchParams.get('afterSeq');
+                transcriptReads.push(after);
+                return Response.json(page(Number(after) < serverSeq ? [serverSeq] : []));
+            }
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    disposeHome = restored.dispose;
+    await sync.awaitBootstrapForegroundAcquisition();
+    await waitForHomeGovernance(() => expect(storage.getState().socketStatus).toBe('connected'));
+
+    try {
+        const opening = sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId: restored.serverId, includeTurnsProjection: true, awaitMessageHydration: true,
+        });
+        await expect(batchStarted.promise).resolves.toEqual({ transcript: 'main', includeTurns: true });
+        const socket = sockets.findLast(candidate => candidate.connected
+            && candidate.auth && 'clientPurpose' in candidate.auth && candidate.auth.clientPurpose === 'sync');
+        if (!socket) throw new Error('Expected a connected Home socket');
+        const disconnectedAt = Date.now() - 1000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(disconnectedAt);
+        try {
+            socket.connected = false;
+            socket.emitReserved('disconnect', 'transport close');
+        } finally {
+            clock.mockRestore();
+        }
+        await invalidateServerReachabilitySupervisor({ serverUrl, token: restored.credentials.token });
+        await waitForHomeGovernance(() => expect(storage.getState().socketStatus).toBe('connected'));
+        serverSeq = 21;
+        batchRelease.resolve();
+        await expect(opening).resolves.toMatchObject({ kind: 'available' });
+        expect(transcriptReads).toEqual([]);
+        expect(storage.getState().sessions[sessionId].seq).toBe(20);
+        expect(readStoredSessionMessages(storage.getState(), sessionId))
+            .toEqual([expect.objectContaining({ realID: 'm20', seq: 20 })]);
+
+        markSessionSurfaceVisible(sessionId, restored.serverId);
+        sync.onSessionVisible(sessionId);
+        await sync.refreshSessionMessages(sessionId);
+        expect(transcriptReads).toEqual(['20']);
+        expect(readStoredSessionMessages(storage.getState(), sessionId)).toEqual([
+            expect.objectContaining({ realID: 'm20', seq: 20 }),
+            expect.objectContaining({ realID: 'm21', seq: 21, text: 'reply 21' }),
+        ]);
+        await sync.refreshSessionMessages(sessionId);
+        expect(transcriptReads).toEqual(['20']);
+    } finally {
+        batchRelease.resolve();
+        markSessionSurfaceHidden(sessionId, restored.serverId);
+    }
+}, 60_000);

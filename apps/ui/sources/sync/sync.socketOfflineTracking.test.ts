@@ -1494,8 +1494,7 @@ describe('sync socket offline tracking', () => {
     expect(Reflect.get(sync, 'lastSocketDisconnectedAtMs')).toBeNull();
   }
 
-  it('uses the post-reconnect opening snapshot once and still reads an announced newer message', async () => {
-    const sessionId = 'opening-after-reconnect';
+  async function serveOpeningTranscript(sessionId: string, readPageSeq: (after: string | null) => number | Promise<number>) {
     const serverId = getActiveServerSnapshot().serverId;
     const session = createSessionFixture({ id: sessionId, serverId, seq: 20, encryptionMode: 'plain' });
     storage.getState().applySessions([session]);
@@ -1510,7 +1509,7 @@ describe('sync socket offline tracking', () => {
       if (url.pathname !== `/v1/sessions/${sessionId}/messages`) return responder(path, init);
       const after = url.searchParams.get('afterSeq');
       reads.push(after);
-      const seq = storage.getState().sessions[sessionId].seq;
+      const seq = await readPageSeq(after);
       return Response.json({
         messages: Number(after) < seq ? [{
           id: `m${seq}`, seq, localId: null, createdAt: seq, updatedAt: seq,
@@ -1520,6 +1519,14 @@ describe('sync socket offline tracking', () => {
       });
     });
     onTestFinished(() => { apiSocketRequestMock.mockImplementation(responder); });
+    return { session, serverId, reads };
+  }
+
+  it('uses the post-reconnect opening snapshot once and still reads an announced newer message', async () => {
+    const sessionId = 'opening-after-reconnect';
+    const { session, serverId, reads } = await serveOpeningTranscript(
+      sessionId, () => storage.getState().sessions[sessionId].seq,
+    );
     await reconnectAfterGap();
     sync.onSessionOpenRequested(sessionId);
     await expect.poll(() => storage.getState().sessionMessages[sessionId]?.isLoaded).toBe(true);
@@ -1533,6 +1540,48 @@ describe('sync socket offline tracking', () => {
     expect(reads).toEqual([null, '20']);
     expect(readStoredSessionMessages(storage.getState(), sessionId))
       .toContainEqual(expect.objectContaining({ realID: 'm21', seq: 21, text: 'reply 21' }));
+  }, 60_000);
+
+  it('catches up once when an opening snapshot finishes after a second reconnect', async () => {
+    const sessionId = 'opening-across-second-reconnect';
+    const snapshotStarted = createDeferred<void>();
+    const snapshotRelease = createDeferred<void>();
+    let serverSeq = 20;
+    const { serverId, reads } = await serveOpeningTranscript(sessionId, async after => {
+      const observedSeq = serverSeq;
+      if (after === null) {
+        snapshotStarted.resolve();
+        await snapshotRelease.promise;
+      }
+      return observedSeq;
+    });
+
+    try {
+      await reconnectAfterGap();
+      sync.onSessionOpenRequested(sessionId);
+      await snapshotStarted.promise;
+      expect(reads).toEqual([null]);
+      await reconnectAfterGap();
+      serverSeq = 21;
+      snapshotRelease.resolve();
+      await expect.poll(() => storage.getState().sessionMessages[sessionId]?.isLoaded).toBe(true);
+      expect(storage.getState().sessions[sessionId].seq).toBe(20);
+      expect(readStoredSessionMessages(storage.getState(), sessionId))
+        .toEqual([expect.objectContaining({ realID: 'm20', seq: 20 })]);
+
+      markSessionSurfaceVisible(sessionId, serverId);
+      sync.onSessionVisible(sessionId);
+      await sync.refreshSessionMessages(sessionId);
+      expect(reads).toEqual([null, '20']);
+      expect(readStoredSessionMessages(storage.getState(), sessionId)).toEqual([
+        expect.objectContaining({ realID: 'm20', seq: 20 }),
+        expect.objectContaining({ realID: 'm21', seq: 21, text: 'reply 21' }),
+      ]);
+      await sync.refreshSessionMessages(sessionId);
+      expect(reads).toEqual([null, '20']);
+    } finally {
+      snapshotRelease.resolve();
+    }
   }, 60_000);
 
   it('does not reuse captured offline duration for the same loaded transcript after catch-up succeeds', async () => {
