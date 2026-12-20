@@ -12,6 +12,7 @@ export async function connectToStrictHomeGateway(
   identity?: keyof Gateway['identities'],
 ) {
   const credentials = identity === undefined ? undefined : gateway.identities[identity];
+  if (identity !== undefined && !credentials) throw new Error(`Strict Home QA identity is unavailable: ${identity}`);
   const tls = {
     ca: await readFile(gateway.serverCaPath),
     ...(credentials && {

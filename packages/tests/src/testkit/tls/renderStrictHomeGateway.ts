@@ -28,6 +28,7 @@ export function renderNginxFixture(input: Readonly<{
   protectedPort?: number;
   optionalPort: number;
   ordinaryPort: number;
+  nginxForwardedFormat?: 'legacy_headers' | 'nginx_escaped_pem';
   target: GatewayTarget;
   ordinary: GatewayTarget;
 }>) {
@@ -41,8 +42,11 @@ export function renderNginxFixture(input: Readonly<{
   }
 
   function server(port: number, target: GatewayTarget, mode: 'on' | 'optional' | 'off') {
+    const identity = input.nginxForwardedFormat === 'legacy_headers'
+      ? new Map([['X-Happier-Client-Cert-Subject', '$verified_client_subject']])
+      : new Map([['X-Happier-Client-Cert', '$verified_client_leaf']]);
     const forwardedIdentity = identityHeaders.map((header) => {
-      const value = header === 'X-Happier-Client-Cert' && mode !== 'off' ? '$verified_client_leaf' : '""';
+      const value = mode === 'off' ? '""' : identity.get(header) ?? '""';
       return `proxy_set_header ${header} ${value};`;
     }).join('\n    ');
     return `
@@ -87,10 +91,15 @@ http {
     default "";
     SUCCESS $ssl_client_escaped_cert;
   }
+  map $ssl_client_verify $verified_client_subject {
+    default "";
+    SUCCESS $ssl_client_s_dn;
+  }
   map $ssl_client_s_dn $peer_label {
     default none;
     "CN=A" A;
     "CN=B" B;
+    "CN=mappingCollision" mappingCollision;
     "CN=expired" expired;
     "CN=rejected" rejected;
   }
@@ -99,6 +108,7 @@ http {
     ~^/home/health(?:[?]|$) prefixed_health;
     ~^/home/v1/features(?:[?]|$) prefixed_features;
     ~^/home/v1/updates/ prefixed_socket;
+    ~^/home/v1/home/mtls/test(?:[?]|$) prefixed_certificate_test;
     ~^/home/v1/auth(?:/|[?]|$) prefixed_auth;
     ~^/home/v1/machines(?:/|[?]|$) prefixed_machines;
     ~^/health(?:[?]|$) health;

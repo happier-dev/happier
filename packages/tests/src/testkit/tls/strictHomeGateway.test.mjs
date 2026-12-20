@@ -14,15 +14,17 @@ import { createStrictHomeGatewayFixture } from './strictHomeGateway';
 // The reference Socket.IO server uses the same server dependency as the real Home.
 const { Server } = createRequire(new URL('../../../../../apps/server/package.json', import.meta.url))('socket.io');
 
-test.each(['nginx', 'caddy', 'traefik'])(
+test.each(['nginx', 'caddy', 'traefik', 'nginx-legacy'])(
   '%s verifies the client chain, forwards its real format and carries a polling-to-WebSocket round trip',
   async (kind) => {
     const forwarded = [];
+    const legacy = kind === 'nginx-legacy';
     const upstream = createServer((req, res) => {
       const field = {
         nginx: 'x-happier-client-cert',
         caddy: 'client-cert',
         traefik: 'x-forwarded-tls-client-cert',
+        'nginx-legacy': 'x-happier-client-cert-subject',
       }[kind];
       const certificate = req.headers[field];
       forwarded.push({ path: req.url ?? '', certificate: typeof certificate === 'string' ? certificate : undefined });
@@ -39,7 +41,8 @@ test.each(['nginx', 'caddy', 'traefik'])(
     let client;
     try {
       gateway = await createStrictHomeGatewayFixture({
-        kind,
+        kind: legacy ? 'nginx' : kind,
+        ...(legacy ? { nginxForwardedFormat: 'legacy_headers' } : {}),
         homeUrl: `http://127.0.0.1:${address.port}`,
         ordinaryHomeUrl: `http://127.0.0.1:${address.port}`,
       });
@@ -77,7 +80,9 @@ test.each(['nginx', 'caddy', 'traefik'])(
         expect(observed?.path).toBe('/health');
         const field = observed?.certificate ?? '';
         const leaf = new X509Certificate(await readFile(gateway.identities[label].chainPath));
-        if (kind === 'nginx') {
+        if (legacy) {
+          expect(field).toBe(`CN=${label}`);
+        } else if (kind === 'nginx') {
           expect(new X509Certificate(decodeURIComponent(field)).fingerprint256).toBe(leaf.fingerprint256);
         } else {
           if (kind === 'caddy') expect(field.startsWith(':') && field.endsWith(':')).toBe(true);

@@ -8,15 +8,14 @@ import { promisify } from 'node:util';
 import { createEphemeralTlsServerFixture } from './ephemeralTlsServerFixture.mjs';
 
 const openssl = promisify(execFile);
-const labels = ['A', 'B', 'rejected', 'expired'] as const;
-type Label = (typeof labels)[number];
+type Label = 'A' | 'B' | 'rejected' | 'expired' | 'mappingCollision';
 export type FixtureIdentity = Readonly<{
   chainPath: string;
   keyPath: string;
   pkcs12Path: string;
 }>;
 
-export async function createStrictHomeGatewayPki(directory: string, host: string) {
+export async function createStrictHomeGatewayPki(directory: string, host: string, includeMappingCollisionIdentity = false) {
   const identitiesDirectory = join(directory, 'identities');
   const gatewayDirectory = join(directory, 'gateway');
   await Promise.all([
@@ -74,7 +73,8 @@ export async function createStrictHomeGatewayPki(directory: string, host: string
     const keyArgs = label === 'B'
       ? ['-newkey', 'rsa:2048']
       : ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1'];
-    const email = `${label.toLowerCase()}@mtls.example.test`;
+    const emailName = label === 'mappingCollision' ? 'a' : label.toLowerCase();
+    const email = `${emailName}@mtls.example.test`;
     const extensions = [
       'basicConstraints=critical,CA:FALSE',
       'keyUsage=critical,digitalSignature',
@@ -119,12 +119,15 @@ export async function createStrictHomeGatewayPki(directory: string, host: string
     return { chainPath, keyPath, pkcs12Path };
   }
 
-  const [A, B, rejected, expired] = await Promise.all(labels.map((label, index) => issueIdentity(label, index + 2)));
+  const [A, B, rejected, expired, mappingCollision] = await Promise.all([
+    issueIdentity('A', 2), issueIdentity('B', 3), issueIdentity('rejected', 4), issueIdentity('expired', 5),
+    includeMappingCollisionIdentity ? issueIdentity('mappingCollision', 6) : undefined,
+  ]);
   return {
     gatewayDirectory,
     serverCaPath: join(directory, 'server-ca.pem'),
     passwordFile,
     malformedPkcs12Path,
-    identities: { A, B, rejected, expired } satisfies Record<Label, FixtureIdentity>,
+    identities: { A, B, rejected, expired, ...(mappingCollision ? { mappingCollision } : {}) },
   };
 }

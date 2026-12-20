@@ -37,6 +37,8 @@ export async function createStrictHomeGatewayFixture(input: Readonly<{
   host?: string;
   listenAddress?: string;
   protectedPort?: number;
+  nginxForwardedFormat?: 'legacy_headers' | 'nginx_escaped_pem';
+  includeMappingCollisionIdentity?: boolean;
 }>) {
   const kind = input.kind ?? 'nginx';
   const address = input.listenAddress ?? '127.0.0.1';
@@ -97,11 +99,11 @@ export async function createStrictHomeGatewayFixture(input: Readonly<{
   }
 
   try {
-    const pki = await createStrictHomeGatewayPki(directory, host);
+    const pki = await createStrictHomeGatewayPki(directory, host, input.includeMappingCollisionIdentity);
     const { gatewayDirectory } = pki;
     const nginx = await start('nginx', gatewayDirectory, 'nginx.conf', renderNginxFixture({
       address, protectedPort: kind === 'nginx' ? protectedPort : undefined,
-      optionalPort, ordinaryPort, target, ordinary,
+      optionalPort, ordinaryPort, nginxForwardedFormat: input.nginxForwardedFormat, target, ordinary,
     }), ['nginx', '-g', 'daemon off;', '-c', '/fixture/nginx.conf'],
     kind === 'nginx' ? [protectedPort, optionalPort, ordinaryPort] : [optionalPort, ordinaryPort]);
     if (kind === 'caddy') {
