@@ -135,7 +135,9 @@ export function resolveCustomModalPresentation(
     /** Content that draws its own phone sheet (no card chrome) still needs the bottom edge on a phone. */
     contentPhonePresentation?: 'sheet',
 ): Readonly<{
-    card: CustomModalChromeCardConfig | null;
+    card: (Omit<CustomModalChromeCardConfig, 'scrollHost'> & {
+        scrollHost?: Exclude<CustomModalChromeCardConfig['scrollHost'], 'body-unless-anchored'>;
+    }) | null;
     /** The trigger the card hangs from as an anchored popover; null when it is a centred dialog or a phone sheet. */
     anchor: PopoverAnchor | null;
     phoneSheet: boolean;
@@ -149,19 +151,23 @@ export function resolveCustomModalPresentation(
     const card = chrome?.kind === 'card' ? chrome : null;
     const phoneSheet = card?.phonePresentation === 'sheet' && deviceType === 'phone';
     const phoneFullscreen = card?.phonePresentation === 'fullscreen' && deviceType === 'phone';
-    const anchor = card?.anchor;
-    const trigger = anchor?.kind === 'view' ? anchor.ref.current : null;
+    const requestedAnchor = card?.anchor;
+    const trigger = requestedAnchor?.kind === 'view' ? requestedAnchor.ref.current : null;
     // A card can outlive the menu or control that opened it. A missing or removed trigger
     // uses the same centred presentation as a programmatic open.
-    const missingTrigger = anchor?.kind === 'view'
+    const missingTrigger = requestedAnchor?.kind === 'view'
         && (trigger == null || ('isConnected' in trigger && trigger.isConnected === false));
+    const anchor = !missingTrigger && deviceType !== 'phone' ? requestedAnchor ?? null : null;
+    const frameScrollHost = card?.scrollHost === 'body-unless-anchored'
+        ? (anchor ? 'bounded' : 'body')
+        : card?.scrollHost;
     return {
-        card, phoneSheet, phoneFullscreen,
-        anchor: anchor && !missingTrigger && deviceType !== 'phone' ? anchor : null,
+        card: card && { ...card, scrollHost: frameScrollHost },
+        phoneSheet, phoneFullscreen, anchor,
         placement: stage || phoneFullscreen ? 'fullscreen' as const
             : phoneSheet || (chrome == null && contentPhonePresentation === 'sheet' && deviceType === 'phone') ? 'bottom' as const
                 : 'center' as const,
-        scrollHost: stage || card?.scrollHost === 'bounded' ? 'body' as const : card?.scrollHost ?? 'overlay',
+        scrollHost: stage || frameScrollHost === 'bounded' ? 'body' : frameScrollHost ?? 'overlay',
         showBackdrop: !stage,
         motion: stage ? 'none' as const : undefined,
     };

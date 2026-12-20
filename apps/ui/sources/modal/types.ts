@@ -181,8 +181,9 @@ export type CustomModalChromeCardConfig = Readonly<{
      *   to provide its own internal scroll region when needed
      * - `bounded`: the card is as tall as its content up to the viewport bound, then the modal body
      *   scrolls inside it (header and footer stay in view); use it when the content's size varies
+     * - `body-unless-anchored`: fit the active anchor's content, or give the body a fixed viewport when the card stands alone
      */
-    scrollHost?: 'overlay' | 'body' | 'bounded';
+    scrollHost?: 'overlay' | 'body' | 'bounded' | 'body-unless-anchored';
     /**
      * `bounded` only: names the screen the card shows. The card keeps its tallest height within one screen (a
      * narrowed list never shrinks under the person); a new key, such as a wizard's next step or a settled run,

@@ -33,7 +33,7 @@ export function presentShareSheet<C extends CustomModalComponentType<any>>(param
         props: params.props,
         // A share sheet is a dialog's width (the lab's 452 popover): the add field, a roster row and its level fit it.
         chrome: { ...chrome, dimensions: { ...chrome.dimensions, width: HAPPIER_PAGE_METRICS.dialogWidthPx.default },
-            ...(params.fit === 'content' || params.anchor ? {} : { scrollHost: 'body' as const }) },
+            scrollHost: params.fit === 'content' ? 'bounded' : 'body-unless-anchored' },
         closeOnBackdrop: true,
     } as CustomModalShowConfig<C>);
 }

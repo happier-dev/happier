@@ -25,6 +25,19 @@ describe('custom modal chrome ownership', () => {
         expect(merged).toMatchObject({ anchor, subtitle: 'Workflow' });
         expect(areChromeConfigsEqual(merged, { ...card, subtitle: 'Workflow', anchor: { kind: 'view', ref: { current: null } } })).toBe(false);
     });
+    it('gives full Share content a fixed viewport when the card cannot use its trigger', () => {
+        const anchor = { kind: 'rect' as const, rect: { left: 900, top: 320, width: 32, height: 32 } };
+        const card = { kind: 'card' as const, phonePresentation: 'sheet' as const, scrollHost: 'body-unless-anchored' as const, anchor };
+        expect(resolveCustomModalPresentation(card, 'phone')).toMatchObject({
+            anchor: null, placement: 'bottom', card: { scrollHost: 'body' },
+        });
+        expect(resolveCustomModalPresentation(card, 'tablet')).toMatchObject({
+            anchor, card: { scrollHost: 'bounded' },
+        });
+        expect(resolveCustomModalPresentation({ ...card, anchor: { kind: 'view', ref: { current: null } } }, 'tablet')).toMatchObject({
+            anchor: null, placement: 'center', card: { scrollHost: 'body' },
+        });
+    });
     it('keeps the way back to the step that published it: a step without one has none', () => {
         const back = { onPress: () => {}, testID: 'flow.back' };
         const reviewing = mergeChromeConfig({ kind: 'card', title: 'Connect' }, { kind: 'card', footer: 'review', back });
