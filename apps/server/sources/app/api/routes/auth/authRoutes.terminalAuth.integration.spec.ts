@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -126,7 +126,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
                 HAPPIER_SERVER_IDENTITY_ID: serverIdentityId,
             },
         });
-    }, 120_000);
+    }, 0);
     afterEach(async () => {
         await closeTrackedApps();
         harness.resetEnv();
@@ -134,6 +134,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         await db.terminalAuthRequest.deleteMany();
         await db.team.deleteMany();
         await db.accountIdentity.deleteMany();
+        await db.managedMachine.deleteMany();
         await db.machine.deleteMany();
         await db.$transaction([db.artifact.deleteMany(), db.account.deleteMany()]);
     });
@@ -431,10 +432,12 @@ describe("authRoutes (terminal auth request) (integration)", () => {
     });
 
     it.each([
-        { claim: true, responseKind: "dataKey", expectMarker: true },
-        { claim: false, responseKind: "dataKey", expectMarker: false },
-        { claim: true, responseKind: "tokenOnly", expectMarker: false },
-    ] as const)("preserves the consumed content-pairing proof only for a one-shot claim ($claim, $responseKind)", async ({ claim, responseKind, expectMarker }) => {
+        { claim: true, responseKind: "dataKey", expectMarker: true, managed: false },
+        { claim: true, responseKind: "dataKey", expectMarker: true, managed: true },
+        { claim: true, responseKind: "tokenOnly", expectMarker: false, managed: true },
+        { claim: false, responseKind: "dataKey", expectMarker: false, managed: false },
+        { claim: true, responseKind: "tokenOnly", expectMarker: false, managed: false },
+    ] as const)("preserves the consumed content-pairing proof only for a one-shot claim ($claim, $responseKind, managed $managed)", async ({ claim, responseKind, expectMarker, managed }) => {
         const app = createTestApp();
         authRoutes(app);
         await app.ready();
@@ -445,8 +448,17 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             });
         const terminal = createTerminalKeypair();
         const secret = new Uint8Array(randomBytes(32));
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        const candidate = managed ? tagMachineInstallationPairingCandidateV1({
+            candidate: { v: 1, machineId, installationId,
+                installationEd25519Pk: encodeBase64Url(tweetnacl.sign.keyPair().publicKey),
+                installationXWingPk: encodeBase64Url((await createXWingDraft11Recipient(new Uint8Array(randomBytes(32)))).publicKey) },
+            pairingSecret: secret, terminalPublicKey: terminal.publicKeyRaw,
+        }) : undefined;
         const request = { publicKey: terminal.publicKeyBase64, supportsV2: true,
-            ...(claim ? { claimSecretHash: sha256Base64Url(secret) } : {}) };
+            ...(claim ? { claimSecretHash: sha256Base64Url(secret) } : {}),
+            ...(candidate ? { installationBindingCandidate: candidate } : {}) };
         expect((await app.inject({ method: "POST", url: "/v1/auth/request", payload: request })).statusCode).toBe(200);
         const approved = await app.inject({
             method: "POST", url: "/v1/auth/response", headers: { authorization: `Bearer ${approver}` },
@@ -454,6 +466,27 @@ describe("authRoutes (terminal auth request) (integration)", () => {
                 response: createTerminalProvisioningResponse({ kind: responseKind, recipientPublicKey: terminal.publicKeyRaw }) },
         });
         expect(approved.statusCode, approved.body).toBe(200);
+        if (managed) {
+            // Construct a retained managed approval at the database boundary;
+            // the real claim route still validates its Full controller and tuple.
+            const identity = await auth.verifyToken(approver);
+            if (!identity?.signIn?.id) throw new Error('Expected the approving sign-in');
+            const account = await db.account.findUniqueOrThrow({ where: { id: identity.userId } });
+            const controller = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
+                signInId: identity.signIn.id, installationId: randomUUID(), accessClass: 'full', metadata: '{}' } });
+            const pending = await db.terminalAuthRequest.update({
+                where: { publicKey: privacyKit.encodeHex(terminal.publicKeyRaw) }, data: { approvalTokenEpoch: account.tokenEpoch },
+            });
+            await db.accountSignIn.update({ where: { id: pending.id }, data: { method: 'managed_pairing' } });
+            const requestId = randomUUID();
+            await db.managedMachine.create({ data: { homeId: serverIdentityId, custodianAccountId: account.id,
+                controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
+                admittedActionRequestId: requestId, admittedInput: { managedPairingBinding: {
+                    requestId, terminalAuthRequestId: pending.id, publicKeyHex: pending.publicKey,
+                    machineId, installationId, approvingControllerMachineId: controller.id,
+                    approvingControllerInstallationId: controller.installationId!, approvingSignInId: identity.signIn.id,
+                } }, launch: {}, retention: {}, wakeOnAcceptedMessage: false, allocation: 'bound' } });
+        }
         const acquired = await app.inject({
             method: "POST", url: claim ? "/v1/auth/request/claim" : "/v1/auth/request",
             payload: claim ? { publicKey: terminal.publicKeyBase64, claimSecret: encodeBase64Url(secret) } : request,

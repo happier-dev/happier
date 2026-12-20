@@ -907,7 +907,7 @@ export async function readArmedWorkflowStartForRunInTx(
         where: { id: runId, accountId },
         select: {
             automationId: true, state: true, attempt: true, errorCode: true, claimedByMachineId: true, leaseExpiresAt: true,
-            admittedPresetPlacement: true,
+            admittedPresetPlacement: true, managedCreationId: true,
             workflowCheckpointEnvelope: true,
             executionInputEnvelope: true,
             triggerEvidenceEnvelope: true,
@@ -957,7 +957,9 @@ export async function readArmedWorkflowStartForRunInTx(
     const isTeamArm = grant.issuerMode !== 'hosted_escrow' && grant.armingDelegation?.delegate.kind === 'teamController';
     if (isTeamArm) {
         if (row.scopeSessionId !== null) return rearmRequired;
-        if (!placedTarget && !installedController) return privateStartRequired;
+        // Acquisition already transferred this admitted Run to its guest.
+        // Only an unbound first start still belongs to the private controller.
+        if (!placedTarget && !installedController && run.managedCreationId === null) return privateStartRequired;
     }
     if (installedController && (!isTeamArm || placedTarget)) return rearmRequired;
 

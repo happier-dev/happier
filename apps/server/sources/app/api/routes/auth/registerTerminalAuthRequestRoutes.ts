@@ -426,7 +426,7 @@ export function registerTerminalAuthRequestRoutes(
 
             // Minting failure rolls back the claim. Pairing provenance requires
             // a consumed, hardened claim carrying the Account's active content custody.
-            const terminalPairingClaimConsumedV1 = managed.status === "ordinary" && authRequest.deploymentAppEnrollment === null
+            const terminalPairingClaimConsumedV1 = authRequest.deploymentAppEnrollment === null
                 && (provisioningKind === "dataKey" || provisioningKind === "rotatedContent");
             const token = await auth.createTokenInTx(tx, responseAccountId, {
                 session: authRequest.id,

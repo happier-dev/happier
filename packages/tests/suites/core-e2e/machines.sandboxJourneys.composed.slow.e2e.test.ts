@@ -515,10 +515,12 @@ it('opens a due Run armed to an own preset controller and reopens it after resta
   const homeCa = (await readFile(fixture.guestHomeCaCertificatePath)).toString('base64');
   const fakeAgent = (await readFile(join(testDir, 'sandbox-claude'))).toString('base64');
   const presetName = 'Own unattended preset';
+  const guestProjectDirectory = '/workspace/own-unattended-run';
   const { preset } = await createPreset(presetName, { launch: { provider: contribution, schemaVersion: 1, name: presetName,
     choices: { runtime: 'docker', configuration: { kind: 'image', image: process.env.HAPPIER_TEST_SANDBOX_IMAGE!,
       setupScript: [
         'apt-get update && apt-get install -y --no-install-recommends libatomic1',
+        `mkdir -p ${guestProjectDirectory}`,
         `printf '%s' '${homeCa}' | base64 -d > /usr/local/share/ca-certificates/happier-fixture.crt`,
         'update-ca-certificates',
         `printf '%s' '${fakeAgent}' | base64 -d > /usr/local/bin/claude`,
@@ -529,7 +531,7 @@ it('opens a due Run armed to an own preset controller and reopens it after resta
   const scheduledAt = Date.now() + 60_000;
   const { set, triggerId } = WorkflowTriggerWriteResultV1Schema.parse(await action('workflow.trigger.add', {
     armingCustody: 'device',
-    project: { machineId: armedMachine.target.machineId, directory: armedMachine.workspaceDir,
+    project: { machineId: armedMachine.target.machineId, directory: guestProjectDirectory,
       sessionPlacement: { kind: 'preset', homeId: preset.homeId, presetId: preset.id } },
     target: { kind: 'inline', definition: { version: 1,
       defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -561,25 +563,15 @@ it('opens a due Run armed to an own preset controller and reopens it after resta
   const acquisition = async () => ActionOperationListV1ResponseSchema.parse(await action('action.operations.list', {
     ...armedMachine.target, requestIdentity: { actionId: MANAGED_ACQUIRE_ACTION_ID_V1, requestId: due.id },
   })).items[0];
-  await waitFor(async () => {
-    const operation = await acquisition();
-    if (operation?.state === 'failed') {
-      const failure = operation.error;
-      const details = failure?.details;
-      console.info(JSON.stringify({ journey: 'B9-scope-denied', state: operation.state,
-        errorCode: failure?.errorCode, effectAttempted: failure?.effectAttempted ?? 'absent',
-        failureCause: failure?.failureCause ?? 'absent',
-        native: details?.kind === 'managedNative' ? details.nativeCause : null,
-        controller: details?.kind === 'managedControllerRequest' ? {
-          path: details.path, category: details.category, status: details.status ?? null,
-          code: details.code ?? null } : null,
-        requests: fixture.requestProxy?.entries().filter(row => row.path.startsWith('/v1/machines/managed/controller/')
-          || row.path.includes('execution-authorizations')).map(row => ({ method: row.method, path: row.path, status: row.statusCode })),
-      }));
-    }
-    expect(operation?.state, `Managed acquisition failure: ${operation?.error?.errorCode}`).not.toBe('failed');
-    return operation?.state === 'succeeded';
-  }, { timeoutMs: 180_000, intervalMs: 1_000, failFast: true, context: 'the selected controller acquires the Run’s guest' });
+  // Admission is observable promptly; bootstrap settles on the operation owner's lifecycle.
+  await waitFor(async () => (await acquisition()) !== undefined,
+    { timeoutMs: 180_000, intervalMs: 1_000, failFast: true, context: 'the controller admits the Run’s guest acquisition' });
+  const admitted = await acquisition();
+  if (!admitted) throw new Error('The admitted guest acquisition is missing');
+  const acquired = ActionOperationGetV1ResponseSchema.parse(await action('action.operations.get', {
+    ...armedMachine.target, operationId: admitted.operationId, waitForTerminal: true,
+  }));
+  expect(acquired, JSON.stringify(acquired)).toMatchObject({ kind: 'found', operation: { state: 'succeeded' } });
   const placed = await resources(preset.id);
   expect(placed).toMatchObject([{ controller: armedController, preset: { id: preset.id }, allocation: 'bound' }]);
   const [guest] = placed;

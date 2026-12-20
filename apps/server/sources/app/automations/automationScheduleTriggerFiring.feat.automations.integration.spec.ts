@@ -1,3 +1,5 @@
+import { AccountArmedWorkflowGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { randomUUID } from "node:crypto";
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 
@@ -29,7 +31,7 @@ import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import tweetnacl from 'tweetnacl';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
-import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
@@ -94,6 +96,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             () => db.automationAssignment.deleteMany(),
             () => db.automationTrigger.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.managedMachine.deleteMany(),
             () => db.managedMachinePreset.deleteMany(),
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
@@ -276,6 +279,54 @@ describe("Automation schedule trigger firing (integration)", () => {
         expect(run.assignments).toHaveLength(0);
         expect(run.admittedPresetPlacement).toMatchObject({ kind: 'controller', homeId, presetId: preset.id,
             controllerMachineId: controller.id, controllerInstallationId: controller.installationId });
+    });
+
+    it('settles a bound preset first start instead of holding it for its controller', async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        // The standing arm no longer has a current PQ Account binding. After
+        // acquisition this must settle as rearm-required, never wait for the
+        // controller that has already handed execution to its guest.
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const controller = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
+            installationId: randomUUID(), metadata: '{}' } });
+        const guest = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
+            installationId: randomUUID(), metadata: '{}' } });
+        const presetId = randomUUID();
+        const automationId = randomUUID();
+        const armingGrantId = randomUUID();
+        const recipe = { ...executionRecipe(), presetTarget: { homeId, presetId, controllerMachineId: controller.id } };
+        const scope = { v: 1 as const, homeId, accountId: account.id, automationId,
+            templateVersion: 1, armingGrantId, resources: [] };
+        const grant = AccountArmedWorkflowGrantV1Schema.parse({ ...scope, tokenEpoch: 0,
+            recipientBindingDigest: encodeBase64(new Uint8Array(32), 'base64url'), sealedContent: 'sealed-fixture-arm',
+            armingDelegation: { ...scope, presetId, capability: 'restrictedEnrollmentAndFirstRun',
+                delegate: { kind: 'teamController', accountId: account.id, machineId: controller.id,
+                    installationId: controller.installationId,
+                    mlDsa65Pk: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES), 'base64url') },
+                accountSignature: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES), 'base64url') } });
+        await db.automation.create({ data: { id: automationId, accountId: account.id, name: 'Bound first start',
+            templateCiphertext: JSON.stringify(recipe), templateVersion: 1, enabled: true, armedWorkflowGrant: grant } });
+        const run = await db.automationRun.create({ data: { accountId: account.id, automationId,
+            causeKind: 'manual', causeOccurredAt: dueAt, scheduledAt: dueAt, dueAt, workflowCustodyState: 'pending',
+            executionInputEnvelope: createCanonicalJsonSigningInput(recipe.workflow),
+            admittedPresetPlacement: { kind: 'controller', homeId, presetId, templateVersion: 1,
+                controllerMachineId: controller.id, controllerInstallationId: controller.installationId },
+            assignments: { create: { machineId: guest.id, admittedMachineInstallationId: guest.installationId,
+                admittedMachineRole: 'manage' } } } });
+        const claim = () => claimAutomationRun({ accountId: account.id, machineId: guest.id,
+            leaseDurationMs: 30_000, scope: 'execution', recipeFeaturePolicy: { workflowsEnabled: true } });
+        // A genuinely unplaced first start remains private to its controller.
+        await expect(claim()).resolves.toMatchObject({ run: null });
+        await expect(db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
+            .resolves.toMatchObject({ state: 'queued', errorCode: null });
+        const managed = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId,
+            admittedActionRequestId: run.id, admittedInput: {}, launch: {}, retention: {},
+            wakeOnAcceptedMessage: false, allocation: 'bound', enrolledMachineId: guest.id } });
+        await db.automationRun.update({ where: { id: run.id }, data: { managedCreationId: managed.id } });
+        await expect(claim()).resolves.toMatchObject({ run: null });
+        await expect(db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
+            .resolves.toMatchObject({ state: 'failed', errorCode: 'automation_rearm_required' });
     });
 
     it('materializes the installed Account’s signed Run ID for the exact funded once occurrence', async () => {
