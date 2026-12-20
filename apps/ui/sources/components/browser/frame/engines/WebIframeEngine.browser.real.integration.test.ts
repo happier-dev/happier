@@ -17,6 +17,7 @@ type HarnessWindow = Window & { hostedFrameHarness: {
     mount: (body: string, network: 'none' | 'open', networkOrigins?: string[], generatedSdk?: boolean) => void;
     mountBundle: (bundle: ArtifactHtmlBundleV1, options?: Parameters<typeof buildArtifactHtmlDocumentV1>[1]) => void;
     mountCaller: (body: string) => void;
+    mountWidget: (source: ArtifactHtmlBundleV1, viewportHeight: number) => void;
     setCallerTheme: (theme: 'light' | 'dark') => void;
     heights: number[];
     events: string[];
@@ -120,6 +121,9 @@ beforeAll(async () => {
             'sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js': 'sources/dev/testkit/mocks/bundledPluginUiAssets.ts',
             'sources/text/localeAssets.generated.js': 'sources/dev/testkit/mocks/emptyLocaleAssets.ts',
             'sources/text/localeAssets.generated.web.js': 'sources/dev/testkit/mocks/emptyLocaleAssets.ts',
+        },
+        boundaryModules: {
+            'node:async_hooks': 'sources/dev/testkit/render/workflowRouteStartupNodeBoundary.ts',
         },
         lazy: false,
     });
@@ -586,6 +590,34 @@ describe('caller-authored hosted frame requests in Chromium', () => {
             await page.setViewportSize({ width: 390, height: 844 });
             expect(await guest.evaluate(() => ({ timeOrigin: performance.timeOrigin, count: document.querySelector('button')?.textContent })))
                 .toEqual({ timeOrigin: before.timeOrigin, count: '1' });
+        } finally { await browser.close(); }
+    });
+
+    it('resizes the mounted Widget guest to the Board viewport without losing its document state', async () => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+        try {
+            const page = await browser.newPage();
+            await page.goto(origin);
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            const source = artifactHtmlBundleFromBodyV1(
+                '<button onclick="this.textContent = String(Number(this.textContent) + 1)">0</button>',
+            );
+            const resize = (height: number) => page.evaluate(({ source, height }) =>
+                (window as unknown as HarnessWindow).hostedFrameHarness.mountWidget(source, height), { source, height });
+            await resize(232);
+            const button = page.frameLocator('[data-testid="widget-guest"]').frameLocator('iframe').getByRole('button');
+            await button.waitFor({ state: 'attached' });
+            const guest = page.frames().find(frame => frame.parentFrame()?.parentFrame() === page.mainFrame());
+            if (!guest) throw new Error('Widget guest did not mount inside its navigation shell');
+            await expect.poll(() => guest.evaluate(() => innerHeight)).toBe(232);
+            await button.click();
+            const timeOrigin = await guest.evaluate(() => performance.timeOrigin);
+            await resize(160);
+            await expect.poll(() => guest.evaluate(() => innerHeight)).toBe(160);
+            expect(await guest.evaluate(() => ({
+                timeOrigin: performance.timeOrigin,
+                count: document.querySelector('button')?.textContent,
+            }))).toEqual({ timeOrigin, count: '1' });
         } finally { await browser.close(); }
     });
 

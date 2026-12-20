@@ -11,6 +11,7 @@ import type { BrowserFrameMessageReceipt } from '../types';
 import { HostedHtmlSurfaceAdapter, type CallerHostedHtmlRuntime } from '../../../ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { createSessionCallerHostedHtmlRequestController } from '../../../ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController';
 import { UnistylesRuntime } from 'react-native-unistyles';
+import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 
 const root = createRoot(document.getElementById('root')!);
 const events: string[] = [];
@@ -72,6 +73,17 @@ function mountCaller(body: string) {
     root.render(<CallerPresentation body={body} />);
 }
 
+function mountWidget(source: ArtifactHtmlBundleV1, viewportHeight: number) {
+    root.render(<div style={{ width: 336 }}>
+        <WidgetFrame testID="board-widget" title="Board widget" placement="board" frameStyle="card"
+            bodyHeight="fixed" viewportHeight={viewportHeight}
+            widgetPresentation={{ size: 'wide', footprint: { columns: 2, columnSpan: 2, rowSpan: 1, height: 'compact', width: 'full' } }}
+            body={{ kind: 'content', children: <HostedHtmlSurfaceAdapter
+                title="Board widget" recordRevision="1" approvalSubject="board-widget" source={source}
+                target={{ kind: 'app' }} runtime={callerRuntime} testID="widget-guest" /> }} />
+    </div>);
+}
+
 function mountBundle(bundle: ArtifactHtmlBundleV1, options: Parameters<typeof buildArtifactHtmlDocumentV1>[1] = {}) {
     // The same grant owner the plugin host adapter uses.
     renderFrame({ html: buildArtifactHtmlDocumentV1(bundle, options) }, resolvePluginHostedWebFrameGrants(
@@ -88,6 +100,6 @@ function renderFrame(source: { html: string }, grants: Readonly<{ sandbox: strin
         onUnexpectedNavigation={() => events.push('retired')} />);
 }
 
-Object.assign(globalThis, { hostedFrameHarness: { mount, mountBundle, mountCaller, heights, events, activations, rejections,
+Object.assign(globalThis, { hostedFrameHarness: { mount, mountBundle, mountCaller, mountWidget, heights, events, activations, rejections,
     setCallerTheme: (theme: 'light' | 'dark') => UnistylesRuntime.setTheme(theme),
     push: (message: unknown) => sendHost?.(message) } });

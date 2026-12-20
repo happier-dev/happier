@@ -1,14 +1,12 @@
-import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { PluginUiHostApiSurfaceContextV1Schema } from '@happier-dev/protocol/plugins/ui';
 import * as React from 'react';
-import { Linking, StyleSheet } from 'react-native';
+import { Linking } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPluginUiHostSupport';
-import { HostedFrameHost } from '@/components/ui/surfaces/framed/HostedFrameHost';
 import * as hostedDocument from '@/components/plugins/hostedWeb/buildHostedHtmlDocument';
 import { HostedHtmlSurfaceAdapter, type CallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { createSessionCallerHostedHtmlRequestController } from './sessionCallerHostedHtmlRequestController';
@@ -40,30 +38,6 @@ async function waitForCallerFrame() {
     });
     return observations.frames.at(-1)!;
 }
-
-it('uses the widget viewport height and keeps the hosted document mounted across resize', async () => {
-    const runtime: CallerHostedHtmlRuntime = {
-        serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
-        admittedHostMethods: [],
-        createRequestController: () => ({ handleRequest: async () => null, dispose: () => undefined }),
-        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
-    };
-    const source = artifactHtmlBundleFromBodyV1('<button>Open widget</button>');
-    const render = (height: number) => <WidgetPresentationProvider value={{
-        size: 'wide', footprint: { columns: 2, columnSpan: 2, rowSpan: 1, height: 'compact', width: 'full' },
-        geometry: { width: 336, height },
-    }}>
-        <HostedHtmlSurfaceAdapter title="Board widget" recordRevision="v1" approvalSubject="board-widget"
-            source={source} target={{ kind: 'app' }} runtime={runtime} testID="board-widget-html" />
-    </WidgetPresentationProvider>;
-    const screen = await renderScreen(render(232));
-    const first = await waitForCallerFrame();
-    const frameStyle = () => StyleSheet.flatten(screen.findAllByType(HostedFrameHost)[0]?.parent?.props.style);
-    expect(frameStyle()).toMatchObject({ height: 232 });
-    await screen.update(render(160));
-    expect(frameStyle()).toMatchObject({ height: 160 });
-    expect((await waitForCallerFrame()).html).toBe(first.html);
-});
 
 it('opens caller links only through a current frame activation without adding Host API methods', async () => {
     // Browser/OS external opening is the only additional mocked boundary.
