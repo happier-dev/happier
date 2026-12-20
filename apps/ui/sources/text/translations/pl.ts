@@ -18268,6 +18268,7 @@ settingsSession: {
     checkingExternalSessionTakeover: "Sprawdzanie opcji przejęcia…",
     externalSessionStatusUnavailable: "Happier nie może teraz sprawdzić tej sesji zewnętrznej. Sprawdź połączenie maszyny i spróbuj ponownie.",
     externalSessionProcessRunning: "Agent tej zewnętrznej sesji nadal wydaje się działać.",
+    externalSessionLinkedContinuationUnavailable: "Maszyna źródłowa nie mogła potwierdzić, że ten agent może bezpiecznie wznowić rozmowę.",
     externalSessionRecheck: "Sprawdź ponownie",
     externalSessionTakeoverBlocked: "Happier nie może potwierdzić zatrzymania zewnętrznego Agenta. Zatrzymaj go w terminalu i spróbuj ponownie.",},
 

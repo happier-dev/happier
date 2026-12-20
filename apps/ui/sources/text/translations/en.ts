@@ -21209,6 +21209,7 @@ const enChatFooter = {
   checkingExternalSessionTakeover: 'Checking takeover options…',
   externalSessionStatusUnavailable:
     'Happier could not check this external session right now. Check the machine connection and try again.',
+  externalSessionLinkedContinuationUnavailable: "The source Machine couldn’t verify that this Agent can safely resume the conversation.",
   externalSessionProcessRunning:
     "This external session's Agent appears to be running.",
   externalSessionRecheck: 'Re-check',

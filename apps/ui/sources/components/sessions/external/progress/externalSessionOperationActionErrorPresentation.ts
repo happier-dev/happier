@@ -61,6 +61,6 @@ export function tryAlertExternalSessionOperationActionFailure(
             machine: nativeImport.sourceMachineLabel ?? t('chatFooter.takeoverThisMachine'),
         })
         : undefined;
-    alertActionExecutionFailure(failure, fallbackMessage ? { fallbackMessage } : undefined);
+    alertActionExecutionFailure(failure, fallbackMessage ? { fallbackMessage, closedCodesOnly: true } : undefined);
     return true;
 }

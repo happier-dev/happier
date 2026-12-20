@@ -15200,6 +15200,7 @@ settingsSession: {
         checkingExternalSessionTakeover: "正在檢查接管選項…",
         externalSessionStatusUnavailable: "Happier 目前無法檢查此外部工作階段。請檢查機器連線後再試一次。",
         externalSessionProcessRunning: "此外部工作階段的 Agent 似乎仍在執行。",
+        externalSessionLinkedContinuationUnavailable: "來源機器無法確認此 Agent 能否安全地繼續對話。",
         externalSessionRecheck: "重新檢查",
         externalSessionTakeoverBlocked: "Happier 無法確認外部 Agent 已停止。請先在終端機中停止它，然後再試一次。",},
 

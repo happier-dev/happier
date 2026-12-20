@@ -52,6 +52,7 @@ export type ExternalSessionTakeoverSourceIdentity = Readonly<{
 
 type ExternalSessionTakeoverDialogProps = CustomModalInjectedProps & Readonly<{
     canTakeOverDirect: boolean;
+    directUnavailableReason?: string;
     canTakeOverPersist: boolean;
     /** The session offers "Import only" (the existing Import into Happier); absent, the sheet does not list it. */
     canImportOnly?: boolean;
@@ -64,10 +65,11 @@ type ExternalSessionTakeoverDialogProps = CustomModalInjectedProps & Readonly<{
 }>;
 
 type TakeoverChoice = Extract<ExternalSessionTakeoverDialogAction, 'direct' | 'persisted' | 'import'>;
+type TakeoverConsequence = TakeoverChoice | 'native';
 type FactGlyph = 'terminal' | 'link' | 'cloud-slash' | 'copy' | 'users' | 'check-circle' | 'eye' | 'x';
 
 /** What each choice means against the others: shown only under the selected one (providers-gaps r3 to-a/to-b/to-c). */
-function takeoverFacts(choice: TakeoverChoice, machine: string): readonly (readonly [FactGlyph, string])[] {
+function takeoverFacts(choice: TakeoverConsequence, machine: string): readonly (readonly [FactGlyph, string])[] {
     switch (choice) {
         case 'direct': return [
             ['link', t('chatFooter.takeoverFactHistoryStaysWithAgent')],
@@ -78,6 +80,11 @@ function takeoverFacts(choice: TakeoverChoice, machine: string): readonly (reado
             ['users', t('chatFooter.takeoverFactShareAndReadOffline')],
             ['check-circle', t('chatFooter.takeoverFactOriginalUntouched')],
         ];
+        case 'native': return [
+            ['link', t('chatFooter.takeoverFactHistoryStaysWithAgent')],
+            ['cloud-slash', t('chatFooter.takeoverFactNeedsMachineOnline', { machine })],
+            ['check-circle', t('chatFooter.takeoverFactOriginalUntouched')],
+        ];
         case 'import': return [
             ['eye', t('chatFooter.takeoverFactReadAndShare')],
             ['terminal', t('chatFooter.takeoverFactAgentKeepsRunning')],
@@ -86,7 +93,7 @@ function takeoverFacts(choice: TakeoverChoice, machine: string): readonly (reado
     }
 }
 
-function TakeoverFacts(props: Readonly<{ choice: TakeoverChoice; machine: string }>) {
+function TakeoverFacts(props: Readonly<{ choice: TakeoverConsequence; machine: string }>) {
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
     return (
@@ -118,6 +125,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     factsList: {
         flexDirection: 'column',
+    },
+    choiceDetail: {
+        gap: theme.space.s12,
     },
     fact: {
         flexDirection: 'row',
@@ -166,8 +176,8 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
     ];
     const [selectedDestination, setSelectedDestination] = React.useState<string>();
     const destination = selectedDestination ?? destinationOptions[0]?.value;
-    const nativeImportTarget = choice === 'persisted' ? nativeTargets.find(target =>
-        buildQualifiedPluginContributionKey(target.agent) === destination) : undefined;
+    const selectedNativeDestination = nativeTargets.find(target => buildQualifiedPluginContributionKey(target.agent) === destination);
+    const nativeImportTarget = choice === 'persisted' ? selectedNativeDestination : undefined;
     const [targetDirectory, setTargetDirectory] = React.useState(
         () => props.target?.initialDirectory ?? '',
     );
@@ -191,7 +201,7 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
     const machine = machineName ?? t('chatFooter.takeoverThisMachine');
     const agentLabel = props.sourceIdentity?.agentLabel;
     const sourceByline = agentLabel && machineName
-        ? t('transcriptNavigation.agentOnMachine', { agent: agentLabel, machine: machineName })
+        ? t('session.transcriptNavigation.agentOnMachine', { agent: agentLabel, machine: machineName })
         : agentLabel ?? (machineName ? t('chatFooter.takeoverSheetSubtitle', { machine: machineName }) : null);
     const subtitle = [props.sourceIdentity?.sessionTitle, sourceByline].filter(Boolean).join('\n') || undefined;
     // Native conversion uses the linked Session's checkout. Linked and persisted takeover take a selected folder.
@@ -245,6 +255,62 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
         });
     });
 
+    const fields = (needsFolder || (choice === 'persisted' && nativeTargets.length > 0)) ? (
+        <HappierForm stacked testID="direct-session-takeover-dialog-target">
+            {choice === 'persisted' && nativeTargets.length > 0 ? (
+                <HappierField label={t('newSession.wizardSection.agent')} theme={fieldTheme}>
+                    <HappierChoiceField label={t('newSession.wizardSection.agent')} theme={fieldTheme}
+                        triggerTestID="external-session-import-target-trigger"
+                        options={destinationOptions} value={destination}
+                        onChange={value => { if (typeof value === 'string') setSelectedDestination(value); }} />
+                </HappierField>
+            ) : null}
+            {nativeImportTarget && props.sourceIdentity?.checkout ? (
+                <HappierField label={t('chatFooter.takeoverRunsIn')} theme={fieldTheme}>
+                    <Text variant="meta">{props.sourceIdentity.checkout}</Text>
+                </HappierField>
+            ) : null}
+            {needsFolder && props.target ? (
+                <HappierField label={t('chatFooter.takeoverRunsIn')} theme={fieldTheme} required
+                    hint={t('chatFooter.takeoverRunsInHint', { machine })}>
+                    <HappierChoiceField label={t('chatFooter.takeoverRunsIn')} theme={fieldTheme}
+                        triggerTestID="direct-session-takeover-dialog-target-path"
+                        options={[]} value={undefined} onChange={() => {}}
+                        reading={displayedTargetDirectory || undefined}
+                        leading={<Icon name="folder" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+                        onOpen={() => setBrowsing((open) => !open)} />
+                </HappierField>
+            ) : null}
+            {needsFolder && browsing && props.target ? (
+                <View style={styles.folderBrowser}>
+                    <NewSessionPathSelectionContent
+                        machineHomeDir={props.target.machineHomeDir}
+                        selectedPath={targetDirectory}
+                        initialSuggestionMode="browse"
+                        onChangeSelectedPath={setTargetDirectory}
+                        onChangeDraftSelectedPath={setTargetDirectory}
+                        onSubmitSelectedPath={(path) => { setTargetDirectory(path); setBrowsing(false); }}
+                        submitBehavior="showRow"
+                        recentPaths={[]}
+                        usePickerSearch={false}
+                        searchQuery=""
+                        onChangeSearchQuery={() => {}}
+                        favoriteDirectories={favoriteDirectories}
+                        onChangeFavoriteDirectories={setFavoriteDirectories}
+                        machineBrowse={{
+                            enabled: true,
+                            machineId: props.target.machineId,
+                            ...(props.target.serverId ? { serverId: props.target.serverId } : {}),
+                        }}
+                        machinePlatform={props.target.machinePlatform}
+                        maxHeight={260}
+                    />
+                </View>
+            ) : null}
+        </HappierForm>
+    ) : null;
+    const orderedChoices: readonly TakeoverChoice[] = !props.canTakeOverDirect && props.directUnavailableReason
+        ? ['direct', ...choices] : choices;
     return (
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
             {runningProcessActive ? (
@@ -258,7 +324,7 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
                 />
             ) : null}
 
-            {choices.length > 0 ? (
+            {orderedChoices.length > 0 ? (
                 <HappierRadioChoiceList<TakeoverChoice>
                     presentation="rows"
                     theme={fieldTheme}
@@ -266,72 +332,23 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
                     testIDPrefix="direct-session-takeover-dialog-choice"
                     value={choice}
                     onChange={setChoice}
-                    options={choices.map((id) => ({
+                    options={orderedChoices.map((id) => ({
                         id,
                         title: id === 'direct' ? t('chatFooter.directTakeoverDialogDirectTitle')
                             : id === 'persisted' ? t('chatFooter.directTakeoverDialogPersistTitle')
                                 : t('chatFooter.takeoverImportOnlyTitle'),
-                        description: id === 'direct' ? t('chatFooter.takeoverLinkedDescription', { machine })
-                            : id === 'persisted' ? t('chatFooter.takeoverImportDescription')
+                        disabled: id === 'direct' && !props.canTakeOverDirect,
+                        description: id === 'direct'
+                            ? props.directUnavailableReason ?? t('chatFooter.takeoverLinkedDescription', { machine })
+                            : id === 'persisted'
+                                ? selectedNativeDestination ? t('chatFooter.takeoverLinkedDescription', { machine }) : t('chatFooter.takeoverImportDescription')
                                 : t('chatFooter.takeoverImportOnlyDescription'),
-                        ...(id === choice ? { detail: <TakeoverFacts choice={id} machine={machine} /> } : {}),
+                        ...(id === choice ? { detail: <View style={styles.choiceDetail}>
+                            <TakeoverFacts choice={nativeImportTarget ? 'native' : id} machine={machine} />
+                            {fields}
+                        </View> } : {}),
                     }))}
                 />
-            ) : null}
-
-            {(needsFolder || (choice === 'persisted' && nativeTargets.length > 0)) ? (
-                <HappierForm stacked testID="direct-session-takeover-dialog-target">
-                    {choice === 'persisted' && nativeTargets.length > 0 ? (
-                        <HappierField label={t('newSession.wizardSection.agent')} theme={fieldTheme}>
-                            <HappierChoiceField label={t('newSession.wizardSection.agent')} theme={fieldTheme}
-                                triggerTestID="external-session-import-target-trigger"
-                                options={destinationOptions} value={destination}
-                                onChange={value => { if (typeof value === 'string') setSelectedDestination(value); }} />
-                        </HappierField>
-                    ) : null}
-                    {nativeImportTarget && props.sourceIdentity?.checkout ? (
-                        <HappierField label={t('chatFooter.takeoverRunsIn')} theme={fieldTheme}>
-                            <Text variant="meta">{props.sourceIdentity.checkout}</Text>
-                        </HappierField>
-                    ) : null}
-                    {needsFolder && props.target ? (
-                        <HappierField label={t('chatFooter.takeoverRunsIn')} theme={fieldTheme} required
-                            hint={t('chatFooter.takeoverRunsInHint', { machine })}>
-                            <HappierChoiceField label={t('chatFooter.takeoverRunsIn')} theme={fieldTheme}
-                                triggerTestID="direct-session-takeover-dialog-target-path"
-                                options={[]} value={undefined} onChange={() => {}}
-                                reading={displayedTargetDirectory || undefined}
-                                leading={<Icon name="folder" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
-                                onOpen={() => setBrowsing((open) => !open)} />
-                        </HappierField>
-                    ) : null}
-                    {needsFolder && browsing && props.target ? (
-                        <View style={styles.folderBrowser}>
-                            <NewSessionPathSelectionContent
-                                machineHomeDir={props.target.machineHomeDir}
-                                selectedPath={targetDirectory}
-                                initialSuggestionMode="browse"
-                                onChangeSelectedPath={setTargetDirectory}
-                                onChangeDraftSelectedPath={setTargetDirectory}
-                                onSubmitSelectedPath={(path) => { setTargetDirectory(path); setBrowsing(false); }}
-                                submitBehavior="showRow"
-                                recentPaths={[]}
-                                usePickerSearch={false}
-                                searchQuery=""
-                                onChangeSearchQuery={() => {}}
-                                favoriteDirectories={favoriteDirectories}
-                                onChangeFavoriteDirectories={setFavoriteDirectories}
-                                machineBrowse={{
-                                    enabled: true,
-                                    machineId: props.target.machineId,
-                                    ...(props.target.serverId ? { serverId: props.target.serverId } : {}),
-                                }}
-                                machinePlatform={props.target.machinePlatform}
-                                maxHeight={260}
-                            />
-                        </View>
-                    ) : null}
-                </HappierForm>
             ) : null}
             {/* A bare render (no card host) draws its own footer, so the sheet is whole wherever it mounts. */}
             {setChrome ? null : footer}
@@ -341,6 +358,7 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
 
 export async function showExternalSessionTakeoverDialog(params: Readonly<{
     canTakeOverDirect: boolean;
+    directUnavailableReason?: string;
     canTakeOverPersist: boolean;
     canImportOnly?: boolean;
     nativeImportTargets?: readonly ExternalSessionNativeImportTarget[];
@@ -353,6 +371,7 @@ export async function showExternalSessionTakeoverDialog(params: Readonly<{
         component: ExternalSessionTakeoverDialog,
         props: {
             canTakeOverDirect: params.canTakeOverDirect,
+            ...(params.directUnavailableReason ? { directUnavailableReason: params.directUnavailableReason } : {}),
             canTakeOverPersist: params.canTakeOverPersist,
             ...(params.canImportOnly ? { canImportOnly: true } : {}),
             ...(params.nativeImportTargets ? { nativeImportTargets: params.nativeImportTargets } : {}),

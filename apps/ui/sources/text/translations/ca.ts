@@ -17357,6 +17357,7 @@ settingsSession: {
           checkingExternalSessionTakeover: "S'estan comprovant les opcions de control…",
           externalSessionStatusUnavailable: "Happier no ha pogut comprovar aquesta sessió externa. Comprova la connexió de la màquina i torna-ho a provar.",
           externalSessionProcessRunning: "Sembla que l'Agent d'aquesta sessió externa encara s'està executant.",
+          externalSessionLinkedContinuationUnavailable: "La màquina d’origen no ha pogut verificar que aquest agent pugui reprendre la conversa amb seguretat.",
           externalSessionRecheck: "Torna a comprovar",
           externalSessionTakeoverBlocked: "Happier no ha pogut verificar que l'Agent extern s'hagi aturat. Atura'l al terminal i torna-ho a provar.",},
 

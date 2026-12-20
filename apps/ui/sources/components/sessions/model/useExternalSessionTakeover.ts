@@ -354,9 +354,10 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         let preflightPromise: Promise<boolean> | null = null;
         preflightPromise = (async (): Promise<boolean> => {
             setTakeoverPreflightInFlight(true);
+            const offersNativeImport = Boolean(options?.importOnly && options.nativeImportTargets?.length);
 
             while (true) {
-                let latestStatus: Awaited<ReturnType<typeof readLatestStatus>>;
+                let latestStatus: Awaited<ReturnType<typeof readLatestStatus>> = null;
                 try {
                     latestStatus = await readLatestStatus();
                 } catch (error) {
@@ -366,22 +367,19 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     if (isTerminalAuthError(error)) {
                         throw error;
                     }
-                    Modal.alert(t('common.error'), t('chatFooter.externalSessionStatusUnavailable'));
-                    return false;
                 }
 
                 if (!isRequestCurrent()) {
                     return false;
                 }
-                if (!latestStatus) {
-                    Modal.alert(t('common.error'), t('chatFooter.externalSessionStatusUnavailable'));
+                const statusUnavailableReason = !latestStatus ? t('chatFooter.externalSessionStatusUnavailable')
+                    : !latestStatus.machineOnline ? t('chatFooter.externalSessionMachineOffline')
+                        : null;
+                if (statusUnavailableReason && !offersNativeImport) {
+                    Modal.alert(t('common.error'), statusUnavailableReason);
                     return false;
                 }
-                if (!latestStatus.machineOnline) {
-                    Modal.alert(t('common.error'), t('chatFooter.externalSessionMachineOffline'));
-                    return false;
-                }
-                if (latestStatus.runnerActive) {
+                if (latestStatus?.runnerActive && !offersNativeImport) {
                     const runningResolution =
                         await showExternalSessionTakeoverDialog({
                             canTakeOverDirect: false,
@@ -397,14 +395,22 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     }
                     continue;
                 }
-                if (!latestStatus.canTakeOverDirect && !latestStatus.canTakeOverPersist) {
+                const canTakeOver = statusUnavailableReason === null && latestStatus?.runnerActive === false;
+                const canTakeOverDirect = canTakeOver && latestStatus?.canTakeOverDirect === true;
+                const canTakeOverPersist = canTakeOver && latestStatus?.canTakeOverPersist === true;
+                if (!canTakeOverDirect && !canTakeOverPersist && !offersNativeImport) {
                     Modal.alert(t('common.error'), t('chatFooter.externalSessionTakeoverBlocked'));
                     return false;
                 }
+                const directUnavailableReason = canTakeOverDirect || !offersNativeImport ? undefined
+                    : statusUnavailableReason ?? (latestStatus?.runnerActive
+                        ? t('chatFooter.externalSessionProcessRunning')
+                        : t('chatFooter.externalSessionLinkedContinuationUnavailable'));
 
                 const resolution = await showExternalSessionTakeoverDialog({
-                    canTakeOverDirect: latestStatus.canTakeOverDirect,
-                    canTakeOverPersist: latestStatus.canTakeOverPersist,
+                    canTakeOverDirect,
+                    canTakeOverPersist,
+                    ...(directUnavailableReason ? { directUnavailableReason } : {}),
                     ...(options?.importOnly ? { canImportOnly: true } : {}),
                     ...(options?.nativeImportTargets?.length ? { nativeImportTargets: options.nativeImportTargets } : {}),
                     ...(takeoverDialogTarget ? { target: takeoverDialogTarget } : {}),

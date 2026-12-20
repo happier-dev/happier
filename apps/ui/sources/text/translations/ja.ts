@@ -18717,6 +18717,7 @@ settingsSession: {
     checkingExternalSessionTakeover: "引き継ぎオプションを確認しています…",
     externalSessionStatusUnavailable: "現在、この外部セッションを確認できません。マシンの接続を確認して、もう一度お試しください。",
     externalSessionProcessRunning: "この外部セッションの Agent はまだ実行中のようです。",
+    externalSessionLinkedContinuationUnavailable: "元のマシンで、このエージェントが会話を安全に再開できることを確認できませんでした。",
     externalSessionRecheck: "再確認",
     externalSessionTakeoverBlocked: "外部 Agent が停止したことを確認できませんでした。ターミナルで停止してから、もう一度お試しください。",},
 

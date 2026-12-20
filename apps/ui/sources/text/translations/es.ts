@@ -18436,6 +18436,7 @@ settingsSession: {
     checkingExternalSessionTakeover: "Comprobando las opciones de control…",
     externalSessionStatusUnavailable: "Happier no pudo comprobar esta sesión externa. Revisa la conexión de la máquina e inténtalo de nuevo.",
     externalSessionProcessRunning: "Parece que el Agent de esta sesión externa sigue ejecutándose.",
+    externalSessionLinkedContinuationUnavailable: "La máquina de origen no pudo verificar que este agente pueda reanudar la conversación de forma segura.",
     externalSessionRecheck: "Volver a comprobar",
     externalSessionTakeoverBlocked: "Happier no pudo verificar que el Agent externo se haya detenido. Deténlo en su terminal e inténtalo de nuevo.",},
 

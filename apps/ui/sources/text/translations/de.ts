@@ -18585,6 +18585,7 @@ settingsSession: {
         checkingExternalSessionTakeover: 'Übernahme-Optionen werden geprüft…',
         externalSessionStatusUnavailable: 'Happier konnte diese externe Session gerade nicht prüfen. Prüf die Verbindung zum Rechner und versuch es noch einmal.',
         externalSessionProcessRunning: "Der Agent dieser externen Session scheint zu laufen.",
+        externalSessionLinkedContinuationUnavailable: "Die Quellmaschine konnte nicht bestätigen, dass dieser Agent die Unterhaltung sicher fortsetzen kann.",
         externalSessionRecheck: 'Erneut prüfen',
         externalSessionTakeoverBlocked: 'Happier konnte nicht bestätigen, dass der externe Agent gestoppt ist. Stopp ihn in seinem Terminal und versuch es dann noch einmal.',
     },

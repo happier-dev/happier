@@ -18358,6 +18358,7 @@ settingsSession: {
     checkingExternalSessionTakeover: "Проверяем варианты перехвата…",
     externalSessionStatusUnavailable: "Happier не удалось проверить внешнюю сессию. Проверьте подключение машины и повторите попытку.",
     externalSessionProcessRunning: "Похоже, Agent этой внешней сессии всё ещё работает.",
+    externalSessionLinkedContinuationUnavailable: "Исходная машина не смогла подтвердить, что этот агент может безопасно продолжить разговор.",
     externalSessionRecheck: "Проверить снова",
     externalSessionTakeoverBlocked: "Happier не удалось подтвердить остановку внешнего Agent. Остановите его в терминале и повторите попытку.",},
 

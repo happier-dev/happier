@@ -96,13 +96,49 @@ describe('External session takeover sheet', () => {
         expect(onResolve).toHaveBeenLastCalledWith({ action: 'import', targetAgent: agent });
     });
 
+    it('keeps Continue linked visible with the unavailable reason while Take over is selected', async () => {
+        const reason = 'Happier cannot verify that this Agent can continue linked.';
+        const { screen } = await renderSheet({
+            canTakeOverDirect: false, directUnavailableReason: reason,
+            canTakeOverPersist: false, canImportOnly: true,
+            nativeImportTargets: [{ agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, title: 'Codex' }],
+        });
+        const linked = screen.findByTestId('direct-session-takeover-dialog-choice:direct');
+        expect(linked).not.toBeNull();
+        expect(linked?.props.accessibilityState).toMatchObject({ disabled: true, checked: false });
+        expect(screen.findByTestId('direct-session-takeover-dialog-choice:import')).not.toBeNull();
+        expect(screen.findByTestId('external-session-import-target-trigger')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(reason);
+    });
+
     it('names the source Session and Agent in the question subtitle', async () => {
         const setChrome = vi.fn();
         await renderSheet({ setChrome, sourceIdentity: { sessionTitle: 'Playback transcript', agentLabel: 'Claude', machineLabel: 'Workshop' } });
         const subtitle = setChrome.mock.lastCall?.[0]?.subtitle;
         expect(subtitle).toContain('Playback transcript');
+        expect(subtitle).toContain('session.transcriptNavigation.agentOnMachine');
         expect(subtitle).toContain('Claude');
         expect(subtitle).toContain('Workshop');
+    });
+
+    it('updates the consequence and result when Take over switches between a native Agent and Happier', async () => {
+        const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const { screen, onResolve } = await renderSheet({
+            canImportOnly: true,
+            nativeImportTargets: [{ agent, title: 'Codex' }],
+        });
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-choice:persisted');
+        expect(screen.getTextContent()).toContain('chatFooter.takeoverFactFullCopy');
+        expect(screen.getTextContent()).toContain('chatFooter.takeoverFactShareAndReadOffline');
+        await screen.pressByTestIdAsync('external-session-import-target-trigger');
+        await screen.pressByTestIdAsync('external-session-import-target:happier.agent.codex/codex');
+        expect(screen.getTextContent()).toContain('chatFooter.takeoverNativeImportPrimary {"agent":"Codex"}');
+        expect(screen.getTextContent()).toContain('chatFooter.takeoverFactHistoryStaysWithAgent');
+        expect(screen.getTextContent()).toContain('chatFooter.takeoverFactNeedsMachineOnline');
+        expect(screen.getTextContent()).not.toContain('chatFooter.takeoverFactFullCopy');
+        expect(screen.getTextContent()).not.toContain('chatFooter.takeoverFactShareAndReadOffline');
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+        expect(onResolve).toHaveBeenLastCalledWith({ action: 'import', targetAgent: agent });
     });
 
     it('preserves a selected absolute POSIX target directory byte-for-byte', async () => {

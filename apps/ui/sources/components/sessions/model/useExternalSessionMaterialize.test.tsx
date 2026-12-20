@@ -249,13 +249,17 @@ describe('footer materialization through the Action front door', () => {
     it('keeps the typed native Import refusal and names the missing destination on the source Machine', async () => {
         const targetAgent = { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' };
         const openSession = vi.fn();
+        const missingCli = {
+            errorCode: 'agent_cli_missing',
+            error: 'Agent CLI is unavailable. Install the CLI or fix its configured path, then restart the daemon.',
+        };
         await answerExternalActionAccountForHome(homes, serverId, {
             actionId, machineId, tokenEpoch: 0,
             execute(input) {
                 expect(ExternalSessionMaterializeActionInputV1Schema.parse(input).request.targetAgent).toEqual(targetAgent);
-                return { errorCode: 'agent_cli_missing', error: 'agent_cli_missing' };
+                return missingCli;
             },
-            failure: () => ({ errorCode: 'agent_cli_missing', error: 'agent_cli_missing' }),
+            failure: () => missingCli,
         });
         const hook = await mount();
         try {

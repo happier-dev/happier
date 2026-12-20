@@ -18087,6 +18087,7 @@ settingsSession: {
     checkingExternalSessionTakeover: "正在检查接管选项…",
     externalSessionStatusUnavailable: "Happier 目前无法检查此外部会话。请检查机器连接后重试。",
     externalSessionProcessRunning: "此外部会话的 Agent 似乎仍在运行。",
+    externalSessionLinkedContinuationUnavailable: "源机器未能确认此 Agent 可以安全地继续对话。",
     externalSessionRecheck: "重新检查",
     externalSessionTakeoverBlocked: "Happier 无法确认外部 Agent 已停止。请先在终端中停止它，然后重试。",},
 

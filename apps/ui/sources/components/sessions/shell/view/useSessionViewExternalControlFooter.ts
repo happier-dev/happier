@@ -1,9 +1,6 @@
 import * as React from 'react';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
-import {
-  showExternalSessionTakeoverDialog,
-  type ExternalSessionTakeoverSourceIdentity,
-} from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
+import type { ExternalSessionTakeoverSourceIdentity } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
 import { useExternalSessionAgentCapabilities } from '@/components/sessions/model/useExternalSessionAgentCapabilities';
@@ -111,11 +108,10 @@ export function useSessionViewExternalControlFooter(
   );
   const requestExternalSessionImport = useEventCallback(async () => {
     if (nativeImportTargets.length === 0) return await requestImport();
-    const selection = await showExternalSessionTakeoverDialog({
-      canTakeOverDirect: false, canTakeOverPersist: false, canImportOnly: true, nativeImportTargets,
-      sourceIdentity: params.takeoverSourceIdentity,
+    await externalSessionTakeover.requestTakeoverPreflight({
+      importOnly: requestImport,
+      nativeImportTargets,
     });
-    if (selection.action === 'import') return await requestImport(selection.targetAgent);
     return null;
   });
   const openExternalSessionReplayFork = useSessionReplayForkLauncher({
