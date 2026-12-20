@@ -153,12 +153,22 @@ describe('Settings section organizer', () => {
       organizer = useSessionSectionsOrganizer();
       return null;
     }
-    await renderScreen(
+    // Reopening Settings can mount with a complete filing census already loaded from Home.
+    await act(async () => {
+      await fetchAndApplySessionOrganizationSnapshot({
+        credentials, serverId: server.id, serverUrl: server.serverUrl,
+        request: createSessionListOrganizationSnapshotRequest(),
+      });
+    });
+    await expect(renderScreen(
       <InjectedAuthProvider credentials={credentials}>
         <Probe />
       </InjectedAuthProvider>,
-    );
+    )).resolves.toBeDefined();
     const titles = () => organizer!.sections.map((section) => section.title);
+    expect(organizer!.sections).toMatchObject([
+      { sectionId: 'existing-section', title: 'Existing', memberCount: 4 },
+    ]);
 
     modal.prompt.mockImplementationOnce(async (_title, _message, options) => {
       await options.beforeConfirm('Launch');
@@ -221,15 +231,6 @@ describe('Settings section organizer', () => {
     await waitForHomeGovernance(() =>
       expect(titles()).toEqual(['Existing', 'Backlog', 'Release']),
     );
-
-    // Load the authorized census through its real Home request and store. No Session list page supplies these rows.
-    await act(async () => {
-      await fetchAndApplySessionOrganizationSnapshot({
-        credentials, serverId: server.id, serverUrl: server.serverUrl,
-        request: createSessionListOrganizationSnapshotRequest(),
-      });
-    });
-    expect(organizer!.sections.find(section => section.sectionId === 'existing-section')?.memberCount).toBe(4);
 
     // Delete previews only direct Sessions, while the named child moves up with its own Session still inside.
     modal.confirm.mockResolvedValueOnce(false);

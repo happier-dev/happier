@@ -27,7 +27,9 @@ describe('Session folder list projection', () => {
         const sections = [parent, child, archived, unresolvedHome];
         const completeMembershipByServerId = { 'home-a': true, 'home-b': true };
         const groupKey = (folder: SessionSection) => buildSessionSectionGroupKey(folder.address);
-        const result = projectSessionFolderSubtreeMembership(sections, memberKeys, new Set(), new Set(), {
+        const result = projectSessionFolderSubtreeMembership(sections, memberKeys, {
+            groupsWithVisibleMembers: new Set(),
+            groupsWithVisibleRuns: new Set(),
             completeMembershipByServerId,
             completeQueryHomeIds: new Set(['home-a']),
             queryMemberKeys: new Set([memberKey]),
@@ -37,7 +39,9 @@ describe('Session folder list projection', () => {
         expect(result.get(groupKey(archived))?.outsideViewCount).toBe(1);
         expect(result.get(groupKey(unresolvedHome))?.outsideViewCount).toBeNull();
 
-        const incompleteRoster = projectSessionFolderSubtreeMembership(sections, memberKeys, new Set(), new Set(), {
+        const incompleteRoster = projectSessionFolderSubtreeMembership(sections, memberKeys, {
+            groupsWithVisibleMembers: new Set(),
+            groupsWithVisibleRuns: new Set(),
             completeMembershipByServerId: { ...completeMembershipByServerId, 'home-a': false },
             completeQueryHomeIds: new Set(['home-a']),
             queryMemberKeys: new Set([memberKey]),

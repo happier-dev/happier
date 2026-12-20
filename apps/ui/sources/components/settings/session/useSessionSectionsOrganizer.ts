@@ -67,7 +67,7 @@ export function useSessionSectionRows() {
     : false;
   const rows = React.useMemo((): readonly SessionSectionsOrganizerRow[] => {
     if (!serverId) return EMPTY_ROWS;
-    const membership = membershipComplete ? projectSessionFolderSubtreeMembership(folders, memberKeysByFolder) : null;
+    const membership = membershipComplete ? projectSessionFolderSubtreeMembership(folders, memberKeysByFolder, null) : null;
     return sections.map((section) => ({
       sectionId: section.address.sectionId,
       title: resolveSessionSectionDisplayTitle(section.display),

@@ -1991,9 +1991,9 @@ export function useSessionListViewStateFromPaneState(
             }
         }
         const membership = projectSessionFolderSubtreeMembership(sections,
-            organizationListViewState.sectionMemberSessionKeysBySectionKey,
-            new Set(sectionGroupsWithSessions.split('\n')),
-            new Set(sectionGroupsWithRuns.split('\n')), {
+            organizationListViewState.sectionMemberSessionKeysBySectionKey, {
+                groupsWithVisibleMembers: new Set(sectionGroupsWithSessions.split('\n')),
+                groupsWithVisibleRuns: new Set(sectionGroupsWithRuns.split('\n')),
                 completeMembershipByServerId: organizationListViewState.sectionMembershipCompleteByServerId,
                 completeQueryHomeIds,
                 queryMemberKeys: searchCorpus.sessionKeys,

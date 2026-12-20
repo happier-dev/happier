@@ -184,17 +184,17 @@ type SessionFolderSubtreeMembership = {
     hasVisibleRun: boolean;
 };
 
-/** Roll up attached Sessions. Absence of a rendered row does not establish exclusion. */
+/** Roll up attached Sessions, with visibility facts only when a list view supplies them. */
 export function projectSessionFolderSubtreeMembership(
     sections: readonly SessionSection[],
     memberKeysByFolder: Readonly<Record<string, readonly string[]>>,
-    groupsWithVisibleMembers: ReadonlySet<string>,
-    groupsWithVisibleRuns: ReadonlySet<string>,
     view: Readonly<{
+        groupsWithVisibleMembers: ReadonlySet<string>;
+        groupsWithVisibleRuns: ReadonlySet<string>;
         completeMembershipByServerId: Readonly<Record<string, boolean | undefined>>;
         completeQueryHomeIds: ReadonlySet<string>;
         queryMemberKeys: ReadonlySet<string>;
-    }>,
+    }> | null,
 ): ReadonlyMap<string, Readonly<SessionFolderSubtreeMembership>> {
     const childrenByGroup = new Map<string, SessionSection[]>();
     for (const section of sections) {
@@ -213,11 +213,11 @@ export function projectSessionFolderSubtreeMembership(
         const membership: SessionFolderSubtreeMembership = {
             count: members?.length ?? 0,
             outsideViewCount: null,
-            hasVisibleRun: groupsWithVisibleRuns.has(groupKey),
+            hasVisibleRun: view?.groupsWithVisibleRuns.has(groupKey) ?? false,
         };
-        let allMembersOutsideView = view.completeMembershipByServerId[address.serverId] === true
+        let allMembersOutsideView = view?.completeMembershipByServerId[address.serverId] === true
             && view.completeQueryHomeIds.has(address.serverId)
-            && !groupsWithVisibleMembers.has(groupKey)
+            && !view.groupsWithVisibleMembers.has(groupKey)
             && (members?.every(key => !view.queryMemberKeys.has(key)) ?? true);
         memberships.set(groupKey, membership);
         for (const child of childrenByGroup.get(groupKey) ?? []) {
