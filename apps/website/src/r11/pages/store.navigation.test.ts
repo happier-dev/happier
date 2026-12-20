@@ -1,20 +1,23 @@
 // @vitest-environment jsdom
 
 import { afterEach, expect, it, vi } from 'vitest';
-import { HAPPIER_COMMUNITY_CATALOG_URL, communityIndexListingUrlV1 } from '@happier-dev/protocol/registries';
+import {
+    HAPPIER_COMMUNITY_CATALOG_URL,
+    communityIndexListingUrlV1,
+    communityIndexVersionUrlV1,
+    freezeRegistryWorkflowV1,
+} from '@happier-dev/protocol/registries';
 
 import { HTML } from './html/store';
 
 afterEach(() => {
-    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     document.body.replaceChildren();
 });
 
-it('returns from a listing to Discover while the catalog refresh is pending and updates the existing filters', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {} }));
+it('opens an exact listing while browse is pending and restores Discover with the refreshed filters', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     class TestObserver {
         observe() {}
         unobserve() {}
@@ -33,7 +36,12 @@ it('returns from a listing to Discover while the catalog refresh is pending and 
     } as unknown as CanvasRenderingContext2D;
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(canvas);
     document.body.innerHTML = `<canvas data-field></canvas><canvas data-sky-canvas></canvas><main class="store">${HTML}</main>`;
-    history.replaceState(null, '', '/store#store');
+    history.replaceState(null, '', '/store#page-community-starlight');
+    const transitions = vi.fn((commit: () => void) => ({
+        // The browser installs the new page in a later turn when motion is enabled.
+        updateCallbackDone: Promise.resolve().then(commit),
+    }));
+    Object.defineProperty(document, 'startViewTransition', { configurable: true, value: transitions });
     const navigateTo = (hash: string) => {
         const oldURL = location.href;
         history.pushState(null, '', hash);
@@ -41,17 +49,32 @@ it('returns from a listing to Discover while the catalog refresh is pending and 
     };
 
     const summary = {
-        sourceId: 'builtin:happier-community', kind: 'theme', itemId: 'starlight',
+        sourceId: 'builtin:happier-community', kind: 'workflow', itemId: 'starlight',
         title: 'Starlight', version: '2',
     };
     const listingUrl = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId));
     listingUrl.searchParams.set('creatorProfile', '1');
+    const versionUrl = communityIndexVersionUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId, summary.version);
+    const payload = freezeRegistryWorkflowV1({
+        version: summary.version,
+        definition: {
+            version: 1,
+            inputs: [],
+            defaults: {},
+            blocks: [{
+                kind: 'wait', id: 'release', name: 'Confirm release',
+                document: { text: 'Ready to deploy?', references: [], attachments: [] },
+            }],
+        },
+    });
     const catalog = (items: { summary: typeof summary }[]) =>
         Response.json({ v: 1, kind: 'happier-catalog', items });
     let finishRefresh!: (response: Response) => void;
     const pending = new Promise<Response>((resolve) => { finishRefresh = resolve; });
-    let initialCatalog = true;
-    let listingState: 'restricted' | 'live' = 'restricted';
+    let finishInitialCatalog!: (response: Response) => void;
+    const initialCatalog = new Promise<Response>((resolve) => { finishInitialCatalog = resolve; });
+    let catalogReads = 0;
+    let listingState: 'restricted' | 'live' = 'live';
     vi.stubGlobal('fetch', async (url: string) => {
         if (url === '/r11/data/store/index.json') {
             return Response.json({ kinds: {}, sources: {}, items: [], total: 0, featured: [], jobs: [], discoveryCopy: {} });
@@ -61,25 +84,34 @@ it('returns from a listing to Discover while the catalog refresh is pending and 
             return Response.json({
                 status: 'live',
                 summary: { ...summary, publisher: { name: 'Creator profile' } },
-                markdownDescription: 'A dark theme', galleryKeys: [], cover: null, creatorAccountId: 'creator-account',
+                markdownDescription: 'Release checklist', galleryKeys: [], cover: null, creatorAccountId: 'creator-account',
                 creatorProfile: { profileUrl: 'https://profiles.example.test/@creator_profile' },
                 versions: [{ version: '2', changelog: null, createdAt: 1 }],
             });
         }
+        if (url === versionUrl) return Response.json({ summary, payload, fetchedAt: 1 });
         if (url === HAPPIER_COMMUNITY_CATALOG_URL) {
-            if (!initialCatalog) return pending;
-            initialCatalog = false;
-            return catalog([{ summary }]);
+            catalogReads += 1;
+            return catalogReads === 1 ? initialCatalog : pending;
         }
         throw new Error(`Unexpected Store request ${url}`);
     });
 
     try {
         await import('./store.js');
+        await vi.waitFor(() => expect(document.querySelector('[data-page] h1')?.textContent).toBe('Starlight'));
+        const pageStage = document.querySelector('[data-page] [data-stage]');
+        // The cold path resolves and transforms the shared viewer on first use in Vitest.
+        await vi.waitFor(() => expect(pageStage?.textContent).toContain('Confirm release'), { timeout: 25_000 });
+        expect(pageStage?.closest('[aria-hidden="true"]')).toBeNull();
+        expect(transitions).toHaveBeenCalled();
+        finishInitialCatalog(catalog([{ summary }]));
+        navigateTo('#store');
         await vi.waitFor(() => expect(document.querySelector('a[href="#item-community-starlight"]')).not.toBeNull());
         const allFilter = document.querySelector('[data-kinds] [data-kind="all"]');
         expect(allFilter?.querySelector('.n')?.textContent).toBe('1');
 
+        listingState = 'restricted';
         navigateTo('#item-community-starlight');
         const sheet = document.querySelector('[data-sheet]')!;
         await vi.waitFor(() => expect(sheet.querySelector('h2')?.textContent).toBe('This listing is restricted'));
@@ -97,13 +129,17 @@ it('returns from a listing to Discover while the catalog refresh is pending and 
         navigateTo('#item-community-starlight');
         await vi.waitFor(() => expect(sheet.querySelector('a[href="https://profiles.example.test/@creator_profile"]')?.textContent)
             .toBe('Creator profile'));
+        const sheetStage = sheet.querySelector('[data-sheet-stage]');
+        await vi.waitFor(() => expect(sheetStage?.textContent).toContain('Confirm release'));
+        expect(sheetStage?.closest('[aria-hidden="true"]')).toBeNull();
 
         const fullPageLink = sheet.querySelector<HTMLAnchorElement>('[data-open-page]');
         expect(`${fullPageLink?.pathname}${fullPageLink?.hash}`).toBe('/store#page-community-starlight');
         navigateTo(fullPageLink!.hash);
         await vi.waitFor(() => expect(document.querySelector('[data-page] h1')?.textContent).toBe('Starlight'));
     } finally {
+        Reflect.deleteProperty(document, 'startViewTransition');
+        finishInitialCatalog(catalog([]));
         finishRefresh(catalog([]));
-        vi.clearAllTimers();
     }
-});
+}, 30_000);

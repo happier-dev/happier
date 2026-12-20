@@ -162,6 +162,10 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
     // itself emitted. It now runs from the prerenderer, after every file exists
     // — see scripts/sitemap.mjs.
     plugins: [react(), assertAnalyticsKey(mode), assertSupporterCheckoutLinks(), deploymentLinks(deployment), webNativeOnlyModules(), publicViewerWords()],
+    optimizeDeps: {
+        // Vite prebundles dependencies separately from its application transforms.
+        rolldownOptions: { plugins: [webNativeOnlyModules()] },
+    },
     define: {
         'import.meta.env.HAPPIER_SITE_ORIGIN': JSON.stringify(deployment.siteOrigin),
         __HAPPIER_PUBLIC_PLANS__: buildPlansSnapshot(mode),

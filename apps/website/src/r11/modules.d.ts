@@ -71,6 +71,7 @@ declare module '*.js' {
     export function workerPoolHTML(opts?: { id?: string }): string;
     export function mountWorkerPool(scope: Element): void;
     // engines/supporter-planet.js: the supporter planet's markup (shared by /supporters and /open) and its client mount.
+    export function litSupporterNumbers(file: import('./engines/publicWalls').Supporters, capacity: number): Set<number>;
     export function supporterPlanetHTML(opts?: { id?: string; className?: string; label?: string }): string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function mountSupporterPlanet(figure: Element, opts?: { caption?: (file: any) => string }): any;

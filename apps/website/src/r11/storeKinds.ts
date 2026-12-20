@@ -1,12 +1,8 @@
+import { REGISTRY_KINDS_V1 } from '@happier-dev/protocol/registries';
+
 /**
- * The kinds of thing the Happier Store adds, in the app's order: the Store page's filters and the header's Store
- * menu both read this list.
- *
- * Product truth: the Protocol's registry kinds (REGISTRY_KINDS_V1 in packages/protocol/src/registries/
- * registrySourcesV1.ts) plus the kinds the app's Store adds on top of them, software, providers and Bot templates
- * (apps/ui/sources/components/store/catalog/storeKinds.ts STORE_KIND_ORDER, then StoreDiscoverPages' bot kind).
- * storeKinds.test.ts checks the ids against the Protocol export. Labels and descriptions are the app's own English
- * strings (storeKindCopy.ts); `hint` is the website's short line for one-line menus (the header's Store menu).
+ * Website presentation for the Store filters and the header's Store menu. Registry membership comes from Protocol.
+ * The app's Store also includes software, providers, and Bot templates.
  *
  * `action` and `facts` are the Store page's own: what "Add to Happier" asks, and the heading of a listing's facts.
  * Where a kind's listings come from is the export manifest's (public/r11/data/store/index.json `sources`).
@@ -30,9 +26,11 @@ export type StoreKind = {
   inApp?: string;
 };
 
-export const STORE_KINDS: ReadonlyArray<StoreKind> = [
-  {
-    id: 'app',
+const STORE_KIND_IDS = [...REGISTRY_KINDS_V1, 'software', 'provider', 'bot'] as const;
+
+// Declaration order controls how the website presents the kinds.
+const STORE_KIND_COPY = {
+  app: {
     label: 'Apps',
     one: 'App',
     hint: 'Deploy to your Machines or a platform',
@@ -42,8 +40,7 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
       'Happier asks which Machine to deploy it on and shows every service it will start.',
     facts: 'What it deploys',
   },
-  {
-    id: 'theme',
+  theme: {
     label: 'Themes',
     one: 'Theme',
     hint: 'New looks for Happier',
@@ -52,8 +49,7 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
     inApp:
       'Themes come from the Happier catalog, Open VSX and your plugins. In the app you try one on before you install it.',
   },
-  {
-    id: 'pet',
+  pet: {
     label: 'Pets',
     one: 'Pet',
     hint: 'Companions and Bot faces',
@@ -62,8 +58,7 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
     inApp:
       'Built-in pets ship with Happier, so they are always in your pets. More come from pet catalogs in the Store, or describe one and Codex draws it in a new Session.',
   },
-  {
-    id: 'software',
+  software: {
     label: 'Software',
     one: 'Software',
     hint: 'Programs for your Machines',
@@ -73,8 +68,7 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
       'Happier asks which Machine to install it on and shows each step before it starts.',
     facts: 'What it installs',
   },
-  {
-    id: 'designSystem',
+  designSystem: {
     label: 'Design systems',
     one: 'Design system',
     hint: 'DESIGN.md systems for Happier Design',
@@ -83,8 +77,28 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
     inApp:
       'Design systems come from DESIGN.md catalogs such as Open Design and Awesome Design MD, or any you add. Pick one and Happier Design reads its colors, type and spacing for your project.',
   },
-  {
-    id: 'starter',
+  designTemplate: {
+    label: 'Design templates',
+    one: 'Design template',
+    hint: 'Reusable layouts and blocks',
+    icon: 'palette',
+    desc: 'Layouts and blocks you can use in Happier Design.',
+  },
+  workflow: {
+    label: 'Workflows',
+    one: 'Workflow',
+    hint: 'Reusable steps and workflow bundles',
+    icon: 'workflow',
+    desc: 'Workflows and bundles you can adapt to how you work.',
+  },
+  asset: {
+    label: 'Asset packs',
+    one: 'Asset pack',
+    hint: 'Icons, illustrations, photos, stickers and emoji',
+    icon: 'image',
+    desc: 'Packs of icons, illustrations, photos, stickers or emoji.',
+  },
+  starter: {
     label: 'Starters',
     one: 'Starter',
     hint: 'Start from a repository template',
@@ -93,8 +107,7 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
     inApp:
       'Starters come from the catalogs your account adds. Pick one and Happier starts a project from its repository template.',
   },
-  {
-    id: 'browserExtension',
+  browserExtension: {
     label: 'Browser extensions',
     one: 'Browser extension',
     hint: 'For your managed browser profiles',
@@ -103,8 +116,7 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
     inApp:
       'Choose a Machine and the app browses the Chrome Web Store for it, then adds the extension to your managed browser profiles.',
   },
-  {
-    id: 'mcpServer',
+  mcpServer: {
     label: 'MCP servers',
     one: 'MCP server',
     hint: 'Trackers, databases, browsers & docs',
@@ -114,8 +126,7 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
       'Happier asks which Agents get it. A hosted server asks you to sign in the first time it is used.',
     facts: 'What it reaches',
   },
-  {
-    id: 'skill',
+  skill: {
     label: 'Skills',
     one: 'Skill',
     hint: 'Instructions your agents load',
@@ -125,8 +136,7 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
       'Happier shows the files it adds and lets you choose which Sessions see it.',
     facts: 'What it adds',
   },
-  {
-    id: 'agent',
+  agent: {
     label: 'Agents',
     one: 'Agent',
     hint: 'Coding agents for your Machines',
@@ -135,8 +145,7 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
     action: 'Happier asks which Machine to install it on before anything runs.',
     facts: 'What it runs',
   },
-  {
-    id: 'provider',
+  provider: {
     label: 'Providers',
     one: 'Provider',
     hint: 'Where your models come from',
@@ -146,8 +155,7 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
       'Happier asks for its key or address, then offers it to the Agents that accept it.',
     facts: 'What it connects',
   },
-  {
-    id: 'plugin',
+  plugin: {
     label: 'Plugins',
     one: 'Plugin',
     hint: 'Pages, sources and Actions',
@@ -155,8 +163,7 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
     desc: 'New pages, sources and Actions for Happier. Plugins run as trusted code on the Machine you choose.',
     facts: 'What it adds',
   },
-  {
-    id: 'bot',
+  bot: {
     label: 'Bots',
     one: 'Bot template',
     hint: 'Start a Bot from a template',
@@ -165,79 +172,75 @@ export const STORE_KINDS: ReadonlyArray<StoreKind> = [
     inApp:
       'Bot templates are published as plugins, and Happier ships a few of its own. Each one starts a Bot of your own.',
   },
-  {
-    id: 'botTemplate',
+  botTemplate: {
     label: 'Bot templates',
     one: 'Bot template',
     hint: 'Reusable Bot definitions',
     icon: 'bot',
     desc: 'Reusable Bot definitions you can adopt into your own workspace.',
   },
-  {
-    id: 'prompt',
+  prompt: {
     label: 'Prompts',
     one: 'Prompt',
     hint: 'Reusable instructions and briefs',
     icon: 'markdown',
     desc: 'Reusable prompt documents you can copy and adapt.',
   },
-  {
-    id: 'promptBundle',
+  promptBundle: {
     label: 'Prompt bundles',
     one: 'Prompt bundle',
     hint: 'Collections of linked prompts',
     icon: 'folder',
     desc: 'Collections of prompts packaged together for reuse.',
   },
-  {
-    id: 'role',
+  role: {
     label: 'Roles',
     one: 'Role',
     hint: 'Agent roles and specialties',
     icon: 'agent',
     desc: 'Reusable agent roles you can assign across sessions and workflows.',
   },
-  {
-    id: 'launchProfile',
+  launchProfile: {
     label: 'Launch profiles',
     one: 'Launch profile',
     hint: 'Saved session launch configurations',
     icon: 'rocket',
     desc: 'Reusable session launch configurations without local secrets.',
   },
-  {
-    id: 'board',
+  board: {
     label: 'Boards',
     one: 'Board',
     hint: 'Structured work board layouts',
     icon: 'palette',
     desc: 'Reusable work board structures for organizing tasks and runs.',
   },
-  {
-    id: 'widget',
+  widget: {
     label: 'Widgets',
     one: 'Widget',
     hint: 'Custom dashboard widgets',
     icon: 'apps',
     desc: 'Reusable widget definitions you can add to your workspace.',
   },
-  {
-    id: 'approvalProfile',
+  approvalProfile: {
     label: 'Approval profiles',
     one: 'Approval profile',
     hint: 'Scoped action approval rules',
     icon: 'bookmark',
     desc: 'Reusable action approval profiles you review before applying.',
   },
-  {
-    id: 'projectSetup',
+  projectSetup: {
     label: 'Project setups',
     one: 'Project setup',
     hint: 'Reusable project setup templates',
     icon: 'folder',
     desc: 'Reusable project setup templates for onboarding repositories.',
   },
-];
+} satisfies Record<(typeof STORE_KIND_IDS)[number], Omit<StoreKind, 'id'>>;
+
+const displayOrder = Object.keys(STORE_KIND_COPY);
+export const STORE_KINDS: ReadonlyArray<StoreKind> = [...STORE_KIND_IDS]
+  .sort((left, right) => displayOrder.indexOf(left) - displayOrder.indexOf(right))
+  .map(id => ({ id, ...STORE_KIND_COPY[id] }));
 
 /** A kind's short line for one-line menus. */
 export function storeKindHint(kind: Pick<StoreKind, 'hint'>): string {
