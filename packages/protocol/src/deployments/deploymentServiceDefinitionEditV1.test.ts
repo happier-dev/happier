@@ -216,6 +216,113 @@ describe('DeploymentServiceDefinitionEditV1', () => {
     }
   });
 
+  it('relocates an anchored command to remaining sibling aliases when editing the target service command', async () => {
+    const anchoredCommandDoc = [
+      'services:',
+      '  database:',
+      '    image: postgres:17',
+      '    command: &shared_cmd',
+      '      - postgres',
+      '      - -c',
+      '      - max_connections=100',
+      '  replica:',
+      '    image: postgres:17',
+      '    command: *shared_cmd',
+      '  analytics:',
+      '    image: postgres:17',
+      '    command: *shared_cmd',
+      '',
+    ].join('\n');
+
+    const preloadPromise = applyDeploymentServiceDefinitionEditV1(anchoredCommandDoc, {
+      service: 'database',
+      change: { kind: 'postgresSharedPreloadLibraries', add: ['pg_stat_statements'] },
+    });
+    await expect(preloadPromise).resolves.toMatchObject({ ok: true, changed: true });
+    const preloadResult = await preloadPromise;
+    if (preloadResult.ok) {
+      const parsed = YAML.parse(preloadResult.document) as {
+        services: Record<string, { command: string[] }>;
+      };
+      expect(parsed.services.database.command).toEqual([
+        'postgres',
+        '-c',
+        'max_connections=100',
+        '-c',
+        'shared_preload_libraries=pg_stat_statements',
+      ]);
+      expect(parsed.services.replica.command).toEqual(['postgres', '-c', 'max_connections=100']);
+      expect(parsed.services.analytics.command).toEqual(['postgres', '-c', 'max_connections=100']);
+    }
+
+    const replacePromise = applyDeploymentServiceDefinitionEditV1(anchoredCommandDoc, {
+      service: 'database',
+      change: { kind: 'composeService', command: ['postgres', '-c', 'max_connections=200'] },
+    });
+    await expect(replacePromise).resolves.toMatchObject({ ok: true, changed: true });
+    const replaceResult = await replacePromise;
+    if (replaceResult.ok) {
+      const parsed = YAML.parse(replaceResult.document) as {
+        services: Record<string, { command: string[] }>;
+      };
+      expect(parsed.services.database.command).toEqual(['postgres', '-c', 'max_connections=200']);
+      expect(parsed.services.replica.command).toEqual(['postgres', '-c', 'max_connections=100']);
+      expect(parsed.services.analytics.command).toEqual(['postgres', '-c', 'max_connections=100']);
+    }
+
+    const singleSiblingDoc = [
+      'services:',
+      '  database:',
+      '    image: postgres:17',
+      '    command: &shared_cmd',
+      '      - postgres',
+      '  replica:',
+      '    image: postgres:17',
+      '    command: *shared_cmd',
+      '',
+    ].join('\n');
+
+    const appendPromise = applyDeploymentServiceDefinitionEditV1(singleSiblingDoc, {
+      service: 'database',
+      change: { kind: 'composeService', appendCommandArgs: ['-c', 'log_min_duration_statement=500'] },
+    });
+    await expect(appendPromise).resolves.toMatchObject({ ok: true, changed: true });
+    const appendResult = await appendPromise;
+    if (appendResult.ok) {
+      const parsed = YAML.parse(appendResult.document) as {
+        services: Record<string, { command: string[] }>;
+      };
+      expect(parsed.services.database.command).toEqual(['postgres', '-c', 'log_min_duration_statement=500']);
+      expect(parsed.services.replica.command).toEqual(['postgres']);
+    }
+  });
+
+  it('treats an empty YAML environment key (null scalar) as an empty environment map', async () => {
+    const emptyEnvDoc = [
+      'services:',
+      '  database:',
+      '    image: postgres:17',
+      '    environment:',
+      '',
+    ].join('\n');
+
+    const result = await applyDeploymentServiceDefinitionEditV1(emptyEnvDoc, {
+      service: 'database',
+      change: {
+        kind: 'composeService',
+        environment: { PG_EXTRA: 'enabled' },
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.changed).toBe(true);
+      const parsed = YAML.parse(result.document) as {
+        services: { database: { environment: Record<string, string> } };
+      };
+      expect(parsed.services.database.environment).toEqual({ PG_EXTRA: 'enabled' });
+    }
+  });
+
   it('merges composeService appendCommandArgs and environment while preserving other services', async () => {
     const edit = DeploymentServiceDefinitionEditV1Schema.parse({
       service: 'database',

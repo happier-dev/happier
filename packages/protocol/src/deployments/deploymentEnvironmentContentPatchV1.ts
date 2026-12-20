@@ -281,48 +281,70 @@ export async function applyDeploymentServiceDefinitionEditV1(
     };
 
     let changed = false;
+    const relocateAnchorToRemainingAlias = (anchorName: string, originalNode: unknown): void => {
+        let aliasCount = 0;
+        api.visit(doc, {
+            Alias(_key, node) {
+                if (node.source === anchorName) aliasCount += 1;
+            },
+        });
+        if (aliasCount === 0) return;
+        if (aliasCount === 1 && api.isNode(originalNode)) {
+            delete originalNode.anchor;
+        }
+        let relocated = false;
+        api.visit(doc, {
+            Alias(_key, node) {
+                if (relocated || node.source !== anchorName) return undefined;
+                relocated = true;
+                return originalNode as never;
+            },
+        });
+    };
+    const setCommand = (nextValue: string | string[]): void => {
+        const existingNode = serviceNode.get('command', true);
+        const commandAnchor = api.isNode(existingNode) && typeof existingNode.anchor === 'string' && existingNode.anchor.length > 0
+            ? existingNode.anchor : null;
+        serviceNode.set('command', nextValue);
+        if (commandAnchor !== null) relocateAnchorToRemainingAlias(commandAnchor, existingNode);
+        changed = true;
+    };
+
     if (edit.change.kind === 'postgresSharedPreloadLibraries') {
         const currentCommand = readCommandValue();
         if (currentCommand === 'invalid') {
             return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
         }
         if (currentCommand === undefined || currentCommand === null) {
-            serviceNode.set('command', ['postgres', '-c', `shared_preload_libraries=${edit.change.add.join(',')}`]);
-            changed = true;
+            setCommand(['postgres', '-c', `shared_preload_libraries=${edit.change.add.join(',')}`]);
         } else if (typeof currentCommand === 'string') {
             const merged = mergePostgresPreloadIntoCommandString(currentCommand, edit.change.add);
             if (!merged.ok) {
                 return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
             }
             if (merged.changed) {
-                serviceNode.set('command', merged.next);
-                changed = true;
+                setCommand(merged.next);
             }
         } else {
             const merged = mergePostgresPreloadIntoCommandArray(currentCommand, edit.change.add);
             if (merged.changed) {
-                serviceNode.set('command', merged.next);
-                changed = true;
+                setCommand(merged.next);
             }
         }
     } else {
         if (edit.change.command !== undefined) {
-            serviceNode.set('command', [...edit.change.command]);
-            changed = true;
+            setCommand([...edit.change.command]);
         } else if (edit.change.appendCommandArgs !== undefined) {
             const currentCommand = readCommandValue();
             if (currentCommand === 'invalid') {
                 return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };
             }
             if (currentCommand === undefined || currentCommand === null) {
-                serviceNode.set('command', [...edit.change.appendCommandArgs]);
-                changed = true;
+                setCommand([...edit.change.appendCommandArgs]);
             } else if (Array.isArray(currentCommand)) {
-                serviceNode.set('command', [...currentCommand, ...edit.change.appendCommandArgs]);
-                changed = true;
+                setCommand([...currentCommand, ...edit.change.appendCommandArgs]);
             } else {
-                serviceNode.set('command', `${currentCommand.trimEnd()} ${edit.change.appendCommandArgs.join(' ')}`.trim());
-                changed = true;
+                setCommand(`${currentCommand.trimEnd()} ${edit.change.appendCommandArgs.join(' ')}`.trim());
             }
         }
         if (edit.change.environment !== undefined) {
@@ -336,26 +358,6 @@ export async function applyDeploymentServiceDefinitionEditV1(
                 const hasMergeKey = api.isMap(envNode) && envNode.items.some(
                     pair => api.isScalar(pair.key) && pair.key.value === '<<',
                 );
-                const relocateAnchorToRemainingAlias = (anchorName: string, originalNode: unknown): void => {
-                    let aliasCount = 0;
-                    api.visit(doc, {
-                        Alias(_key, node) {
-                            if (node.source === anchorName) aliasCount += 1;
-                        },
-                    });
-                    if (aliasCount === 0) return;
-                    if (aliasCount === 1 && api.isNode(originalNode)) {
-                        delete originalNode.anchor;
-                    }
-                    let relocated = false;
-                    api.visit(doc, {
-                        Alias(_key, node) {
-                            if (relocated || node.source !== anchorName) return undefined;
-                            relocated = true;
-                            return originalNode as never;
-                        },
-                    });
-                };
 
                 if (envAnchor !== null || api.isAlias(envNode) || hasMergeKey) {
                     const resolvedNode = api.isAlias(envNode) ? envNode.resolve(doc) : envNode;
@@ -426,6 +428,11 @@ export async function applyDeploymentServiceDefinitionEditV1(
                             envNode.add(nextEntry);
                             changed = true;
                         }
+                    }
+                } else if (envNode === null || (api.isScalar(envNode) && envNode.value === null)) {
+                    if (Object.keys(edit.change.environment).length > 0) {
+                        serviceNode.set('environment', { ...edit.change.environment });
+                        changed = true;
                     }
                 } else {
                     return { ok: false, error: 'deployment_invalid', reason: 'invalid_compose' };

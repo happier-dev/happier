@@ -324,6 +324,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
           { path: 'patch.ingress', title: 'Ingress', widget: 'json' as const },
           { path: 'patch.ownServer', title: 'Own-server release policy', widget: 'json' as const },
           { path: 'patch.definition', title: 'Deployment definition', widget: 'json' as const },
+          { path: 'patch.serviceEdit', title: 'Single-service definition edit', widget: 'json' as const },
           { path: 'patch.railpack', title: 'Build overrides', widget: 'json' as const },
           { path: 'patch.bindings', title: 'Variable bindings', widget: 'json' as const },
           { path: 'patch.retainPreviousDeployments', title: 'Retained previous deployments', widget: 'number' as const },
@@ -783,7 +784,8 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
       description: 'Check whether the chosen provider target is already linked to an Environment before attaching it.',
       fields: [
         { path: 'serverId', title: 'Home', widget: 'text', required: true },
-        { path: 'projectSourceId', title: 'Project source', widget: 'text', required: true },
+        { path: 'projectSourceId', title: 'Project source', widget: 'text' },
+        { path: 'newProject', title: 'New Project and owner', widget: 'json' },
         { path: 'environmentId', title: 'Environment', widget: 'text' },
         { path: 'target', title: 'Deployment target', widget: 'json', required: true },
         { path: 'fields', title: 'Target inspection fields', widget: 'json', required: true },

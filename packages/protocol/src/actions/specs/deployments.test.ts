@@ -1127,4 +1127,23 @@ describe('Deployment Action front door', () => {
     expect(collectorDomainHint?.title).toBeDefined();
     expect(collectorDomainHint?.title).not.toMatch(/Vercel|Cloudflare/i);
   });
+
+  it('exposes optional projectSourceId and newProject on deployments.targets.check and patch.serviceEdit on deployments.environments.update', () => {
+    const checkFields = getActionSpec('deployments.targets.check').inputHints?.fields ?? [];
+    const projectSourceField = checkFields.find(field => field.path === 'projectSourceId');
+    expect(projectSourceField).toBeDefined();
+    expect(projectSourceField?.required).not.toBe(true);
+    expect(checkFields).toContainEqual(expect.objectContaining({
+      path: 'newProject',
+      title: 'New Project and owner',
+      widget: 'json',
+    }));
+
+    const updateFields = getActionSpec('deployments.environments.update').inputHints?.fields ?? [];
+    expect(updateFields).toContainEqual(expect.objectContaining({
+      path: 'patch.serviceEdit',
+      title: 'Single-service definition edit',
+      widget: 'json',
+    }));
+  });
 });
