@@ -11,7 +11,7 @@ import { readTriageActionPlacementV1, resolveTriageActionReferencesV1, resolveTr
 import { triageFailureSubjectEntryV1, triageHealthAlertEntryV1, type TriageSessionHandoffInputV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 import { composeSessionInputHandoffV1, resolveSessionInputHandoffDeliveryV1, composeSessionInputV1, SessionMessageSendResultV1ProtocolSchema, type ActionSessionAddressV1, type SessionInputForgeEvidenceV1, type SessionStatusActionResultV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DatabaseFindingBriefBuildResultV1ProtocolSchema, type DatabaseInsightBriefBuildInputV1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
 import { PluginError, isPluginError, type JsonValue, type PluginCancellationOptions, type PluginContributionRef } from '@happier-dev/plugin-sdk';
@@ -266,7 +266,7 @@ export async function runTriageConfiguredHandoffV1(
     }
     let databaseBrief: Extract<ReturnType<typeof DatabaseFindingBriefBuildResultV1ProtocolSchema.parse>, { ok: true }>['brief'] | undefined;
     if (databaseSource !== undefined && options.resumeStart === undefined) {
-        const { source } = databaseSource;
+        const { source }: { source: DatabaseInsightBriefBuildInputV1 } = databaseSource;
         const readOptions = 'captureSelection' in source
             ? { ...cancellation, machineId: source.captureSelection.source.machineId }
             : cancellation;
