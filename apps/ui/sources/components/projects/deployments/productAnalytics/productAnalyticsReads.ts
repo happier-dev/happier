@@ -69,9 +69,6 @@ export function productBucketMs(windowMs: number): number {
   return windowMs <= HOUR ? MINUTE : windowMs <= 7 * DAY ? HOUR : DAY;
 }
 
-const actorsOf = (row: Breakdown['rows'][number]) =>
-  row.uniqueActors ?? row.events;
-
 function listOf(
   result: Breakdown,
   visitors: number | null,
@@ -147,11 +144,11 @@ export function readProductLiveSnapshot(bytes: Uint8Array): ProductLiveNow {
 export function projectProductLive(result: TelemetryAnalyticsResult<'live'>): ProductLiveNow {
   return {
     minutes: result.buckets.slice(-30).map(({ at, uniqueActors, events }) => ({
-      at, visitors: uniqueActors ?? events, events,
+      at, visitors: events === 0 ? 0 : uniqueActors, events,
     })),
     activePages: result.activePages.map((row) => ({
       key: row.key,
-      value: actorsOf(row),
+      value: row.uniqueActors,
     })),
     incoming: result.recentEvents.map((event) => ({
       id: event.id,

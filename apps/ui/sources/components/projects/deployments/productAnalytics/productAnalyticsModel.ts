@@ -210,8 +210,8 @@ export type ProductDeployImpact =
 
 export type ProductLiveNow = Readonly<{
   /** The observed minute buckets in time order. */
-  minutes: readonly Readonly<{ at: number; visitors: number; events: number }>[];
-  activePages: readonly Readonly<{ key: string; value: number }>[];
+  minutes: readonly Readonly<{ at: number; visitors: number | null; events: number }>[];
+  activePages: readonly Readonly<{ key: string; value: number | null }>[];
   incoming: readonly Readonly<{
     id: string;
     event: string;

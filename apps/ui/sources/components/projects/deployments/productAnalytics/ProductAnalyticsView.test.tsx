@@ -1258,6 +1258,7 @@ describe('ProductAnalyticsView', () => {
     const minute = 60_000;
     const readAt = Math.floor(PRODUCT_ANALYTICS_NOW / minute) * minute;
     const older = readAt - 4 * minute;
+    const anonymous = older - minute;
     try {
       await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
       const publish = vi.fn();
@@ -1267,7 +1268,9 @@ describe('ProductAnalyticsView', () => {
       expect(await analytics.ingest(partition, [
         event('old-1', 'old-visitor', older + 1), event('old-2', 'old-visitor', older + 2), event('old-3', 'old-visitor', older + 3),
         ...Array.from({ length: 5 }, (_, i) => event(`current-${i}`, `visitor-${i % 2}`, readAt + i + 1)),
-      ])).toEqual({ accepted: 8 });
+        { id: 'anonymous-1', at: anonymous + 1, name: '$pageview', path: '/without-actor' },
+        { id: 'anonymous-2', at: anonymous + 2, name: '$pageview', path: '/without-actor' },
+      ])).toEqual({ accepted: 10 });
       expect(publish).toHaveBeenCalledExactlyOnceWith(partition);
       const result = await analytics.queryLive({ partition, until: readAt + 10_000 });
       const now = readAt + 4 * minute;
@@ -1285,6 +1288,9 @@ describe('ProductAnalyticsView', () => {
         const visitors = t('deploymentTelemetry.product.live.activeVisitors');
         const throughput = t('deploymentTelemetry.product.live.eventsPerMinute');
         expect(readout()).toContain(`2${visitors}5${throughput}`);
+        expect.soft(textOf(screen.findByTestId(panel)!)).toContain('/without-actor—');
+        await screen.pressByTestIdAsync(`${panel}.bars-bucket-${anonymous}`);
+        expect.soft(readout()).toContain(`—${visitors}2${throughput}`);
         const historical = screen.findAll(node => typeof node.props.testID === 'string'
           && node.props.testID.startsWith(`${panel}.bars-bucket-`)
           && typeof node.props.accessibilityLabel === 'string'
@@ -1294,9 +1300,13 @@ describe('ProductAnalyticsView', () => {
         const clock = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' }).format(older);
         expect.soft(readout()).toContain(`1${visitors}3${throughput}`);
         expect(readout()).toContain(clock);
+        await analytics.ingest(partition, [
+          { id: 'later-anonymous', at: readAt + minute + 1, name: '$pageview', path: '/without-actor' },
+        ]);
         const next = await analytics.queryLive({ partition, until: readAt + minute + 10_000 });
         const nextLive = readProductLiveSnapshot(new TextEncoder().encode(JSON.stringify({ result: next })));
         await screen.update(view({ data: createProductAnalyticsFixture({ live: nextLive }), now: now + minute }));
+        expect.soft(screen.findByTestId(`${TEST_ID}.live`)?.props.accessibilityLabel).toBe(t('deploymentTelemetry.product.live.title'));
         expect(readout()).toContain(`1${visitors}3${throughput}`);
         expect(readout()).toContain(clock);
       } finally {

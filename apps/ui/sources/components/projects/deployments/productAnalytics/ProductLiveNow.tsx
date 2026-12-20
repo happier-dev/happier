@@ -52,8 +52,9 @@ export function ProductLiveNowButton(
   };
   // A responsive layout change can replace the anchored surface.
   React.useEffect(() => () => onOpenChange?.(false), [onOpenChange]);
-  const label = props.live
-    ? t('deploymentTelemetry.product.live.count', { count: formatProductCount(props.live.minutes.at(-1)?.visitors ?? 0, props.locale) })
+  const activeVisitors = props.live?.minutes.at(-1)?.visitors;
+  const label = activeVisitors != null
+    ? t('deploymentTelemetry.product.live.count', { count: formatProductCount(activeVisitors, props.locale) })
     : t('deploymentTelemetry.product.live.title');
   return (
     <View style={styles.line}>
@@ -168,6 +169,7 @@ function LiveNowPanel(
   const readout = (selected === null ? undefined : live.minutes.find(({ at }) => at === selected)) ?? last;
   const readoutAt = readout?.at ?? Math.floor(props.now / MINUTE_MS) * MINUTE_MS;
   const halfway = Math.floor(live.minutes.length / 2);
+  const maxPageVisitors = Math.max(1, ...live.activePages.map((page) => page.value ?? 0));
   return (
     <View style={styles.panel} testID={props.testID}>
       <View style={styles.panelHead}>
@@ -192,7 +194,7 @@ function LiveNowPanel(
       {/* Scrubbing rewrites this line, so nothing floats over the bars. */}
       <View style={styles.readout} testID={`${props.testID}.readout`}>
         <Text variant="title" style={styles.tabular}>
-          {formatProductCount(readout?.visitors ?? 0, locale)}
+          {readout?.visitors == null ? '—' : formatProductCount(readout.visitors, locale)}
         </Text>
         <Text variant="meta" style={styles.quiet}>
           {t('deploymentTelemetry.product.live.activeVisitors')}
@@ -260,31 +262,27 @@ function LiveNowPanel(
               {t('deploymentTelemetry.product.live.visitors')}
             </Text>
           </View>
-          {live.activePages.slice(0, 5).map((page) => {
-            const max = Math.max(
-              1,
-              ...live.activePages.map((entry) => entry.value),
-            );
-            return (
-              <View key={page.key} style={styles.pageRow}>
-                <View style={styles.pageLabel}>
+          {live.activePages.slice(0, 5).map((page) => (
+            <View key={page.key} style={styles.pageRow}>
+              <View style={styles.pageLabel}>
+                {page.value !== null && (
                   <View
                     pointerEvents="none"
                     style={[
                       styles.whisper,
-                      { width: `${Math.max(0.04, page.value / max) * 100}%` },
+                      { width: `${Math.max(0.04, page.value / maxPageVisitors) * 100}%` },
                     ]}
                   />
-                  <Text variant="body" numberOfLines={1} style={styles.ink}>
-                    {page.key}
-                  </Text>
-                </View>
-                <Text variant="body" emphasis="semiBold" style={styles.tabular}>
-                  {formatProductCount(page.value, locale)}
+                )}
+                <Text variant="body" numberOfLines={1} style={styles.ink}>
+                  {page.key}
                 </Text>
               </View>
-            );
-          })}
+              <Text variant="body" emphasis="semiBold" style={styles.tabular}>
+                {page.value === null ? '—' : formatProductCount(page.value, locale)}
+              </Text>
+            </View>
+          ))}
         </View>
         {/* The stream holds still while the pointer rests on it, so a row can be read. */}
         <Pressable
