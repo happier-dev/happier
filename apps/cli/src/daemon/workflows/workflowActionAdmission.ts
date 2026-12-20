@@ -27,6 +27,7 @@ const workflowStepAdmissionWitness = Symbol('workflowStepAdmissionWitness');
 export type WorkflowStepAdmissionWitness =
   | Readonly<{ kind: 'absent_approved_operation'; runId: string }>
   | Readonly<{ kind: 'unpersisted_prepare'; runId: string }>
+  | WorkflowApprovalReplayAdmission
   | Readonly<{
     kind: 'step_witness';
     runId: string;
@@ -39,6 +40,15 @@ export type WorkflowStepAdmissionWitness =
     structure?: NonNullable<Awaited<ReturnType<typeof resolveWorkflowInvocationStructureV1>>> | null;
     ancestorRowsById?: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
   }>;
+
+/** Approval replay can expose the stored Automation admission without carrying dispatch authority. */
+export type WorkflowApprovalReplayAdmission = Readonly<{
+  kind: 'approval_replay_automation';
+  runId: string;
+  actionRequestId: string;
+  caller: Extract<PluginInvocationCaller, { kind: 'automationRun' }>;
+  admission: Pick<WorkflowActionAdmission, 'run' | 'accepted'>;
+}>;
 
 export type WorkflowStepAdmissionWitnessSource =
   | WorkflowStepAdmissionWitness
@@ -59,26 +69,52 @@ export function readWorkflowStepAdmissionWitness(
   return typeof witness === 'function' ? witness() : witness;
 }
 
+/** Host approval and ordinary execution expose the same Automation caller to plugins. */
+export function projectAutomationInvocationCaller(caller: ActionExecutorContext['actionCaller']):
+  Extract<PluginInvocationCaller, { kind: 'automationRun' }> | undefined {
+  if (caller?.kind === 'automationRun') return caller;
+  if (caller?.kind === 'workflowRun' && caller.automation) {
+    return { kind: 'automationRun', runId: caller.runId, ...caller.automation };
+  }
+  return undefined;
+}
+
+export function projectWorkflowApprovalReplayAdmission(
+  admission: WorkflowActionAdmission, actionRequestId: string,
+): WorkflowApprovalReplayAdmission | undefined {
+  const { run, accepted } = admission;
+  const { origin } = run;
+  if (origin.kind !== 'automation' || !origin.cause) return undefined;
+  const caller = { kind: 'automationRun' as const, runId: run.id, automationId: origin.automationId, cause: origin.cause };
+  return { kind: 'approval_replay_automation', runId: run.id, actionRequestId, caller, admission: { run, accepted } };
+}
+
+function readWorkflowPluginTriggerEvent(run: WorkflowRunSummaryV1) {
+  const origin = run.origin;
+  return origin.kind === 'automation' && origin.cause?.kind === 'trigger' && origin.cause.triggerKind === 'pluginEvent'
+    ? { automationId: origin.automationId, event: origin.cause.evidence.eventRef }
+    : undefined;
+}
+
 export function projectWorkflowTriggerEventInvocationBinding(
   context: ActionExecutorContext | undefined,
   caller: PluginInvocationCaller | undefined,
 ): Pick<PluginInvocationContext, 'readAcceptedWorkflowTriggerEventValue'> {
   if (caller?.kind !== 'automationRun') return {};
   const witness = readWorkflowStepAdmissionWitness(context);
-  if (witness?.kind !== 'step_witness' || witness.runId !== caller.runId
+  if ((witness?.kind !== 'step_witness' && witness?.kind !== 'approval_replay_automation') || witness.runId !== caller.runId
     || witness.actionRequestId !== context?.actionRequestId) return {};
-  const origin = witness.admission.run.origin;
-  if (origin.kind !== 'automation' || origin.automationId !== caller.automationId
-    || origin.cause?.kind !== 'trigger' || origin.cause.triggerKind !== 'pluginEvent') return {};
-  const event = origin.cause.evidence.eventRef;
+  const trigger = readWorkflowPluginTriggerEvent(witness.admission.run);
+  if (!trigger || trigger.automationId !== caller.automationId) return {};
+  const { event } = trigger;
   const values = witness.admission.accepted.triggerEventValues;
+  if (values === undefined) return {};
   return { readAcceptedWorkflowTriggerEventValue: path => readWorkflowTriggerEventValueV1(values, { kind: 'trigger_event', event, path: [...path] }) };
 }
 
 export function workflowActionUsesStepAdmissionWitness(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): boolean {
-  return accepted.approvedOperation !== undefined || (run.origin.kind === 'automation'
-    && run.origin.cause?.kind === 'trigger' && run.origin.cause.triggerKind === 'pluginEvent'
-    && (accepted.triggerEventValues?.length ?? 0) > 0);
+  return accepted.approvedOperation !== undefined || ((accepted.triggerEventValues?.length ?? 0) > 0
+    && readWorkflowPluginTriggerEvent(run) !== undefined);
 }
 
 function parseWorkflowActionRequestId(

@@ -37,7 +37,8 @@ import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorization
 import { rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { timeApprovalPhase, withApprovalActionTrace } from './webLatencyTrace';
 import { createCredentialedWorkflowActionAdmissionReader, createCredentialedWorkflowRunEncryptionResolver,
-  readWorkflowActionInvocationEffect, type createWorkflowActionAdmissionReader } from '../workflows/workflowActionAdmission';
+  projectWorkflowApprovalReplayAdmission, readWorkflowActionInvocationEffect,
+  type WorkflowApprovalReplayAdmission, type createWorkflowActionAdmissionReader } from '../workflows/workflowActionAdmission';
 import type { WorkflowDiscussionModelReservationCustody } from '../workflows/recovery';
 import { createWorkflowRunStorageClient } from '../workflows/workflowRunStorageClient';
 
@@ -68,6 +69,7 @@ export type DaemonApprovalExecutionOriginCurrentness = (args: Readonly<{
   signal?: AbortSignal;
   reportStale?: (reason: DaemonApprovalExecutionOriginStaleReason) => void;
   onWorkflowRequesterAdmitted?: (requester: AdmittedWorkflowApprovalRequester) => void;
+  onWorkflowStepAdmission?: (admission: WorkflowApprovalReplayAdmission) => void;
   onVerifiedDaemonReplayHome?: (homeId: string) => void;
 }>) => Promise<boolean>;
 
@@ -153,7 +155,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
   now?: () => number;
 }>): DaemonApprovalExecutionOriginCurrentness {
   const now = input.now ?? Date.now;
-  return async ({ origin, request, actionInput, signal, reportStale, onWorkflowRequesterAdmitted, onVerifiedDaemonReplayHome }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
+  return async ({ origin, request, actionInput, signal, reportStale, onWorkflowRequesterAdmitted, onWorkflowStepAdmission, onVerifiedDaemonReplayHome }) => withApprovalActionTrace(request ? 'approval.request.decide' : origin.actionId,
     () => timeApprovalPhase('approval.origin.currentness', async () => {
     const phase = <T>(name: string, read: () => T | Promise<T>): Promise<T> =>
       timeApprovalPhase(`approval.origin.${name}`, read);
@@ -172,6 +174,11 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       const approved = readWorkflowActionInvocationEffect({ kind: 'action', actionId,
         input: request?.v === 2 ? request.actionArgs : actionInput });
       return effect && approved && effect.actionId === approved.actionId ? { admission, effect, approved } : null;
+    };
+    const carryApprovedAutomation = (approved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>) => {
+      if (!onWorkflowStepAdmission) return;
+      const admission = projectWorkflowApprovalReplayAdmission(approved.admission, origin.requestId);
+      if (admission) onWorkflowStepAdmission(admission);
     };
     try {
       // Descriptive PAT ids from legacy API approvals are never sufficient to
@@ -306,6 +313,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
             // only its accepted ceiling, never fresh authority over its operands.
             if (origin.callerPermissionMode === undefined || !doesCurrentPermissionModeAdmitApprovedMode(origin,
               approved.admission.accepted.authorization.admittedPermissionCeiling)) return stale('permission_changed');
+            if (sameStrictJsonValue(approved.effect.input, approved.approved.input)) carryApprovedAutomation(approved);
           }
           return current();
         }
@@ -413,15 +421,18 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         if (token.expiresAt !== null && Date.parse(token.expiresAt) <= now()) return stale('credential_expired');
       }
       // Any admitted Run principal replays with its Run's requester custody, as its live steps do.
-      if (onWorkflowRequesterAdmitted && origin.caller.kind === 'workflowRun'
+      if ((onWorkflowRequesterAdmitted || onWorkflowStepAdmission) && origin.caller.kind === 'workflowRun'
         && !externalAuthorization && origin.accountId && origin.machineId && origin.serverIdentityId && request?.v === 2) {
         const runId = origin.caller.runId;
         const approved = await readApprovedWorkflowInvocation(runId, { runtimeAccountId: origin.accountId,
           actionCaller: origin.caller, executionRunWorkflowRunId: runId }, request.actionId);
-        if (approved?.admission.run.machineId === origin.machineId && sameStrictJsonValue(approved.effect.input, approved.approved.input)) {
-          onWorkflowRequesterAdmitted({ serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
-            accountId: origin.accountId, machineId: origin.machineId, runId, requestId: origin.requestId,
-            principal: origin.caller.authorization.principal.kind === 'host' ? 'host' : 'requester' });
+        if (approved && sameStrictJsonValue(approved.effect.input, approved.approved.input)) {
+          carryApprovedAutomation(approved);
+          if (approved.admission.run.machineId === origin.machineId) {
+            onWorkflowRequesterAdmitted?.({ serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,
+              accountId: origin.accountId, machineId: origin.machineId, runId, requestId: origin.requestId,
+              principal: origin.caller.authorization.principal.kind === 'host' ? 'host' : 'requester' });
+          }
         }
       }
       return current();

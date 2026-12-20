@@ -1109,8 +1109,12 @@ In unreleased 0.3 source, Triage's
 owner to workflows without creating a Session or starting reviewers. Its saved
 input retains the selected source, credential reference and workspace; each
 invocation reads the exact entry through `entries/reobserve-v1` and requires
-the occurrence's `expectedHeadSha`. A moved head returns `revisionMismatch`
-before setup, rather than substituting the latest head. Preparation retains the
+the admitted `expectedHeadSha`. Scheduled Runs use the review target accepted
+at admission and return `revisionMismatch` before setup if that head has moved.
+For plugin Events, the host reopens the accepted Run snapshot during durable
+approval replay and supplies the original event operand. Prepare returns
+`workflowTriggerWitnessUnavailable` if the event witness cannot be recovered.
+Preparation retains the
 source's currentness result, then uses the same final verifier and strict PR
 scope producer as manual review start and captures the pinned comparison.
 The prepared result carries that comparison and final-start continuation;
@@ -1143,8 +1147,10 @@ Each lifecycle occurrence supplies its provider-owned `reviewTarget`: the exact
 entry reference, locator and comparison source. Preparation reobserves that
 target through the saved configured source and retains the saved Connected
 Account and workspace selection. A later occurrence can therefore review a
-different PR without changing those saved choices. A changed head after the
-approval hold is refused before workspace preparation.
+different PR without changing those saved choices. When the occurrence supplies
+both comparison endpoints and a native revision, the provider verifies that
+admitted comparison even if a newer head is current. A head-only occurrence
+requires its head to remain current through preparation.
 Publication candidates come from the entry's admitted Review when present;
 publication remains the provider's separately approved selected-findings Action.
 GitHub supplies the reviewable PR lifecycle Event.

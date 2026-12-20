@@ -21,6 +21,8 @@ import { readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryptio
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 import { acquireWorkflowApprovalRequester } from '../workflows/requesterCustody';
+import { projectAutomationInvocationCaller, withWorkflowStepAdmissionWitness,
+  type WorkflowApprovalReplayAdmission } from '../workflows/workflowActionAdmission';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
@@ -212,6 +214,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       const approvalRequest = projectTargetApprovalRequest(approved);
       if (!approvalRequest) return targetActionReplayFailure('approval_invalid');
       let admittedWorkflowRequester: AdmittedWorkflowApprovalRequester | undefined;
+      let workflowAdmission: WorkflowApprovalReplayAdmission | undefined;
       const currentness = await classifyApprovalExecutionOriginCurrentness({
         check: async reportStale => {
           preparedSource = await prepareRequesterSource(origin, signal);
@@ -225,6 +228,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             request: approvalRequest,
             reportStale,
             onWorkflowRequesterAdmitted: requester => { admittedWorkflowRequester = requester; },
+            onWorkflowStepAdmission: admission => { workflowAdmission = admission; },
             ...(signal ? { signal } : {}),
           })) return false;
           // Home verified the original switched leaf. Replay can now open its
@@ -408,8 +412,12 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               actionId: 'action.invoke', input: { action, input: approved.input }, context: replayContext,
               ...(personReviewed ? { reviewAdmitted: true as const } : {}),
             });
-            const approvalContext = restoreApprovalAutomaticContextV1(approved, approved.qualifiedActionId,
+            const restored = restoreApprovalAutomaticContextV1(approved, approved.qualifiedActionId,
               replayContext, context?.actionAutomationPort);
+            const approvalContext = workflowAdmission ? withWorkflowStepAdmissionWitness({
+              ...restored, actionRequestId: origin.requestId,
+            }, workflowAdmission) : restored;
+            const caller = workflowAdmission?.caller ?? projectAutomationInvocationCaller(origin.caller);
             const observe = input.observePluginExecution;
             const decidingRequester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
             const replayRequester = readRequesterAccountActionContext(approvalContext.externalActionExecutionAuthorization);
@@ -448,6 +456,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
                 ...(observePluginExecution ? { observePluginExecution } : {}),
                 surface: requestedSurface,
                 invocationSurface: requestedSurface,
+                ...(caller ? { caller } : {}),
                 initiatingActionCaller: origin.caller,
                 ...(externalActionContext ? { externalActionContext } : {}),
                 ...(replayPlacement.defaultSessionId === undefined

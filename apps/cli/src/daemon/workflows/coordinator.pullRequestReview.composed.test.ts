@@ -3,7 +3,9 @@ import { isPluginError } from '@happier-dev/plugin-sdk';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
-import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { ApprovalRequestV2Schema, SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol';
 import { compileActionInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
@@ -24,7 +26,9 @@ import { createWorkflowAccountRunActionOwner, sealWorkflowAcceptedSnapshotStored
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { projectWorkflowTriggerEventInvocationBinding } from './workflowActionAdmission';
+import { createWorkflowActionAdmissionReader, projectAutomationInvocationCaller, projectWorkflowTriggerEventInvocationBinding,
+  withWorkflowStepAdmissionWitness, type WorkflowApprovalReplayAdmission } from './workflowActionAdmission';
+import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '../externalActions/daemonExternalActionTargetResolver';
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { createTargetActionExecutor, type TargetActionCurrentIntentRequest, type TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
@@ -58,11 +62,13 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
   prepareApproval?: Readonly<{
     request: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
     observe: () => Promise<ActionExecuteResult>;
+    policy?: ActionsSettingsV1;
   }>;
 }>) {
   const reviews: unknown[] = [];
   const preparations: unknown[] = [];
   const preparationResults: unknown[] = [];
+  const approvalReplayContexts: ActionExecutorContext[] = [];
   const source = await createTriagePullRequestReviewActionTestkit({
     baseRules: options?.baseRules,
     ...(options?.manual ? { manualCheckout: {
@@ -96,7 +102,8 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
     occurrenceSignal: new AbortController().signal, isCurrent: () => true });
   const createPrepareTarget = (input: ReturnType<typeof projectNativeJsonValueForTransport>,
     requestCurrentIntent: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>,
-    policy: ActionsSettingsV1 = normalizeActionsSettingsV1(undefined)) =>
+    policy: ActionsSettingsV1 = normalizeActionsSettingsV1(undefined),
+    invocationContext?: Parameters<typeof source.invoke>[2]) =>
     createTargetActionExecutor({
       resolve: () => ({
         qualifiedId: prepareActionId,
@@ -117,15 +124,13 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
       }),
       requestCurrentIntent,
       invoke: async admitted => ({ status: 'executed', value: await source.invoke(admitted.localId,
-        projectNativeJsonValueForTransport(admitted.input)) }),
+        projectNativeJsonValueForTransport(admitted.input), invocationContext) }),
     });
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
     listContributedActionDefinitions: list, readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
     invokeContributedAction: async request => {
       let input = projectNativeJsonValueForTransport(request.input);
-      const workflow = request.context.actionCaller;
-      const caller = workflow?.kind === 'workflowRun' && workflow.automation
-        ? { kind: 'automationRun' as const, runId: workflow.runId, ...workflow.automation } : undefined;
+      const caller = projectAutomationInvocationCaller(request.context.actionCaller);
       if (request.action.localId === prepareDeclaration.id) {
         if (options?.replacePrepareOccurrence) {
           const operand = TriagePreparePullRequestReviewInputV1Schema.parse(input);
@@ -143,7 +148,8 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
         }
         preparations.push(input);
         if (options?.prepareApproval) {
-          const execution = await createPrepareTarget(input, options.prepareApproval.request).execute({
+          approvalReplayContexts.push(request.context);
+          const execution = await createPrepareTarget(input, options.prepareApproval.request, options.prepareApproval.policy).execute({
             pluginId: PLUGIN_MANIFEST.id, localId: prepareDeclaration.id, input, surface: 'agent', invocationAuthority: 'account_automation',
           });
           if (execution.status !== 'deferred') throw new Error(`Expected deferred Prepare, received ${execution.status}`);
@@ -209,7 +215,7 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
           return action ? freezeWorkflowActionContractV1(action) : null;
         } } });
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
-    return { ...accepted.snapshot, runId };
+    return { ...accepted.snapshot, runId, ...(scheduled ? { automationCause: cause } : {}) };
   };
   const admitted = async (runId: string, authorAssociation: string, headSha = TESTKIT_OBSERVED_REVISION.headSha, number = 17,
     action: typeof SCM_HOSTING_PULL_REQUEST_LIFECYCLE_ACTIONS_V1[number] = 'opened', catalog = false,
@@ -248,14 +254,20 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
       } } } }, catalogSource?.definition ?? definition, inputs, undefined, false, automation,
       automation && catalogSource?.kind === 'catalog' ? { kind: 'catalog', ref: catalogSource.ref, version: catalogSource.version } : undefined);
   };
-  const manualPreparation = (runId: string) => {
+  const manualPreparation = (runId: string, scheduled = false) => {
     const [lifecycle] = definition.blocks;
     const author = lifecycle?.kind === 'if' ? lifecycle.then[0] : undefined;
     const prepare = author?.kind === 'if' ? author.then[0] : undefined;
     if (prepare?.kind !== 'action') throw new Error('Missing PR preparation Action');
-    return materialize(runId, { kind: 'user' }, { ...definition, blocks: [prepare] });
+    if (!scheduled) return materialize(runId, { kind: 'user' }, { ...definition, blocks: [prepare] });
+    const { ruleOccurrence: _event, ...input } = prepare.input;
+    return materialize(runId, { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('No Agent step'); } },
+      { ...definition, blocks: [{ ...prepare, input: { ...input,
+        reviewTarget: { kind: 'literal', value: projectNativeJsonValueForTransport(reviewTarget) },
+        expectedHeadSha: { kind: 'literal', value: TESTKIT_OBSERVED_REVISION.headSha },
+      } }] }, inputs, undefined, true);
   };
-  return { source, reviews, preparations, preparationResults, action, ...newRun(), newRun, admitted, inputs, manualPreparation, createPrepareTarget,
+  return { source, reviews, preparations, preparationResults, approvalReplayContexts, action, ...newRun(), newRun, admitted, inputs, manualPreparation, createPrepareTarget,
     manual: (runId: string, pullRequest: string, inSession: boolean, scheduled = false) =>
       materialize(runId, scheduled ? { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('No Agent step'); } }
         : { kind: 'user' }, resolveBuiltinWorkflowDefinitionV1('review-pull-request')!.definition,
@@ -298,7 +310,7 @@ function createDurablePrWorkflow(
     normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('Plain Account requires no keys'); },
     definitions: { get: async () => { throw new Error('The accepted snapshot owns the Run definition'); } },
   });
-  return { runId, storage, reader, claim: async (attempt: number) => {
+  return { runId, storage, reader, accountId, resolveEncryption, claim: async (attempt: number) => {
     if (storage.run().state === 'queued') {
       // The storage fixture stands in for Home's new claim after an accepted Retry.
       await storage.execute({ operation: 'transition', runId, parentAttempt: attempt, state: 'claimed',
@@ -466,6 +478,111 @@ describe('PR review automation through the workflow coordinator', () => {
         output: expect.objectContaining({ artifactId: 'pr-prepare-approval' }),
       }),
     }));
+  });
+
+  it('prepares the selected pull request after approval on a scheduled automation without an event', async () => {
+    const approval = createPrepareApprovalTransport();
+    const policy = setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined),
+      actionId: `${PLUGIN_MANIFEST.id}/actions/${TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1}`,
+      surface: 'agent', approvalRequired: true });
+    const h = await createPrWorkflow({ prepareApproval: { ...approval, policy } });
+    const accepted = await h.manualPreparation('scheduled-selected-pr', true);
+    const running = h.coordinator.run(accepted);
+    try {
+      const held = await Promise.race([approval.requested, running]);
+      if (!('action' in held)) throw new Error(`Prepare did not request approval: ${JSON.stringify(held)}`);
+      await Promise.race([approval.observed, running]);
+      expect(h.source.prepareInputs).toEqual([]);
+      const caller = projectAutomationInvocationCaller(h.approvalReplayContexts.at(-1)?.actionCaller);
+      expect(caller?.cause).toMatchObject({ kind: 'trigger', triggerKind: 'schedule' });
+      const input = projectNativeJsonValueForTransport(held.action.input);
+      const result = await h.createPrepareTarget(input, async () => ({ status: 'approved', fingerprint: held.fingerprint }), policy, { caller })
+        .execute({ pluginId: held.action.pluginId, localId: held.action.localId, input,
+          surface: 'agent', invocationAuthority: 'account_automation' });
+      expect(result).toMatchObject({ status: 'executed', value: { status: 'prepared' } });
+      if (result.status !== 'executed') throw new Error('Prepare approval did not execute');
+      approval.settle({ ok: true, result: result.value });
+      expect(await running).toMatchObject({ state: 'succeeded' });
+      expect(h.source.prepareInputs).toEqual([expect.objectContaining({
+        observed: expect.objectContaining({ headSha: TESTKIT_OBSERVED_REVISION.headSha }),
+      })]);
+    } finally {
+      approval.settle({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' });
+      await running;
+    }
+  });
+
+  it('reopens the persisted plugin Event operand for approved Prepare after the live head moves', async () => {
+    const approval = createPrepareApprovalTransport();
+    const policy = setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined),
+      actionId: `${PLUGIN_MANIFEST.id}/actions/${TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1}`,
+      surface: 'agent', approvalRequired: true });
+    const h = await createPrWorkflow({ prepareApproval: { ...approval, policy } });
+    const first = TESTKIT_OBSERVED_REVISION;
+    const accepted = await h.admitted('approved-event-pr', 'internal', first.headSha, 17, 'opened', false, first.baseSha, true);
+    const durable = createDurablePrWorkflow(accepted, h.action, pluginEventCause);
+    const running = durable.claim(0);
+    try {
+      const held = await Promise.race([approval.requested, running]);
+      if (!('action' in held)) throw new Error(`Prepare did not request approval: ${JSON.stringify(held)}`);
+      await Promise.race([approval.observed, running]);
+      const liveContext = h.approvalReplayContexts.at(-1);
+      const invocation = { action: { pluginId: held.action.pluginId, localId: held.action.localId }, input: held.action.input };
+      const approvalMachineId = 'machine-b';
+      const origin = buildApprovalExecutionOriginV1({ actionId: 'action.invoke', input: invocation, targetSessionId: null,
+        context: { ...liveContext, surface: 'agent', authority: 'account_automation', runtimeAccountId: durable.accountId,
+          serverId: 'server', serverIdentityId: 'home', executionRunTargetMachineId: approvalMachineId } });
+      if (!origin) throw new Error('Missing durable Prepare approval origin');
+      const stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId: 'action.invoke', actionArgs: invocation,
+        executionOriginV1: origin, summary: 'Prepare the pull request' })));
+      const replayOrigin = stored.executionOriginV1;
+      if (!replayOrigin) throw new Error('Missing stored Prepare approval origin');
+      expect(replayOrigin.caller.kind).toBe('workflowRun');
+      const replayContext = { actionCaller: replayOrigin.caller, actionRequestId: replayOrigin.requestId,
+        executionRunWorkflowRunId: durable.runId, runtimeAccountId: durable.accountId };
+      const currentness = createDaemonApprovalExecutionOriginCurrentness({ accountId: durable.accountId,
+        serverId: 'server', machineId: approvalMachineId, listAccountApiTokens: async () => ({ tokens: [] }),
+        isAccountCurrent: async () => true,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: approvalMachineId }),
+        resolveCurrentSessionAgentSpawnPolicyV1: async () => SessionAgentSpawnPolicyV1StrictSchema.parse({}),
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'token', encryption: null } }),
+        readWorkflowActionAdmission: createWorkflowActionAdmissionReader({ nativeAccountId: durable.accountId,
+          storage: durable.storage, resolveEncryption: durable.resolveEncryption }),
+      });
+      let step: WorkflowApprovalReplayAdmission | undefined;
+      const stale: string[] = [];
+      const isCurrent = await currentness({ origin: replayOrigin, request: stored,
+        reportStale: reason => { stale.push(reason); }, onWorkflowRequesterAdmitted: () => {},
+        onWorkflowStepAdmission: witness => { step = witness; } });
+      expect(isCurrent, stale.join(', ')).toBe(true);
+      expect(step).toBeDefined();
+      if (step === undefined) throw new Error('The receiver did not recover the accepted Event witness');
+      const { caller } = step;
+      expect(caller.cause).toMatchObject({ kind: 'trigger', triggerKind: 'pluginEvent' });
+      const input = projectNativeJsonValueForTransport(held.action.input);
+      expect(await h.source.invoke(held.action.localId, input, { caller })).toMatchObject({
+        status: 'refused', reason: 'workflowTriggerWitnessUnavailable',
+      });
+      expect(await h.source.invoke(held.action.localId, input, {
+        caller, readAcceptedWorkflowTriggerEventValue: () => undefined,
+      })).toMatchObject({ status: 'refused', reason: 'workflowTriggerWitnessUnavailable' });
+      expect(h.source.prepareInputs).toEqual([]);
+      h.source.setRevision({ ...first, baseSha: 'b'.repeat(40), headSha: 'e'.repeat(40), nativeRevision: 'e'.repeat(40) });
+      const result = await h.createPrepareTarget(input, async () => ({ status: 'approved', fingerprint: held.fingerprint }), policy,
+        { caller, ...projectWorkflowTriggerEventInvocationBinding(withWorkflowStepAdmissionWitness(replayContext, step), caller) })
+        .execute({ ...invocation.action, input, surface: 'agent', invocationAuthority: 'account_automation' });
+      expect(result).toMatchObject({ status: 'executed', value: { status: 'prepared' } });
+      if (result.status !== 'executed') throw new Error('Prepare approval did not execute');
+      approval.settle({ ok: true, result: result.value });
+      expect(await running).toMatchObject({ state: 'succeeded' });
+      expect(h.source.prepareInputs).toEqual([expect.objectContaining({ observed: expect.objectContaining({
+        baseSha: first.baseSha, headSha: first.headSha, pinnedOccurrence: true,
+      }) })]);
+    } finally {
+      approval.settle({ ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' });
+      await running;
+    }
   });
 
   it('holds Prepare under Ask, rejects a moved head and dispatches the approved operand once on a fresh Run', async () => {

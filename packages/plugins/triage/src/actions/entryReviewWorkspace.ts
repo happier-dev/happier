@@ -371,16 +371,18 @@ export function createTriagePreparePullRequestReviewActionHandler(): ActionHandl
         if (!selectedPrepareInputMatchesRequest(input.prepareReviewWorkspaceSelection, input.request)) {
             return { v: 1, status: 'refused', reason: 'sourceMismatch' };
         }
-        let target = input.reviewTarget;
+        const target = input.reviewTarget;
         let pinned: Omit<TriageVerifyReviewWorkspaceInputV1['observed'], 'observedAtMs'> | undefined;
-        if (context.caller?.kind === 'automationRun') {
-            const admitted = TriagePullRequestReviewTargetV1Schema.safeParse(context.readAcceptedWorkflowTriggerEventValue?.(['reviewTarget']));
+        const caller = context.caller;
+        if (caller?.kind === 'automationRun' && caller.cause.kind === 'trigger' && caller.cause.triggerKind === 'pluginEvent') {
+            const occurrenceTarget = context.readAcceptedWorkflowTriggerEventValue?.(['reviewTarget']);
+            if (occurrenceTarget === undefined) return { v: 1, status: 'refused', reason: 'workflowTriggerWitnessUnavailable' };
+            const admitted = TriagePullRequestReviewTargetV1Schema.safeParse(occurrenceTarget);
             if (!admitted.success || !pluginJsonValuesEqual(projectNativeJsonValueForTransport(admitted.data),
-                projectNativeJsonValueForTransport(input.reviewTarget))) {
+                projectNativeJsonValueForTransport(target))) {
                 return { v: 1, status: 'refused', reason: 'revisionMismatch' };
             }
-            target = admitted.data;
-            const { comparisonSource, occurrenceNativeRevision } = target;
+            const { comparisonSource, occurrenceNativeRevision } = admitted.data;
             if (comparisonSource.kind !== 'pullRequest') return { v: 1, status: 'refused', reason: 'revisionMismatch' };
             const { baseOid, headOid } = comparisonSource.locator;
             if (headOid === undefined || headOid !== input.expectedHeadSha) return { v: 1, status: 'refused', reason: 'revisionMismatch' };

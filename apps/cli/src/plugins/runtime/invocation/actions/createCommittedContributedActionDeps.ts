@@ -40,6 +40,7 @@ import type { ManagedProviderOperationAuthority, ManagedProviderOperationAuthori
 import type { AdmittedManagedProviderOperationExecutionRequest } from './managedProviderCustody';
 import { projectContributedActionFailure } from './contributedActionFailure';
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectAutomationInvocationCaller } from '@/daemon/workflows/workflowActionAdmission';
 
 function projectDefinition(definition: ResolvedActionDefinition, identity: NonNullable<ResolvedActionContribution['identity']>,
   subjectKinds: readonly PluginAutomationSubjectKindDeclarationV1[]): ActionDefinitionV1 {
@@ -162,13 +163,8 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
   return async ({ action, input: actionInput, clientId, messageActionReference, context, approvalExecutionOrigin, requiredDangerLevel, resolveEnvironmentApprovalScope, signal }) => {
     const { mountedSelectedActionInput, ...approvalContext } = context;
     const initiatingCaller = context.actionCaller;
-    const automationCaller = initiatingCaller?.kind === 'workflowRun' ? initiatingCaller.automation : undefined;
     // Keep Workflow authorization on the host. The plugin receives the Automation occurrence in its existing SDK shape.
-    const caller = input.inheritedInvocation?.caller
-      ?? (initiatingCaller?.kind === 'automationRun' ? initiatingCaller
-        : initiatingCaller?.kind === 'workflowRun' && automationCaller
-          ? { kind: 'automationRun' as const, runId: initiatingCaller.runId, ...automationCaller }
-          : undefined);
+    const caller = input.inheritedInvocation?.caller ?? projectAutomationInvocationCaller(initiatingCaller);
     const expectedContributorOccurrenceId = context.expectedContributedActionOccurrenceId;
     // Default-only markers select native confirmation policy; only a bound
     // digest carries Account relay consent for this exact invocation.
