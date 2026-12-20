@@ -625,9 +625,10 @@ describe('Channels collection declarations', () => {
     })).toBe(false);
   });
 
-  it('declares no Account-mode identity tags in either static Collection contract', () => {
+  it('declares only the channel-state row id as an Account-mode identity tag', () => {
+    // V36 (29f80511b9a) tags the row id so Account-only PR links can be found by identity.
     const expectedIdentityFields = [
-      { id: 'channel-state', identityFields: [] },
+      { id: 'channel-state', identityFields: ['id'] },
       { id: 'channel-deliveries', identityFields: [] },
     ];
 
@@ -837,8 +838,8 @@ describe('Channels collection declarations', () => {
       },
     } as const;
 
-    expect(CHANNEL_STATE_COLLECTION.schemaVersion).toBe(35);
-    expect(CHANNEL_STATE_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]);
+    expect(CHANNEL_STATE_COLLECTION.schemaVersion).toBe(36);
+    expect(CHANNEL_STATE_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]);
     expect(JSON.parse(JSON.stringify(CHANNEL_ACCOUNT_COLLECTION_DECLARATIONS)))
       .toEqual(CHANNEL_ACCOUNT_COLLECTION_DECLARATIONS);
     expect(staticDeclaration?.migrations).toEqual([{
@@ -921,6 +922,8 @@ describe('Channels collection declarations', () => {
       id: 'channel-state-v33-to-v34', fromSchemaVersion: 33, toSchemaVersion: 34,
     }, {
       id: 'channel-state-v34-to-v35', fromSchemaVersion: 34, toSchemaVersion: 35,
+    }, {
+      id: 'channel-state-v35-to-v36', fromSchemaVersion: 35, toSchemaVersion: 36,
     }]);
     expect(staticDeclaration).not.toHaveProperty('migrations.0.migrate');
     expect(censusPayload?.required).toContain('conflict');

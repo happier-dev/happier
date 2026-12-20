@@ -417,6 +417,9 @@ it.each([
     { id: 'channel-state', version: 24, sourceDigest: '5EY3qVdZqSlCS_M08QWkvHIIhCYdvSvT437gTs6KSQY' },
     { id: 'channel-state', version: 25, sourceDigest: 'EZyGXIly0PceYly_04z5X8YSFZoSnHBm2hTnvA0M1KM' },
     { id: 'channel-state', version: 27, sourceDigest: 'bkg1yytSkIddrEhcXZpxgh5AbhKchGTDbx1b-tslGb4' },
+    // A second V35 digest shipped from 2453183059b, so an Account holding this one
+    // is served only by a later schemaVersion.
+    { id: 'channel-state', version: 35, sourceDigest: '-usJb89CwB_XgVXXsBvxBfetKgHL7uCFwOUfFA-C7b8' },
 ])('promotes a stored V$version $id row on Collection demand', async ({ id, version, sourceDigest }) => {
     const bundled = PluginManifestV2Schema.parse(readIndexedBundledDeclarationManifest(new URL('../../../../assets/bundled-plugin-manifests/channels.json', import.meta.url)));
     const manifest = PluginManifestV2Schema.parse(CHANNELS_MANIFEST);

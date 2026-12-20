@@ -1335,6 +1335,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionTransferUnknownDescription": "Die Verbindung wurde möglicherweise bereits übertragen. Aktualisiere ihre verbindlichen Details, bevor du über das weitere Vorgehen entscheidest.",
   "plugins.channels.surface.connectionTransferUnknownTitle": "Die Übertragung der Verbindung konnte nicht bestätigt werden",
   "plugins.channels.surface.connectionTransferWith": "Übertragen mit",
+  "plugins.channels.surface.contractConflict": "Deine Channels-Daten sind weiterhin gespeichert, aber eine andere Happier-Version hat sie in einem Format gespeichert, das diese Version nicht lesen kann. Dafür ist eine korrigierte Happier-Version nötig; nur diesen Computer zu aktualisieren, hilft möglicherweise nicht.",
   "plugins.channels.surface.currentPolicy": "Aktuelle Verbindungsrichtlinie",
   "plugins.channels.surface.day": "Tag",
   "plugins.channels.surface.days": "Tage",

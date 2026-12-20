@@ -537,6 +537,7 @@
   "plugins.channels.surface.providerPluginId": "ID do plug-in do provedor",
   "plugins.channels.surface.selectedMachineId": "ID da máquina selecionada",
   "plugins.channels.surface.updateRequired": "Atualize o Happier nesta máquina para gerenciar as conexões dela.",
+  "plugins.channels.surface.contractConflict": "Os seus dados do Channels continuam guardados, mas outra versão do Happier guardou-os num formato que esta versão não consegue ler. É necessária uma versão corrigida do Happier; atualizar apenas esta máquina pode não resolver.",
   "plugins.channels.surface.updateUnavailableTitle": "A edição não está disponível durante a exclusão",
   "plugins.channels.surface.updateUnavailableDescription": "Esta conexão está reconciliando seu estado de parada ou exclusão. Atualize para seu status atual.",
   "plugins.channels.surface.enabledPolicy": "Habilitado",

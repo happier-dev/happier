@@ -1335,6 +1335,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionTransferUnknownDescription": "La connexió pot ja haver estat transferida. Reinicia les seves detalls autoritzats abans de decidir què fer al següent.",
   "plugins.channels.surface.connectionTransferUnknownTitle": "No es pot confirmar la transferència de connexió",
   "plugins.channels.surface.connectionTransferWith": "Transferir amb",
+  "plugins.channels.surface.contractConflict": "Les dades de Channels continuen desades, però una altra versió de Happier les va desar en un format que aquesta versió no pot llegir. Cal una versió corregida de Happier; actualitzar només aquesta màquina potser no ho resol.",
   "plugins.channels.surface.currentPolicy": "Política de connexió actual",
   "plugins.channels.surface.day": "dia",
   "plugins.channels.surface.days": "dies",

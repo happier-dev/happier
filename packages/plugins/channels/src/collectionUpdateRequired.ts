@@ -2,14 +2,19 @@ import { isPluginError, type PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountCollectionDefinition, PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 
-/** Content-free status shared by supervisor diagnostics and connections-v1. */
+/**
+ * Content-free status shared by supervisor diagnostics and connections-v1.
+ * A contract conflict carries no recovery: both sides declare the same version,
+ * so only a corrected Channels release repairs it.
+ */
 export type ChannelsCollectionUpdateRequired = Readonly<{
   kind: 'updateRequired';
-  code: 'collection_update_required';
   collectionId: string;
   retryable: false;
-  recovery: 'updateHappierOnThisMachine';
-}>;
+}> & (
+  | Readonly<{ code: 'collection_update_required'; recovery: 'updateHappierOnThisMachine' }>
+  | Readonly<{ code: 'plugin_collection_contract_conflict' }>
+);
 
 /**
  * One admitted invocation's Collection access. A refused compiled contract
@@ -28,10 +33,13 @@ export function createChannelsCollectionAccess(
     try {
       return await operation();
     } catch (error) {
-      if (refusal === undefined && isPluginError(error) && error.code === 'collection_update_required') {
+      if (refusal === undefined && isPluginError(error)
+        && (error.code === 'collection_update_required' || error.code === 'plugin_collection_contract_conflict')) {
         const status: ChannelsCollectionUpdateRequired = Object.freeze({
-          kind: 'updateRequired', code: 'collection_update_required', collectionId,
-          retryable: false, recovery: 'updateHappierOnThisMachine',
+          kind: 'updateRequired', collectionId, retryable: false,
+          ...(error.code === 'collection_update_required'
+            ? { code: error.code, recovery: 'updateHappierOnThisMachine' } as const
+            : { code: 'plugin_collection_contract_conflict' } as const),
         });
         refusal = { status, error };
         onUpdateRequired?.(status, error);

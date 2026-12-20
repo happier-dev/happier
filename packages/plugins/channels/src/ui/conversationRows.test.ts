@@ -11,6 +11,7 @@ import {
   readChannelsPageLocation,
   parseBinding,
   parseConnection,
+  parseBindingsValue,
   parseConnectionsValue,
   type ChannelsConnection,
 } from './conversationRows.js';
@@ -236,7 +237,20 @@ describe('parseConnectionsValue', () => {
       retryable: false, recovery: 'updateHappierOnThisMachine',
     } satisfies ChannelsCollectionUpdateRequired;
     expect(parseConnectionsValue(JSON.parse(JSON.stringify({ status })))).toEqual({ kind: 'invalid', reason: 'updateRequired' });
+    const conflict = {
+      kind: 'updateRequired', code: 'plugin_collection_contract_conflict', collectionId: 'channel-state', retryable: false,
+    } satisfies ChannelsCollectionUpdateRequired;
+    expect(parseConnectionsValue(JSON.parse(JSON.stringify({ status: conflict })))).toEqual({ kind: 'invalid', reason: 'contractConflict' });
     expect(parseConnectionsValue({ status: { kind: 'somethingElse' } })).toEqual({ kind: 'invalid', reason: 'shape' });
     expect(parseConnectionsValue({ connections: [] })).toEqual({ kind: 'ready', connections: [] });
+  });
+
+  it('keeps the bindings Resource\'s typed refusal so Conversations names the real cause', () => {
+    const conflict = {
+      kind: 'updateRequired', code: 'plugin_collection_contract_conflict', collectionId: 'channel-state', retryable: false,
+    } satisfies ChannelsCollectionUpdateRequired;
+    expect(parseBindingsValue({ status: conflict })).toEqual({ kind: 'invalid', reason: 'contractConflict' });
+    expect(parseBindingsValue({ status: { ...conflict, code: 'collection_update_required', recovery: 'updateHappierOnThisMachine' } }))
+      .toEqual({ kind: 'invalid', reason: 'updateRequired' });
   });
 });

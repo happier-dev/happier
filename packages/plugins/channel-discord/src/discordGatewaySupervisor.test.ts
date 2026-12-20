@@ -269,12 +269,15 @@ function gatewaySocketUntilStopped(
 }
 
 describe('Discord Gateway supervisor', () => {
-  it('settles a Collection update refusal from the authoritative census for this generation', async () => {
+  it.each([
+    { code: 'collection_update_required', logged: { recovery: 'updateHappierOnThisMachine' } },
+    { code: 'plugin_collection_contract_conflict', logged: {} },
+  ] as const)('settles a $code Collection refusal from the authoritative census for this generation', async ({ code, logged }) => {
       vi.useFakeTimers();
       const controller = new AbortController();
       const supervisor = createDiscordGatewaySupervisor();
       const execute = vi.fn(async (action: Readonly<{ localId: string }>) => {
-        if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) throw new PluginError({ code: 'collection_update_required', retryable: false });
+        if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) throw new PluginError({ code, retryable: false });
         return { 'connection-1': snapshot() };
       });
       const context = backgroundContext({ actions: { execute }, connectedAccounts: {
@@ -291,7 +294,7 @@ describe('Discord Gateway supervisor', () => {
         expect(execute).toHaveBeenCalledTimes(initialReads);
         expect(context.services.logger.warn).toHaveBeenCalledExactlyOnceWith(
           '[Channels] Account Collection requires an update',
-          { code: 'collection_update_required', retryable: false, recovery: 'updateHappierOnThisMachine' },
+          { code, retryable: false, ...logged },
         );
       } finally { controller.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
     },

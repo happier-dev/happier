@@ -1248,6 +1248,12 @@ function parseResourceErrorMessage(
   t: Translate,
   subject: 'binding' | 'connection' = 'connection',
 ): string {
+  if (reason === 'contractConflict') {
+    return t('plugins.channels.surface.contractConflict', 'Your Channels data is still saved, but another Happier version saved it in a format this version can’t read. This needs a fixed Happier release; updating this machine alone may not help.');
+  }
+  if (reason === 'updateRequired') {
+    return t('plugins.channels.surface.updateRequired', 'Update Happier on this machine to manage its connections.');
+  }
   if (subject === 'binding') {
     if (reason === 'contentType') {
       return t('plugins.channels.surface.bindingsResourceContentTypeInvalid', 'The binding Resource did not return JSON.');
@@ -1259,9 +1265,6 @@ function parseResourceErrorMessage(
       return t('plugins.channels.surface.bindingsResourceShapeInvalid', 'The binding Resource has an unexpected shape.');
     }
     return t('plugins.channels.surface.bindingsResourceBindingInvalid', 'The binding Resource contains an invalid binding.');
-  }
-  if (reason === 'updateRequired') {
-    return t('plugins.channels.surface.updateRequired', 'Update Happier on this machine to manage its connections.');
   }
   if (reason === 'contentType') {
     return t('plugins.channels.surface.resourceContentTypeInvalid', 'The connection Resource did not return JSON.');

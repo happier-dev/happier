@@ -409,8 +409,13 @@ describe('Channels connections Resource invalidation', () => {
     expect(deliveries.observers.size).toBe(0);
   });
 
-  it.each(['channel-state', 'channel-deliveries'] as const)(
-    'projects the typed %s update requirement instead of an empty connections list', async collectionId => {
+  it.each([
+    { collectionId: 'channel-state', code: 'collection_update_required', recovery: { recovery: 'updateHappierOnThisMachine' } },
+    { collectionId: 'channel-deliveries', code: 'collection_update_required', recovery: { recovery: 'updateHappierOnThisMachine' } },
+    // Updating this machine isn't known to repair a same-version conflict, so the status names no recovery.
+    { collectionId: 'channel-state', code: 'plugin_collection_contract_conflict', recovery: {} },
+  ] as const)(
+    'projects the typed $collectionId $code refusal instead of an empty connections list', async ({ collectionId, code, recovery }) => {
       const state = new MemoryAccountCollection();
       const deliveries = new MemoryAccountCollection();
       await state.put(createCurrentConversationConnectionFixture({ connectionId: 'connection-1', authority: {
@@ -422,10 +427,10 @@ describe('Channels connections Resource invalidation', () => {
       } }), { expectedRevision: 'absent' });
       const refused = collectionId === 'channel-state' ? state : deliveries;
       vi.spyOn(refused, 'query').mockRejectedValue(new PluginError({
-        code: 'collection_update_required', retryable: false, message: 'private transport detail',
+        code, retryable: false, message: 'private transport detail',
       }));
       const unavailableHost = () => { throw new Error('This Resource reads Account storage only.'); };
-      const snapshot = JSON.parse(resourceText(await CONNECTIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+      await expect(CONNECTIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
         context: { kind: 'global' }, signal: new AbortController().signal,
         resources: {
           describe: unavailableHost, read: unavailableHost, watch: unavailableHost,
@@ -434,10 +439,8 @@ describe('Channels connections Resource invalidation', () => {
         readAction: unavailableHost, observeAction: unavailableHost,
         // The in-memory Collection is the persistent-storage boundary.
         accountStorage: { collection: (definition: { id: string }) => definition.id === 'channel-state' ? state : deliveries } as unknown as PluginAccountStorageScope,
-      }))));
-      expect(snapshot).toEqual({ status: {
-        kind: 'updateRequired', code: 'collection_update_required', collectionId,
-        retryable: false, recovery: 'updateHappierOnThisMachine',
+      })).then(text => JSON.parse(resourceText(text)))).resolves.toEqual({ status: {
+        kind: 'updateRequired', code, collectionId, retryable: false, ...recovery,
       } });
     },
   );

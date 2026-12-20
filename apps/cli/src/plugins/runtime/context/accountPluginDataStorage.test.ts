@@ -2152,6 +2152,20 @@ describe('Account plugin Data storage host', () => {
                 && result.reason.code === 'plugin_collection_contract_conflict')).toBe(true);
         });
 
+        it.each([
+            { claim: 'conflicting', response: { status: 409, data: { error: 'plugin_collection_contract_conflict', collectionId: 'session-links' } },
+                expected: { code: 'plugin_collection_contract_conflict', details: { collectionId: 'session-links' } } },
+            { claim: 'admitted', response: { status: 200, data: {} }, expected: { code: 'collection_update_required' } },
+        ])('names the real cause when a read is refused after a $claim writer claim', async ({ claim, response, expected }) => {
+            const bind = claimingHost({
+                resolveReleaseLessDeclaration: () => declaredManifest,
+                scopeKey: () => `refused-read-${claim}`,
+                post: async url => url === CLAIM_URL ? response
+                    : { status: 409, data: { error: 'collection_update_required' } },
+            });
+            await expect(bind().collection(collectionDefinition).get('task-1')).rejects.toMatchObject(expected);
+        });
+
         it('reads through server admission after a writer conflict while retaining the exact write refusal', async () => {
             const calls: string[] = [];
             const bind = claimingHost({

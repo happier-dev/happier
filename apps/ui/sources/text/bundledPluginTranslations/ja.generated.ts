@@ -1335,6 +1335,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionTransferUnknownDescription": "接続がすでに転送されている可能性があります。権威的な詳細を再読み込みしてから次にすべきことを決定する前に更新してください",
   "plugins.channels.surface.connectionTransferUnknownTitle": "接続転送の確認に失敗しました",
   "plugins.channels.surface.connectionTransferWith": "転送元",
+  "plugins.channels.surface.contractConflict": "Channels のデータは保存されたままですが、別のバージョンの Happier がこのバージョンでは読み取れない形式で保存しました。修正された Happier のリリースが必要です。このマシンを更新するだけでは解決しない場合があります。",
   "plugins.channels.surface.currentPolicy": "現在の接続ポリシー",
   "plugins.channels.surface.day": "日",
   "plugins.channels.surface.days": "日",

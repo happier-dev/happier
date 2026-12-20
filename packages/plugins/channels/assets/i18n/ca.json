@@ -537,6 +537,7 @@
   "plugins.channels.surface.providerPluginId": "Identificador del connector del proveïdor",
   "plugins.channels.surface.selectedMachineId": "ID de la màquina seleccionada",
   "plugins.channels.surface.updateRequired": "Actualitza Happier en aquesta màquina per gestionar-ne les connexions.",
+  "plugins.channels.surface.contractConflict": "Les dades de Channels continuen desades, però una altra versió de Happier les va desar en un format que aquesta versió no pot llegir. Cal una versió corregida de Happier; actualitzar només aquesta màquina potser no ho resol.",
   "plugins.channels.surface.updateUnavailableTitle": "L'edició no està disponible durant la supressió",
   "plugins.channels.surface.updateUnavailableDescription": "Aquesta connexió està conciliant el seu estat d'aturada o de supressió. Actualitza el seu estat actual.",
   "plugins.channels.surface.enabledPolicy": "Habilitat",

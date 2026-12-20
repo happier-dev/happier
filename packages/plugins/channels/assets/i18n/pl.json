@@ -537,6 +537,7 @@
   "plugins.channels.surface.providerPluginId": "Identyfikator wtyczki dostawcy",
   "plugins.channels.surface.selectedMachineId": "Wybrany identyfikator maszyny",
   "plugins.channels.surface.updateRequired": "Zaktualizuj Happier na tym komputerze, aby zarządzać jego połączeniami.",
+  "plugins.channels.surface.contractConflict": "Twoje dane Channels są nadal zapisane, ale inna wersja Happier zapisała je w formacie, którego ta wersja nie potrafi odczytać. Potrzebne jest poprawione wydanie Happier; samo zaktualizowanie tej maszyny może nie wystarczyć.",
   "plugins.channels.surface.updateUnavailableTitle": "Podczas usuwania nie można edytować",
   "plugins.channels.surface.updateUnavailableDescription": "To połączenie uzgadnia swój stan zatrzymania lub usunięcia. Odśwież, aby wyświetlić bieżący stan.",
   "plugins.channels.surface.enabledPolicy": "Włączony",

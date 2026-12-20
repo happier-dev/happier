@@ -101,15 +101,18 @@ export type ParsedConnections =
   | Readonly<{ kind: 'ready'; connections: readonly ChannelsConnection[] }>
   | Readonly<{
     kind: 'invalid';
-    /** `updateRequired`: the Resource's own typed status (this machine must update before it can read connections). */
-    reason: 'contentType' | 'invalidJson' | 'shape' | 'connection' | 'updateRequired';
+    /**
+     * The Resource's own typed status. `updateRequired`: this machine must update before it can read connections.
+     * `contractConflict`: the Account saved the same data version in another format, which updating this machine alone may not repair.
+     */
+    reason: 'contentType' | 'invalidJson' | 'shape' | 'connection' | 'updateRequired' | 'contractConflict';
   }>;
 
 export type ParsedBindings =
   | Readonly<{ kind: 'ready'; bindings: readonly ChannelsBinding[] }>
   | Readonly<{
     kind: 'invalid';
-    reason: 'contentType' | 'invalidJson' | 'shape' | 'binding';
+    reason: 'contentType' | 'invalidJson' | 'shape' | 'binding' | 'updateRequired' | 'contractConflict';
   }>;
 
 /**
@@ -331,10 +334,8 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
 
 /** The Resource producer owns its row schema; this is a fail-closed UI boundary parser. */
 export function parseConnectionsValue(decoded: unknown): ParsedConnections {
-  if (isRecord(decoded) && isRecord(decoded.status) && decoded.status.kind === 'updateRequired'
-    && decoded.status.code === 'collection_update_required') {
-    return { kind: 'invalid', reason: 'updateRequired' };
-  }
+  const refused = parseCollectionRefusal(decoded);
+  if (refused !== undefined) return { kind: 'invalid', reason: refused };
   if (!isRecord(decoded) || !Array.isArray(decoded.connections)) {
     return { kind: 'invalid', reason: 'shape' };
   }
@@ -468,7 +469,17 @@ export function parseBinding(value: unknown): ChannelsBinding | undefined {
   };
 }
 
+/** The typed Collection refusal a Channels Resource returns in place of its rows (collectionUpdateRequired.ts). */
+function parseCollectionRefusal(decoded: unknown): 'updateRequired' | 'contractConflict' | undefined {
+  if (!isRecord(decoded) || !isRecord(decoded.status) || decoded.status.kind !== 'updateRequired') return undefined;
+  if (decoded.status.code === 'collection_update_required') return 'updateRequired';
+  if (decoded.status.code === 'plugin_collection_contract_conflict') return 'contractConflict';
+  return undefined;
+}
+
 export function parseBindingsValue(decoded: unknown): ParsedBindings {
+  const refused = parseCollectionRefusal(decoded);
+  if (refused !== undefined) return { kind: 'invalid', reason: refused };
   if (!isRecord(decoded) || !Array.isArray(decoded.bindings)) {
     return { kind: 'invalid', reason: 'shape' };
   }

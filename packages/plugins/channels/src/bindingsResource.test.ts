@@ -6,6 +6,7 @@ import {
   MAX_CONVERSATION_CONNECTION_ID_ASCII_BYTES,
   MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS,
 } from '@happier-dev/channels-protocol/v1';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -192,6 +193,15 @@ describe('Channels bindings Resource', () => {
     expect(serialized).not.toContain('recipe-sensitive');
     expect(serialized).not.toContain('permissionCeiling');
     expect(serialized).not.toContain('templateVersion');
+  });
+
+  it.each([
+    { code: 'collection_update_required', recovery: { recovery: 'updateHappierOnThisMachine' } },
+    { code: 'plugin_collection_contract_conflict', recovery: {} },
+  ] as const)('projects the typed $code refusal instead of failing the section', async ({ code, recovery }) => {
+    const refused = { async query() { throw new PluginError({ code, retryable: false, message: 'private transport detail' }); } };
+    await expect(BINDINGS_RESOURCE_RUNTIME.read(resourceReadOptions(accountStorageFor(refused)))
+      .then(text => JSON.parse(resourceText(text)))).resolves.toEqual({ status: { kind: 'updateRequired', code, collectionId: 'channel-state', retryable: false, ...recovery } });
   });
 
   it('fails closed when a by-kind result is not a canonical binding row', async () => {

@@ -1333,6 +1333,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionsDescription'
     | 'plugins.channels.surface.connectionsInvalid'
     | 'plugins.channels.surface.connectionsUnavailable'
+    | 'plugins.channels.surface.contractConflict'
     | 'plugins.channels.surface.currentPolicy'
     | 'plugins.channels.surface.day'
     | 'plugins.channels.surface.days'
@@ -7309,6 +7310,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionsDescription",
   "plugins.channels.surface.connectionsInvalid",
   "plugins.channels.surface.connectionsUnavailable",
+  "plugins.channels.surface.contractConflict",
   "plugins.channels.surface.currentPolicy",
   "plugins.channels.surface.day",
   "plugins.channels.surface.days",

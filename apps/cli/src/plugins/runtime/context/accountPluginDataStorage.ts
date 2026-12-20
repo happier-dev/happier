@@ -1387,8 +1387,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             ...(input.operationSignal ? { operationSignal: input.operationSignal } : {}),
                 parseError: (value, status) => {
                     const error = parseCollectionError(value, input.kind, writerRefusal);
+                    // An Account ahead of this reader admits its claim, so a refused
+                    // read beside a conflict is the conflict: updating won't repair it.
                     return writerRefusal?.code === 'plugin_collection_contract_conflict'
-                        && status === 404 && error?.code === 'collection_unavailable'
+                        && ((status === 404 && error?.code === 'collection_unavailable')
+                            || error?.code === 'collection_update_required')
                         ? writerRefusal : error;
                 },
                 unavailableMessage: 'Account Collection transport is unavailable',

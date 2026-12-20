@@ -1335,6 +1335,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionTransferUnknownDescription": "连接可能已经传输。在决定下一步操作之前，请刷新其权威详细信息。",
   "plugins.channels.surface.connectionTransferUnknownTitle": "无法确认连接传输",
   "plugins.channels.surface.connectionTransferWith": "通过",
+  "plugins.channels.surface.contractConflict": "你的 Channels 資料仍已儲存，但另一個 Happier 版本以此版本無法讀取的格式儲存了它。需要修正後的 Happier 版本；僅更新這台機器可能無法解決。",
   "plugins.channels.surface.currentPolicy": "目前連線策略",
   "plugins.channels.surface.day": "天",
   "plugins.channels.surface.days": "天",

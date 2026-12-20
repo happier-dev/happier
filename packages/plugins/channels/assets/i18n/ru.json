@@ -537,6 +537,7 @@
   "plugins.channels.surface.providerPluginId": "Идентификатор плагина провайдера",
   "plugins.channels.surface.selectedMachineId": "Выбранный идентификатор машины",
   "plugins.channels.surface.updateRequired": "Обновите Happier на этом компьютере, чтобы управлять его подключениями.",
+  "plugins.channels.surface.contractConflict": "Ваши данные Channels по-прежнему сохранены, но другая версия Happier сохранила их в формате, который эта версия не может прочитать. Нужен исправленный выпуск Happier; обновление только этой машины может не помочь.",
   "plugins.channels.surface.updateUnavailableTitle": "Редактирование недоступно во время удаления",
   "plugins.channels.surface.updateUnavailableDescription": "Это соединение согласовывает свое состояние остановки или удаления. Обновите его текущий статус.",
   "plugins.channels.surface.enabledPolicy": "Включено",

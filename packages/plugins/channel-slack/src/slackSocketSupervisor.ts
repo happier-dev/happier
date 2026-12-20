@@ -90,14 +90,18 @@ export function createSlackSocketSupervisor() {
   let updateRequired = false;
 
   const stopOnCollectionUpdateRequired = (error: unknown, context: PluginInvocationContext): boolean => {
-    if (!isPluginError(error) || error.code !== 'collection_update_required') return false;
+    // A same-version contract conflict is as final for this generation; only
+    // the update-required refusal names updating this machine as its repair.
+    if (!isPluginError(error) || (error.code !== 'collection_update_required'
+      && error.code !== 'plugin_collection_contract_conflict')) return false;
     if (!updateRequired) {
       updateRequired = true;
       abortRun?.abort(error);
       for (const entry of workers.values()) stopEntry(entry, 'generationRetired');
       wake();
       context.services.logger.warn('[Channels] Account Collection requires an update', {
-        code: 'collection_update_required', retryable: false, recovery: 'updateHappierOnThisMachine',
+        code: error.code, retryable: false,
+        ...(error.code === 'collection_update_required' ? { recovery: 'updateHappierOnThisMachine' } : {}),
       });
     }
     return true;

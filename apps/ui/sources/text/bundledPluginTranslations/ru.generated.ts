@@ -1335,6 +1335,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.connectionTransferUnknownDescription": "Соединение может уже быть передано. Перезагрузите его авторитетные сведения перед принятием решения о дальнейших действиях.",
   "plugins.channels.surface.connectionTransferUnknownTitle": "Не удалось подтвердить передачу соединения",
   "plugins.channels.surface.connectionTransferWith": "Передача с",
+  "plugins.channels.surface.contractConflict": "Ваши данные Channels по-прежнему сохранены, но другая версия Happier сохранила их в формате, который эта версия не может прочитать. Нужен исправленный выпуск Happier; обновление только этой машины может не помочь.",
   "plugins.channels.surface.currentPolicy": "Текущая политика подключения",
   "plugins.channels.surface.day": "день",
   "plugins.channels.surface.days": "дни",
