@@ -3,7 +3,10 @@ import { recordRequesterMachineNotice, requesterMachineNoticeKey } from '@happie
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { connectUiPersonActionClient, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, externalActionExecutionAuthorizationRequestSchemaForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -335,5 +338,89 @@ it('refuses signed Run starts by a Machine Use guest on other people’s Session
     expect(await start(sessionId)).toMatchObject({ ok: false, errorCode: 'target_not_local',
       details: { phase: 'target_session_locality' } });
     expect(await readRuns(person, sessionId)).toEqual([]);
+  }
+}, 0);
+
+it('admits two separately confirmed saved Workflow Runs for the requester', async () => {
+  const testDir = createRunDirs({ runLabel: 'core' }).testDir(`machine-use-workflow-start-${randomUUID()}`);
+  const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(WORKFLOW_RUN_START_ACTION_ID_V1);
+  const mintRequestSchema = externalActionExecutionAuthorizationRequestSchemaForActionV1(WORKFLOW_RUN_START_ACTION_ID_V1);
+  const bed = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite',
+    captureRequestBody: request => request.path === mintPath,
+    serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } });
+  fixture = bed;
+  const owner = await bed.createAccount('custodian', { encryptionMode: 'plain' });
+  const requester = await bed.createAccount('requester', { encryptionMode: 'plain' });
+  const ownerAccountId = readAccountIdFromToken(owner.credentials.token);
+  const requesterAccountId = readAccountIdFromToken(requester.credentials.token);
+  if (!ownerAccountId || !requesterAccountId) throw new Error('Workflow start fixture Accounts are unavailable');
+  await bed.claimHomeOwner(owner);
+  const teamResult = await owner.executeAsPerson('teams.create', { v: 1, name: 'Workflow start',
+    initialOwnerAccountId: ownerAccountId, requestKey: randomUUID() });
+  if (!teamResult.ok) throw new Error(`Team fixture creation refused (${teamResult.errorCode})`);
+  const team = TeamSummaryV1Schema.parse(teamResult.result);
+  expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id,
+    accountId: requesterAccountId, role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });
+  const machine = await bed.enrollDaemon(owner);
+  expect(await owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
+    principal: { kind: 'account', accountId: requesterAccountId }, level: 'view', accessClass: 'full' })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+  expect(await owner.executeAsPerson('machines.access.prepareKeys', machine.target)).toMatchObject({ ok: true });
+  // The person saves the Workflow first, as the editor does. Its only block waits, so no Agent is needed.
+  const created = await requester.executeAsPerson('workflow.definition.create', { definitionId: randomUUID(),
+    metadata: { title: 'Start on a shared Machine' }, definition: { version: 1, blocks: [{ kind: 'wait', id: 'hold', name: 'Hold',
+      document: { text: 'Continue?', references: [], attachments: [] } }] } });
+  if (!created.ok) throw new Error(`Workflow save refused (${created.errorCode})`);
+  const saved = WorkflowDefinitionCreateResultV1Schema.parse(created.result);
+
+  // The app's own presenter opens the sheet. Only the person's answer to it is supplied here.
+  const restoreSheet = installPersonTransientConfirmationBoundary();
+  try {
+    const ui = await connectUiPersonActionClient({ ...bed.personActionConnection, accountSecret: requester.auth.accountSigningSeed,
+      accountEncryptionMode: 'plain' });
+    try {
+      const act = (actionId: ActionId, input: unknown, context: Pick<ActionExecutorContext, 'externalActionTarget'> = {}) =>
+        ui.execute(actionId, input, { ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+          serverId: ui.serverId, serverIdentityId: bed.serverId, actionRequestId: randomUUID() });
+      const openedDefinition = await act(WORKFLOW_DEFINITION_GET_ACTION_ID_V1, { definitionId: saved.definitionId });
+      if (!openedDefinition.ok) throw new Error(`Requester UI could not open the saved Workflow (${openedDefinition.errorCode})`);
+      expect(WorkflowDefinitionGetResultV1Schema.parse(openedDefinition.result)).toMatchObject({
+        definitionId: saved.definitionId, revision: saved.revision,
+      });
+      const runIds = [randomUUID(), randomUUID()];
+      for (const runId of runIds) {
+        bed.requestProxy!.clear();
+        const started = await act(WORKFLOW_RUN_START_ACTION_ID_V1, { runId,
+          source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision } },
+        { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
+          project: { machineId: machine.target.machineId, directory: machine.workspaceDir } } });
+        const mints = bed.requestProxy!.entries().filter(request => request.path === mintPath);
+        // Every mint carried this press's own Run and reviewed custodian. Check that the real Home admitted it before checking the receiver.
+        expect(mints.length).toBeGreaterThanOrEqual(1);
+        for (const mint of mints) {
+          expect(mint.statusCode).toBe(200);
+          const mintedRequest = mintRequestSchema.parse(JSON.parse(mint.body?.text ?? '{}'));
+          expect(mintedRequest).toMatchObject({ workflowRequesterConfirmation: {
+            runId, requesterDisclosure: { custodianAccountId: ownerAccountId, effectiveAccessClass: 'full' } } });
+        }
+        expect(started, started.ok ? undefined : `The foreign Machine returned ${started.errorCode} after a successful mint`)
+          .toMatchObject({ ok: true });
+        if (!started.ok) return;
+        expect(WorkflowRunStartResultV1Schema.parse(started.result)).toMatchObject({
+          admission: 'created', run: { id: runId, machineId: machine.target.machineId },
+        });
+        const opened = await act(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId });
+        if (!opened.ok) throw new Error(`Started Run is unavailable (${opened.errorCode})`);
+        expect(WorkflowRunGetResultV1Schema.parse(opened.result).run).toMatchObject({ id: runId, ownerAccountId: requesterAccountId });
+      }
+      const listed = await act('workflow.run.list', { sourceArtifactId: saved.definitionId, starter: 'current_account' });
+      if (!listed.ok) throw new Error(`The requester could not list the saved Workflow's Runs (${listed.errorCode})`);
+      expect(WorkflowRunListResultV1Schema.parse(listed.result).runs.map(run => run.id).sort()).toEqual([...runIds].sort());
+    } finally {
+      await ui.close();
+    }
+  } finally {
+    restoreSheet();
   }
 }, 0);
