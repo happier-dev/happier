@@ -4,6 +4,7 @@ import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 } from '@happier-dev/protocol/di
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { MessageReactionMutationResponseV1Schema, type MessageReactionV1, type ReactionTargetKindV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { buildSessionReactionWakeMessageV1, readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
@@ -19,6 +20,9 @@ import { decodeBase64, decrypt, encodeBase64, encrypt } from '../../../../../../
 import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
 import { readSessionMessagePages } from './readSessionMessagePages';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import { registerSessionReadBatchRoute } from './registerSessionReadBatchRoute';
+import { SESSION_BATCH_MESSAGE_ROLES } from './sessionMessagePageProjection';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const thumbsUp = { kind: 'unicode', emoji: '👍' } as const;
@@ -178,6 +182,43 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             expect(removed.statusCode, removed.body).toBe(200);
             expect(removed.json()).toStrictEqual({ facts: result.json().facts, wakeStatus: 'removed' });
             expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, status: 'queued' } })).toBe(0);
+        });
+    });
+
+    it('reads reactions once and preserves both ends of a sparse multi-chunk Session message batch', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const pageQueryChunkSize = portableQueryMaxChunkSize({ bindingsPerValue: SESSION_BATCH_MESSAGE_ROLES.length + 3 });
+        const sessionIds = Array.from({ length: pageQueryChunkSize + 1 }, () => crypto.randomUUID());
+        await db.session.createMany({ data: sessionIds.map(id => ({
+            id, accountId: owner.id, tag: id, metadata: '{}', encryptionMode: 'plain',
+        })) });
+        const endpoints = [sessionIds[0]!, sessionIds.at(-1)!];
+        const facts = [];
+        for (const sessionId of endpoints) {
+            const message = await db.sessionMessage.create({ data: {
+                sessionId, seq: 1, messageRole: 'agent', content: { t: 'plain', v: { text: sessionId } },
+            } });
+            const { equalityToken, encryptedPayload } = addReaction('session_message', message.id, owner.id, thumbsUp);
+            facts.push({ targetKind: 'session_message' as const, targetId: message.id, actorId: owner.id, equalityToken, encryptedPayload });
+        }
+        await db.messageReaction.createMany({ data: facts });
+
+        await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+            let reactionReads = 0;
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === 'MessageReaction' && request.action === 'findMany') reactionReads += 1;
+            } });
+            const response = await app.inject({
+                method: 'POST', url: '/v2/sessions/read-batch',
+                headers: { ...accountHeaders(owner.id), 'x-happier-account-stored-content-protocol': '4' },
+                payload: { sessionIds, includeSnapshot: false, includeMessages: true },
+            }).finally(stop);
+            expect(response.statusCode, response.body).toBe(200);
+            const { results } = SessionReadBatchResponseV1Schema.parse(response.json());
+            expect(results.map(result => result.messages?.status)).toEqual(sessionIds.map(() => 200));
+            const projectedFacts = results.flatMap(result =>
+                result.messages?.status === 200 ? result.messages.body.messages.flatMap(message => message.reactions ?? []) : []);
+            expect({ reactionReads, projectedFacts }).toEqual({ reactionReads: 1, projectedFacts: facts });
         });
     });
 
