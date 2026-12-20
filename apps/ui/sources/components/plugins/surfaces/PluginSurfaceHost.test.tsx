@@ -18363,7 +18363,7 @@ describe('Composer physical surface mount', () => {
         ));
     });
 
-    it('tells a Composer-embedded React Native mount that a nested targeted Surface is unsupported, and gives it the chip\'s own content as its state chrome', async () => {
+    it('retains the Composer region fallback and refuses a nested targeted Surface in its React Native mount', async () => {
         reactNativeSurfaceProps.length = 0;
         const scope = pluginSurfaceAccountLifetime.value!.scope;
         const contribution = Object.freeze({
@@ -18446,7 +18446,7 @@ describe('Composer physical surface mount', () => {
                 points: [],
             },
         });
-        const chipOwnContent = React.createElement('ChipOwnContent', { testID: 'chip-own-content' });
+        const regionFallback = React.createElement('ComposerRegionFallback', { testID: 'composer-region-fallback' });
         const rawProjection = PluginProjectionV2Schema.parse({
             v: 2,
             generation: projectionGeneration,
@@ -18488,17 +18488,16 @@ describe('Composer physical surface mount', () => {
                     serverId="server-a"
                     parentLifetime={parentLifetime}
                     transactionApplier={transactionApplier as never}
-                    fallback={chipOwnContent}
+                    fallback={regionFallback}
                 />,
                 { flushOptions: { cycles: 0 } },
             );
             await vi.waitFor(() => expect(reactNativeSurfaceProps).not.toHaveLength(0));
             const mounted = reactNativeSurfaceProps.at(-1) as {
                 privateHostBindings?: Readonly<{ presentationHost?: PluginUiPrivatePresentationHost }>;
+                targetedFallback?: React.ReactNode;
             };
-            // A Composer chip is one pressable, so the renderer draws the chip's own content in place of
-            // any state card (each carries an action button) and never nests a button in it.
-            expect((mounted as { stateFallback?: unknown }).stateFallback).toBe(chipOwnContent);
+            expect(mounted.targetedFallback).toBe(regionFallback);
             // An embedded Composer mount deliberately receives no B->C bridge.
             expect(mounted.privateHostBindings?.presentationHost?.renderTargetedSurface).toBeUndefined();
             // Structurally unsupported must not be silent: the private presentation
