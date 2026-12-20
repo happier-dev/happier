@@ -2,6 +2,7 @@ import {
   AttentionPreviewBehaviorSchema,
   REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS,
   AttentionDeliveryPolicyV1Schema,
+  DEFAULT_ATTENTION_PREVIEW_BEHAVIOR,
   composeAttentionDeliveryPolicyDeviceOverrides,
   type AttentionDeliveryEventConfig,
   type AttentionDeliveryPolicyV1,
@@ -88,7 +89,10 @@ export function deriveAccountRemoteAlertPolicyV1(settings: unknown): AccountRemo
     },
     foregroundBehavior: policy.foregroundBehavior,
     ...(policy.mutePhoneWhenComputerFocused === undefined ? {} : { mutePhoneWhenComputerFocused: policy.mutePhoneWhenComputerFocused }),
-    privacy: { defaultPreviewBehavior: policy.privacy.defaultPreviewBehavior, surfaces: policy.privacy.surfaces.expo_push === undefined ? {} : { expo_push: policy.privacy.surfaces.expo_push } },
+    privacy: {
+      defaultPreviewBehavior: policy.privacy.defaultPreviewBehavior ?? DEFAULT_ATTENTION_PREVIEW_BEHAVIOR,
+      surfaces: policy.privacy.surfaces.expo_push === undefined ? {} : { expo_push: policy.privacy.surfaces.expo_push },
+    },
     sounds: {
       defaultSoundId: remoteSound(policy.sounds.defaultSoundId),
       eventSoundIds: Object.fromEntries(REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS

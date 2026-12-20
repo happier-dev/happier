@@ -7,6 +7,7 @@ import {
   ATTENTION_DELIVERY_CHANNEL_DEFAULT_QUIET_HOURS_BEHAVIOR,
   AttentionDeliveryPolicyV1Schema,
   DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
+  DEFAULT_ATTENTION_PREVIEW_BEHAVIOR,
   normalizeAttentionDeliveryEventId,
   resolveHappierNotificationSoundId,
   type AttentionDeliveryChannelConfig,
@@ -312,10 +313,9 @@ function resolveParsedPreviewBehavior({ policy, event, channel, eventConfig, cha
     ?? eventConfig.previewBehavior
     ?? channelConfig.previewBehavior
     ?? policy.privacy.surfaces[channel]
-    // A notify_me message, a Board digest included, was written to be read where it arrives.
-    // `status_only` is the untouched default, not a choice to hide; phone push keeps it.
-    ?? (event === 'notify_me' && (channel === 'webhook' || channel === 'plugin') && policy.privacy.defaultPreviewBehavior === 'status_only'
-      ? 'include_preview' : policy.privacy.defaultPreviewBehavior);
+    ?? policy.privacy.defaultPreviewBehavior
+    ?? (event === 'notify_me' && (channel === 'webhook' || channel === 'plugin')
+      ? 'include_preview' : DEFAULT_ATTENTION_PREVIEW_BEHAVIOR);
 }
 
 export function resolveAttentionDeliveryPolicyDecision(

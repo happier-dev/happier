@@ -137,6 +137,19 @@ describe('attentionDeliveryPolicyV1 resolver', () => {
     expect(preview({ v: 1, privacy: { defaultPreviewBehavior: 'title_only' } }, 'webhook')).toBe('title_only');
   });
 
+  it.each(['webhook', 'plugin'])('preserves a stored global status-only preference on %s', (channel) => {
+    const previewAfterReload = (privacy: unknown) => {
+      const settings = parseAccountSettings({ attentionDeliveryPolicyV1: { v: 1, privacy } });
+      const reloaded = parseAccountSettings(JSON.parse(JSON.stringify(settings)));
+      return resolveAttentionDecision({
+        policy: reloaded.attentionDeliveryPolicyV1, event: 'notify_me', channel,
+        now: new Date('2026-05-03T12:00:00Z'),
+      }).previewBehavior;
+    };
+    expect(previewAfterReload({ defaultPreviewBehavior: 'status_only' })).toBe('status_only');
+    expect(previewAfterReload({ surfaces: { expo_push: 'title_only' } })).toBe('include_preview');
+  });
+
   it('owns the complete remote-alert policy event vocabulary and default projections', () => {
     expect(AttentionDeliveryEventIdSchema.safeParse('follow_update').success).toBe(true);
     expect(REMOTE_ALERT_ATTENTION_DELIVERY_EVENT_IDS).toEqual([
