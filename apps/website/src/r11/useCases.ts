@@ -1499,7 +1499,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Compare the funnel and search with the release',
-                detail: 'Every deploy is marked in Insights and in your Search Console history. Compare the signup funnel since the launch with the release before it, then find pages with many impressions and few clicks. In the 0.3 development version, a drop in finalized search clicks can also trigger a notice.',
+                detail: 'Use the live release marker in Insights to compare signup funnel conversion in equal windows before and after launch. In Search Console history, look for pages with many impressions and few clicks. In the 0.3 development version, a drop in finalized search clicks can also trigger a notice.',
                 featureSlug: '/features/insights',
                 featureLabel: 'Insights',
                 shot: {
@@ -1598,7 +1598,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/insights',
                 label: 'Insights',
-                why: 'Cookieless pageviews, sources, and funnels, compared before and after each release.',
+                why: 'Cookieless pageviews, sources, and funnels, with an on-demand comparison for the live release.',
                 icon: 'chart',
             },
             {
@@ -3141,8 +3141,8 @@ export const USE_CASES: UseCaseRecord[] = [
         spotlights: [
             {
                 eyebrow: 'EVERY DEPLOY ON THE CHART',
-                title: 'See what changed after each release.',
-                text: 'Deploys are marked on your charts, so a change in conversion or latency lines up with the release next to it. Happier compares the windows before and after and tells you when the data is inconclusive. Request rate, p95, and errors sit on Home beside your sessions.',
+                title: 'See what changed around the live release.',
+                text: 'Deploys are marked on your charts. Open the live release marker to compare the windows before and after it. Insights shows when the data is inconclusive. Request rate, p95, and errors sit on Home beside your sessions.',
                 points: [
                     'Cookieless pageviews, referrers, and named funnels.',
                     'p95 latency and error rate per route.',
@@ -3189,7 +3189,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 icon: 'chart',
                 title: 'Releases you can compare',
-                detail: 'Funnels and latency before and after each deploy, side by side.',
+                detail: 'Funnel conversion before and after the live release, side by side.',
                 href: '/features/insights',
             },
             {
@@ -3236,7 +3236,7 @@ export const USE_CASES: UseCaseRecord[] = [
         faq: [
             {
                 q: 'Does Happier say which deploy caused a drop?',
-                a: 'It compares the windows before and after a deploy and starts a diagnosis session when your threshold is crossed. The diagnosis looks for the cause; the comparison alone does not prove it.',
+                a: 'Open the live release marker to compare the windows before and after it. An armed regression Workflow can start a diagnosis session when your threshold is crossed. The diagnosis looks for the cause.',
             },
             {
                 q: 'Do I need an MCP server for agents to read my data?',

@@ -998,7 +998,7 @@ export default {
       type: 'custom',
       id: 'deploy-impact',
       eyebrow: 'Deploy impact',
-      title: 'Automatic before-and-after deploy comparison',
+      title: 'Compare before and after the live release',
       lede: 'Happier draws release markers from your deployment receipts. Tap the live release marker to compare equal windows and see the measured conversion rates. Open the commit diff when both releases came from the same repository and you have a checkout.',
       html: DEPLOY_HTML,
       mount: mountDeploy,
