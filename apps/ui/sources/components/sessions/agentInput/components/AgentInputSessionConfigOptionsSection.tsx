@@ -19,8 +19,8 @@ type AgentInputSessionConfigOptionsSectionProps = Readonly<{
     onSelectValue?: (configId: string, valueId: SessionConfigOptionValueId) => void;
 }>;
 
-function formatValue(valueId: SessionConfigOptionValueId): string {
-    return valueId;
+function formatValue(valueId: SessionConfigOptionValueId | null): string {
+    return valueId ?? t('common.unknown');
 }
 
 function choiceIdentity(parts: readonly string[]): string {
