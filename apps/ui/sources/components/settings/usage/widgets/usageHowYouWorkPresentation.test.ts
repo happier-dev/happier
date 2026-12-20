@@ -161,6 +161,16 @@ describe('How you work presentation', () => {
     });
   });
 
+  it('reads every time of day on the clock Rhythm uses (USAGE 346 D5)', async () => {
+    const { formatUsageClockHour } = await import('./usageHowYouWorkPresentation');
+    const { usageChartClock } = await import('./usageChartHost');
+    const { formatUsageHourLabel } = await import('@/sync/api/account/formatUsageRhythmLabel');
+    expect(formatUsageClockHour(18)).toBe(formatUsageHourLabel(18));
+    expect(usageChartClock(18)).toBe(formatUsageHourLabel(18));
+    expect(usageChartClock(7.5)).toBe('7:30 AM');
+    expect(usageChartClock(24)).toBe(formatUsageHourLabel(0));
+  });
+
   it('states the query calendar offset rather than assuming local time', () => {
     expect(formatUsageUtcOffset(120)).toBe('UTC+02:00');
     expect(formatUsageUtcOffset(-330)).toBe('UTC−05:30');

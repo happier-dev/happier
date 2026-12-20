@@ -1,4 +1,5 @@
 import { formatHappierDataValue, type HeatmapProps, type IntervalTimelineInterval, type UsagePortraitLabels } from '@happier-dev/plugin-ui/presentation';
+import { formatUsageHourLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import { isUsageNightHour } from '@happier-dev/protocol/usage/usageWorkIntervals';
 import { withUsageAccentAlpha } from '../usageAccent';
 import type { UsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
@@ -267,7 +268,7 @@ export function formatUsageNightWindow(night: Readonly<{ startHour: number; endH
         offset: formatUsageUtcOffset(timeZoneOffsetMinutes) });
 }
 export function formatUsageClockHour(hour: number): string {
-    return `${String(hour).padStart(2, '0')}:00`;
+    return formatUsageHourLabel(hour);
 }
 
 /** Your planet's row names and figure wording, shared by its body and its first read. */
@@ -319,11 +320,11 @@ export function usageNightGridPresentation(input: Readonly<{
         label: t('usage.board.howYouWork.nightGrid'),
         // Monday-first, as the Rhythm punch card reads.
         rows: [1, 2, 3, 4, 5, 6, 0].map((weekday) => ({ id: String(weekday), label: input.weekdayLabel(weekday) })),
-        columns: hours.map((hour) => ({ id: String(hour), label: hour === hours[0] || hour % 3 === 0 ? String(hour).padStart(2, '0') : '' })),
+        columns: hours.map((hour) => ({ id: String(hour), label: hour === hours[0] || hour % 3 === 0 ? formatUsageHourLabel(hour) : '' })),
         cells: Array.from({ length: 7 }, (_, weekday) => hours.map((hour) => {
             const value = counts.get(`${weekday}:${hour}`) ?? 0;
             return { id: `${weekday}:${hour}`, row: String(weekday), column: String(hour),
-                label: `${input.weekdayLabel(weekday)} · ${String(hour).padStart(2, '0')}:00`, value, valueLabel: input.eventsLabel(value),
+                label: `${input.weekdayLabel(weekday)} · ${formatUsageHourLabel(hour)}`, value, valueLabel: input.eventsLabel(value),
                 color: value > 0 ? withUsageAccentAlpha(input.accentColor, 0.2 + 0.8 * value / peak) : input.emptyColor };
         })).flat(),
     };

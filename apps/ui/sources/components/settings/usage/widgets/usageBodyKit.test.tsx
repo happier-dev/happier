@@ -375,6 +375,34 @@ describe('shared Usage identity and dependent coverage', () => {
         await screen.update(<UsageFlowWidget query={query} slice={run} model={modelFor(run)} serverId="home" id="usage_flow" testID="flow-sparse" />);
         expect(screen.findAllByType(StackedSeriesChart)).toHaveLength(1);
     });
+    // USAGE 346 D16: a sparse Recap drew a plot of recorded zeros with one Agent's legend and no sentence. A run of recorded
+    // buckets with usage in fewer than two of them is no flow to follow.
+    it('says a flow needs more history when recorded days carry usage on fewer than two of them', async () => {
+        const day = 86_400_000;
+        const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 2 * day }, granularity: 'day', metric: 'tokens' });
+        const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
+        const tokensOf = (total: number) => ({ input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total });
+        const sliceFor = (totals: readonly number[]) => resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: {
+            v: 1, totals: { eventCount: totals.length, tokens: tokensOf(totals.reduce((sum, total) => sum + total, 0)), cost },
+            engineTimeline: totals.map((total, index) => ({ bucketStartMs: index * day, bucketEndMs: (index + 1) * day,
+                leaders: [{ key: 'codex:local', label: 'Codex', eventCount: 1, tokens: tokensOf(total), cost,
+                    sources: [{ source: 'runtime', path: 'runtime' as const, execution: 'happier' as const, eventCount: 1, tokens: tokensOf(total), cost }] }] })),
+        } }] }, bundledUsageModelPriceCatalog).results[0]!;
+        const modelFor = (slice: UsageWidgetBodyModel['slice']): UsageWidgetBodyModel => ({ requestedQuery: null, shownQuery: null, slice, pending: false,
+            error: null, freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} });
+        const flat = sliceFor([0, 0]);
+        const screen = await renderScreen(<UsageFlowWidget query={query} slice={flat} model={modelFor(flat)} serverId="home" id="usage_flow" testID="flow-flat" />);
+        expect(screen.getTextContent()).toContain(t('usage.board.page.flowEmptyTitle'));
+        expect(screen.findHostByTestId('flow-flat.chart')).toBeNull();
+        const one = sliceFor([0, 12]);
+        await screen.update(<UsageFlowWidget query={query} slice={one} model={modelFor(one)} serverId="home" id="usage_flow" testID="flow-flat" />);
+        expect(screen.getTextContent()).toContain(t('usage.board.page.flowEmptyTitle'));
+        expect(screen.findHostByTestId('flow-flat.chart')).toBeNull();
+        const two = sliceFor([5, 12]);
+        await screen.update(<UsageFlowWidget query={query} slice={two} model={modelFor(two)} serverId="home" id="usage_flow" testID="flow-flat" />);
+        expect(screen.getTextContent()).not.toContain(t('usage.board.page.flowEmptyTitle'));
+        expect(screen.findHostByTestId('flow-flat.chart')).not.toBeNull();
+    });
     // VISUAL-344 HOP D12 / RI D1: a running month whose only reading is today's draws no lone dot on an empty plot. The
     // running figure stays, with the flow's one "needs more history" line.
     it('says a running period with only today recorded needs more history, keeping today\'s figure', async () => {
@@ -666,6 +694,22 @@ describe('shared Usage identity and dependent coverage', () => {
             .toMatchObject({ pageUnread: false, retryable: true });
         // A usage card whose own read also carries the allowance inventory still has nothing to show.
         expect(readUsagePageFailure([{ sources: [failed, noPlans] }])).toMatchObject({ pageUnread: true });
+    });
+    // USAGE 346 N1: a How you work answer over failed accounting shows in no card (each body reads accounting first), so
+    // Coach and Overview read as Work does: one page error, not "Not read" in every card.
+    it('offers the page error when the only answers are How you work reads that wait on failed accounting', () => {
+        const failed = { source: 'accounting', status: 'error', errorCode: 'usage_query_failed' } as const;
+        const retained = [
+            { source: 'how_you_work', status: 'stale', errorCode: 'server_error', asOfMs: 1 },
+            { source: 'how_you_work:sessions', status: 'error', errorCode: 'server_error' },
+            { source: 'how_you_work:coach', status: 'available' },
+        ] as const;
+        expect(readUsagePageFailure([{ sources: [failed, ...retained] }, { sources: [failed] }])).toMatchObject({ pageUnread: true });
+        // Work answers on its own, so a Work card beside the failed accounting keeps the cards.
+        expect(readUsagePageFailure([{ sources: [failed, { source: 'work', status: 'available' }] }])).toMatchObject({ pageUnread: false });
+        // Accounting that has not loaded is distinct from a failed accounting read.
+        expect(readUsagePageFailure([{ sources: [{ source: 'accounting', status: 'not_loaded' }, ...retained] }, { sources: [failed] }]))
+            .toMatchObject({ pageUnread: false });
     });
     it('describes Work that settled with evidence even when Retry cannot help (G1)', () => {
         const slice = (work: Readonly<Record<string, unknown>>) =>

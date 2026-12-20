@@ -224,7 +224,25 @@ describe('buildUsageRecapCardModels', () => {
         const filters = { period: '30days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
         const viewModel = buildUsageAnalyticsViewModel(response, filters);
         expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'rhythm')?.subtitle)
-            .toBe(`12 ${t('usage.events')}`);
+            .toBe(t('usage.eventsCount', { count: 12, shown: '12' }));
+    });
+
+    // USAGE 346 D16: a sparse Recap read "1 events" and "0 model switches · Codex App Server".
+    it('counts its facts in the right number and leaves out a fact that counted nothing', () => {
+        const filters = { period: '30days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
+        const viewModel = buildUsageAnalyticsViewModel({ ...response,
+            insights: { ...response.insights, favoriteModelChangeCount: 0 },
+            activity: { ...response.activity, weekdayHourBuckets: [{ weekday: 6, hour: 8, eventCount: 1 }] },
+        }, filters);
+        const cards = buildUsageRecapCardModels({ viewModel, filters });
+        expect(cards.find(card => card.id === 'rhythm')?.subtitle).toBe(t('usage.eventsCount', { count: 1, shown: '1' }));
+        expect(t('usage.eventsCount', { count: 1, shown: '1' })).not.toBe(t('usage.eventsCount', { count: 2, shown: '1' }));
+        const model = cards.find(card => card.id === 'model')?.subtitle ?? '';
+        expect(model).not.toContain(t('usage.modelSwitchesCount', { count: 0, shown: '0' }));
+        expect(model.startsWith('0')).toBe(false);
+        const one = buildUsageRecapCardModels({ viewModel: buildUsageAnalyticsViewModel({ ...response,
+            insights: { ...response.insights, favoriteModelChangeCount: 1 } }, filters), filters }).find(card => card.id === 'model');
+        expect(one?.subtitle).toContain(t('usage.modelSwitchesCount', { count: 1, shown: '1' }));
     });
 
     it('labels a custom historical query with its exact offset calendar rather than the legacy preset', () => {

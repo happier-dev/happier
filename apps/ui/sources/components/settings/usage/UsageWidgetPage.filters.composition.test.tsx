@@ -2305,7 +2305,13 @@ describe('mounted Usage page scope commands', () => {
                 expect(retryIds()).toContain(pageRetry);
             } else {
                 expect(screen.findHostByTestId(noticeId)).toBeNull();
-                expect(retryIds()).toEqual([pageRetry, limitsRetry]);
+                // Limits says its siblings' "Not read"; the header's Retry is the one recovery (USAGE 346 D15).
+                expect(retryIds()).toEqual([pageRetry]);
+                expect(screen.findHostByTestId(limitsRetry.replace(/\.reason-action$/, '.notRead'))).not.toBeNull();
+                const pageRetryTitle = t('usage.board.page.retryRead');
+                const retries = reader!.readCurrentUiContext()!.commands
+                    .filter(command => command.title === pageRetryTitle || command.title === t('common.retry'));
+                expect(retries.map(command => command.title)).toEqual([pageRetryTitle]);
             }
         });
         if (!accountingFails) {

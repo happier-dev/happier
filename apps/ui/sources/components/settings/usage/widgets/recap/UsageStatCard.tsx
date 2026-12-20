@@ -22,6 +22,7 @@ import { t } from '@/text';
 import { qualifyUsageRecapTotal } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { UsageAgentMark } from '../usageBodyKit';
+import { useUsageAgentColor } from '../../usageAccent';
 import { DotLattice, readDotFigure } from './DotFigure';
 import type { UsageStatCardMixGroup, UsageStatCardModel } from './usageStatCardModel';
 import {
@@ -315,6 +316,8 @@ export function MixBar(
   const { group, palette } = props;
   const { theme: appTheme } = useUnistyles();
   const theme = usePluginUiTheme(appTheme);
+  // An Agent keeps its own hue here as on every Usage chart (s2card-C, USAGE 346 D12); a mono style stays in its ink.
+  const agentColor = useUsageAgentColor();
   const caption = mixCaption(group);
   return (
     <View style={{ gap: 6 }}>
@@ -333,7 +336,7 @@ export function MixBar(
         text: palette.ink, mutedText: palette.inkSecondary, controlDisabled: palette.rule } }}
         label={caption}
         total={1} valueKind="share" segments={group.rows.map((row, index) => ({ id: row.id, label: row.label ?? '', value: row.share,
-          color: palette.series[index % palette.series.length],
+          color: row.agentId && !palette.mono ? agentColor(row.agentId) : palette.series[index % palette.series.length],
           ...(row.agentId ? { mark: <UsageAgentMark agentId={row.agentId} serverId={null} size={USAGE_STAT_CARD_TYPE.legend} color={palette.inkSecondary} /> } : {}) }))}
         appearance={{ legend: 'compact', height: 6, allowFontScaling: false,
           textStyle: { ...font(palette, 'regular'), fontSize: USAGE_STAT_CARD_TYPE.legend, color: palette.inkSecondary } }}

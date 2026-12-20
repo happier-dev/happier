@@ -218,7 +218,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   // The card is named for the bars it draws ("Weekly usage" for a year, "Hourly usage" for Today, "Daily usage" for
   // days), never a bucket it does not draw (USAGE-ACCEPT 1121 #16, N1, J-B78); before the read the catalog's
   // bucket-neutral name stands. A name the person gave the widget still wins at the frame.
-  const seriesTitle = usageSeriesTitle(range?.granularity ?? props.query.granularity);
+  const seriesTitle = usageSeriesTitle(range?.granularity ?? props.query.granularity, metric);
   useUsageReadingIdentity(seriesTitle);
   // The frame's subtitle is the same from the first paint: whether the bars split by agent is only known once the
   // read answers, and the legend says it then. The chart's own label (for assistive technology) names the split.

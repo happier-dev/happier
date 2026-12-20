@@ -138,7 +138,7 @@ export function UsageWidgetFirstRead(
                         ? RANKED_TILE
                         : undefined;
   const styleName = usageStyleCardName(props.id, style);
-  const title = props.id === 'usage_daily' && props.query ? usageSeriesTitle(props.query.granularity)
+  const title = props.id === 'usage_daily' && props.query ? usageSeriesTitle(props.query.granularity, props.query.metric)
     : styleName === null ? null : t(styleName);
   const room = shape ? <UsageBodyReadingRoom testID={props.testID} shape={shape} /> : (
     <ItemLoadStateRows

@@ -280,11 +280,13 @@ export function usagePublicChartLabels(query: Pick<UsageQuery, 'timeZoneOffsetMi
  * both title the chart from here (design review N1, Usage ruling 11-26); the catalog and Gallery name the widget
  * without a bucket ("Usage over time", J-B78) until its body knows which it draws.
  */
-export function usageSeriesTitle(granularity: UsageQuery['granularity']): string {
+export function usageSeriesTitle(granularity: UsageQuery['granularity'], metric?: UsageQuery['metric']): string {
+  // Bars of money are named for money ("Daily cost"), as their $ axis reads (USAGE 346 D9).
+  const cost = metric === 'cost';
   switch (granularity) {
-    case 'hour': return t('usage.board.page.hourlyUsage');
-    case 'week': return t('usage.board.page.weeklyUsage');
-    case 'month': return t('usage.board.page.monthlyUsage');
-    default: return t('usage.board.page.dailyUsage');
+    case 'hour': return t(cost ? 'usage.board.page.hourlyCost' : 'usage.board.page.hourlyUsage');
+    case 'week': return t(cost ? 'usage.board.page.weeklyCost' : 'usage.board.page.weeklyUsage');
+    case 'month': return t(cost ? 'usage.board.page.monthlyCost' : 'usage.board.page.monthlyUsage');
+    default: return t(cost ? 'usage.board.page.dailyCost' : 'usage.board.page.dailyUsage');
   }
 }

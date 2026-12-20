@@ -1,5 +1,6 @@
 import { compareUsageMeasurementsDescending } from '@happier-dev/protocol/usage/usageAggregation';
-import { formatUsageChartClock, formatUsageDurationCompact, formatUsageUtcOffset } from '@happier-dev/protocol/usage/usageFormatting';
+import { formatUsageDurationCompact, formatUsageUtcOffset } from '@happier-dev/protocol/usage/usageFormatting';
+import { formatUsageClockLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import type { UsageRecapComposed } from '@happier-dev/protocol/usage/usageRecap';
 import { formatHappierDataShare } from '@happier-dev/plugin-ui/presentation';
 import { formatAgentNameListFolded } from '@/components/capabilities/identity/agentNameList';
@@ -74,8 +75,8 @@ function appendComposedSlides(slides: RecapStorySlide[], recap: UsageRecapCompos
             t('usage.board.recap.story.work', { count: work.linkedOutcomes })), visual: { kind: 'count', count: work.linkedOutcomes } });
     }
     if (night && (night.observedBusyMs !== null || night.recordedActivityCount !== null)) {
-        const window = t('usage.board.howYouWork.nightWindow', { start: formatUsageChartClock(night.startHour),
-            end: formatUsageChartClock(night.endHour), offset: formatUsageUtcOffset(recap.period.timeZoneOffsetMinutes) });
+        const window = t('usage.board.howYouWork.nightWindow', { start: formatUsageClockLabel(night.startHour),
+            end: formatUsageClockLabel(night.endHour), offset: formatUsageUtcOffset(recap.period.timeZoneOffsetMinutes) });
         slides.push({ id: 'night', label: t('usage.board.recap.field_night'), visual: null,
             ...(night.recordedActivityCount !== null
                 ? { value: formatTokenCountLong(night.recordedActivityCount), sentence: t('usage.board.recap.story.nightEvents', { window }) }

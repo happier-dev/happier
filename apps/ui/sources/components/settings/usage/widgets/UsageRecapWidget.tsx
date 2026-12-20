@@ -203,11 +203,12 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
           return (!`${highlight.value} ${highlight.subtitle}`.includes(tokens) || money !== null && !`${highlight.value} ${highlight.subtitle}`.includes(money))
             ? { ...base, datum: { label: highlight.label, value, subtitle } } : base;
         }
-        const count = highlight.id === 'model' ? viewModel.insights.favoriteModelChangeCount
+        const count = highlight.id === 'model' ? highlight.modelSwitchCount
           : highlight.id === 'rhythm' && highlight.visual?.kind === 'rankBars' ? highlight.visual.rows[0]?.value : undefined;
-        const exact = count === undefined ? undefined : formatHappierDataExactValue(count, getPreferredLanguage());
-        return exact !== undefined && !highlight.subtitle.includes(exact)
-          ? { ...base, datum: { label: highlight.value, value: `${exact} ${t(highlight.id === 'model' ? 'usage.modelSwitches' : 'usage.events')}`, subtitle: highlight.label } }
+        if (count === undefined) return base;
+        const exact = formatHappierDataExactValue(count, getPreferredLanguage());
+        return !highlight.subtitle.includes(exact)
+          ? { ...base, datum: { label: highlight.value, value: t(highlight.id === 'model' ? 'usage.modelSwitchesCount' : 'usage.eventsCount', { count, shown: exact }), subtitle: highlight.label } }
           : base;
       }),
     [viewModel, cards, filters.metric],

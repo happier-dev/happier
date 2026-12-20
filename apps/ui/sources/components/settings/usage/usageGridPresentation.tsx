@@ -17,7 +17,7 @@ import { useEntrancesEnabled } from './usageEntrance';
 
 type GridFacts = Pick<HeatmapProps, 'label' | 'cells' | 'rows' | 'columns' | 'layout' | 'size' | 'annotation' | 'order'>;
 const dateLabel = (iso: string) => formatUsageCalendarDate(resolveUsageCalendarDateStart(iso, 0), 0);
-export const formatUsageEventCount = (value: number) => `${formatHappierDataValue(value)} ${t('usage.events')}`;
+export const formatUsageEventCount = (value: number) => t('usage.eventsCount', { count: value, shown: formatHappierDataValue(value) });
 const MONDAY_FIRST_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0] as const;
 const weekdayLabel = (weekday: number, width: 'long' | 'short' | 'narrow') => formatUsageCalendarDate(Date.UTC(2024, 0, 7 + weekday), 0, { weekday: width });
 

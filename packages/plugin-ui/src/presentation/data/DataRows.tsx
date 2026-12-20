@@ -310,8 +310,10 @@ export function HappierDataTable(props: HappierDataRowsProps) {
       : [...props.rows, ...(props.totalRow ? [props.totalRow] : [])].map((row) => row.map(visibleValue)),
     characterWidth: (text.body.fontSize ?? props.theme.typography.body.fontSize) * HAPPIER_DATA_METRICS.averageCharacterEm,
     locale: text.locale,
+    // The bar, its gap to its own figure, and a second gap before it so a figure in the column before never reads as
+    // its label ("8 ▬ 94.8K", USAGE 346 D6).
     extraWidths: props.columns.map((_, index) => index === proportionIndex && index > 0
-      ? HAPPIER_DATA_METRICS.tableProportionBarWidthPx + HAPPIER_DATA_METRICS.columnGapPx : undefined),
+      ? HAPPIER_DATA_METRICS.tableProportionBarWidthPx + 2 * HAPPIER_DATA_METRICS.columnGapPx : undefined),
   }), [pending.length, proportionIndex, props.columns, props.rows, props.theme.typography.body.fontSize, props.totalRow, props.valueFormatter, text.body.fontSize, text.locale]);
   // Header labels are measured once, undrawn; the wider of the measure and the estimate is the column's width.
   // A host reports layout in whole pixels, rounded down, so a label measured at 50 can still need 50.4.
@@ -462,7 +464,9 @@ export function HappierDataTable(props: HappierDataRowsProps) {
             const figureInk = <View style={{ flexShrink: 0 }}>{ink}</View>;
             return (
               <View key={index} role="cell" style={{ ...cellStyle(index, position), flexDirection: 'row', alignItems: 'center',
-                // The bars share one start down the column, whatever each figure's width; the figure keeps the end.
+                // The bars share one start down the column, whatever each figure's width; the figure keeps the end. The bar
+                // sits nearer its own figure than the column before it, so the two read as one Tokens cell.
+                paddingLeft: HAPPIER_DATA_METRICS.columnGapPx,
                 justifyContent: share === null ? 'flex-end' : 'space-between', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
                 {share === null ? null : (
                   <HappierProgress theme={props.theme} label={title} semantics="none" value={share}

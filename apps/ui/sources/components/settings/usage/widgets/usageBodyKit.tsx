@@ -498,8 +498,12 @@ export function isUsageAccountingUnread(slice: Pick<UsageQueryResultSlice, 'acco
 }
 
 /** The reads that decide whether an empty body is waiting, unread or short of data. */
+function usageReadWaitsOnAccounting(slice: Pick<UsageQueryResultSlice, 'accounting' | 'sources'>, source: string): boolean {
+  return source === 'how_you_work' && isUsageAccountingUnread(slice);
+}
+
 function usageReadDependencies(slice: UsageQueryResultSlice, sources: readonly string[]): readonly string[] {
-  return sources.includes('how_you_work') && !sources.includes('accounting') && isUsageAccountingUnread(slice)
+  return !sources.includes('accounting') && sources.some(source => usageReadWaitsOnAccounting(slice, source))
     ? [...sources, 'accounting'] : sources;
 }
 
@@ -1011,10 +1015,12 @@ export function readUsagePageFailure(
   // (r226 #61), and the page's one Retry rereads it (ruling 11-25 00:15Z: the header is the one recovery surface).
   const workPartlyRead = readUsagePageWorkRetryable(slices);
   if (!scopeRefusal && !retryable.length && !ownershipUnproven && !workPartlyRead) return null;
-  // A failed accounting reread can still carry the retained answer. A pending sibling can still supply content.
+  // A failed accounting reread can still carry the retained answer. A pending sibling can still supply content. A How you
+  // work answer beside unread accounting fills no card (its bodies read accounting first), so it keeps no card (USAGE 346 N1).
   const pageUnread = retryable.length > 0 && !scopeRefusal && !ownershipUnproven && !workPartlyRead
     && !slices.some(slice => slice.accounting !== undefined || isUsageNoPlansAnswer(slice) || slice.sources.some(source => isUsagePageReadSource(source)
-      && (source.status === 'available' || source.status === 'partial' || source.status === 'stale' || source.status === 'pending')));
+      && (source.status === 'available' || source.status === 'partial' || source.status === 'stale' || source.status === 'pending')
+      && !usageReadWaitsOnAccounting(slice, usagePageReadFamily(source.source))));
   const quiet = !ownershipUnproven && retryable.every(source => source.source === 'work');
   const answeredQuota = new Set(slices.flatMap(slice => slice.sources.flatMap(source =>
     source.source !== 'quota' && usagePageReadFamily(source.source) === 'quota'

@@ -858,7 +858,6 @@ const ProjectionRow = React.memo(function ProjectionRow(
   const nowMs = Date.now();
   const statement = planWindowStatement(window, nowMs);
   const label = `${props.accountName} · ${window.label}`;
-  const text = usePlanText();
   const expired = window.paceUnavailable === 'stale';
   const statusText = !props.resetOnly && statement.kind === 'unavailable' || statement.kind === 'used_up' ? statement.text : null;
   const reset = statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs);
@@ -909,7 +908,7 @@ const ProjectionRow = React.memo(function ProjectionRow(
     <View style={styles.windowRow} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       {row}
       {caption ? <Text testID={props.staleAtMs !== null ? `${props.testID}.freshness` : `${props.testID}.caption`}
-        style={[styles.quiet, text.detail]} numberOfLines={1}>{caption}</Text> : null}
+        style={styles.rowCaption} numberOfLines={1}>{caption}</Text> : null}
     </View>
   </View>;
 });
@@ -938,6 +937,12 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ['tabular-nums'],
   },
   danger: { color: theme.colors.state.danger.textForeground },
+  // A row's own caption ("resets in …") is set at its meter label's size (USAGE 346 N2).
+  rowCaption: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.tertiary,
+    fontVariant: ['tabular-nums'],
+  },
   multiples: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16, rowGap: 14 },
   multiple: { flexGrow: 1, minWidth: 0, gap: theme.space.s6, borderRadius: theme.borderRadius.sm },
   multipleTitle: { ...Typography.default('medium'), color: theme.colors.text.secondary },

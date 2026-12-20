@@ -248,6 +248,24 @@ describe('Daily period chart', () => {
     </WidgetFrameBodyIdentityContext.Provider>);
     expect(lent.at(-1)?.title).toBe(t('usage.board.page.dailyUsage'));
   });
+  it('names the card for money when its bars draw cost, from the first read and once settled (USAGE 346 D9)', async () => {
+    const { UsageWidgetBody } = await import('./UsageWidgetBody');
+    const query = normalizeUsageQuery({ period: { relative: '7days' }, metric: 'cost' });
+    const first: (WidgetFrameBodyIdentity | null)[] = [];
+    const facts = { authority: { serverId: 'home', accountId: 'usage-account' }, query, slice: null, pending: true, error: null,
+      refresh: async () => {} };
+    await renderScreen(<WidgetFrameBodyIdentityContext.Provider value={(identity) => { first.push(identity); }}>
+      <UsageWidgetBody id="usage_daily" input={{}} serverId="home" testID="daily" facts={facts} />
+    </WidgetFrameBodyIdentityContext.Provider>);
+    expect(first.at(-1)?.title).toBe(t('usage.board.page.dailyCost'));
+    const props = fixture([10, 30], start + 2 * day);
+    const settled: (WidgetFrameBodyIdentity | null)[] = [];
+    await renderScreen(<WidgetFrameBodyIdentityContext.Provider value={(identity) => { settled.push(identity); }}>
+      <UsageDailyWidget {...props} query={{ ...props.query, metric: 'cost' }} />
+    </WidgetFrameBodyIdentityContext.Provider>);
+    expect(settled.at(-1)?.title).toBe(t('usage.board.page.dailyCost'));
+    expect(t('usage.board.page.dailyCost')).not.toBe(t('usage.board.page.dailyUsage'));
+  });
   it('holds the settled chart room on the Usage page, where the header says coverage and the body draws no note (USAGE-DESIGN-PASS-57 #6)', async () => {
     const { UsageBodyReading, USAGE_CHART_FRAME_PX, resolveUsageChartChromePx } = await import('./usageBodyKit');
     const { UsageWidgetBatchProvider } = await import('./usageWidgetBatch');

@@ -3173,6 +3173,26 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(screen.getTextContent()).not.toContain(t('usage.board.charts.coveragePartialShort'));
   });
 
+  // USAGE 346 D6: the full-width table's total row read "All projects · Partial" under a header already saying Partial.
+  it.each(workStates.filter(entry => entry.state !== 'reading'))('the ledger table total on the Usage page leaves its $state state to the header', async ({ source }) => {
+    const { UsageWidgetBatchProvider } = await import('./usageWidgetBatch');
+    const { readUsageWidgetQueryOverrides } = await import('../usageWidgetPageContext');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+      <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(tokensQuery)} enabled={false}>
+        <WidgetPresentationProvider value={{ size: 'large',
+          footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 1000, height: 800 } }}>
+          <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={unreadSlice(source)} id="usage_project_ledger" testID="ledger" />
+        </WidgetPresentationProvider>
+      </UsageWidgetBatchProvider>
+    </InjectedAuthProvider>);
+    const total = screen.findHostByTestId('ledger.projects-total');
+    const titleCell = total?.findAll(node => typeof node.type === 'string' && node.props.role === 'cell')[0];
+    const titleText = titleCell?.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
+      .map(node => node.props.children).join('');
+    expect(titleText).toBe(t('usage.board.work.allProjects'));
+    expect(screen.findByTestId('ledger.conservation')?.props.accessibilityLabel).toContain(t('usage.board.charts.coveragePartialShort'));
+  });
+
   it('the ledger keeps its read state unchanged: the linked and not linked parts add back to the total', async () => {
     const screen = await renderScreen(<UsageProjectLedgerWidget {...props} query={tokensQuery} id="usage_project_ledger" testID="ledger" />);
     const label = screen.findByTestId('ledger.conservation')?.props.accessibilityLabel as string;
