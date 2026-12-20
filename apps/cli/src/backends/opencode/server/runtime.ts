@@ -2069,7 +2069,10 @@ export function createOpenCodeServerRuntime(params: {
 
   const sidechainIdByRemoteSessionId = new Map<string, Readonly<{ sidechainId: string }>>();
   const completedBackgroundTaskCallKeys = new Set<string>();
-  const backgroundTaskByRemoteSessionId = new Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>();
+  const backgroundTasksByRemoteSessionId = new Map<
+    string,
+    Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>
+  >();
 
   const retireNativeChildAttention = (remoteSessionId: string): void => {
     // The permission owner already persists the exact native session linkage in request input.
@@ -2086,20 +2089,26 @@ export function createOpenCodeServerRuntime(params: {
     // Retire before awaiting so duplicate terminal frames cannot publish twice.
     sidechainIdByRemoteSessionId.delete(remoteSessionId);
     retireNativeChildAttention(remoteSessionId);
-    const task = backgroundTaskByRemoteSessionId.get(remoteSessionId);
-    backgroundTaskByRemoteSessionId.delete(remoteSessionId);
-    if (task) completedBackgroundTaskCallKeys.add(buildOpenCodeToolCallKey(task.sessionID, task.callID));
+    const tasks = Array.from(backgroundTasksByRemoteSessionId.get(remoteSessionId)?.values() ?? []);
+    backgroundTasksByRemoteSessionId.delete(remoteSessionId);
+    for (const task of tasks) {
+      completedBackgroundTaskCallKeys.add(buildOpenCodeToolCallKey(task.sessionID, task.callID));
+    }
     await flushStreamWritersForSidechainBoundary(sidechainId);
-    if (!task) return;
-    const parentSidechainId = resolveSidechainIdForRemoteSession(task.sessionID);
-    params.session.sendAgentMessage(provider, {
-      type: 'tool-result', callId: task.callID, id: randomUUID(),
-      output: { status: error ? (isAbortLikeError(error) ? 'cancelled' : 'failed') : 'completed',
-        ...(error ? { error: extractOpenCodeErrorText(error) || 'OpenCode child failed' } : {}),
-        metadata: asRecord(task.state.metadata) ?? {} },
-      ...(error ? { isError: true } : {}),
-      ...(parentSidechainId ? { sidechainId: parentSidechainId } : {}),
-    });
+    for (const task of tasks) {
+      const taskCallKey = buildOpenCodeToolCallKey(task.sessionID, task.callID);
+      const pendingCallForwarding = toolCallForwardingByCallKey.get(taskCallKey);
+      if (pendingCallForwarding) await pendingCallForwarding;
+      const parentSidechainId = resolveSidechainIdForRemoteSession(task.sessionID);
+      params.session.sendAgentMessage(provider, {
+        type: 'tool-result', callId: task.callID, id: randomUUID(),
+        output: { status: error ? (isAbortLikeError(error) ? 'cancelled' : 'failed') : 'completed',
+          ...(error ? { error: extractOpenCodeErrorText(error) || 'OpenCode child failed' } : {}),
+          metadata: asRecord(task.state.metadata) ?? {} },
+        ...(error ? { isError: true } : {}),
+        ...(parentSidechainId ? { sidechainId: parentSidechainId } : {}),
+      });
+    }
   };
   const sidechainStreamSeenBySidechainId = new Set<string>();
   const pendingTaskSidechainImportsBySidechainId = new Map<string, Promise<void>>();
@@ -3064,12 +3073,17 @@ export function createOpenCodeServerRuntime(params: {
       const outputText = normalizeString(part.state.output);
       const remoteSessionId = extractOpenCodeTaskChildSessionId({ output: outputText, metadata });
       if (remoteSessionId && remoteSessionId !== sessionId && !completedBackgroundTaskCallKeys.has(callKey)) {
-        if (sidechainIdByRemoteSessionId.get(remoteSessionId)?.sidechainId !== callId) {
+        if (!sidechainIdByRemoteSessionId.has(remoteSessionId)) {
           sidechainIdByRemoteSessionId.set(remoteSessionId, { sidechainId: callId });
         }
         if (metadata.background === true || asRecord(part.state.input)?.background === true
-          || (metadata.status === 'running' && status === 'completed')) {
-          backgroundTaskByRemoteSessionId.set(remoteSessionId, part);
+          || metadata.status === 'running') {
+          let tasks = backgroundTasksByRemoteSessionId.get(remoteSessionId);
+          if (!tasks) {
+            tasks = new Map();
+            backgroundTasksByRemoteSessionId.set(remoteSessionId, tasks);
+          }
+          tasks.set(callKey, part);
         }
         pendingTaskChildSessionDiscoveryCallKeys.delete(callKey);
       } else if (isTerminalStatus) {
@@ -4987,7 +5001,7 @@ export function createOpenCodeServerRuntime(params: {
         const childSessionIds = Array.from(sidechainIdByRemoteSessionId.keys());
         sidechainIdByRemoteSessionId.clear();
         for (const childSessionId of childSessionIds) retireNativeChildAttention(childSessionId);
-        backgroundTaskByRemoteSessionId.clear();
+        backgroundTasksByRemoteSessionId.clear();
         completedBackgroundTaskCallKeys.clear();
         sidechainStreamSeenBySidechainId.clear();
         pendingTaskSidechainImportsBySidechainId.clear();

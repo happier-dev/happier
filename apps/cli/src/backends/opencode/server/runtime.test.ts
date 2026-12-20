@@ -11070,6 +11070,73 @@ describe('createOpenCodeServerRuntime', () => {
     await promptPromise.catch(() => undefined);
   });
 
+  it('settles all background subagent calls targeting the same running child session without splitting its sidechain', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const emitNative = async (type: string, data: Record<string, unknown>) => {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
+    };
+    const initialCall = { sessionID: 'ses_1', assistantMessageID: 'parent-msg-1', id: 'subagent-launch-call' };
+    await emitNative('session.tool.input.started', { ...initialCall, name: 'subagent' });
+    await emitNative('session.tool.called', { ...initialCall, input: { agent: 'general', description: 'Initial child', prompt: 'Start work' }, executed: true });
+    await emitNative('session.tool.success', { ...initialCall, content: [{ type: 'text', text: 'working in background' }], metadata: { sessionID: 'ses_child', status: 'running' }, executed: true });
+
+    await emitNative('session.text.delta', { sessionID: 'ses_child', assistantMessageID: 'child-msg-1', ordinal: 0, delta: 'PART_ONE' });
+
+    const followupCall = { sessionID: 'ses_1', assistantMessageID: 'parent-msg-2', id: 'subagent-followup-call' };
+    await emitNative('session.tool.input.started', { ...followupCall, name: 'subagent' });
+    await emitNative('session.tool.called', { ...followupCall, input: { agent: 'general', description: 'Follow-up', prompt: 'Extra context' }, executed: true });
+    await emitNative('session.tool.success', { ...followupCall, content: [{ type: 'text', text: 'working in background' }], metadata: { sessionID: 'ses_child', status: 'running' }, executed: true });
+
+    await emitNative('session.text.delta', { sessionID: 'ses_child', assistantMessageID: 'child-msg-2', ordinal: 0, delta: 'PART_TWO' });
+
+    expect(sentAgentMessagesOfType(session, 'tool-result').filter((value) => {
+      const callId = (value as { callId?: string }).callId;
+      return callId === 'subagent-launch-call' || callId === 'subagent-followup-call';
+    })).toHaveLength(0);
+
+    await emitNative('session.execution.succeeded', { sessionID: 'ses_child' });
+
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result').filter((value) => {
+      const callId = (value as { callId?: string }).callId;
+      return callId === 'subagent-launch-call' || callId === 'subagent-followup-call';
+    })).toHaveLength(2);
+    expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: 'subagent-launch-call', output: expect.objectContaining({ status: 'completed' }) }),
+      expect.objectContaining({ callId: 'subagent-followup-call', output: expect.objectContaining({ status: 'completed' }) }),
+    ]));
+    await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'subagent-launch-call' })
+      .map((row) => row.body.message)).toEqual(expect.arrayContaining(['PART_ONE', 'PART_TWO']));
+
+    await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
+    await promptPromise;
+    await runtime.reset();
+  });
+
+  it('settles a V2 background subagent without input.background when child terminates before tool acknowledgement', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const emitNative = async (type: string, data: Record<string, unknown>) => {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
+    };
+    const fastCall = { sessionID: 'ses_1', assistantMessageID: 'parent-fast-msg', id: 'fast-subagent-call' };
+    await emitNative('session.tool.input.started', { ...fastCall, name: 'subagent' });
+    await emitNative('session.tool.called', { ...fastCall, input: { agent: 'general', description: 'Fast child', prompt: 'Quick task' }, executed: true });
+    await emitNative('session.tool.progress', { ...fastCall, metadata: { sessionID: 'ses_fast_child', status: 'running' } });
+    await emitNative('session.execution.succeeded', { sessionID: 'ses_fast_child' });
+    await emitNative('session.tool.success', { ...fastCall, content: [{ type: 'text', text: 'working in background' }], metadata: { sessionID: 'ses_fast_child', status: 'running' }, executed: true });
+
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')
+      .filter((value) => (value as { callId?: string }).callId === 'fast-subagent-call')).toHaveLength(1);
+    expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ callId: 'fast-subagent-call', output: expect.objectContaining({ status: 'completed' }) }),
+    ]));
+
+    await emitTerminalAssistantAndIdle(client, { messageId: 'parent-fast-complete' });
+    await promptPromise;
+    await runtime.reset();
+  });
+
   it('retires only a terminal child’s pending attention through the real permission owner', async () => {
     let agentState: AgentState = { requests: {}, completedRequests: {} };
     const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
