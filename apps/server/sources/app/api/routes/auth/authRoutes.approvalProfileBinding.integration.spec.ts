@@ -424,4 +424,78 @@ describe("API keys bound to a saved approval profile", () => {
         const refused = await create(grant);
         expect([refused.statusCode, refused.json()]).toEqual([403, { error: "approval_profile_not_owner_exclusive" }]);
     });
+
+    it("batches bound API token withdrawal into one SELECT, UPDATE, and DELETE when a shared folder opens multiple profiles", async () => {
+        const owner = await createPerson();
+        const team = await createTeam(owner);
+        const folder = await createFolder(owner, "Team profiles");
+        const profiles = await Promise.all(
+            Array.from({ length: 4 }, (_, index) => save(owner, { ...allowing, name: `Profile ${index + 1}` })),
+        );
+        const connections = [];
+        const embeds = [];
+        for (const profile of profiles) {
+            await put(owner, `/v1/artifacts/${profile.id}/folder`, { folderId: folder });
+            const connection = await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile));
+            connections.push(connection);
+            embeds.push(await createEmbed(owner, connection));
+        }
+        const unrelated = await createConnection(owner, { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [ACTION] } });
+        const disconnected = vi.spyOn(eventRouter, "disconnectApiTokenSockets");
+
+        const normalizeSql = (sql: string) => sql.trimStart().replaceAll("`", '"');
+        let tokenSelects = 0;
+        let tokenUpdates = 0;
+        let tokenDeletes = 0;
+        observeStatement = sql => {
+            const normalized = normalizeSql(sql);
+            if (/^SELECT\b[\s\S]*?\bFROM\s+(?:"[^"]+"\.)?"AccountApiToken"(?=\s|$|;)/iu.test(normalized)) tokenSelects++;
+            else if (isRootGrantUpdate(sql)) tokenUpdates++;
+            else if (/^DELETE\s+FROM\s+(?:"[^"]+"\.)?"AccountApiToken"(?=\s|$|;)/iu.test(normalized)) tokenDeletes++;
+        };
+        try {
+            await put(owner, `/v1/artifact-folders/${folder}/access/grants`, {
+                principal: { kind: "team", teamId: team.id }, accessLevel: "edit",
+            });
+        } finally {
+            observeStatement = undefined;
+        }
+        expect(tokenSelects, "AccountApiToken SELECTs for 4 shared profiles").toBe(1);
+        expect(tokenUpdates, "AccountApiToken UPDATEs for 4 shared profiles").toBe(1);
+        expect(tokenDeletes, "AccountApiToken DELETEs for 4 shared profiles").toBe(1);
+        expect(disconnected).toHaveBeenCalledTimes(1);
+        expect(new Set(disconnected.mock.calls[0]?.[0])).toEqual(new Set(connections.map(connection => connection.tokenId)));
+        for (const connection of connections) {
+            expect(await call(connection.token)).toBe("credential_grant_unavailable");
+            expect(await readGrant(owner, connection.tokenId)).toMatchObject({ approvalProfileUnavailable: "shared" });
+        }
+        for (const embed of embeds) expect(await call(embed.token)).toBe("http_401");
+        expect(await call(unrelated.token)).toBe("ok");
+
+        // Also batch the zero-bound-keys check into one SELECT instead of N per-profile SELECTs.
+        const emptyFolder = await createFolder(owner, "Unbound profiles");
+        for (let index = 0; index < 4; index++) {
+            const profile = await save(owner, { ...allowing, name: `Unbound ${index + 1}` });
+            await put(owner, `/v1/artifacts/${profile.id}/folder`, { folderId: emptyFolder });
+        }
+        tokenSelects = 0;
+        tokenUpdates = 0;
+        tokenDeletes = 0;
+        observeStatement = sql => {
+            const normalized = normalizeSql(sql);
+            if (/^SELECT\b[\s\S]*?\bFROM\s+(?:"[^"]+"\.)?"AccountApiToken"(?=\s|$|;)/iu.test(normalized)) tokenSelects++;
+            else if (isRootGrantUpdate(sql)) tokenUpdates++;
+            else if (/^DELETE\s+FROM\s+(?:"[^"]+"\.)?"AccountApiToken"(?=\s|$|;)/iu.test(normalized)) tokenDeletes++;
+        };
+        try {
+            await put(owner, `/v1/artifact-folders/${emptyFolder}/access/grants`, {
+                principal: { kind: "team", teamId: team.id }, accessLevel: "edit",
+            });
+        } finally {
+            observeStatement = undefined;
+        }
+        expect(tokenSelects, "AccountApiToken SELECTs for 4 unbound shared profiles").toBe(1);
+        expect(tokenUpdates).toBe(0);
+        expect(tokenDeletes).toBe(0);
+    });
 });

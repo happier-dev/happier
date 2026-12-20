@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { ArtifactSharedFolderCreateInputV1, ArtifactSharedFolderFailureV1, ArtifactSharedFolderGrantsV1, ArtifactSharedFolderKeyPreparationV1, ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { withdrawBoundApiTokenGrantsInTx } from '@/app/auth/apiTokenProfileBindings';
+import { withdrawBoundApiTokenGrantsForProfilesInTx } from '@/app/auth/apiTokenProfileBindings';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { getArtifactGrantInspectionPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -70,10 +70,19 @@ export async function createArtifactSharedFolderInTx(tx: Tx, input: FolderActor 
 async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActor & Readonly<{
     before: readonly ArtifactAccessFacts[]; after: readonly FolderItemFacts[];
 }>): Promise<KeyPreparation[]> {
-    // A profile this change opens to someone else's writes stops deciding its owner's API keys in the same transaction.
+    // Profiles this change opens to someone else's writes stop deciding their owner's API keys in the same transaction.
+    const openedProfilesByOwner = new Map<string, string[]>();
     for (const row of input.after) {
         if (decodeArtifactKindV1(row.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1 && artifactFactsAllowForeignWrites(row)) {
-            await withdrawBoundApiTokenGrantsInTx(tx, { accountId: row.accountId, profileId: row.id, cause: 'shared', now: new Date() });
+            const ids = openedProfilesByOwner.get(row.accountId);
+            if (ids) ids.push(row.id);
+            else openedProfilesByOwner.set(row.accountId, [row.id]);
+        }
+    }
+    if (openedProfilesByOwner.size > 0) {
+        const now = new Date();
+        for (const [accountId, profileIds] of openedProfilesByOwner) {
+            await withdrawBoundApiTokenGrantsForProfilesInTx(tx, { accountId, profileIds, cause: 'shared', now });
         }
     }
     const old = new Map(input.before.map(row => [row.id, row]));

@@ -12,23 +12,38 @@ export function readNamedApprovalProfileBinding(grant: ApiTokenGrantV1) {
 }
 
 /**
- * Stop the live keys bound to one profile inside the write that changes its rules (`updating`) or ends its use for
+ * Stop the live keys bound to one or more profiles inside the write that changes rules (`updating`) or ends use for
  * keys (`deleted`, `shared`). A key stays stopped until its owner applies a profile again, and its embeds are withdrawn.
  */
-export async function withdrawBoundApiTokenGrantsInTx(tx: Tx, input: Readonly<{
-    accountId: string; profileId: string; cause: 'updating' | 'deleted' | 'shared'; now: Date;
+export async function withdrawBoundApiTokenGrantsForProfilesInTx(tx: Tx, input: Readonly<{
+    accountId: string; profileIds: readonly string[]; cause: 'updating' | 'deleted' | 'shared'; now: Date;
 }>): Promise<boolean> {
-    const roots = await tx.accountApiToken.findMany({
-        where: { accountId: input.accountId, parentTokenId: null,
-            accessGrant: jsonPathEquals(['approvalProfile', 'profileId'], input.profileId),
-            OR: [{ expiresAt: null }, { expiresAt: { gt: input.now } }] },
-        select: { id: true, accessGrant: true },
-    });
+    const profileIds = [...new Set(input.profileIds)];
+    if (profileIds.length === 0) return false;
+    const profileIdSet = new Set(profileIds);
+    const roots: Array<{ id: string; accessGrant: unknown }> = [];
+    for (const batch of portableQueryChunks({ values: profileIds, bindingsPerValue: 3, fixedBindings: 3 })) {
+        const accessGrantFilter = batch.length === 1
+            ? { accessGrant: jsonPathEquals(['approvalProfile', 'profileId'], batch[0]!) }
+            : { OR: batch.map(profileId => ({ accessGrant: jsonPathEquals(['approvalProfile', 'profileId'], profileId) })) };
+        roots.push(...await tx.accountApiToken.findMany({
+            where: {
+                accountId: input.accountId,
+                parentTokenId: null,
+                AND: [
+                    accessGrantFilter,
+                    { OR: [{ expiresAt: null }, { expiresAt: { gt: input.now } }] },
+                ],
+            },
+            select: { id: true, accessGrant: true },
+        }));
+    }
     const withdrawn: { id: string; grant: ApiTokenGrantV1 }[] = [];
     let needsUpdate = false;
     for (const root of roots) {
         const parsed = StoredApiTokenGrantV1Schema.safeParse(root.accessGrant);
-        if (!parsed.success || readNamedApprovalProfileBinding(parsed.data)?.profileId !== input.profileId) continue;
+        const boundProfileId = parsed.success ? readNamedApprovalProfileBinding(parsed.data)?.profileId : undefined;
+        if (!parsed.success || !boundProfileId || !profileIdSet.has(boundProfileId)) continue;
         // Already-paused keys still need the latest rules, without another write or disconnection.
         const availability = readApiTokenGrantAvailabilityV1(parsed.data);
         if (input.cause === 'updating' && availability) {
@@ -59,8 +74,21 @@ export async function withdrawBoundApiTokenGrantsInTx(tx: Tx, input: Readonly<{
             CASE ${id} ${sql.join(cases, ' ')} END WHERE ${id} IN (${sql.join(batch.map(row => row.id))})`);
     }
     const withdrawnIds = withdrawn.map(row => row.id);
-    await tx.accountApiToken.deleteMany({ where: { parentTokenId: { in: withdrawnIds } } });
+    for (const batch of portableQueryChunks({ values: withdrawnIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+        await tx.accountApiToken.deleteMany({ where: { parentTokenId: { in: [...batch] } } });
+    }
     // Embed sockets share their root's room.
     afterTx(tx, () => eventRouter.disconnectApiTokenSockets(withdrawnIds));
     return input.cause === 'updating';
+}
+
+export async function withdrawBoundApiTokenGrantsInTx(tx: Tx, input: Readonly<{
+    accountId: string; profileId: string; cause: 'updating' | 'deleted' | 'shared'; now: Date;
+}>): Promise<boolean> {
+    return withdrawBoundApiTokenGrantsForProfilesInTx(tx, {
+        accountId: input.accountId,
+        profileIds: [input.profileId],
+        cause: input.cause,
+        now: input.now,
+    });
 }
