@@ -1,5 +1,6 @@
 import { readGreenSourceRuntimeCandidateGroups, sourceRuntimeCaptureUnavailable } from './source_runtime_last_green.mjs';
 import { existsSync } from 'node:fs';
+import { reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { allocateRegisteredScratch, reclaimScratchBeforeAllocation, removeRegisteredScratch } from '../utils/dev_targets/registered_scratch.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
@@ -32,6 +33,51 @@ import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspa
 import { readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
 import { resolveRevisionDependencyRoot, sourceRevisionTreesRoot, releaseRevisionInstallPins, withSourcePluginUiInputCache } from './source_revision_install.mjs';
 import { readJsonIfExists } from '../utils/fs/json.mjs';
+
+const SOURCE_WEB_EXPO_STATE_KIND = 'source-web-export';
+// The shared Expo state on nl3 occupied this many allocated bytes on
+// 2026-12-20, with internal hardlinks deduplicated.
+const MEASURED_SOURCE_WEB_EXPORT_BYTES = 16_178_216_960;
+
+async function sourceWebExportDiskDemand({ baseDir, stackBaseDir, repoDir, env }) {
+  const { getExpoStateRoot, resolveExpoTmpDir } = await import('../utils/expo/expo.mjs');
+  const kind = SOURCE_WEB_EXPO_STATE_KIND;
+  const cacheBaseDir = getExpoStateRoot({ baseDir, kind });
+  // An override places scratch under a separate shared root. Its consumer
+  // chooses the key after selecting the revision's dependency installation.
+  const tmpDir = resolveExpoTmpDir({ env, kind, defaultTmpDir: cacheBaseDir, projectDir: join(repoDir, 'apps/ui') });
+  return { cacheBaseDir, scratchRoot: tmpDir === cacheBaseDir ? cacheBaseDir : dirname(tmpDir),
+    outputRoot: join(dirname(stackBaseDir), 'source-bundles'),
+    requiredAdditionalBytes: MEASURED_SOURCE_WEB_EXPORT_BYTES };
+}
+
+const sourceWebCaptureLockPath = baseDir => resolve(baseDir, 'source-web.lock');
+
+/** The operator names obsolete, reproducible Expo cache keys. Prove custody
+ * with the same lock as the exporter, then run the worker's reference census. */
+export async function retireSourceWebExpoCacheKeys({ baseDir, keys, dryRun = true, signal }) {
+  if (typeof baseDir !== 'string' || !baseDir || !Array.isArray(keys) || !keys.length
+    || keys.some(key => typeof key !== 'string' || !/^[a-f0-9]{12}$/u.test(key))) {
+    throw new Error('Expo cache retirement requires its source-runtime directory and exact cache keys');
+  }
+  if (process.platform !== 'linux') {
+    throw new Error('Source-web Expo cache retirement requires Linux process reference observation');
+  }
+  const { getExpoStateRoot } = await import('../utils/expo/expo.mjs');
+  const cacheRoot = getExpoStateRoot({ baseDir: resolve(baseDir), kind: SOURCE_WEB_EXPO_STATE_KIND });
+  return await withJsonOwnerFileLock(async () => {
+    const info = await lstat(cacheRoot).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!info) return { reclaimableRoots: 0, reclaimedRoots: 0, reclaimedNames: [] };
+    if (!info.isDirectory()) throw new Error('Source-web Expo cache root must be a directory');
+    return reapHistoricalTempRoots(cacheRoot, '/proc', {
+      candidateNames: [...new Set(keys)], minimumAgeMs: null, singleDevice: true, dryRun,
+    });
+  }, { lockPath: sourceWebCaptureLockPath(baseDir), wait: false, staleAfterMs: Infinity,
+    signal, errorLabel: 'source-web capture lock' });
+}
 
 /** Default QA adopts a matching publication; only explicit export requests
  * admit producer work. Consumers keep the selected result through publication. */
@@ -390,7 +436,10 @@ async function runSharedSourceWebExport({ repoDir, context, signal, inputs }) {
       command: process.execPath, args: [fileURLToPath(import.meta.url), JSON.stringify({ ...inputs, shared: true })],
       locks: [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
         errorLabel: 'source runtime producer lock' }],
-      env: context.env, signal, cwd: repoDir, admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS, stdio: ['ignore', 'pipe', 'pipe'],
+      env: context.env, signal, cwd: repoDir, admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS,
+      disk: process.platform === 'linux' && context.env.HAPPIER_DEV_TARGET_EXECUTION === '1'
+        ? await sourceWebExportDiskDemand({ ...inputs, repoDir, env: context.env }) : undefined,
+      stdio: ['ignore', 'pipe', 'pipe'],
       onStderr: chunk => process.stderr.write(chunk) });
     if (result.error) throw result.error;
     if (result.status !== 0) {
@@ -604,7 +653,7 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
     } finally {
       removeOwnedDirectorySync(workspace);
     }
-  }), { lockPath: `${contextDir}.lock`, timeoutMs: Infinity, staleAfterMs: Infinity,
+  }), { lockPath: sourceWebCaptureLockPath(baseDir), timeoutMs: Infinity, staleAfterMs: Infinity,
     signal, errorLabel: 'source-web capture lock' });
 }
 
@@ -618,7 +667,7 @@ async function finishSourceWebPayload(uiDir, functionalQa) {
 async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, inventoryPath, uiProjectDir, env, signal, runImpl, functionalQa }) {
   const { resolveExpoBin, prepareExpoCommandEnv } = await import('../utils/expo/command.mjs');
   const { env: isolatedEnv } = await prepareExpoCommandEnv({
-    baseDir, kind: 'source-web-export', projectDir: join(repoDir, 'apps/ui'),
+    baseDir, kind: SOURCE_WEB_EXPO_STATE_KIND, projectDir: join(repoDir, 'apps/ui'),
     baseEnv: await sourceWebExportEnv(env),
   });
   await reclaimScratchBeforeAllocation(isolatedEnv.TMPDIR);
@@ -716,7 +765,11 @@ async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, ret
 // Finite preparation and Expo reuse one containing native admission envelope.
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const options = JSON.parse(process.argv[2]);
-  if (options.shared || options.privateExport) {
+  if (options.retireExpoCacheKeys) {
+    const result = await retireSourceWebExpoCacheKeys({ baseDir: options.baseDir,
+      keys: options.retireExpoCacheKeys, dryRun: options.apply !== true });
+    process.stdout.write(JSON.stringify(result) + '\n');
+  } else if (options.shared || options.privateExport) {
     const cancellation = new AbortController();
     const interrupt = () => cancellation.abort();
     process.once('SIGINT', interrupt);

@@ -163,7 +163,8 @@ export async function runWorkspaceBuildAdmission({ command, args = [], locks = [
   if (disk) {
     const { runHostAdmittedTask } = await import('./admission_client.mjs');
     return await runHostAdmittedTask({ className: admissionClass, locks, repoDir, env, signal, ...disk },
-      (env, signal) => launch({ command, args }, { ...env, HAPPIER_WORKSPACE_BUILD_STARTUP: '1' }, signal));
+      (env, signal) => launch({ command, args }, isWorkspaceBuildStartup({ env, devStartup })
+        ? { ...env, HAPPIER_WORKSPACE_BUILD_STARTUP: '1' } : env, signal));
   }
   const invocation = resolveWorkspaceBuildAdmissionInvocation({ command, args, locks, repoDir,
     launcherPath, env, admissionClass, admissionRequired, devStartup, inheritedAdmission, waitForAdmission });

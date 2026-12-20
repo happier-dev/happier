@@ -176,9 +176,13 @@ function hashDir(dir) {
   return createHash('sha1').update(String(dir ?? '')).digest('hex').slice(0, 12);
 }
 
+export function getExpoStateRoot({ baseDir, kind }) {
+  return join(baseDir, kind);
+}
+
 export function getExpoStatePaths({ baseDir, kind, projectDir, stateFileName = 'expo.state.json' }) {
   const key = hashDir(projectDir);
-  const stateDir = join(baseDir, kind, key);
+  const stateDir = join(getExpoStateRoot({ baseDir, kind }), key);
   return {
     key,
     stateDir,

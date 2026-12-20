@@ -372,7 +372,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, exactPreparationScope, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
   exactAdmission, capacityWatchId, capacityHeadId,
-  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, env = process.env, signal,
+  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, env = process.env, signal,
   settleStalledPayload = false, deferStallSettlement = false } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
   // The explicitly prioritized run carries its priority through its own
@@ -572,6 +572,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ...(diskFloor !== undefined ? { minimumFreeBytes: /^\d+$/u.test(diskFloor) ? Number(diskFloor) : null } : {}),
       ...(requiredAdditionalBytes !== undefined ? { requiredAdditionalBytes } : {}),
       ...(diskScratch ? { diskScratch } : {}),
+      ...(outputRoot ? { outputRoot } : {}),
       ...(requireDiskFloor ? { requireDiskFloor, scratchRoot: resolve(env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR || tmpdir()) }
         : scratchRoot ? { scratchRoot } : {}),
       ...(modernInherited && requiredAdditionalBytes > 0 ? { inheritedDiskSlot: Number(modernInherited) } : {}),
@@ -664,7 +665,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                 `broker must reserve ${measurementKiB} KiB for the compiler measurement`);
             }
             selectedWorkers = response.workers;
-            if (className === SOURCE_WEB_EXPORT_ADMISSION_CLASS
+            if (className === SOURCE_WEB_EXPORT_ADMISSION_CLASS && response.diskParentSlot === undefined
               && (!Number.isSafeInteger(selectedWorkers) || selectedWorkers < 1 || selectedWorkers !== response.cpuCores)) {
               throw new Error('Source web export admission requires matching worker and CPU grants');
             }
@@ -696,7 +697,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               if (admittedDuration) socket.write(JSON.stringify(admittedDuration) + '\n');
               if (response.diskReservations) socket.write(JSON.stringify({
                 kind: 'slot-disk-reservations', reservations: response.diskReservations,
-                ...(diskScratch || scratchRoot ? { request: { repoDir, cacheBaseDir, className: diskClass, resourceClass, diskScratch,
+                ...(diskScratch || scratchRoot || outputRoot ? { request: { repoDir, cacheBaseDir, className: diskClass, resourceClass, diskScratch, outputRoot,
                   minimumFreeBytes: request.minimumFreeBytes, scratchRoot: request.scratchRoot } } : {}),
               }) + '\n');
               if (settleStalledPayload || releaseAddress) {
@@ -1282,14 +1283,14 @@ export async function resolveNativeHostAdmissionContext(env, signal) {
 
 /** In-process mutation shares the native command's reservation and lifecycle. */
 export async function runHostAdmittedTask({ className, repoDir = process.cwd(), locks = [],
-  env = process.env, cacheBaseDir = env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, signal, requireInherited } = {}, action) {
+  env = process.env, cacheBaseDir = env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, signal, requireInherited } = {}, action) {
   if (process.platform !== 'linux') return await action(env, signal);
   const hostIdentity = env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT
     && env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE;
   const context = hostIdentity ? { root: env.HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT,
     machine: env.HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE } : await resolveNativeHostAdmissionContext(env, signal);
   const floorKiB = resolveHeavyweightMemoryFloorKiB(className);
-  return await runAdmittedTask({ ...context, className, floorKiB, repoDir, cacheBaseDir, requiredAdditionalBytes, scratchRoot,
+  return await runAdmittedTask({ ...context, className, floorKiB, repoDir, cacheBaseDir, requiredAdditionalBytes, scratchRoot, outputRoot,
     locks, env, signal, requireInherited }, action);
 }
 

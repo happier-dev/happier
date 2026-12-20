@@ -398,8 +398,8 @@ function inheritedDiskScratch(pid) {
   }
 }
 
-function diskSlotRequest({ repoDir, cacheBaseDir, className, resourceClass, minimumFreeBytes, scratchRoot, diskScratch }) {
-  return { repoDir, cacheBaseDir, className, resourceClass, minimumFreeBytes, scratchRoot, diskScratch };
+function diskSlotRequest({ repoDir, cacheBaseDir, className, resourceClass, minimumFreeBytes, scratchRoot, diskScratch, outputRoot }) {
+  return { repoDir, cacheBaseDir, className, resourceClass, minimumFreeBytes, scratchRoot, diskScratch, outputRoot };
 }
 
 function diskIdlePath(slot) {
@@ -2749,6 +2749,7 @@ export function createAdmissionBroker({ root,
         || (request.heldCpuCores !== undefined && (!Number.isSafeInteger(request.heldCpuCores) || request.heldCpuCores < 0))
         || (request.projects !== undefined && (!Array.isArray(request.projects)
           || request.projects.some(project => typeof project !== 'string')))
+        || (request.outputRoot !== undefined && typeof request.outputRoot !== 'string')
         || typeof request.repoDir !== 'string' || (request.cacheBaseDir !== undefined && typeof request.cacheBaseDir !== 'string')
         || (request.floorOptions !== undefined && (!Array.isArray(request.floorOptions) || request.floorOptions.length === 0
           || request.floorOptions.some(option => !Number.isSafeInteger(option?.floorKiB) || option.floorKiB <= 0
@@ -2812,7 +2813,7 @@ export function createAdmissionBroker({ root,
           className: item.className, resourceClass: item.resourceClass,
           diskReservations, diskRequest: diskSlotRequest(item), control: socket };
         slots.set(address, item.slot);
-        send(socket, { kind: 'reserved', slotAddress: address, floorKiB: 0, cpuCores: 0, diskReservations });
+        send(socket, { kind: 'reserved', slotAddress: address, floorKiB: 0, cpuCores: 0, diskReservations, diskParentSlot: parentSlot.pid });
         return;
       }
       item.headPriority = Math.max(item.ownPriority, item.preparedPriority);
