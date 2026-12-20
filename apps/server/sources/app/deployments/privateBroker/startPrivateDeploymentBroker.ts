@@ -81,7 +81,7 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
                     try {
                         const enrollment = kind === 'managed_provision'
                             ? await pinPrivateProvisionBrokerFromOperator(store.pool, {
-                                brokerId, key: { keyId, publicKey }, instructions: operatorInput,
+                                brokerId, key: { keyId, publicKey, privateKey }, instructions: operatorInput,
                             })
                             : await pinPrivateRepairBrokerFromOperator(store.pool, { brokerId, env, instructions: operatorInput })
                                 .then(enrollment => MachineRepairBrokerGuestEnrollmentPinV1Schema.parse({
