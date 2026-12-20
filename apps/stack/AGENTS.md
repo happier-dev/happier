@@ -134,7 +134,8 @@ plan to reuse the installation. If another unit or launch is still using the
 checkout, retry the same stop when it exits. For a stopped checkout that predates
 lifecycle locking, use `stop --retire-legacy` with the recorded owner. The worker
 requires all three seat units to have exited and refuses on a live process
-reference or incomplete pathname census. A holder is identified by PID and unit.
+reference or incomplete pathname census. A holder or inconclusive process is
+identified by PID and unit.
 On the returned target,
 use `journalctl --user -u app-seat-<label>-metro.service -n 100 --no-pager` for App
 or the corresponding `app-seat-<label>-server.service` for Home. Existing seats

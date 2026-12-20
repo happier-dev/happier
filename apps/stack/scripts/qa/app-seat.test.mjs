@@ -352,8 +352,41 @@ test('legacy retirement preserves worktrees with live units or pathname holders 
   const unavailable = run();
   refusal(unavailable);
   assert.match(unavailable.stderr, /census unavailable/);
+  assert.match(unavailable.stderr, /borrowed-metro\.service/);
+  writeFileSync(join(holder, 'status'), 'State:\tZ\nKthread:\t0\nThreads:\t2\n');
+  const survivingThread = run();
+  refusal(survivingThread);
+  assert.match(survivingThread.stderr, /borrowed-metro\.service.*census unavailable/);
+  const taskStat = (flags, threads) =>
+    `${pid} (runc (fixture)) D 1 1 1 0 -1 ${flags} 0 0 0 0 0 0 0 0 20 0 ${threads} 0\n`;
+  const stat = join(holder, 'stat');
+  const rootLink = join(holder, 'root');
+  const fd = join(holder, 'fd', '7');
+  writeFileSync(join(holder, 'status'), 'State:\tD\nKthread:\t0\n');
+  writeFileSync(stat, taskStat(4, 1));
+  symlinkSync(source, rootLink);
+  const hasRoot = run();
+  refusal(hasRoot);
+  assert.match(hasRoot.stderr, /census unavailable/);
+  rmSync(rootLink);
+  for (const kind of ['open file', 'mapped file']) {
+    if (kind === 'open file') symlinkSync(tracked, fd);
+    writeFileSync(join(holder, 'maps'), kind === 'mapped file' ? '1-2 r--p 00000000 00:01 123 ' + tracked + '\n' : '');
+    const result = run();
+    refusal(result);
+    assert.match(result.stderr, /Checkout is in use by PID 12345 unit borrowed-metro\.service/);
+    if (kind === 'open file') rmSync(fd);
+  }
+  writeFileSync(stat, taskStat(4, 2));
+  const multithreaded = run();
+  refusal(multithreaded);
+  assert.match(multithreaded.stderr, /borrowed-metro\.service.*census unavailable/);
+  writeFileSync(stat, taskStat(0, 1));
+  const stillRunning = run();
+  refusal(stillRunning);
+  assert.match(stillRunning.stderr, /borrowed-metro\.service.*census unavailable/);
+  writeFileSync(stat, taskStat(4, 1));
   writeFileSync(join(holder, 'maps'), '1-2 r--p 00000000 00:01 123 ' + checkout + '-other/asset\n');
-  symlinkSync(source, join(holder, 'cwd'));
   const result = run();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(checkout), false);
