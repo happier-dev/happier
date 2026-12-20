@@ -29,6 +29,35 @@ test('scheduled maintenance applies tool-cache retention even when disk maintena
   await assert.rejects(lstat(expiredResult), { code: 'ENOENT' });
 });
 
+test('scheduled worker maintenance retires cold tsx transforms and reports their allocated bytes', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const { root, path } = await createTempFixture(t);
+  const cache = path(`tsx-${process.geteuid()}`);
+  const cold = path(`tsx-${process.geteuid()}`, `20000-${'a'.repeat(40)}`);
+  const warm = path(`tsx-${process.geteuid()}`, `20000-${'b'.repeat(40)}`);
+  await mkdir(cache);
+  const allocated = spawnSync('fallocate', ['--length', '257MiB', cold], { encoding: 'utf8' });
+  assert.equal(allocated.status, 0, allocated.error ?? allocated.stderr);
+  const coldBytes = (await lstat(cold)).blocks * 512;
+  assert.ok(coldBytes > 256 * 1024 ** 2);
+  const old = new Date(Date.now() - 3 * 60 * 60 * 1000);
+  await utimes(cold, old, old);
+  await writeFile(warm, 'recent transform');
+
+  const env = { ...process.env, HOME: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_STACK_CANONICAL_HOME_DIR: root,
+    HAPPIER_STACK_STORAGE_DIR: path('stacks'), HAPPIER_HOME_DIR: path('cli'), TMPDIR: root };
+  const result = spawnSync(process.execPath, ['--conditions=happier-source', '--import', sourceRuntime, maintenance], {
+    cwd: root, env, encoding: 'utf8',
+  });
+
+  assert.equal(result.status, 76, result.stderr);
+  await assert.rejects(lstat(cold), { code: 'ENOENT' });
+  assert.ok((await lstat(warm)).isFile());
+  const { readWorkerMaintenanceStatus } = await import('./worker_maintenance_record.mjs');
+  assert.equal(readWorkerMaintenanceStatus({ env }).reclaimedBytes.tsxTransforms, coldBytes);
+});
+
 test('scheduled maintenance records reclaimed bytes and a visible failure; a stopped timer shows stale', async t => {
   const { root, path } = await createTempFixture(t);
   const env = { ...process.env, HOME: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: '', HAPPIER_STACK_CANONICAL_HOME_DIR: root,

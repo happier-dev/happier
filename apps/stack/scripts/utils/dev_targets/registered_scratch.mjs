@@ -166,7 +166,7 @@ export function removeRegisteredScratch(directory) {
 // leaves headroom for larger transforms. Both targets yield to the controller's
 // two-hour working set, including older transforms that have just been read.
 export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 256 * 1024 ** 2 } = {}) {
-  const result = { entries: 0, bytes: 0, removed: 0 };
+  const result = { entries: 0, bytes: 0, removed: 0, removedBytes: 0 };
   if (process.platform !== 'linux') return result;
   const uid = process.geteuid();
   const directory = join(root, `tsx-${uid}`);
@@ -211,6 +211,7 @@ export function trimTsxTransformCache(root, { maxEntries = 16_384, maxBytes = 25
       try {
         unlinkSync(path);
         result.removed++;
+        if (current.nlink === 1) result.removedBytes += bytes;
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
       }

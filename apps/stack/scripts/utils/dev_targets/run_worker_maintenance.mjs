@@ -1,7 +1,9 @@
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { reclaimToolCachesMain } from '../../../../../scripts/workspaces/reclaimToolCaches.mjs';
 import { reclaimLaneEvidence } from './lane_evidence_retention.mjs';
+import { trimTsxTransformCache } from './registered_scratch.mjs';
 import { runWorkerDiskBudgetCommand } from './worker_disk_budget.mjs';
 import { summarizeMaintenanceResult, writeWorkerMaintenanceRecord } from './worker_maintenance_record.mjs';
 
@@ -31,6 +33,12 @@ async function runEvidenceRetention({ inventory, apply }) {
 // One record per run, read beside disk health by `dev-targets status`.
 async function runMaintenance() {
   const sections = { disk: await runWorkerDiskBudgetCommand(['--maintenance']) };
+  try {
+    sections.tsxTransforms = trimTsxTransformCache(tmpdir());
+  } catch (error) {
+    console.error(`[tsx-transform-cache] ${error.message}`);
+    sections.tsxTransforms = { error: error.message };
+  }
   try {
     const { apply, ...toolCaches } = await reclaimToolCachesMain(['--apply']);
     console.log(JSON.stringify({ apply, ...toolCaches }));

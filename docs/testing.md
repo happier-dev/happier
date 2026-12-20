@@ -1975,7 +1975,9 @@ Explicit maintenance can run that retention policy independently.
 For the development fleet, `run_worker_maintenance.mjs` runs disk maintenance even
 above the floor, then runs the host tool-cache reclaimer. The host's systemd user
 timer runs the entry from its checkout or Mutagen mirror with its own worker cache
-path. It records both owners' results in the service log and writes one summary
+path. On Linux the same run trims the executing user's tsx cache under the system
+temporary directory, keeping transforms read or written in the last two hours.
+It records the owners' results and writes one summary
 to `~/.happier-stack/state/worker-maintenance.json`. The summary holds the
 bytes each owner reclaimed, the free space the disk owner measured, and every
 reason a sweep could not decide. Any such reason fails the unit. It adds no
