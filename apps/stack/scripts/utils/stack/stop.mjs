@@ -4,7 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { getComponentDir, getRepoDir, resolveExplicitStackEnvFilePath } from '../paths/paths.mjs';
-import { isPidAlive, readPidState } from '../expo/expo.mjs';
+import { isPidAlive, readPidState, STACK_EXPO_STATE_KINDS } from '../expo/expo.mjs';
 import { loadDevTargetsConfig } from '../dev_targets/config.mjs';
 import { projectStackDevTargetRetirement, retireStackDevTarget } from '../dev_targets/retirement.mjs';
 import { prepareDevTargetOpenSsh, runDevTargetControlProcess } from '../dev_targets/sync_project.mjs';
@@ -841,16 +841,16 @@ async function stopStackWithEnvInternal({
   }
 
   try {
-    actions.expoDev = await stopExpoStateDir({ stackName, baseDir, kind: 'expo-dev', stateFileName: 'expo.state.json', envPath, json, cleanupResults, confirmedCleanupPids, killProcessGroupOwnedByStackImpl });
+    actions.expoDev = await stopExpoStateDir({ stackName, baseDir, kind: STACK_EXPO_STATE_KINDS.dev, stateFileName: 'expo.state.json', envPath, json, cleanupResults, confirmedCleanupPids, killProcessGroupOwnedByStackImpl });
   } catch (e) {
     actions.errors.push({ step: 'expo-dev', error: e instanceof Error ? e.message : String(e) });
     cleanupResults.push({ ok: false, step: 'expo-dev', reason: 'cleanup_failed' });
   }
   try {
     // Legacy cleanups (best-effort): older runs used separate state dirs.
-    actions.uiDev = await stopExpoStateDir({ stackName, baseDir, kind: 'ui-dev', stateFileName: 'ui.state.json', envPath, json, cleanupResults, confirmedCleanupPids, killProcessGroupOwnedByStackImpl });
+    actions.uiDev = await stopExpoStateDir({ stackName, baseDir, kind: STACK_EXPO_STATE_KINDS.legacyUiDev, stateFileName: 'ui.state.json', envPath, json, cleanupResults, confirmedCleanupPids, killProcessGroupOwnedByStackImpl });
     const killedDev = await stopExpoStateDir({ stackName, baseDir, kind: 'mobile-dev', stateFileName: 'mobile.state.json', envPath, json, cleanupResults, confirmedCleanupPids, killProcessGroupOwnedByStackImpl });
-    const killedLegacy = await stopExpoStateDir({ stackName, baseDir, kind: 'mobile', stateFileName: 'expo.state.json', envPath, json, cleanupResults, confirmedCleanupPids, killProcessGroupOwnedByStackImpl });
+    const killedLegacy = await stopExpoStateDir({ stackName, baseDir, kind: STACK_EXPO_STATE_KINDS.legacyMobile, stateFileName: 'expo.state.json', envPath, json, cleanupResults, confirmedCleanupPids, killProcessGroupOwnedByStackImpl });
     actions.mobile = [...killedDev, ...killedLegacy];
   } catch (e) {
     actions.errors.push({ step: 'expo-mobile', error: e instanceof Error ? e.message : String(e) });

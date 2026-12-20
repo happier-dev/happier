@@ -9,6 +9,7 @@ import { withJsonOwnerFileLock } from '../../utils/proc/jsonOwnerFileLock.mjs';
 import { isPidAlive, observePidLiveness } from '../../utils/proc/pids.mjs';
 import { resolveDependencyInstallRoot, waitForDependencyRefreshWriter } from '../../utils/proc/dependency_refresh.mjs';
 import { getRepoDir } from '../../utils/paths/paths.mjs';
+import { resolveStackSourceRuntimeDir } from './runtime_paths.mjs';
 import { settleSourceSelectionRollback } from './source_selection_rollback.mjs';
 
 const pendingPreparationPhases = new Set(['preparing', 'queued', 'building', 'prepared', 'checking']);
@@ -40,8 +41,12 @@ export function emitSourcePreparationPhase(phase) {
   process.stdout.write(phaseEventPrefix + JSON.stringify(phase) + '\n');
 }
 
+export function resolvePendingSourceStartPath(stackBaseDir) {
+  return join(resolveStackSourceRuntimeDir(stackBaseDir), 'start.pending.json');
+}
+
 export async function readPendingSourcePreparation({ stackBaseDir }) {
-  const current = await readJsonIfExists(join(stackBaseDir, 'source-runtime/start.pending.json'));
+  const current = await readJsonIfExists(resolvePendingSourceStartPath(stackBaseDir));
   const phase = readSourcePreparationPhase(current);
   if (!phase || !isPidAlive(current.pid)) return null;
   const targetPhases = Object.entries(current.targets ?? {})
@@ -63,7 +68,7 @@ export async function readPendingSourcePreparation({ stackBaseDir }) {
 export async function updatePendingSourcePreparationPhase({ stackBaseDir, requestId, phase, component, target, signal, allowSuperseded = false }) {
   const preparation = readSourcePreparationPhase({ phase, component });
   if (!preparation) throw new Error('invalid source preparation phase');
-  const markerPath = join(stackBaseDir, 'source-runtime/start.pending.json');
+  const markerPath = resolvePendingSourceStartPath(stackBaseDir);
   await withJsonOwnerFileLock(async () => {
     signal?.throwIfAborted();
     const current = await readJsonIfExists(markerPath);
@@ -100,11 +105,11 @@ export function pendingSourceSelectionAwaitsActivation(marker) {
 /** Only a restart with an attached replacement has a terminal IPC publisher.
  * Other preparations/selections are not a waitable restart lifecycle. */
 export async function readPendingSourceRestart({ stackBaseDir }) {
-  return (await readJsonIfExists(join(stackBaseDir, 'source-runtime/start.pending.json')))?.restart ?? null;
+  return (await readJsonIfExists(resolvePendingSourceStartPath(stackBaseDir)))?.restart ?? null;
 }
 
 export async function registerSourceRestartRunner({ stackBaseDir, requestId, runnerPid }) {
-  const markerPath = join(stackBaseDir, 'source-runtime/start.pending.json');
+  const markerPath = resolvePendingSourceStartPath(stackBaseDir);
   await withJsonOwnerFileLock(async () => {
     const current = await readJsonIfExists(markerPath);
     if (current?.requestId !== requestId) throw supersededError();
@@ -114,7 +119,7 @@ export async function registerSourceRestartRunner({ stackBaseDir, requestId, run
 }
 
 export async function publishSourceRestartFailure({ stackBaseDir, requestId, runnerPid, failure }) {
-  const markerPath = join(stackBaseDir, 'source-runtime/start.pending.json');
+  const markerPath = resolvePendingSourceStartPath(stackBaseDir);
   await withJsonOwnerFileLock(async () => {
     const current = await readJsonIfExists(markerPath);
     if (!current || (requestId && current.requestId !== requestId) || (!requestId && !current.restart)
@@ -125,7 +130,7 @@ export async function publishSourceRestartFailure({ stackBaseDir, requestId, run
 }
 
 export async function completeSourceRestart({ stackBaseDir, requestId, runnerPid }) {
-  const markerPath = join(stackBaseDir, 'source-runtime/start.pending.json');
+  const markerPath = resolvePendingSourceStartPath(stackBaseDir);
   await withJsonOwnerFileLock(async () => {
     const current = await readJsonIfExists(markerPath);
     if (current && (!requestId || current.requestId === requestId) && current.restart?.runnerPid === runnerPid
@@ -137,8 +142,8 @@ export async function completeSourceRestart({ stackBaseDir, requestId, runnerPid
 
 /** A terminal stop revokes the request and settles its rollback pin. */
 export async function releasePendingSourceSelection({ stackBaseDir, repoDir, reclaim = true }) {
-  const sourceRoot = join(stackBaseDir, 'source-runtime');
-  const markerPath = join(sourceRoot, 'start.pending.json');
+  const sourceRoot = resolveStackSourceRuntimeDir(stackBaseDir);
+  const markerPath = resolvePendingSourceStartPath(stackBaseDir);
   const observed = await readJsonIfExists(markerPath);
   if (!observed && !existsSync(sourceRoot)) return;
   await withJsonOwnerFileLock(async () => {
@@ -166,7 +171,7 @@ export function supersededError(message = 'Source Stack start superseded by a ne
 /** The finite producer pins completed output before it releases build custody.
  * It consumes the same pending request as its Stack caller, never selects UI. */
 export async function retainPendingSourcePreparation({ stackBaseDir, requestId, preparationDir, signal, allowSuperseded = false }) {
-  const markerPath = join(stackBaseDir, 'source-runtime/start.pending.json');
+  const markerPath = resolvePendingSourceStartPath(stackBaseDir);
   await withJsonOwnerFileLock(async () => {
     signal?.throwIfAborted();
     const current = await readJsonIfExists(markerPath);
@@ -191,8 +196,8 @@ export async function retainPendingSourcePreparation({ stackBaseDir, requestId, 
  */
 export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId: inheritedRequestId, replacePending = !inheritedRequestId,
   activation = false, env = process.env, repoDir = getRepoDir(fileURLToPath(new URL('../../../../../', import.meta.url)), env) }) {
-  const directory = join(stackBaseDir, 'source-runtime');
-  const markerPath = join(directory, 'start.pending.json');
+  const directory = resolveStackSourceRuntimeDir(stackBaseDir);
+  const markerPath = resolvePendingSourceStartPath(stackBaseDir);
   const lockPath = `${markerPath}.lock`;
   const requestId = inheritedRequestId ?? randomUUID();
   const controller = new AbortController();

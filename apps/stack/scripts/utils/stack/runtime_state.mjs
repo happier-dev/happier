@@ -23,8 +23,11 @@ export { getStackRuntimeProcessEntries, getStackRuntimeProcessInstanceFingerprin
 export { isPidAlive };
 
 export function getStackRuntimeStatePath(stackName) {
-  const { baseDir } = resolveStackEnvPath(stackName);
-  return join(baseDir, 'stack.runtime.json');
+  return resolveStackRuntimeStatePath(resolveStackEnvPath(stackName).baseDir);
+}
+
+export function resolveStackRuntimeStatePath(stackBaseDir) {
+  return join(stackBaseDir, 'stack.runtime.json');
 }
 
 export async function readStackRuntimeStateFile(statePath) {
@@ -135,7 +138,7 @@ export function createStackServerLifecycleProjection({
   return projection;
 }
 
-function resolveStackRuntimeStateLockPath(statePath) {
+export function resolveStackRuntimeStateLockPath(statePath) {
   return `${statePath}.lock`;
 }
 

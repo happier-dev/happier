@@ -6,7 +6,7 @@ import { run, runCapture, spawnProc } from './utils/proc/proc.mjs';
 import { getComponentDir, getComponentRepoDir, getDefaultAutostartPaths, getRootDir } from './utils/paths/paths.mjs';
 import { ensureDepsInstalled, requireDir } from './utils/proc/pm.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
-import { ensureExpoIsolationEnv, getExpoStatePaths, resolveExpoTmpDir } from './utils/expo/expo.mjs';
+import { ensureExpoIsolationEnv, getExpoStatePaths, resolveExpoTmpDir, STACK_EXPO_STATE_KINDS } from './utils/expo/expo.mjs';
 import { resolveServerUrls } from './utils/server/urls.mjs';
 import { resolveMobileExpoConfig } from './utils/mobile/config.mjs';
 import { resolveStackContext } from './utils/stack/context.mjs';
@@ -199,11 +199,11 @@ async function main() {
   // Always isolate Expo home + TMPDIR to avoid cross-worktree cache pollution (and to keep sandbox runs contained).
   const expoPaths = getExpoStatePaths({
     baseDir: autostart.baseDir,
-    kind: 'expo-dev',
+    kind: STACK_EXPO_STATE_KINDS.dev,
     projectDir: uiDir,
     stateFileName: 'expo.state.json',
   });
-  const tmpDir = resolveExpoTmpDir({ env, defaultTmpDir: expoPaths.tmpDir, kind: 'expo-dev', projectDir: uiDir });
+  const tmpDir = resolveExpoTmpDir({ env, defaultTmpDir: expoPaths.tmpDir, kind: STACK_EXPO_STATE_KINDS.dev, projectDir: uiDir });
   await ensureExpoIsolationEnv({
     env,
     stateDir: expoPaths.stateDir,

@@ -333,6 +333,30 @@ Require each requested role's nonempty `runtime.sourceRuntimeIdentities.<role>.s
 
 For source-built guest QA in 0.3 development, source preparation selects a native guest payload from the daemon's captured sources. Revision-tree reloads on the same host reuse a completed native payload when the revision and build inputs match and the stack has no local overlay. Older revisions that cannot identify guest build inputs build a fresh payload for the selected tree. Reload READY includes both identities in `identities.daemon`, with the payload under `guestPayload`. The original payload directory is preserved. A failed guest build leaves the incumbent running. Custom interpreter-script roots without canonical target metadata remain manual overrides without a source-build identity.
 
+### Reclaim generated output from a stopped Stack
+
+In 0.3 development, run retirement on the Linux or macOS host that owns the
+Stack storage. Stop the Stack and let any Sessions using its runtime exit
+first. Preview the paths and allocated bytes, then run the same command
+without `--dry-run` to release them.
+
+```bash
+hstack stack retire example --dry-run
+hstack stack retire example
+hstack stack retire example --date=2026-11-23 --dry-run --json
+```
+
+Use `--date` to select the copy under `.archived/<date>/<name>`. Retirement
+keeps the Stack directory, configuration, credentials, data, Session history,
+and logs. It removes the Stack's source runtime trees and bundles, including
+their dependencies and caches, as well as local runtime snapshots, artifacts,
+the default UI build, and Stack-local Expo temporary caches. Shared outputs
+follow publication retention. The byte total excludes files with hard links
+outside the removed paths.
+Retirement refuses while a process still uses the Stack, another Stack still
+selects its output, or host process observation is unavailable. A subsequent
+start prepares the runtime again.
+
 ### Serve a development Home's CLI to new guests
 
 In unreleased 0.3, a **source-built** Home can serve its own CLI archives to new

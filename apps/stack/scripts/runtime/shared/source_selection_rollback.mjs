@@ -4,14 +4,16 @@ import { dirname, join } from 'node:path';
 
 import { readJsonIfExists, writeJsonAtomic } from '../../utils/fs/json.mjs';
 
+import { resolveStackSourceRuntimeDir } from './runtime_paths.mjs';
+
 const COMPONENTS = ['server', 'daemon', 'ui'];
 
 function rollbackPath(stackBaseDir) {
-  return join(stackBaseDir, 'source-runtime', 'rollback.json');
+  return join(resolveStackSourceRuntimeDir(stackBaseDir), 'rollback.json');
 }
 
 function selectionPath(stackBaseDir, component) {
-  return join(stackBaseDir, 'source-runtime', `selected-${component}.json`);
+  return join(resolveStackSourceRuntimeDir(stackBaseDir), `selected-${component}.json`);
 }
 
 export function sourceRecordReferencePaths(selection) {
@@ -22,7 +24,7 @@ export function sourceRecordReferencePaths(selection) {
 
 /** Runs inside native dispatch before any checkout code can be imported. */
 export function readPlacedStackControl({ stackBaseDir, component, rollback }, { readFileSync, existsSync, join }) {
-  const sourceRoot = join(stackBaseDir, 'source-runtime');
+  const sourceRoot = resolveStackSourceRuntimeDir(stackBaseDir);
   function read(name) {
     try { return JSON.parse(readFileSync(join(sourceRoot, name), 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }

@@ -70,6 +70,7 @@ Lifecycle:
 - List/info: `hstack stack list`, `hstack stack info <name>`
 - Run: `hstack stack dev <name>`, `hstack stack start <name>`
 - Stop: `hstack stack stop <name>`
+- Reclaim generated output from a stopped Stack: `hstack stack retire <name> [--date=YYYY-MM-DD] [--dry-run] [--json]`
 - Build: `hstack stack build <name>`, `hstack stack build <name> --web|--server|--daemon`, `hstack stack build <name> --activate-runtime`
   - Named stacks pinned to the same repository publish/reuse artifacts through one repository build authority. Queue waiters adopt the newest compatible publication, while an explicit snapshot id remains an exact pin; selecting either does not restart a running consumer.
   - `--tauri` is still the legacy local `hstack build` flag, not a named-stack artifact/runtime target in v1.

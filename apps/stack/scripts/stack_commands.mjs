@@ -34,6 +34,7 @@ import {
 import { isTty, prompt, promptSelect, withRl } from './utils/cli/wizard.mjs';
 import { parseEnvToObject } from './utils/env/dotenv.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
+import { resolveStackDefaultUiBuildDir } from './runtime/shared/runtime_paths.mjs';
 import { normalizeStackNameFirstArgs, resolveTopLevelNodeScriptFile, stackNameFromArg } from './stack/command_arguments.mjs';
 import { getStackHelpUsageLine, renderStackRootHelpText, renderStackSubcommandHelpText, STACK_HELP_COMMANDS } from './stack/help_text.mjs';
 import { copyAuthFromStackIntoNewStack } from './stack/copy_auth_from_stack.mjs';
@@ -56,7 +57,7 @@ import { DEFAULT_QA_TARGET_NAMES, resolveDefaultQaTargetNames } from './utils/de
 import { loadDevTargetsConfig, parseDevTargetsConfig, writeDevTargetsConfigFile } from './utils/dev_targets/config.mjs';
 import { resolveRepoStackIdentity } from './utils/stack/repo_stack_identity.mjs';
 import { ensureEnvFileMutated, ensureEnvFilePruned, ensureEnvFileUpdated } from './utils/env/env_file.mjs';
-import { archiveStackDirectory, listAllStackNames, stackExistsSync } from './utils/stack/stacks.mjs';
+import { archiveStackDirectory, listAllStackNames, resolveArchivedStackDir, stackExistsSync } from './utils/stack/stacks.mjs';
 import { writeDevAuthKey } from './utils/auth/dev_key.mjs';
 import { resolveStackCanonicalServerUrl } from './utils/server/urls.mjs';
 import { requireDir } from './utils/proc/pm.mjs';
@@ -263,7 +264,7 @@ async function cmdNew({ rootDir, argv, emit = true }) {
   }
 
   const baseDir = resolveStackEnvPath(stackName).baseDir;
-  const uiBuildDir = join(baseDir, 'ui');
+  const uiBuildDir = resolveStackDefaultUiBuildDir(baseDir);
   const cliHomeDir = join(baseDir, 'cli');
 
   // Port strategy:
@@ -522,7 +523,7 @@ async function cmdEdit({ rootDir, argv }) {
 
   // Build next env, starting from existing env but enforcing stack-scoped invariants.
   const baseDir = resolveStackEnvPath(stackName).baseDir;
-  const uiBuildDir = join(baseDir, 'ui');
+  const uiBuildDir = resolveStackDefaultUiBuildDir(baseDir);
   const cliHomeDir = join(baseDir, 'cli');
 
   let port = config.port;
@@ -706,7 +707,7 @@ async function cmdAudit({ rootDir, argv }) {
       const serverComponent =
         getEnvValue(env, 'HAPPIER_STACK_SERVER_COMPONENT') ||
         'happier-server-light';
-      const expectedUi = join(baseDir, 'ui');
+      const expectedUi = resolveStackDefaultUiBuildDir(baseDir);
       const expectedCli = join(baseDir, 'cli');
       // Port strategy: main is pinned by convention; non-main stacks default to ephemeral ports.
       const reservedPorts = stackName === 'main' ? await collectReservedStackPorts({ excludeStackName: stackName }) : new Set();
@@ -814,7 +815,7 @@ async function cmdAudit({ rootDir, argv }) {
     }
 
     const uiBuildDir = getEnvValue(env, 'HAPPIER_STACK_UI_BUILD_DIR');
-    const expectedUi = join(baseDir, 'ui');
+    const expectedUi = resolveStackDefaultUiBuildDir(baseDir);
     if (!uiBuildDir) {
       issues.push({ code: 'missing_ui_build_dir', message: `missing UI build dir (expected ${expectedUi})` });
     } else if (uiBuildDir !== expectedUi) {
@@ -1547,7 +1548,7 @@ async function cmdArchiveStack({ rootDir, argv, stackName }) {
     }
   }
 
-  const destStackDir = join(dirname(baseDir), '.archived', date, stackName);
+  const destStackDir = resolveArchivedStackDir(dirname(baseDir), date, stackName);
 
   // Safety: avoid archiving a worktree that is still actively referenced by other stacks.
   // If we did, we'd break those stacks by moving their active checkout.
@@ -2498,6 +2499,21 @@ async function main() {
   // Remaining args after "<cmd> <name>"
   const passthrough = argv.slice(2);
 
+  if (cmd === 'retire') {
+    const { kv } = parseArgs(helpScopeArgv);
+    if (positionals.length !== 2 || flags.has('--date')
+      || [...flags].some(flag => flag !== '--dry-run' && flag !== '--json')
+      || [...kv.keys()].some(flag => flag !== '--date')) {
+      throw new Error(`[stack] usage: ${getStackHelpUsageLine('retire')}`);
+    }
+    const { retireStack } = await import('./stack/stack_retirement.mjs');
+    const result = await retireStack({ stackName, date: kv.get('--date'), dryRun: flags.has('--dry-run') });
+    printResult({ json, data: result, text: [
+      `[stack] ${result.dryRun ? 'Would release' : 'Released'} ${result.bytes} bytes for "${stackName}"`,
+      ...result.paths,
+    ].join('\n') });
+    return;
+  }
   if (cmd === 'archive') {
     const res = await cmdArchiveStack({ rootDir, argv, stackName });
     if (json) {

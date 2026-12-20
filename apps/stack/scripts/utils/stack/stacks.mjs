@@ -40,6 +40,10 @@ export function stackExistsSync(stackName, env = process.env) {
   return existsSync(resolveStackEnvPath(name, env).envPath);
 }
 
+export function resolveArchivedStackDir(stacksRoot, date, stackName) {
+  return join(stacksRoot, '.archived', date, stackName);
+}
+
 export async function archiveStackDirectory(baseDir, archiveDir) {
   await mkdir(dirname(archiveDir), { recursive: true });
   await rename(baseDir, archiveDir);

@@ -49,6 +49,14 @@ export function assertRuntimeArtifactFingerprint(value, options) {
   return validation.artifactFingerprint;
 }
 
+export function resolveStackSourceRuntimeDir(stackBaseDir) {
+  return join(stackBaseDir, 'source-runtime');
+}
+
+export function resolveStackDefaultUiBuildDir(stackBaseDir) {
+  return join(stackBaseDir, 'ui');
+}
+
 export function resolveStackArtifactsDir({ stackBaseDir }) {
   return join(String(stackBaseDir ?? '').trim(), 'artifacts');
 }

@@ -2,7 +2,7 @@ import { readMetroHttp } from './metro_http.mjs';
 import { SOURCE_UI_STATUS_PATH } from './source_ui_status.cjs';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
@@ -176,6 +176,15 @@ function hashDir(dir) {
   return createHash('sha1').update(String(dir ?? '')).digest('hex').slice(0, 12);
 }
 
+export const STACK_EXPO_STATE_KINDS = Object.freeze({
+  dev: 'expo-dev',
+  webExport: 'ui-export',
+  tauriExport: 'ui-export-tauri',
+  artifactExport: 'ui-export-runtime-artifact',
+  legacyUiDev: 'ui-dev',
+  legacyMobile: 'mobile',
+});
+
 export function getExpoStateRoot({ baseDir, kind }) {
   return join(baseDir, kind);
 }
@@ -188,8 +197,31 @@ export function getExpoStatePaths({ baseDir, kind, projectDir, stateFileName = '
     stateDir,
     statePath: join(stateDir, stateFileName),
     expoHomeDir: join(stateDir, 'expo-home'),
-    tmpDir: join(stateDir, 'tmp'),
+    tmpDir: expoStateTmpDir(stateDir),
   };
+}
+
+function expoStateTmpDir(stateDir) {
+  return join(stateDir, 'tmp');
+}
+
+/** Include caches from previous projects without following symlinked state. */
+export async function listStackExpoTmpDirs(baseDir) {
+  const paths = [];
+  for (const kind of Object.values(STACK_EXPO_STATE_KINDS)) {
+    const root = getExpoStateRoot({ baseDir, kind });
+    const info = await lstat(root).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!info?.isDirectory()) continue;
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^[a-f0-9]{12}$/u.test(entry.name)) {
+        paths.push(expoStateTmpDir(join(root, entry.name)));
+      }
+    }
+  }
+  return paths;
 }
 
 export function getExpoDevPluginUiInventoryPath(stateDir) {
@@ -203,7 +235,7 @@ export function assertExpoDevPluginUiInventoryProject(inventoryPath, projectDir)
   const stateDir = dirname(dirname(inventoryPath));
   const kindDir = dirname(stateDir);
   const kind = basename(kindDir);
-  if (kind !== 'expo-dev' || inventoryPath !== getExpoDevPluginUiInventoryPath(stateDir)) return;
+  if (kind !== STACK_EXPO_STATE_KINDS.dev || inventoryPath !== getExpoDevPluginUiInventoryPath(stateDir)) return;
   const expected = getExpoStatePaths({ baseDir: dirname(kindDir), kind, projectDir: resolve(projectDir) });
   if (stateDir === expected.stateDir) return;
   throw Object.assign(new Error(`Source Plugin UI inventory ${inventoryPath} belongs to a different Expo project than ${projectDir}`),

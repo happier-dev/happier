@@ -1,6 +1,7 @@
 import { captureRuntimeDependencies } from './captured_runtime_dependencies.mjs';
 import { removeOwnedDirectorySync, setBundleReadOnly } from '../utils/fs/fs.mjs';
 import { createHash, randomUUID } from 'node:crypto';
+import { resolveStackSourceRuntimeDir } from '../runtime/shared/runtime_paths.mjs';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -593,7 +594,7 @@ async function sourceRevisionCloneIsStopped(stackBaseDir) {
 }
 
 async function readSourceRetentionStack(stackBaseDir) {
-  const sourceRoot = join(stackBaseDir, 'source-runtime');
+  const sourceRoot = resolveStackSourceRuntimeDir(stackBaseDir);
   const pending = readSourceRetentionRecord(join(sourceRoot, 'start.pending.json'));
   const state = readSourceRetentionRecord(join(stackBaseDir, 'stack.runtime.json'));
   const active = await privateSourceStackActive(stackBaseDir, state, pending);
@@ -800,7 +801,7 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
   for (const entry of await readdir(stacksRoot, {withFileTypes:true})) {
     if (!entry.isDirectory() || entry.name === 'source-bundles') continue;
     const stackBaseDir = join(stacksRoot, entry.name);
-    const sourceRoot = join(stackBaseDir, 'source-runtime');
+    const sourceRoot = resolveStackSourceRuntimeDir(stackBaseDir);
     const records = await readSourceRetentionStack(stackBaseDir);
     const { active, sharedReferences } = records;
     references.push(...sharedReferences);
@@ -1546,7 +1547,7 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
     return prepared;
   };
   const prepare = async () => {
-    const sourceRoot = join(stackBaseDir, 'source-runtime');
+    const sourceRoot = resolveStackSourceRuntimeDir(stackBaseDir);
     await mkdir(sourceRoot, { recursive: true });
     return await withSourceRuntimeStaging(sourceRoot, async allocate => {
       if (!revision) return await withBuildLocks(checkoutFingerprints, async () => {
@@ -1771,7 +1772,7 @@ export async function retainPlacedStackControl({ stackBaseDir, stackControl, pen
   if (existsSync(marker) && await withSourceBundlePublicationCustody(custody, () => readOptionalJson(marker))) return { root };
   // The worker still uses preparedRoot. Link into the private clone directly,
   // keeping comparison and directory creation outside publication custody.
-  return await withSourceRuntimeStaging(join(stackBaseDir, 'source-runtime'), async allocate => {
+  return await withSourceRuntimeStaging(resolveStackSourceRuntimeDir(stackBaseDir), async allocate => {
     const started = performance.now();
     const staging = await allocate('revision-');
     const sealedBase = await newestPublishedRevisionDir(sourceRevisionTreesRoot(stackBaseDir));
@@ -1838,7 +1839,7 @@ export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, p
 }
 
 export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending, stackControl }) {
-  const sourceRoot = join(stackBaseDir, 'source-runtime');
+  const sourceRoot = resolveStackSourceRuntimeDir(stackBaseDir);
   return await pending.publishSelection(() => withSourceBundlePublicationCustody({
     bundleRoot: join(dirname(stackBaseDir), 'source-bundles'), signal: pending.signal, operation: 'activation',
   }, async () => {

@@ -1,3 +1,4 @@
+import { resolveStackDefaultUiBuildDir } from './runtime/shared/runtime_paths.mjs';
 import { assertStackTestLifecycleScope } from './utils/stack/test_lifecycle_scope.mjs';
 import './utils/env/env.mjs';
 import { emitSourceReloadRefusal, formatSourceReloadRefusal } from './runtime/shared/source_reload_refusal.mjs';
@@ -425,7 +426,7 @@ async function main() {
     ? join(runtimeSnapshot.launchPath ?? runtimeSnapshot.snapshotPath, 'ui')
     : process.env.HAPPIER_STACK_UI_BUILD_DIR?.trim()
       ? process.env.HAPPIER_STACK_UI_BUILD_DIR.trim()
-      : join(autostart.baseDir, 'ui'));
+      : resolveStackDefaultUiBuildDir(autostart.baseDir));
 
   const enableTailscaleServe = (process.env.HAPPIER_STACK_TAILSCALE_SERVE ?? '0') === '1';
 

@@ -8,7 +8,7 @@ import { ensureDepsInstalled, requireDir } from '../utils/proc/pm.mjs';
 import { assertBuildInputDependencies, buildInputDependencyIdentityMatches, readBuildInputDependencies, readTerminalBuildFailure, serializeTerminalBuildFailure, withBuildInputDependencies, withSingleTrailingBuildPass } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { getComponentDir } from '../utils/paths/paths.mjs';
 import { getDefaultAutostartPaths } from '../utils/paths/paths.mjs';
-import { ensureExpoIsolationEnv, getExpoStatePaths, resolveExpoTmpDir, wantsExpoClearCache } from '../utils/expo/expo.mjs';
+import { ensureExpoIsolationEnv, getExpoStatePaths, resolveExpoTmpDir, wantsExpoClearCache, STACK_EXPO_STATE_KINDS } from '../utils/expo/expo.mjs';
 import { resolveExpoBin, applyExpoExportMaxWorkersArgs } from '../utils/expo/command.mjs';
 import { applyExpoNodeHeapEnv } from '../utils/expo/expoNodeHeapEnv.mjs';
 import { runSourceBuildCommand } from '../utils/proc/runSourceBuildCommand.mjs';
@@ -254,7 +254,7 @@ async function consumeWebArtifactInputs({ uiDir, payloadDir, artifactFingerprint
   const repoDir = join(uiDir, '../..');
   const paths = getExpoStatePaths({
     baseDir: getDefaultAutostartPaths(env).baseDir,
-    kind: 'ui-export-runtime-artifact',
+    kind: STACK_EXPO_STATE_KINDS.artifactExport,
     projectDir: uiDir,
     stateFileName: 'ui.export.runtime.state.json',
   });
@@ -263,7 +263,7 @@ async function consumeWebArtifactInputs({ uiDir, payloadDir, artifactFingerprint
       const exportEnv = buildStackWebExportEnv({ baseEnv: {
         ...env, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath,
       } });
-      const tmpDir = resolveExpoTmpDir({ env: exportEnv, defaultTmpDir: paths.tmpDir, kind: 'ui-export-runtime-artifact', projectDir: uiDir });
+      const tmpDir = resolveExpoTmpDir({ env: exportEnv, defaultTmpDir: paths.tmpDir, kind: STACK_EXPO_STATE_KINDS.artifactExport, projectDir: uiDir });
       await ensureExpoIsolationEnv({ env: exportEnv, stateDir: paths.stateDir, expoHomeDir: paths.expoHomeDir, tmpDir });
       const entrypoint = await exportWebPayloadToArtifactPayloadDir({ uiDir: uiProjectDir, repoDir, payloadDir, env: exportEnv, artifactFingerprint, expoExecImpl });
       return { entrypoint, dependencyPublication: publication.state };

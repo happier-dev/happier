@@ -18,7 +18,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { checkDaemonState, checkDaemonStatePingAware, getDaemonEnv, stopLocalDaemon } from './daemon.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { assertServerComponentDirMatches, assertServerPrismaProviderMatches } from './utils/server/validate.mjs';
-import { getExpoStatePaths, isStateProcessRunning } from './utils/expo/expo.mjs';
+import { getExpoStatePaths, isStateProcessRunning, STACK_EXPO_STATE_KINDS } from './utils/expo/expo.mjs';
 import {
   captureStackRuntimeStopSnapshot,
   finalizeStackRuntimeOwnerShutdown,
@@ -522,7 +522,7 @@ async function main() {
 
   const expoPaths = getExpoStatePaths({
     baseDir: autostart.baseDir,
-    kind: 'expo-dev',
+    kind: STACK_EXPO_STATE_KINDS.dev,
     projectDir: uiDir,
     stateFileName: 'expo.state.json',
   });

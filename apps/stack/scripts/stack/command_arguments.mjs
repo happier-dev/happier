@@ -7,6 +7,7 @@ const STACK_NAME_FIRST_SUPPORTED_COMMANDS = new Set([
   'migrate',
   'audit',
   'archive',
+  'retire',
   'duplicate',
   'info',
   'pr',
