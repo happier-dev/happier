@@ -49,6 +49,7 @@ import { useReviewFindingsModel, type ReviewFindingDecisionTarget } from '../fin
 import { ReviewQuestions, ReviewFollowUpDock } from '../finding/ReviewQuestions';
 import { projectDirectReviewRoundFailure, readRunningDirectReviewRun } from './projectDirectReviewRoundFailure';
 import { useReviewQuestionRuns, type ReviewRoundRunRead } from './useReviewQuestionRuns';
+import { ReviewRunQuestionOffers } from './ReviewRunQuestionOffers';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
@@ -924,17 +925,20 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </View>
     );
   }
+  const hasQuestions = questionRuns.offers.length > 0 || findings.questions.length > 0;
   // The findings, as the page's Findings tab and an embedded Review both draw them.
   const findingsBody = (
       <>
         {/* A reviewer's question leads (lab detail-findings): answering it can change every finding under it. */}
-        {findings.questions.length > 0 ? <ItemGroup testID="review-detail:questions" surface="none"
+        {hasQuestions ? <ItemGroup testID="review-detail:questions" surface="none"
           title={t('session.reviewFindings.questionsTitle')}>
+          {questionRuns.offers.length > 0 ? <ReviewRunQuestionOffers key={selectionKey}
+            offers={questionRuns.offers} binding={binding} canAnswer={canEdit} /> : null}
           <ReviewQuestions questions={findings.questions} multiReviewer={(round?.reviewerIds.length ?? 0) > 1}
             canAct={canEdit} onAnswer={findings.setReplyToQuestion} />
         </ItemGroup> : null}
-        {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={findings.questions.length > 0} />
-          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} embedded={embedded} followsSection={findings.questions.length > 0} hasMore={comments.cursor != null}
+        {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={hasQuestions} />
+          : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} embedded={embedded} followsSection={hasQuestions} hasMore={comments.cursor != null}
               selection={listSelection}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").

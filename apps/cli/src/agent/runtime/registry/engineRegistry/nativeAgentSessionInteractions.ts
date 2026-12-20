@@ -20,7 +20,7 @@ import {
 } from '@happier-dev/protocol';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
-import { toStructuredQuestionPermissionInput } from '@/agent/permissions/structuredQuestionPermissionInput';
+import { toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { normalizeQuestionAnswers, type QuestionAnswerWireValue } from '@/agent/permissions/structuredQuestionAnswers';
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { isWorkflowInteractionCapacityError } from '@/agent/permissions/interactionPersistenceError';

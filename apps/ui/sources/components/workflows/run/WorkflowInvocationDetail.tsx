@@ -52,22 +52,9 @@ import type {
 } from './workflowRunDetailPresentation';
 import { resolveWorkflowRecoveryChoices } from './workflowRunDetailPresentation';
 import { projectWorkflowInvocationRequests } from './workflowPermissionRequests';
-import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
-import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { ExecutionRunPromptSource } from '@/components/tools/shell/permissions/ExecutionRunPromptSource';
 
 const NO_PENDING_REQUESTS: ReadonlySet<string> = new Set();
-
-/** Detached Run cards carry their own responder, never a Session mutation authority. */
-function WorkflowRunPromptSource(props: Readonly<{ runId: string; children: React.ReactNode }>) {
-    const [source] = React.useState(() => createReadOnlySessionTranscriptSource({
-        sessionId: props.runId,
-        messages: [],
-        reducerState: null,
-        metadata: null,
-        agentState: null,
-    }));
-    return <SessionTranscriptSourceProvider source={source}>{props.children}</SessionTranscriptSourceProvider>;
-}
 
 /**
  * One exact selected invocation.
@@ -490,7 +477,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 <Text style={styles.provenance}>{props.progress.reason.message}</Text>
             )}
             {executionRunTarget === null || pendingRequests.length === 0 ? null : (
-                <WorkflowRunPromptSource key={executionRunTarget.executionRunId} runId={executionRunTarget.executionRunId}>
+                <ExecutionRunPromptSource key={executionRunTarget.executionRunId} runId={executionRunTarget.executionRunId}>
                 <View testID={`${testIDPrefix}-permission-requests`} style={styles.section}>
                     <Text style={styles.sectionLabel}>{t('workflows.run.needsYou')}</Text>
                     {pendingRequests.map((request) => {
@@ -524,7 +511,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                         );
                     })}
                 </View>
-                </WorkflowRunPromptSource>
+                </ExecutionRunPromptSource>
             )}
             {/*
               * Recovery leads the pane (lab run-A_failed / run-A_interrupted, DESIGN-17 R1): one card in the

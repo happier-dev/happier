@@ -17,8 +17,7 @@ import { createSessionFollowContextReconciler } from './sessionFollowContextReco
 import { createSessionFollowSourceHydrator } from './sessionFollowSourceHydrator';
 import { createSessionFollowSourceMaterialResolver } from './sessionFollowSourceMaterialResolver';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
-import { normalizeInteractionTransientQuestionsV1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
-import { toStructuredQuestionPermissionInput } from '@/agent/permissions/structuredQuestionPermissionInput';
+import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
 
 describe('Session Follow prompt composition through the canonical owner', () => {
   it.each(['plain', 'e2ee'] as const)('offers the exact %s worker question to its current handler with a complete actionable form', async mode => {

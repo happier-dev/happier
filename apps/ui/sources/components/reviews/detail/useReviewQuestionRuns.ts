@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ExecutionRunGetResponseSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, type ExecutionRunGetResponse, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewArtifactV1, ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
 import { describeReviewFollowUpFailure, resolveReviewFollowUpAvailability } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
@@ -25,10 +25,19 @@ export type ReviewQuestionRunsState =
     | Readonly<{ kind: 'loading' | 'no_questions' | 'ready' }>
     | Readonly<{ kind: 'unavailable'; reason: ReviewQuestionRunsUnavailableReason }>;
 
+type QuestionOffer = NonNullable<ExecutionRunGetResponse['questionOffers']>[number];
+export type ReviewRunQuestionOffer = Readonly<{
+    key: string;
+    runId: string;
+    machineId: string;
+    offer: QuestionOffer;
+}>;
+
 type Read = Readonly<{
     key: string;
     runId: string;
     member: ReviewRunMember | null;
+    offers?: readonly ReviewRunQuestionOffer[];
     /** The reviewer run's public state (who ran it, on which model, how it ended), last known on a failed read. */
     run: ExecutionRunPublicState | null;
     /** How many findings its retained result holds; `null` when it published none. */
@@ -147,7 +156,12 @@ export function useReviewQuestionRuns(params: Readonly<{
                             findings: normalized.findings, commentByFindingId: EMPTY_COMMENTS, originalByFindingId: {}, threadsByFindingId: {}, threadRefsByFindingId: {},
                         } : null;
                         return { key: referenceKey(reference), runId: reference.runId, member, run: response.run,
-                            findingsCount: normalized ? normalized.findings.length : null, unavailableReason: null };
+                            findingsCount: normalized ? normalized.findings.length : null, unavailableReason: null,
+                            offers: response.questionOffers?.map(offer => ({
+                                key: JSON.stringify([referenceKey(reference), offer.requestId]),
+                                runId: reference.runId, machineId: reference.machineId, offer,
+                            })),
+                        };
                     } catch (error) {
                         return { key: referenceKey(reference), runId: reference.runId, member: null, run: null, findingsCount: null,
                             unavailableReason: readUnavailableReason(error) };
@@ -223,11 +237,12 @@ export function useReviewQuestionRuns(params: Readonly<{
         });
     }, [references, runReads, storedMembers, storedQuestions]);
     const visibleMembers = summaries === undefined ? members : settledMembers;
+    const offers = React.useMemo(() => reads.flatMap(read => read.offers ?? []), [reads]);
     const unavailableReason = reads.find(read => read.unavailableReason === 'temporarily_unavailable')?.unavailableReason
         ?? reads.find(read => read.unavailableReason !== null)?.unavailableReason;
     let state: ReviewQuestionRunsState;
     if (unavailableReason) state = { kind: 'unavailable', reason: unavailableReason };
     else if (readEnabled && references.length > 0 && (snapshot.key !== key || snapshot.loading)) state = { kind: 'loading' };
-    else state = { kind: visibleMembers.some(member => member.questions.length > 0) ? 'ready' : 'no_questions' };
-    return { members: visibleMembers, runs: runReads, state, retry };
+    else state = { kind: offers.length > 0 || visibleMembers.some(member => member.questions.length > 0) ? 'ready' : 'no_questions' };
+    return { members: visibleMembers, offers, runs: runReads, state, retry };
 }
