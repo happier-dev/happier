@@ -36,12 +36,20 @@ function write(key: string, next: ReviewListSnapshot): void {
     snapshots.set(key, retained);
     for (const listener of listeners.get(key) ?? []) listener();
 }
+function retainOpenedTitles(previous: ReviewListSnapshot['openedTitles'], next: ReviewListSnapshot['openedTitles']) {
+    if (previous === next || !previous || !next || previous.size !== next.size) return next;
+    for (const [id, title] of next) {
+        if (previous.get(id) !== title) return next;
+    }
+    return previous;
+}
 export function applyReviewListPage(key: string, page: ReviewListResponseV1, append = false, current = true,
     openedTitles?: ReviewListSnapshot['openedTitles']): void {
     const previous = getReviewListSnapshot(key);
     const incoming = append ? [...new Map([...previous.items ?? [], ...page.items].map(row => [row.reviewId, row])).values()] : page.items;
+    const titles = append && previous.openedTitles ? new Map([...previous.openedTitles, ...(openedTitles ?? [])]) : openedTitles;
     write(key, { items: retainKeyedRows(previous.items, incoming, row => row.reviewId),
-        openedTitles: append && previous.openedTitles ? new Map([...previous.openedTitles, ...(openedTitles ?? [])]) : openedTitles,
+        openedTitles: retainOpenedTitles(previous.openedTitles, titles),
         cursor: page.cursor, status: 'ready', error: null, stale: !current });
 }
 export function beginReviewListLoad(key: string, append = false): void {
