@@ -69,6 +69,7 @@ import {
     type SessionNativeModelOption,
 } from './buildSessionModelPickerSections';
 import { useGatewaySlotTitle } from './useGatewaySlotTitle';
+import { useKeepShownModelPickerRows } from './keepShownModelPickerRows';
 import { SessionModelSourceUsage } from './SessionModelSourceUsage';
 import { selectSessionModelPickerSourceGroups } from './selectSessionModelPickerSourceGroups';
 import { SessionModelFavoriteEffortNote, SessionModelRunsThrough, type SessionModelPickerSource } from './SessionModelRunsThrough';
@@ -780,6 +781,9 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             }),
         ];
     }, [props.favoriteEntries, props.teamCredentialResources, props.teamCredentialResourceStatusByKey, props.teamCredentialCatalogCondition, reportedModelPresentation.sections]);
+    // Rows already drawn stay put while the Machine catalog and source projections answer (DESIGN.md).
+    const shownSections = useKeepShownModelPickerRows(sections,
+        JSON.stringify([props.agentTargetKey, props.scope?.scope.connectionId ?? null]));
     // "Built-in" only tells the agent's own models apart from provider and team groups; over the
     // only group it is noise (0.2 had none). A selected account/pool is identity and stays visible.
     // Browsing one source, the scope bar already names it, so
@@ -796,7 +800,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         // row naming its source and a few words of why (the full reason stays its accessible label). A reason
         // several rows share ("Broker offline") heads their own group instead, said once.
         const folded = foldUnavailableRows<SessionModelPickerOption, SessionModelPickerSection>({
-            sections,
+            sections: shownSections,
             isUnavailable: (option) => option.availability === 'unavailable',
             reason: (option) => option.unavailableReason,
             group: (options, title, reason): SessionModelPickerSection => ({
@@ -817,7 +821,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             && ((suffixed[0]!.id === 'native' && !nativeSourceLabel) || browsing)
             ? [{ ...suffixed[0]!, title: undefined }]
             : suffixed;
-    }, [browsing, nativeSourceLabel, sections, selectedKey]);
+    }, [browsing, nativeSourceLabel, shownSections, selectedKey]);
     // The pane's failure line says why the current selection could not be listed; its row does not repeat it.
     const paneSaysUnavailable = props.probe?.failed === true || (props.notes ?? []).includes(t('agentInput.model.unavailable'));
     const selectedAttribution = props.selectedAttribution ?? null;
