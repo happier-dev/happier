@@ -12,6 +12,7 @@ type RetainedRawSettings = Readonly<{
 }>;
 type RetainedRawTransition = Readonly<{ fromVersion: number; toVersion: number; changedKeys: readonly string[] }>;
 type RetainedEntry = RetainedRawSettings & Readonly<{ headVerified: boolean; lastTransition?: RetainedRawTransition }>;
+type SettingsObservationPorts = Readonly<{ credentials: AuthCredentials; request: ServerFetch }>;
 
 function diffTopLevelRawKeys(
     previous: Readonly<Record<string, unknown>>,
@@ -81,14 +82,12 @@ export function readRetainedAccountSettingsRaw(scope: AccountSettingsScope): Rea
  * baseline and admits it here.
  * Writes derived from the document stay CAS-bound to its version.
  */
-export async function readCurrentAccountSettingsRawSnapshot(scope: AccountSettingsScope, ports: Readonly<{
-    credentials: AuthCredentials;
-    request: ServerFetch;
+export async function readCurrentAccountSettingsRawSnapshot(scope: AccountSettingsScope, ports: SettingsObservationPorts & Readonly<{
     signal?: AbortSignal;
     readBaseline(): Promise<RetainedRawSettings>;
 }>): Promise<RetainedRawSettings> {
     const admitted = retained.get(accountSettingsScopeKeySuffix(scope));
-    if (admitted && readObservedAccountSettingsHeadVersion(scope, ports) === admitted.version) return admitted;
+    if (admitted && isObservedSettingsHead(admitted, ports)) return admitted;
     if (admitted && (await fetchAccountEncryptionCurrentness(ports.credentials, { request: ports.request, signal: ports.signal }))
         .settingsVersion === admitted.version) {
         confirmAccountSettingsHead(scope, admitted.version);
@@ -104,13 +103,17 @@ export async function readCurrentAccountSettingsRawSnapshot(scope: AccountSettin
  * version while its Account socket observation is live and has had no gap (own writes and pushed
  * `settingsV2` copies both land here). Null when it must be checked.
  */
-export function readObservedAccountSettingsHeadVersion(scope: AccountSettingsScope, ports: Readonly<{
-    credentials: AuthCredentials;
-    request: ServerFetch;
-}>): number | null {
+function isObservedSettingsHead(admitted: RetainedEntry, ports: SettingsObservationPorts): boolean {
+    return admitted.headVerified && Boolean(readAccountEncryptionObservationBinding(ports.request, ports.credentials));
+}
+
+export function readObservedAccountSettingsRawSnapshot(scope: AccountSettingsScope, ports: SettingsObservationPorts): RetainedRawSettings | undefined {
     const admitted = retained.get(accountSettingsScopeKeySuffix(scope));
-    return admitted && admitted.headVerified && readAccountEncryptionObservationBinding(ports.request, ports.credentials)
-        ? admitted.version : null;
+    return admitted && isObservedSettingsHead(admitted, ports) ? admitted : undefined;
+}
+
+export function readObservedAccountSettingsHeadVersion(scope: AccountSettingsScope, ports: SettingsObservationPorts): number | null {
+    return readObservedAccountSettingsRawSnapshot(scope, ports)?.version ?? null;
 }
 
 /** After a socket gap, recheck the document head and forget the last Home write-capability witness. */

@@ -42,6 +42,7 @@ import { isFocusedAccountStoreScope } from '@/sync/domains/state/focusedAccountS
 import { storage } from '@/sync/domains/state/storageStore';
 import { readHeldAccountSettings } from '@/sync/domains/settings/actionsSettings';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
+import { readObservedAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { createAccountSettingsMutation, type RawSettingsMutationOptions } from './accountSettingsMutation';
 export type { RawSettingsMutationOptions } from './accountSettingsMutation';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
@@ -1181,6 +1182,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             return readAiLaunchProfileCollection(rawProfiles, { artifactsById, includeShared: true });
         };
         const readRawSettingsSnapshot = async () => {
+            assertCurrent();
+            const observed = readObservedAccountSettingsRawSnapshot(scope, { request, credentials: currentCredentials });
+            if (observed) return { raw: observed.raw, version: observed.version };
             const { accountMode, encryption } = await resolveAccountEncryption();
             const baseline = await readAccountSettingsBaseline({ request, credentials: currentCredentials, encryption, accountMode });
             assertCurrent();
