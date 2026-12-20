@@ -1,5 +1,5 @@
 import { memo, useCallback, useState, type ReactElement, type ReactNode } from 'react';
-import { Pressable, StyleSheet, View, type ViewStyle } from 'react-native';
+import { StyleSheet, View, type ViewStyle } from 'react-native';
 import { HappierRowActionRevealSlot } from '../collection/RowActionRevealSlot.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
@@ -8,7 +8,7 @@ import { resolveHappierWorkStatusSurfaceStyle, softenHappierWorkColor, type Happ
 import type { HappierWorkColors, HappierWorkHost, HappierWorkTextRole, HappierWorkTheme } from './workTheme.js';
 import type { HappierWorkMapNodeAppearance, HappierWorkMapNodePresentation, WorkMapStyles } from './WorkMapView.js';
 import { useMapNodeSelected, type MapSelection } from './mapSelection.js';
-import { readKeyboardEventKey } from '../interaction/Pressable.js';
+import { HappierPressable } from '../interaction/Pressable.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
 /**
@@ -136,26 +136,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
     <Text testID={`${testIDPrefix}-node-${node.nodeId}-label-ordinal`} role={role}
       style={{ color: theme.colors.secondaryText }}>{presentation.ordinal}</Text>
   );
-  return (
-    <Pressable
-      testID={`${testIDPrefix}-node-${node.nodeId}`}
-      accessibilityRole={readOnly || editingLabel ? undefined : 'button'}
-      accessibilityState={{ selected, ...(disabled && !readOnly ? { disabled: true } : {}) }}
-      disabled={disabled}
-      accessible={editingLabel ? false : undefined}
-      tabIndex={editingLabel ? -1 : undefined}
-      accessibilityLabel={props.accessibilityLabel}
-      onPress={editingLabel ? undefined : (event) => props.onOpen(node, event)}
-      {...(disabled || editingLabel || props.onNodeKeyDown === undefined ? {} : {
-        onKeyDown: (event: Readonly<{ preventDefault(): void; stopPropagation(): void }>) => {
-          const key = readKeyboardEventKey(event);
-          if (key !== null && props.onNodeKeyDown?.(node, key)) {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-        },
-      })}
-      style={({ pressed }) => [
+  const nodeStyle = (pressed: boolean) => [
         appearance === 'card' ? styles.card : appearance === 'lane' ? styles.laneCaption : styles.headerRow,
         appearance === 'frame' && props.detailBelow && node.labelDetail !== undefined ? styles.headerRowDetailed : null,
         wrapRow ? styles.rowWrap : null,
@@ -165,8 +146,9 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         selected ? appearance === 'card' ? selectedCardRing({ ...theme.colors, surface: surfaceColor }, tone) : styles.rowSelected : null,
         pressed && !disabled && !editingLabel ? styles.rowPressed : null,
         props.rowDecoration ? styles.rowDecorated : null,
-      ]}
-    >
+  ];
+  const content = (
+    <>
       {props.rowDecoration ? (
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           {props.rowDecoration}
@@ -223,7 +205,26 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
       {stackStatus || statusOnSecondLine ? null : appearance === 'card'
         ? <View style={styles.trailingStatus} onLayout={onTrailingStatusLayout}>{props.status}</View>
         : props.status}
-    </Pressable>
+    </>
+  );
+  // A read-only map, or a card whose title is being edited, is not a control: it carries no button semantics.
+  if (readOnly || editingLabel) {
+    return <View testID={`${testIDPrefix}-node-${node.nodeId}`} accessible={editingLabel ? false : undefined}
+      accessibilityLabel={editingLabel ? undefined : props.accessibilityLabel} style={nodeStyle(false)}>{content}</View>;
+  }
+  return (
+    <HappierPressable
+      testID={`${testIDPrefix}-node-${node.nodeId}`}
+      // The open node is the current item (aria-current on the web, the selected state on native).
+      current={selected ? true : undefined}
+      disabled={disabled}
+      accessibilityLabel={props.accessibilityLabel}
+      onPress={event => props.onOpen(node, event ?? { nativeEvent: null })}
+      onKeyDown={disabled || props.onNodeKeyDown === undefined ? undefined : key => props.onNodeKeyDown?.(node, key) === true}
+      style={({ pressed }) => nodeStyle(pressed)}
+    >
+      {content}
+    </HappierPressable>
   );
 }
 

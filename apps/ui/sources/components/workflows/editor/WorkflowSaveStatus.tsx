@@ -392,7 +392,7 @@ function WorkflowComparisonSection(props: Readonly<{
     return <>
         {projection !== null && (rows.length > 0 || props.wholeKind === 'onlyLocal' || props.wholeKind === 'onlyCurrent') ?
             <WorkMapView mode="compare" map={projection} selectedNodeId={selectedBlockId} nodeStatus={status} rootLayout="sequence"
-                testIDPrefix={`${props.testID}-map`} accessibilityLabelForNode={node => `${node.label}${status.has(node.blockId) ? ` · ${status.get(node.blockId)!.label}` : ''}`}
+                testIDPrefix={`${props.testID}-map`} accessibilityLabelForNode={node => node.label}
                 onOpen={node => setSelectedBlockId(node.blockId)} /> : null}
         <View accessibilityRole="list">
             {rows.map(row => {

@@ -139,8 +139,12 @@ describe('WorkflowSaveStatus Compare width', () => {
     expect(screen.findByTestId(`${prefix}-block:notify-field:0-yours`)?.props.children).toContain('Preview');
     expect(screen.findByTestId(`${prefix}-block:notify-field:0-saved`)?.props.children).toContain('Production');
     await screen.pressByTestIdAsync(`${prefix}-block:review-field:0`);
-    const selected = screen.findAll(node => node.props.testID === `${prefix}-map-node-review` && node.props.accessibilityState?.selected === true);
+    // On the web the open map node is announced through `aria-current`; React Native Web drops `accessibilityState`.
+    const selected = screen.findAll(node => node.props.testID === `${prefix}-map-node-review` && node.props['aria-current'] === true);
     expect(selected.length).toBeGreaterThan(0);
+    const status = selected[0]!.props.accessibilityLabel.split(', ').slice(1).join(', ');
+    expect(status).not.toBe('');
+    expect(selected[0]!.props.accessibilityLabel).not.toContain(` · ${status}`);
     await screen.pressByTestIdAsync(`${prefix}-map-node-ship`);
     expect(screen.findByTestId(`${prefix}-block:review-field:0`)?.props['aria-pressed']).toBe(false);
     await screen.pressByTestIdAsync(`${prefix}-map-node-review`);
