@@ -25,7 +25,7 @@ import { t } from '@/text';
 import { useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 
-import { readHomeArrival, useHomeArrivalPhase, useHomeMachineArrival, whenHomeArrivalEnds, type HomeArrival, type HomeMachineArrival } from '../homeArrival';
+import { readHomeArrival, useHomeArrivalComposerFocus, useHomeMachineArrival, whenHomeArrivalEnds, type HomeMachineArrival } from '../homeArrival';
 import { HomeJoiningMachinePlacement } from './HomeJoiningMachinePlacement';
 import { HubComposerSuggestions, type HomeComposerSuggestionFill } from './suggestions/HubComposerSuggestions';
 
@@ -150,8 +150,6 @@ function HubComposerHeld(props: HubComposerSectionProps & Readonly<{ height: num
     )} />;
 }
 
-const isMoving = (phase: HomeArrival['phase']) => phase === 'moving';
-
 function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () => void; onBlur: () => void }>) {
     const { theme } = useUnistyles();
     const lifetime = useActiveServerAccountScopeLifetime();
@@ -172,10 +170,10 @@ function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () 
         if (next.trim()) rememberOrdinaryNewSessionDraftId(lifetime.scope, draftId);
     }, [draftId, lifetime]);
     useKeyboardShortcutHandlers({ 'composer.focus': focus });
-    // Coming from Welcome, the field takes typing as Home appears. A touch keyboard waits for a tap.
-    const landing = useHomeArrivalPhase(isMoving) && !touch;
+    // The field takes typing as Home first appears. A touch keyboard waits for a tap.
+    const landing = useHomeArrivalComposerFocus() && !touch;
     const editable = Boolean(lifetime && draftId);
-    React.useEffect(() => { if (landing && editable) focus(); }, [editable, focus, landing]);
+    React.useLayoutEffect(() => { if (landing && editable) focus(); }, [editable, focus, landing]);
     return (
         <Pressable accessible={false} focusable={false} onPress={focus}>
             <AgentInputNewSessionRestingBox input={(

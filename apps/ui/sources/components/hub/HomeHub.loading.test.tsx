@@ -26,6 +26,8 @@ import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/or
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native', () => vi.importActual('react-native-web'));
+vi.mock('react-native-reanimated', async () =>
+    (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('@/components/atmosphere/glyph/GlyphSurface', () => import('@/components/atmosphere/glyph/GlyphSurface.web'));
 vi.mock('react-native-unistyles', async () =>
     (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -34,7 +36,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('@shopify/react-native-skia', async () => {
     const font = {};
-    return { ...(await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock(), useTypeface: () => font };
+    const { createReactNativeSkiaWebHostsMock } = await import('@/dev/testkit/mocks/reactNativeSkia');
+    return { ...await createReactNativeSkiaWebHostsMock(), useTypeface: () => font };
 });
 
 installDisconnectedServerSocketBoundary();
@@ -95,7 +98,7 @@ describe('Home Loading at the RN-web layout boundary', () => {
     it.each([
         { delay: 100, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false, reachability: true },
         { delay: 100, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false },
-        { delay: 100, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false, arrival: true },
+        { delay: 100, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false, standaloneRecovery: true },
         { delay: 600, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false, warmLayout: true },
         { delay: 600, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false },
         { delay: 600, layoutAt: 400, placement: 'corner' as const, coldProfile: false, emptySessions: false },
@@ -103,7 +106,7 @@ describe('Home Loading at the RN-web layout boundary', () => {
         { delay: 600, layoutAt: 400, placement: 'side' as const, coldProfile: true, emptySessions: false },
         { delay: 600, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: true },
     ])(
-        'waits $delay ms for the $placement Home layout, receiving positive pane geometry at $layoutAt ms (cold Profile $coldProfile, empty Sessions $emptySessions, first arrival $arrival, curtain reachability $reachability, warm layout $warmLayout)', async ({ delay, layoutAt, placement, coldProfile, emptySessions, arrival, reachability, warmLayout }) => {
+        'waits $delay ms for the $placement Home layout, receiving positive pane geometry at $layoutAt ms (cold Profile $coldProfile, empty Sessions $emptySessions, standalone Recovery Key handoff $standaloneRecovery, curtain reachability $reachability, warm layout $warmLayout)', async ({ delay, layoutAt, placement, coldProfile, emptySessions, standaloneRecovery, reachability, warmLayout }) => {
         const machine = createPlainMachineRowFixture({ id: 'loading-dom-machine', accountId: 'loading-dom-account' });
         // This layout test seeds a current list display, not metadata/display backfill.
         const session = createPlainSessionWithDisplayRecordFixture({ id: 'loading-dom-session' });
@@ -118,7 +121,7 @@ describe('Home Loading at the RN-web layout boundary', () => {
         releaseRead = () => { read.resolve(); profileRead.resolve(); sessionsRead.resolve(); };
         let layoutReads = 0;
         connection = await restoreServerAccountForTest({
-            serverUrl: `https://home-loading-dom-${placement}-${delay}-${layoutAt}-${coldProfile}-${emptySessions}-${Boolean(arrival)}-${Boolean(reachability)}-${Boolean(warmLayout)}.test`, accountId: 'loading-dom-account',
+            serverUrl: `https://home-loading-dom-${placement}-${delay}-${layoutAt}-${coldProfile}-${emptySessions}-${Boolean(standaloneRecovery)}-${Boolean(reachability)}-${Boolean(warmLayout)}.test`, accountId: 'loading-dom-account',
             request: async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/account/profile') await profileRead.promise;
@@ -208,7 +211,7 @@ describe('Home Loading at the RN-web layout boundary', () => {
         const guidanceKinds: string[] = [];
         const outgoingAnimations: Array<{ onfinish: null | (() => void) }> = [];
         const originalAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
-        if (arrival) {
+        if (standaloneRecovery) {
             vi.spyOn(document, 'hasFocus').mockReturnValue(true);
             Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: function (this: HTMLElement) {
                 const effect = { onfinish: null, cancel() {} };
@@ -257,12 +260,12 @@ describe('Home Loading at the RN-web layout boundary', () => {
             }
             return;
         }
-        if (arrival) {
+        if (standaloneRecovery) {
             function Journey() {
-                const [signedIn, setSignedIn] = React.useState(false);
-                return <StepMotionStage>{signedIn ? home : (
+                const [restored, setRestored] = React.useState(false);
+                return <StepMotionStage>{restored ? home : (
                     <StepMotionLayer layerKey="workflow">
-                        <button onClick={() => resolvePostAuthLanding({ replace: () => setSignedIn(true) })}>Approved</button>
+                        <button onClick={() => resolvePostAuthLanding({ replace: () => setRestored(true) })}>Recovery Key accepted</button>
                     </StepMotionLayer>
                 )}</StepMotionStage>;
             }
@@ -270,14 +273,18 @@ describe('Home Loading at the RN-web layout boundary', () => {
                 await act(async () => root!.render(<Journey />));
                 await act(async () => container!.querySelector('button')!.click());
                 expect(find('home-hub.loading')).toBeTruthy();
-                expect(container!.textContent).not.toContain('Approved');
-                expect(document.body.textContent).toContain('Approved');
+                expect(container!.textContent).not.toContain('Recovery Key accepted');
+                expect(document.body.textContent).toContain('Recovery Key accepted');
                 expect(outgoingAnimations).toHaveLength(0);
                 expect(isHomeArrivalMotionPending()).toBe(true);
                 await act(async () => read.resolve());
                 await flushHookEffects({ cycles: 20, turns: 2 });
                 expect(find('home-hub.loading')).toBeNull();
-                expect(document.body.textContent).toContain('Approved');
+                expect(isHomeArrivalMotionPending()).toBe(true);
+                const composer = find('hub-composer.open');
+                expect(composer).toBeInstanceOf(HTMLTextAreaElement);
+                expect(document.activeElement).toBe(composer);
+                expect(document.body.textContent).toContain('Recovery Key accepted');
                 expect(outgoingAnimations).toHaveLength(0);
                 await frames(16, () => expect(outgoingAnimations).toHaveLength(0));
                 await frames(16, () => expect(outgoingAnimations).not.toHaveLength(0));
@@ -285,7 +292,7 @@ describe('Home Loading at the RN-web layout boundary', () => {
                     for (const effect of outgoingAnimations) effect.onfinish?.();
                 });
                 expect(isHomeArrivalMotionPending()).toBe(false);
-                expect(document.body.textContent).not.toContain('Approved');
+                expect(document.body.textContent).not.toContain('Recovery Key accepted');
                 expect(isHomeArrivalSettled()).toBe(false);
                 await frames(16, () => expect(isHomeArrivalSettled()).toBe(false));
                 await frames(16, () => expect(isHomeArrivalSettled()).toBe(true));
