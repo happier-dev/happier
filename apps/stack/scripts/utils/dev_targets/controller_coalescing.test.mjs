@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { on, once } from 'node:events';
 import { appendFileSync, existsSync, watch } from 'node:fs';
 import { mkdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises';
@@ -312,10 +312,12 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
     executorRepoDir: repoRoot, remotePath: [binDir, '/usr/bin', '/bin'] } });
   const primary = endpoint('primary');
   const peer = endpoint('peer');
+  const status = id => JSON.parse(execFileSync(process.execPath,
+    [owner, '--status', fixture.root, '--exact', '--request', id], { encoding: 'utf8' }));
   const transfers = [];
-  const submit = (id, arrivedAt, workers) => {
+  const submit = (id, arrivedAt, workers, phase = 'GREEN') => {
     const result = runScheduledExactPhase({ repo: fixture.root, signal: t.signal,
-      request: { id, phase: 'GREEN', arrivedAt, workers, admission: {} },
+      request: { id, phase, arrivedAt, workers, admission: {} },
       preparePayload: () => { transfers.push(id); return { launch: 'exit 0' }; },
     });
     // The test may fail before it reaches every caller's result.
@@ -354,7 +356,8 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
     assert.deepEqual(await scope.next(), { kind: 'payload', attemptId, launch: 'exit 0' });
   }
 
-  const original = submit('older', 1700000000000, [primary, peer]);
+  const missing = status('older');
+  const original = submit('older', 1700000000000, [primary, peer], 'RED');
   const scopes = [await nextCarrier(), await nextCarrier()];
   const first = scopes.find(scope => scope.name === 'primary');
   const alternate = scopes.find(scope => scope.name === 'peer');
@@ -368,11 +371,15 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   park(first, await offer(first, 1700000000001, 'expired-watch'));
   const admitted = submit('admitted-before-loss', 1700000000002, [primary]);
   const admittedAttempt = await offer(first, 1700000000002, 'expired-watch');
+  const offered = status('admitted-before-loss');
   grant(first, admittedAttempt);
   await transfer(first, admittedAttempt);
+  const granted = status('admitted-before-loss');
+  const queued = status('older');
   first.socket.end();
   assert.deepEqual(await admitted, { worker: 'primary', status: 255, code: 'HSTACK_ADMISSION_OUTCOME_UNKNOWN' });
   assert.equal((await pinned).code, 'worker-exact-scope-ended');
+  const detached = status('admitted-before-loss');
 
   const fresh = submit('fresh', 1700000000003, [primary]);
   const reopened = await Promise.race([nextCarrier(), fresh]);
@@ -389,6 +396,11 @@ socket.on('close', () => { process.stdin.unpipe(socket); process.stdin.pause(); 
   assert.deepEqual(await original, { worker: 'primary', status: 0 });
   assert.deepEqual(await fresh, { worker: 'primary', status: 0 });
   assert.deepEqual(transfers, ['admitted-before-loss', 'older', 'fresh']);
+  assert.deepEqual(queued, { phase: 'RED', state: 'pending' });
+  assert.deepEqual(offered, { phase: 'GREEN', state: 'pending' }, 'an offer alone is not a grant');
+  assert.deepEqual(granted, { phase: 'GREEN', state: 'granted' });
+  assert.deepEqual(detached, { state: 'missing' });
+  assert.deepEqual(missing, { state: 'missing' });
 });
 
 async function readWireRecords(path) {

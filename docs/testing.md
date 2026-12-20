@@ -2595,6 +2595,18 @@ older exact work still attached. An active controller reports its PID and
 dispatch counts. Scoped-capable residents also report `pendingExact`,
 `exactWorkers`, and `exactAttempts`.
 
+Append `--request <id>` to either status command, using the full `request=`
+value from the original exact-tree log. The lookup reads only the selected
+resident and starts no work. An attached request returns its controller
+`phase` and `state`. The phase is `RED` or `GREEN` (a baseline uses a GREEN
+offer). The state stays `pending` through an ungranted offer and changes to
+`granted` when the worker admits it. A grant does not establish a test result.
+
+`missing` means no attachment was visible on this resident at that instant,
+including between phases or when the resident is absent. Older residents
+return `unsupported` through the new client. Check the original handle or
+log for the outcome before considering another submission.
+
 Eligible UI pairs submit RED and GREEN for separate grants. Each phase can
 use any compatible worker and prepares its own checkout after admission.
 Pairs with explicit `--server-source` keep RED and GREEN in one worker

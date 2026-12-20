@@ -6,6 +6,7 @@ import { constants } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { resolveReleasedSpawn } from '../proc/released_spawn.mjs';
 
 const entry = fileURLToPath(import.meta.url);
@@ -461,6 +462,11 @@ function createExactPendingQueue(onIdle) {
         attempt.payload.reject(Object.assign(new Error(event.message), { code: event.code }));
       } else throw new Error('Invalid exact attempt acknowledgment');
     },
+    lookup(id) {
+      const call = calls.get(id);
+      if (!call) return { state: 'missing' };
+      return { phase: call.phase, state: call.attempt?.granted ? 'granted' : 'pending' };
+    },
     status() {
       const attached = [...calls.values()];
       return { pendingExact: attached.filter(call => !call.attempt).length,
@@ -546,6 +552,10 @@ async function serve(address) {
         return;
       }
       if (request.status) {
+        if (typeof request.requestId === 'string') {
+          socket.end(JSON.stringify({ status: { exactRequest: exact.lookup(request.requestId) } }) + '\n');
+          return;
+        }
         const jobs = [...groups.values()].flatMap(group => [group.running, group.following].filter(Boolean));
         const attachedCallers = jobs.reduce((count, job) => count + job.clients.size, 0);
         socket.end(JSON.stringify({ status: {
@@ -767,14 +777,24 @@ async function attach(address, request) {
 if (process.argv[1] && resolve(process.argv[1]) === entry) try {
   if (process.argv[2] === '--serve') await serve(process.argv[3]);
   else if (process.argv[2] === '--status') {
+    const { values: { exact, request: requestId } } = parseArgs({
+      args: process.argv.slice(4), options: { exact: { type: 'boolean' }, request: { type: 'string' } },
+    });
     try {
-      const socket = await connect(controllerAddress(process.argv[3], { exact: process.argv[4] === '--exact' }));
-      readMessages(socket, event => process.stdout.write(JSON.stringify(event.status) + '\n'));
+      const socket = await connect(controllerAddress(process.argv[3], { exact }));
+      readMessages(socket, event => {
+        // A pre-lookup resident replies with aggregate counts, which cannot establish absence.
+        const status = requestId === undefined ? event.status : event.status.exactRequest ?? { state: 'unsupported' };
+        process.stdout.write(JSON.stringify(status) + '\n');
+      });
       socket.on('error', () => { process.exitCode = 1; });
-      send(socket, { status: true });
+      send(socket, { status: true, requestId });
     } catch (error) {
       if (!['ENOENT', 'ECONNREFUSED'].includes(error.code)) throw error;
-      process.stdout.write(JSON.stringify({ runningDispatches: 0, queuedFollowers: 0, attachedCallers: 0, duplicateCallers: 0 }) + '\n');
+      const status = requestId === undefined
+        ? { runningDispatches: 0, queuedFollowers: 0, attachedCallers: 0, duplicateCallers: 0 }
+        : { state: 'missing' };
+      process.stdout.write(JSON.stringify(status) + '\n');
     }
   }
   else {
@@ -795,7 +815,9 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) try {
       environmentNames: names.split(' ').filter(Boolean), environment: process.env, keyEnvironment,
     });
   }
-} catch {
-  process.stderr.write('[preferred-execution] controller coalescing unavailable; retry the command\n');
+} catch (error) {
+  process.stderr.write(error.code?.startsWith('ERR_PARSE_ARGS_')
+    ? 'Usage: node controller_coalescing.mjs --status <repo> [--exact] [--request <id>]\n'
+    : '[preferred-execution] controller coalescing unavailable; retry the command\n');
   process.exitCode = 1;
 }
