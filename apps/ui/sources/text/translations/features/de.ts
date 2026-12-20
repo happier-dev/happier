@@ -17345,6 +17345,7 @@ const sessionListFilterTranslations = { de: translated({
         filtersOnlyCoordinators: 'Nur Koordinatoren', filtersOnlyCoordinatorsDescription: 'Sessions, die andere leiten oder einer Regel folgen',
         filtersCoordinatorsChip: 'Koordinatoren', filtersCoordinatorsChipClear: 'Nicht mehr nur Koordinatoren anzeigen',
         filtersNoOptions: 'Keine Filter verfügbar', filtersClear: 'Filter zurücksetzen', filtersDone: 'Fertig', filtersArchived: 'Archiviert',
+        filterClearOne: 'Filter zurücksetzen',
         filtersNeedsMeOnlyDescription: 'Sessions, die auf dich warten', filtersSourceHappier: 'Happier',
         filtersMoreTags: ({ count }: { count: number }) => `+ ${count} weitere`,
         filtersStatus: 'Status', filtersStatusFailed: 'Fehlgeschlagen', filtersProject: 'Projekt', filtersProjectIs: 'Ist', filtersProjectIsNot: 'Ist nicht',

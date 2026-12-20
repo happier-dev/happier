@@ -17381,6 +17381,7 @@ const sessionListFilterTranslations = { ru: translated({
         filtersOnlyCoordinators: 'Только координаторы', filtersOnlyCoordinatorsDescription: 'Сессии, которые управляют другими или следят по правилу',
         filtersCoordinatorsChip: 'Координаторы', filtersCoordinatorsChipClear: 'Перестать показывать только координаторов',
         filtersNoOptions: 'Нет доступных фильтров', filtersClear: 'Сбросить фильтры', filtersDone: 'Готово', filtersArchived: 'Архив',
+        filterClearOne: 'Сбросить фильтр',
         filtersNeedsMeOnlyDescription: 'Сессии, которые ждут вас', filtersSourceHappier: 'Happier',
         filtersMoreTags: ({ count }: { count: number }) => `+ ${count} ещё`,
         filtersStatus: 'Статус', filtersStatusFailed: 'С ошибкой', filtersProject: 'Проект', filtersProjectIs: 'Это', filtersProjectIsNot: 'Не это',

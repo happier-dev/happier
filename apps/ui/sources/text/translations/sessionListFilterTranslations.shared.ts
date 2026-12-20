@@ -107,6 +107,7 @@ export const en = {
     filtersOnlyCoordinators: 'Only coordinators', filtersOnlyCoordinatorsDescription: 'Sessions that manage others or follow by a rule',
     filtersCoordinatorsChip: 'Coordinators', filtersCoordinatorsChipClear: 'Stop showing only coordinators',
     filtersNoOptions: 'No filters available', filtersClear: 'Clear filters', filtersDone: 'Done', filtersArchived: 'Archived',
+    filterClearOne: 'Clear filter',
     filtersNeedsMeOnlyDescription: 'Sessions waiting on you', filtersSourceHappier: 'Happier',
     filtersMoreTags: ({ count }: { count: number }) => `+ ${count} more`,
     filtersStatus: 'Status', filtersStatusFailed: 'Failed', filtersProject: 'Project', filtersProjectIs: 'Is', filtersProjectIsNot: "Isn't",

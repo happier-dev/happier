@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
+import type { VisibleSessionListPaneStateOptions } from '@/hooks/session/useVisibleSessionListPaneState';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -11,6 +12,9 @@ const sessionListState = vi.hoisted(() => ({
     /** Mounts of the pane-state owner (it holds the list's query and its answered rows). */
     mounts: 0,
     callOptions: [] as Array<Record<string, unknown> | undefined>,
+    unfilteredCount: undefined as number | undefined,
+    hideInactive: false,
+    guidanceKind: 'create_session' as 'create_session' | 'select_session',
     paneState: {
         summary: {
             sessionsReady: false,
@@ -39,6 +43,8 @@ const filterControllerState = vi.hoisted(() => ({
             searchQuery: '',
         },
         queryEnabled: true,
+        filterControlsRequired: false,
+        get includeInactive() { return !sessionListState.hideInactive; },
         queryHomes: [{ serverId: 'home-a', queryKey: 'query-a', query: {} }],
         // The canonical controller exposes one paging-homes decision; the pane no
         // longer re-derives it from `queryEnabled`.
@@ -70,14 +76,32 @@ installSessionShellCommonModuleMocks({
     },
 });
 
-vi.mock('@/hooks/session/useVisibleSessionListPaneState', () => ({
-    useVisibleSessionListPaneState: (_storageKind: string, options?: Record<string, unknown>) => {
-        // eslint-disable-next-line react-hooks/rules-of-hooks -- called as the hook it replaces.
-        React.useEffect(() => { sessionListState.mounts += 1; }, []);
-        sessionListState.calls += 1;
-        sessionListState.callOptions.push(options);
-        return sessionListState.paneState;
-    },
+vi.mock('@/hooks/session/useVisibleSessionListPaneState', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/hooks/session/useVisibleSessionListPaneState')>();
+    return {
+        useVisibleSessionListPaneState: (_storageKind: string, options?: VisibleSessionListPaneStateOptions) => {
+            // These cases select one implementation before mounting and never switch it in place.
+            /* eslint-disable react-hooks/rules-of-hooks */
+            if (sessionListState.unfilteredCount !== undefined) return actual.useVisibleSessionListPaneState('all', options);
+            React.useEffect(() => { sessionListState.mounts += 1; }, []);
+            /* eslint-enable react-hooks/rules-of-hooks */
+            sessionListState.calls += 1;
+            sessionListState.callOptions.push(options);
+            return sessionListState.paneState;
+        },
+    };
+});
+
+vi.mock('@/hooks/session/useVisibleSessionListSummaryState', () => ({
+    useVisibleSessionListSummaryState: () => ({ summary: { sessionsReady: true, sessionCount: sessionListState.unfilteredCount ?? 0 } }),
+}));
+
+vi.mock('@/hooks/session/useVisibleSessionListViewState', () => ({
+    useVisibleSessionListViewState: () => ({
+        visibleSessionListIndex: [],
+        hasHiddenInactiveSessions: sessionListState.hideInactive,
+        filterResult: { matchedCount: 0, coverage: 'complete' },
+    }),
 }));
 
 vi.mock('./search/useSessionListViewFilterController', () => ({
@@ -86,7 +110,7 @@ vi.mock('./search/useSessionListViewFilterController', () => ({
 
 vi.mock('@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel', () => ({
     useSessionGettingStartedGuidanceBaseModel: () => ({
-        kind: 'create_session',
+        kind: sessionListState.guidanceKind,
         targetLabel: 'server-1',
         serverUrl: 'http://example.test',
         serverName: 'server-1',
@@ -107,18 +131,19 @@ vi.mock('@/components/sessions/shell/SessionsListEmptyState', () => ({
 vi.mock('@/components/sessions/shell/ExternalSessionsEmptyState', () => ({
     ExternalSessionsEmptyState: (props: any) => React.createElement('ExternalSessionsEmptyState', props),
 }));
-vi.mock('@/components/sessions/shell/HiddenInactiveSessionsEmptyState', () => ({
-    HiddenInactiveSessionsEmptyState: (props: any) => React.createElement('HiddenInactiveSessionsEmptyState', props),
-}));
 
 // Collect the real module graph before timing the rendered loading-state contracts.
 const { SessionsListPaneContent } = await import('./SessionsListPaneContent');
+const { PhoneTabNavRowProvider } = await import('@/components/navigation/shell/phoneTabNavRow');
 
 describe('SessionsListPaneContent (loading)', () => {
     beforeEach(() => {
         sessionListState.calls = 0;
         sessionListState.mounts = 0;
         sessionListState.callOptions = [];
+        sessionListState.unfilteredCount = undefined;
+        sessionListState.hideInactive = false;
+        sessionListState.guidanceKind = 'create_session';
         filterControllerState.controller.filters.source = 'all';
         filterControllerState.controller.filters.show = ['sessions', 'runs'];
         filterControllerState.controller.queryEnabled = true;
@@ -224,25 +249,47 @@ describe('SessionsListPaneContent (loading)', () => {
         expect(screen.findByType('ExternalSessionsEmptyState' as any)).toBeTruthy();
     });
 
-    it('shows the hidden inactive sessions empty state when the inactive filter hides every persisted session', async () => {
+    it('keeps the filtered empty state inside the list for persisted Sessions', async () => {
         filterControllerState.controller.filters.source = 'persisted';
         filterControllerState.controller.queryEnabled = false;
-        sessionListState.paneState = {
+        const filteredPaneState = {
             summary: {
                 sessionsReady: true,
                 sessionCount: 0,
             },
             visibleSessionListViewData: [],
             showLoading: false,
-            showEmptyState: true,
+            showEmptyState: false,
             hasHiddenInactiveSessions: true,
+            queryPresentation: { kind: 'ready', complete: true },
         };
+        sessionListState.paneState = filteredPaneState;
 
         const screen = await renderScreen(
             <SessionsListPaneContent fallbackGuidanceVariant="sidebar" />,
         );
 
-        expect(screen.findByType('HiddenInactiveSessionsEmptyState' as any)).toBeTruthy();
+        const list = screen.findByType('SessionsListViewWithFilterController' as any);
+        expect(list?.props.emptyBody).toBeUndefined();
+        expect(list?.props.paneState.queryPresentation).toEqual({ kind: 'ready', complete: true });
+    });
+
+    it.each([
+        { variant: 'sidebar', kind: 'create_session', count: 0 },
+        { variant: 'phone', kind: 'select_session', count: 1 },
+    ] as const)('keeps the $variant list in place when Hide inactive would show $kind', async ({ variant, kind, count }) => {
+        sessionListState.unfilteredCount = count;
+        sessionListState.hideInactive = true;
+        sessionListState.guidanceKind = kind;
+
+        const pane = <SessionsListPaneContent fallbackGuidanceVariant={variant} />;
+        const screen = await renderScreen(variant === 'phone'
+            ? <PhoneTabNavRowProvider leading={null} trailing={null}>{pane}</PhoneTabNavRowProvider>
+            : pane);
+
+        expect(screen.findAllByType('SessionsListEmptyState' as any).map(node => node.props.kind)).toEqual([]);
+        expect(screen.findByType('SessionsListViewWithFilterController' as any).props.paneState.queryPresentation)
+            .toMatchObject({ kind: 'ready', complete: true });
     });
 
     it('keeps an empty sidebar column under its own title row: the list stays, its rows under the title, the empty state inside it (owner 1208 #08)', async () => {

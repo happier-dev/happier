@@ -17244,6 +17244,7 @@ const sessionListFilterTranslations = { zhHant: translated({
         filtersOnlyCoordinators: '僅協調者', filtersOnlyCoordinatorsDescription: '管理其他工作階段或依規則追蹤的工作階段',
         filtersCoordinatorsChip: '協調者', filtersCoordinatorsChipClear: '不再僅顯示協調者',
         filtersNoOptions: '沒有可用的篩選條件', filtersClear: '清除篩選條件', filtersDone: '完成', filtersArchived: '已封存',
+        filterClearOne: '清除篩選條件',
         filtersNeedsMeOnlyDescription: '等待你處理的工作階段', filtersSourceHappier: 'Happier',
         filtersMoreTags: ({ count }: { count: number }) => `+ ${count} 更多`,
         filtersStatus: '狀態', filtersStatusFailed: '失敗', filtersProject: '專案', filtersProjectIs: '是', filtersProjectIsNot: '不是',

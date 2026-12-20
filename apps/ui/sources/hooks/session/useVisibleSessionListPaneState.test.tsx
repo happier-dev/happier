@@ -136,7 +136,7 @@ describe('useVisibleSessionListPaneState', () => {
         ]);
     });
 
-    it('treats the pane as empty when filtering removes all visible session rows even if the upstream summary still counted sessions', async () => {
+    it('keeps recovery in the list when the local inactive filter hides its last row', async () => {
         sessionListPaneState.summary = {
             sessionsReady: true,
             sessionCount: 1,
@@ -149,8 +149,27 @@ describe('useVisibleSessionListPaneState', () => {
         await flushHookEffects();
 
         expect(hook.getCurrent().showLoading).toBe(false);
-        expect(hook.getCurrent().showEmptyState).toBe(true);
+        expect(hook.getCurrent().showEmptyState).toBe(false);
+        expect(hook.getCurrent().queryPresentation).toMatchObject({ kind: 'ready', complete: true });
         expect(hook.getCurrent().hasHiddenInactiveSessions).toBe(true);
+    });
+
+    it('keeps a completed query with a confirmed hidden Session out of first-run guidance', async () => {
+        sessionListPaneState.visibleIndex = [];
+        sessionListPaneState.query = { active: true, statesByServerId: {}, coverageComplete: true };
+        sessionListPaneState.hasHiddenInactiveSessions = true;
+
+        const { useVisibleSessionListPaneState } = await import('./useVisibleSessionListPaneState');
+        const hook = await renderHook(() => useVisibleSessionListPaneState('all', { filterControlsRequired: false }));
+
+        expect(hook.getCurrent().showEmptyState).toBe(false);
+        expect(hook.getCurrent().hasHiddenInactiveSessions).toBe(true);
+
+        sessionListPaneState.hasHiddenInactiveSessions = false;
+        await hook.rerender();
+
+        expect(hook.getCurrent().showEmptyState).toBe(true);
+        expect(hook.getCurrent().hasHiddenInactiveSessions).toBe(false);
     });
 
     it('keeps a partial zero query in the canonical list surface instead of showing onboarding', async () => {

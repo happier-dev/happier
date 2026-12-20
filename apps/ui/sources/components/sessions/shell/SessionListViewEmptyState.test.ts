@@ -283,7 +283,8 @@ describe('resolveSessionListViewEmptyState', () => {
             ...input,
             hasHiddenInactiveSessions: true,
         })).toMatchObject({
-            titleKey: 'sessionsList.queryNoMatchesTitle',
+            titleKey: 'settingsFeatures.hiddenInactiveSessionsEmptyStateTitle',
+            descriptionKey: null,
             action: 'show_inactive',
         });
     });

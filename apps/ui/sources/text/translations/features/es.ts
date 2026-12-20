@@ -17239,6 +17239,7 @@ const sessionListFilterTranslations = { es: translated({
         filtersOnlyCoordinators: 'Solo coordinadores', filtersOnlyCoordinatorsDescription: 'Sesiones que gestionan otras o siguen por una regla',
         filtersCoordinatorsChip: 'Coordinadores', filtersCoordinatorsChipClear: 'Dejar de mostrar solo coordinadores',
         filtersNoOptions: 'No hay filtros disponibles', filtersClear: 'Borrar filtros', filtersDone: 'Listo', filtersArchived: 'Archivadas',
+        filterClearOne: 'Borrar filtro',
         filtersNeedsMeOnlyDescription: 'Sesiones que te esperan', filtersSourceHappier: 'Happier',
         filtersMoreTags: ({ count }: { count: number }) => `+ ${count} más`,
         filtersStatus: 'Estado', filtersStatusFailed: 'Con error', filtersProject: 'Proyecto', filtersProjectIs: 'Es', filtersProjectIsNot: 'No es',

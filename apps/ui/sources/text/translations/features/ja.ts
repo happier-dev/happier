@@ -17285,6 +17285,7 @@ const sessionListFilterTranslations = { ja: translated({
         filtersOnlyCoordinators: 'コーディネーターのみ', filtersOnlyCoordinatorsDescription: '他のセッションを管理するか、ルールでフォローするセッション',
         filtersCoordinatorsChip: 'コーディネーター', filtersCoordinatorsChipClear: 'コーディネーターのみの表示を解除',
         filtersNoOptions: '利用できるフィルターはありません', filtersClear: 'フィルターをクリア', filtersDone: '完了', filtersArchived: 'アーカイブ済み',
+        filterClearOne: 'フィルターをクリア',
         filtersNeedsMeOnlyDescription: 'あなたを待っているセッション', filtersSourceHappier: 'Happier',
         filtersMoreTags: ({ count }: { count: number }) => `他 ${count} 件`,
         filtersStatus: '状態', filtersStatusFailed: '失敗', filtersProject: 'プロジェクト', filtersProjectIs: '一致', filtersProjectIsNot: '除外',

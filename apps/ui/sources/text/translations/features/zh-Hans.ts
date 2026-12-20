@@ -17224,6 +17224,7 @@ const sessionListFilterTranslations = { zhHans: translated({
         filtersOnlyCoordinators: '仅协调者', filtersOnlyCoordinatorsDescription: '管理其他会话或按规则关注的会话',
         filtersCoordinatorsChip: '协调者', filtersCoordinatorsChipClear: '不再仅显示协调者',
         filtersNoOptions: '没有可用的筛选条件', filtersClear: '清除筛选条件', filtersDone: '完成', filtersArchived: '已归档',
+        filterClearOne: '清除筛选条件',
         filtersNeedsMeOnlyDescription: '等待你处理的会话', filtersSourceHappier: 'Happier',
         filtersMoreTags: ({ count }: { count: number }) => `+ ${count} 更多`,
         filtersStatus: '状态', filtersStatusFailed: '失败', filtersProject: '项目', filtersProjectIs: '是', filtersProjectIsNot: '不是',

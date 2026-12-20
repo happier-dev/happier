@@ -17340,6 +17340,7 @@ const sessionListFilterTranslations = { ca: translated({
         filtersOnlyCoordinators: 'Només coordinadors', filtersOnlyCoordinatorsDescription: 'Sessions que en gestionen d’altres o segueixen per una regla',
         filtersCoordinatorsChip: 'Coordinadors', filtersCoordinatorsChipClear: 'Deixa de mostrar només coordinadors',
         filtersNoOptions: 'No hi ha filtres disponibles', filtersClear: 'Neteja els filtres', filtersDone: 'Fet', filtersArchived: 'Arxivades',
+        filterClearOne: 'Neteja el filtre',
         filtersNeedsMeOnlyDescription: 'Sessions que t\'esperen', filtersSourceHappier: 'Happier',
         filtersMoreTags: ({ count }: { count: number }) => `+ ${count} més`,
         filtersStatus: 'Estat', filtersStatusFailed: 'Amb error', filtersProject: 'Projecte', filtersProjectIs: 'És', filtersProjectIsNot: 'No és',
