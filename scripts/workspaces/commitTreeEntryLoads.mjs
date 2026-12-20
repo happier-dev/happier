@@ -1561,7 +1561,11 @@ export const isRollingDeferredProductOutput = path => isActionDtoOutput(path) &&
 export async function publicationRenderScope({ repo, base, tree, paths }) {
   const git = gitAt(repo);
   const { selected, sharedRoots, generatorChanged, changedPaths: sources } = selectBundledManifestChecks(paths);
-  if (selected.size === 1 && sources.every(isPluginSource)) {
+  if (selected.size === 1 && sources.some(isPluginSource)) {
+    // App changes can travel with one plugin if they select no writer of
+    // their own. Removing all plugin sources makes this a single extra pass.
+    const companions = sources.filter(path => !isPluginSource(path));
+    if (companions.length && await publicationRenderScope({ repo, base, tree, paths: companions }) !== 'none') return 'full';
     // Ask the renderer's own membership resolver. A retired or unbundled
     // workspace can fall back to a full projection even with one source edit.
     const publication = await planBundledManifestPublication({ repo, base, tree, paths, selection: { selected } });

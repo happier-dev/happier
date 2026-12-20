@@ -1050,6 +1050,10 @@ test('only a single bundled plugin source change can share quick preparation cap
   assert.equal(await scope(['packages/plugins/design/src/vitest.config.ts']), 'scoped');
   assert.equal(await scope([source, source.replace('.ts', '.test.ts')]), 'scoped');
   assert.equal(await scope([source, 'docs/triage-sources.md']), 'scoped');
+  assert.equal(await scope([source, 'apps/server/sources/app/automations/automationCrudService.ts']), 'scoped');
+  assert.equal(await scope([source, 'apps/cli/src/agent/runtime/bridges/executionRun/runtime/create.ts']), 'scoped');
+  assert.equal(await scope([source, 'apps/cli/src/plugins/runtime/lifecycle/activation/configuration.ts']), 'full');
+  assert.equal(await scope([source, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts']), 'full');
   assert.equal(await scope([source, manifest]), 'full');
   assert.equal(await scope([source, source.replace('design', 'other')]), 'full');
   assert.equal(await scope([source, 'packages/protocol/src/index.ts']), 'full');
