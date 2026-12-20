@@ -150,6 +150,8 @@ export type SessionModelPickerFavoriteEntry = Readonly<{
     description?: string;
     accessibilityLabel?: string;
     reasoningEffort?: string;
+    /** The source the Favorite was saved from ("Provider — Connection"), kept when that source is gone. */
+    sourceLabel?: string | null;
 }>;
 
 export function buildSessionModelPickerNotes(input: Readonly<{
@@ -765,6 +767,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                 description: unavailableReason ?? entry.description,
                 accessibilityLabel: joinHappierFacts(entry.accessibilityLabel ?? entry.label ?? entry.ref.modelId, unavailableReason),
                 disabled: true,
+                // Its saved source still tells same-model rows apart; the shared suffix owner says "via <source>".
+                ...(entry.sourceLabel ? { source: { label: entry.sourceLabel, native: false } } : {}),
             }];
         });
         return [

@@ -1013,6 +1013,40 @@ describe('SessionModelPicker', () => {
         expect(onSelect).toHaveBeenCalledWith(selected);
     });
 
+    it('names the saved source on each unavailable Favorite so same-model rows stay distinguishable', async () => {
+        const removed = (connection: string) => ({
+            agentTargetKey: 'agent:happier.agent.codex/codex',
+            providerConnectionId: ProviderConnectionIdSchema.parse(connection),
+            modelId: 'gpt-5',
+        } as const);
+        const screen = await renderScreen(
+            <SessionModelPicker
+                agentTargetKey="agent:happier.agent.codex/codex"
+                nativeModels={[]}
+                providerGroups={[]}
+                providerProjectionAuthoritative
+                selected={null}
+                favoriteEntries={[
+                    { ref: removed('pc_work'), label: 'GPT-5', sourceLabel: 'OpenRouter — Work' },
+                    { ref: removed('pc_home'), label: 'GPT-5', sourceLabel: 'OpenRouter — Home' },
+                ]}
+                onToggleFavorite={() => {}}
+                onSelect={() => {}}
+            />,
+        );
+
+        const options = screen.findByType(SelectionList).props.rootStep.sections
+            .flatMap((section: { options: readonly { label: string; disabled?: boolean; subtitle?: string }[] }) => section.options)
+            .filter((option: { label: string }) => option.label === 'GPT-5');
+        expect(options).toHaveLength(2);
+        expect(options.every((option: { disabled?: boolean }) => option.disabled)).toBe(true);
+        // The overlay draws an option's description as its row subtitle.
+        expect(options.map((option: { subtitle?: string }) => option.subtitle)).toEqual([
+            expect.stringContaining('OpenRouter — Work'),
+            expect.stringContaining('OpenRouter — Home'),
+        ]);
+    });
+
     it('projects exact favorites as the first canonical section and keeps unavailable favorites removable', async () => {
         const available = {
             agentTargetKey: 'agent:happier.agent.codex/codex',
