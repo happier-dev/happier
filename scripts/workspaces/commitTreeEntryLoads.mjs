@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { bundledPluginPackageName } from '../../apps/cli/scripts/build-owned/bundledPluginMembership.ts';
 import { isPluginTestSupportPath } from '../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
@@ -119,11 +120,15 @@ export function touchesBundledPluginCompilerInputs(paths) {
   return paths.some(({ path }) => BUNDLED_PLUGIN_COMPILER_INPUT.test(path) && isPluginCompilerInput(path));
 }
 
+function bundledWorkspaceEntries(workspaces) {
+  return new Map([...workspaces].filter(([, { root, manifest }]) => {
+    const id = /^packages\/plugins\/([a-z0-9-]+)$/u.exec(root)?.[1];
+    return id && bundledPluginPackageName(id, manifest);
+  }));
+}
+
 function bundledPluginWorkspaceNames(packages) {
-  const cli = [...packages.values()].find(({ root }) => root === 'apps/cli');
-  const bundled = new Set(cli?.manifest.bundledDependencies ?? cli?.manifest.bundleDependencies ?? []);
-  return [...packages].filter(([name, { root }]) => bundled.has(name) && root.startsWith('packages/plugins/'))
-    .map(([name]) => name);
+  return [...bundledWorkspaceEntries(packages).keys()];
 }
 
 export function bundledPluginCompilerRoots(repo, tree) {
@@ -716,14 +721,6 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
   return new Set([...bundled].filter(([, { root }]) => result.has(root)).map(([name]) => name));
 }
 
-async function bundledWorkspaceEntries(workspaces) {
-  const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
-  return new Map([...workspaces].filter(([, { root, manifest }]) => {
-    const id = /^packages\/plugins\/([a-z0-9-]+)$/u.exec(root)?.[1];
-    return id && bundledPluginPackageName(id, manifest);
-  }));
-}
-
 // Scripts do not redirect workspace imports. Compare the remaining fields in
 // order because the first matching condition in an exports map wins.
 function onlyWorkspaceScriptsChanged(git, base, path, workspaces) {
@@ -746,7 +743,7 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, 
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const workspaces = treeWorkspacePackages(git, tree);
   if (generatorChanged || sharedRoots.size) {
-    const bundled = await bundledWorkspaceEntries(workspaces);
+    const bundled = bundledWorkspaceEntries(workspaces);
     if (bundled.size) {
       // A package export map can redirect an import without touching either
       // resolved source file, so keep the workspace dependency check for it.
@@ -838,7 +835,6 @@ export async function planBundledManifestPublication({ repo, base, tree, paths, 
   if (!git(['ls-tree', '--name-only', tree, '--', graph.entry]).length) return;
   const candidate = selection ?? await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges });
   if (!candidate) return;
-  const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
   const manifestPath = id => `apps/cli/assets/bundled-plugin-manifests/${id}.json`;
   const outputs = [...treeWorkspacePackages(git, tree)].flatMap(([name, { root, manifest }]) => {
     const id = /^packages\/plugins\/([a-z0-9-]+)$/u.exec(root)?.[1];
@@ -1613,7 +1609,7 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   if (previous.walk && changes.every(({ status }) => status === 'M')
     && moved.every(path => !isPluginSource(path) && !previous.walk.files.has(path)
       && !generatorReadsPath(previous.walk.generator, path))) return { reuse: true };
-  let bundled = await bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
+  let bundled = bundledWorkspaceEntries(treeWorkspacePackages(git, tree));
   // The writer reads published manifests outside its selected workspaces.
   // A new importer of this packet's shared source can change that selection.
   const pluginChanges = moved.filter(isPluginSource);

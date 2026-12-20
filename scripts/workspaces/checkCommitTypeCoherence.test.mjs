@@ -28,26 +28,30 @@ import { FIXTURE_MACHINE_SCHEMA, generateServerClients, installServerGeneratorFi
 // The commit lock is flock(1); hosts without it (native Windows, stock macOS) run no commit wrapper and take a plain CAS.
 const hasFlock = process.platform !== 'win32' && spawnSync('flock', ['--version']).error?.code !== 'ENOENT';
 
-test('bundled plugin compiler invalidation follows installed workspace inputs', async t => {
+test('bundled plugin compiler roots follow source registration when the CLI census is stale', async t => {
   const { repo, write, commitOnly } = await checkout(t);
-  const { affectsBundledPluginCompile } = await import('./commitTreeEntryLoads.mjs');
+  const { affectsBundledPluginCompile, bundledPluginCompilerRoots } = await import('./commitTreeEntryLoads.mjs');
   for (const [dir, manifest] of [
-    ['apps/cli', { name: '@happier-dev/cli', bundledDependencies: ['@fixture/bundled'] }],
-    ['packages/plugins/bundled', { name: '@fixture/bundled', dependencies: { '@fixture/producer': 'workspace:*' } }],
+    ['apps/cli', { name: '@happier-dev/cli', bundledDependencies: ['@happier-dev/plugins-published'] }],
+    ['packages/plugins/bundled', { name: '@happier-dev/plugins-bundled', dependencies: { '@fixture/producer': 'workspace:*' } }],
+    ['packages/plugins/published', { name: '@happier-dev/plugins-published', happier: { bundled: false } }],
     ['packages/producer', { name: '@fixture/producer' }],
   ]) {
-    await mkdir(join(repo, dir), { recursive: true });
+    await mkdir(join(repo, dir, 'src'), { recursive: true });
     await write(`${dir}/package.json`, JSON.stringify(manifest));
   }
+  await write('packages/plugins/bundled/src/manifest.ts', 'export const PLUGIN = {};');
   const tree = commitOnly('apps', 'packages');
+  assert.deepEqual(bundledPluginCompilerRoots(repo, tree), ['packages/plugins/bundled']);
   const inputs = [
     'apps/ui/sources/unrelated.ts',
     'scripts/unrelated.json',
     'packages/producer/src/shared.ts',
     'packages/plugins/bundled/tsconfig.json',
+    'packages/plugins/published/tsconfig.json',
   ];
   assert.deepEqual(inputs.map(path => affectsBundledPluginCompile({ repo, tree, paths: [{ path }] })),
-    [false, false, true, true]);
+    [false, false, true, true, false]);
 });
 
 test('post-commit bundled plugin compilation covers SDK and Protocol changes', async t => {
