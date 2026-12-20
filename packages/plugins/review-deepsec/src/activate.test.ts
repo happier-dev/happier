@@ -1,4 +1,5 @@
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import type {
   AgentExecutionRunEvent,
@@ -263,6 +264,43 @@ function readStructuredOutput(events: readonly AgentExecutionRunEvent[]) {
 }
 
 describe('activate', () => {
+  it.each([true, false])('reflects native process usage only when the matching receipt reports it (%s)', async (reported) => {
+    const projectId = 'captured-review';
+    const runId = '20261220082636-20f60316c97c15fc';
+    const fixture = createRuntimeContext({
+      async run(request) {
+        const dataRoot = request.env?.DEEPSEC_DATA_ROOT;
+        if (!dataRoot) throw new Error('Expected the native review data root');
+        const runs = join(dataRoot, projectId, 'runs');
+        await mkdir(runs, { recursive: true });
+        await writeFile(join(runs, `${runId}.json`), JSON.stringify({
+          projectId, runId, type: 'process', phase: 'done', stats: reported
+            ? { totalInputTokens: 14924, totalOutputTokens: 1457, totalCostUsd: 0.1213624 }
+            : { filesProcessed: 0 },
+        }));
+        return { ...processResult(), stdout: new TextEncoder().encode(
+          `\u001b[1mDirect process\u001b[0m project ${projectId}\nProcessing complete. Run: ${runId}\n`,
+        ) };
+      },
+    });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const opened = await runtime.executionRuns?.open(createOpenRequest({ mode: 'current_diff' }), fixture.context);
+    if (!opened) throw new Error('Expected native DeepSec execution run');
+    try {
+      const events = await watchToTerminal(opened);
+      expect(events.at(-1)?.kind).toBe('run-complete');
+      const { overviewMarkdown } = readStructuredOutput(events);
+      if (reported) {
+        expect(overviewMarkdown).toMatch(/14924 input tokens/);
+        expect(overviewMarkdown).toMatch(/1457 output tokens/);
+        expect(overviewMarkdown).toContain('USD 0.1213624');
+      } else {
+        expect(overviewMarkdown).toContain('DeepSec did not report usage for this review.');
+        expect(overviewMarkdown).not.toContain('0 input tokens');
+      }
+    } finally { await opened.dispose(); }
+  });
+
   it('overlaps captured checkout facts with selected-file reads and preserves native selection order', async () => {
     const paths = Array.from({ length: 33 }, (_, index) => `src/file-${index}.ts`);
     let release!: () => void;

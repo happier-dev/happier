@@ -4,7 +4,8 @@ import type {
   ResolvedSystemTool as PluginResolvedSystemTool,
   SystemToolDiagnostic as PluginSystemToolDiagnostic,
 } from '@happier-dev/plugin-sdk/exec';
-import { delimiter, basename, dirname } from 'node:path';
+import { delimiter, basename, dirname, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { PluginError, projectPluginFailureText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { AgentExecutionRunOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -46,7 +47,7 @@ export type DeepSecTempFiles = Readonly<{
   cleanup(): Promise<void>;
 }>;
 
-export type DeepSecReviewRunResult =
+export type DeepSecReviewRunResult = Readonly<{ usageSummary?: string }> & (
   | Readonly<{
       status: 'completed';
       result: PluginProcessResult;
@@ -77,7 +78,7 @@ export type DeepSecReviewRunResult =
       status: 'selected_scope_failed';
       diagnostics: readonly DeepSecScopedPathListDiagnostic[];
       commentOutMarkdown: '';
-    }>;
+    }>);
 
 /** Keep the plugin-root name while the SDK owns the diagnostic shape. */
 export type DeepSecRuntimeDiagnostic = PluginDiagnosticData;
@@ -133,6 +134,45 @@ function readTermination(result: PluginProcessResult): Readonly<{ exitCode: numb
   if (observed.kind === 'exit') return { exitCode: observed.exitCode, signal: null };
   if (observed.kind === 'signal') return { exitCode: null, signal: observed.signal };
   return { exitCode: null, signal: null };
+}
+
+/** DeepSec 2.3.16 identifies the completed process in stdout and writes its
+ * measurements to that process's run record. Scan and export have no usage. */
+async function readProcessUsageSummary(
+  result: PluginProcessResult,
+  dataRoot: string,
+  readText: DeepSecTempFiles['readText'],
+): Promise<string> {
+  const unavailable = 'DeepSec usage was unavailable for this review.';
+  const stdout = stripVTControlCharacters(new TextDecoder().decode(result.stdout));
+  const projectId = /^(?:Direct process|Processing) project ([A-Za-z0-9][A-Za-z0-9._-]{0,63})\r?$/mu.exec(stdout)?.[1];
+  const runId = /^Processing complete\. Run: (\d{14}-[a-f0-9]{16})\r?$/mu.exec(stdout)?.[1];
+  if (!projectId || !runId) return unavailable;
+
+  let record: unknown;
+  try { record = JSON.parse(await readText(join(dataRoot, projectId, 'runs', `${runId}.json`))); }
+  catch { return unavailable; }
+  if (!record || typeof record !== 'object' || !('runId' in record) || record.runId !== runId
+    || !('projectId' in record) || record.projectId !== projectId || !('type' in record) || record.type !== 'process'
+    || !('phase' in record) || record.phase !== 'done' || !('stats' in record) || !record.stats
+    || typeof record.stats !== 'object') return unavailable;
+
+  const stats = record.stats;
+  const measurements: string[] = [];
+  if ('totalInputTokens' in stats && typeof stats.totalInputTokens === 'number'
+    && Number.isSafeInteger(stats.totalInputTokens) && stats.totalInputTokens >= 0) {
+    measurements.push(`${stats.totalInputTokens} input tokens`);
+  }
+  if ('totalOutputTokens' in stats && typeof stats.totalOutputTokens === 'number'
+    && Number.isSafeInteger(stats.totalOutputTokens) && stats.totalOutputTokens >= 0) {
+    measurements.push(`${stats.totalOutputTokens} output tokens`);
+  }
+  if ('totalCostUsd' in stats && typeof stats.totalCostUsd === 'number'
+    && Number.isFinite(stats.totalCostUsd) && stats.totalCostUsd >= 0) {
+    measurements.push(`USD ${stats.totalCostUsd}`);
+  }
+  return measurements.length > 0 ? `DeepSec reported usage — ${measurements.join(', ')}.`
+    : 'DeepSec did not report usage for this review.';
 }
 
 function processFailureDiagnostic(
@@ -327,6 +367,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       if (commandFailed(exportResult)) return { status: 'failed', diagnostic: processFailureDiagnostic(exportResult, 'export'),
         result: exportResult, commentOutMarkdown: '' };
       const exportedEntries = parseDeepSecExport(await params.tempFiles.readText(exportPath));
+      const usageSummary = await readProcessUsageSummary(processResult, dataEnvironment.DEEPSEC_DATA_ROOT, params.tempFiles.readText);
       if (commandFailed(processResult)) {
         return {
           status: 'partial',
@@ -335,9 +376,10 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
           result: processResult,
           commentOutMarkdown: '',
           exportedEntries,
+          usageSummary,
         };
       }
-      return { status: 'completed', result: exportResult, commentOutMarkdown: '', exportedEntries };
+      return { status: 'completed', result: exportResult, commentOutMarkdown: '', exportedEntries, usageSummary };
     }
     const result = await run(commandArgs);
     const commentOutMarkdown = await params.tempFiles.readText(commentOutPath);
@@ -346,7 +388,8 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
     return commandFailed(result, Boolean(commentOutMarkdown.trim()))
       ? { status: 'failed', diagnostic: processFailureDiagnostic(result, 'process'),
           result, commentOutMarkdown }
-      : { status: 'completed', result, commentOutMarkdown };
+      : { status: 'completed', result, commentOutMarkdown,
+          usageSummary: await readProcessUsageSummary(result, dataEnvironment.DEEPSEC_DATA_ROOT, params.tempFiles.readText) };
   } finally {
     try { await params.tempFiles.cleanup(); }
     catch { params.onCleanupFailure?.(); }

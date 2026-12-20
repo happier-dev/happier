@@ -219,6 +219,15 @@ function createOutput(params: Readonly<{
   const failureDiagnostics = params.runResult.status === 'failed'
     ? [params.runResult.diagnostic]
     : undefined;
+  const overviewMarkdown = readiness
+    ? `DeepSec cannot start until these prerequisites are available: ${readiness.missing.join(', ')}.`
+    : selectedScopeDiagnostics
+      ? 'DeepSec could not validate the selected file scope, so no scan was launched.'
+      : partialDiagnostics
+        ? `DeepSec reported ${count} security finding(s) before processing stopped early.`
+        : count > 0
+          ? `DeepSec reported ${count} security finding(s).`
+          : 'DeepSec review: no findings.';
   const output: ReviewFindingsV2 = {
     runRef: {
       runId: params.runId,
@@ -234,15 +243,9 @@ function createOutput(params: Readonly<{
         : partialDiagnostics
           ? `DeepSec review partially completed with ${count} finding(s).`
           : `DeepSec review: ${count} finding(s).`,
-    overviewMarkdown: readiness
-      ? `DeepSec cannot start until these prerequisites are available: ${readiness.missing.join(', ')}.`
-      : selectedScopeDiagnostics
-        ? 'DeepSec could not validate the selected file scope, so no scan was launched.'
-        : partialDiagnostics
-          ? `DeepSec reported ${count} security finding(s) before processing stopped early.`
-          : count > 0
-            ? `DeepSec reported ${count} security finding(s).`
-            : 'DeepSec review: no findings.',
+    overviewMarkdown: params.runResult.usageSummary
+      ? `${overviewMarkdown}\n\n${params.runResult.usageSummary}`
+      : overviewMarkdown,
     findings: [...params.findings],
     questions: [],
     assumptions: [],
