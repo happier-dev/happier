@@ -562,6 +562,54 @@ export interface MarkAccountChangeBatchEntry {
     readonly wakeEntityIdForAccount?: (accountId: string) => string | undefined;
 }
 
+async function allocateSqliteAccountChangeCursors(
+    tx: Tx,
+    accountIds: readonly string[],
+    counts: ReadonlyMap<string, number>,
+    changedAt: Date,
+    operation: "markAccountChangesBatch" | "markAccountsChanged",
+    touchUpdatedAtByAccountId?: ReadonlySet<string>,
+): Promise<Map<string, number>> {
+    const nextCursorByAccountId = new Map<string, number>();
+    // Two CASE binds and one WHERE bind per Account, plus a possible per-Account updatedAt predicate.
+    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: touchUpdatedAtByAccountId ? 4 : 3, fixedBindings: 1 })) {
+        const touchIds = touchUpdatedAtByAccountId ? ids.filter(id => touchUpdatedAtByAccountId.has(id)) : ids;
+        const updatedAtSql = touchIds.length === 0
+            ? ""
+            : touchIds.length === ids.length
+                ? `, "updatedAt" = ?`
+                : `, "updatedAt" = CASE WHEN "id" IN (${touchIds.map(() => "?").join(", ")}) THEN ? ELSE "updatedAt" END`;
+        const updatedAtBindings = touchIds.length === 0
+            ? []
+            : touchIds.length === ids.length
+                ? [changedAt]
+                : [...touchIds, changedAt];
+        const cursorRows = ids.length === 1
+            ? await tx.$queryRawUnsafe<Array<{ id: string; seq: number | bigint }>>(
+                `UPDATE "Account" SET "seq" = "seq" + ?${updatedAtSql} WHERE "id" = ? RETURNING "id", "seq"`,
+                counts.get(ids[0]!)!, ...updatedAtBindings, ids[0]!,
+            )
+            : await tx.$queryRawUnsafe<Array<{ id: string; seq: number | bigint }>>(
+                `UPDATE "Account" SET "seq" = "seq" + CASE "id"
+                    ${ids.map(() => "WHEN ? THEN ?").join(" ")} END${updatedAtSql}
+                    WHERE "id" IN (${ids.map(() => "?").join(", ")})
+                    RETURNING "id", "seq"`,
+                ...ids.flatMap(accountId => [accountId, counts.get(accountId)!]), ...updatedAtBindings, ...ids,
+            );
+        if (cursorRows.length !== ids.length) {
+            throw new Error(`${operation}: every Account recipient must exist`);
+        }
+        for (const row of cursorRows) {
+            const seq = Number(row.seq);
+            if (!Number.isFinite(seq)) {
+                throw new Error(`${operation}: failed to read every Account cursor`);
+            }
+            nextCursorByAccountId.set(row.id, seq - counts.get(row.id)!);
+        }
+    }
+    return nextCursorByAccountId;
+}
+
 async function publishPlainChangesBatch(
     transaction: Tx,
     deduped: Map<string, PlainBatchChangeRequest>,
@@ -630,48 +678,17 @@ async function publishPlainChangesBatch(
         }
         return;
     }
-    const nextCursorByAccountId = new Map<string, number>();
-    if (dialect === "sqlite" && typeof (transaction as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function") {
+    let nextCursorByAccountId: Map<string, number>;
+    if (dialect === "sqlite" && typeof transaction.$queryRawUnsafe === "function") {
         const touchUpdatedAtByAccountId = new Set<string>();
         for (const req of requests) {
             if (req.kind === "account") touchUpdatedAtByAccountId.add(req.accountId);
         }
-        for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 4, fixedBindings: 1 })) {
-            const touchIds = ids.filter(id => touchUpdatedAtByAccountId.has(id));
-            const updatedAtSql = touchIds.length === 0
-                ? ""
-                : touchIds.length === ids.length
-                    ? `, "updatedAt" = ?`
-                    : `, "updatedAt" = CASE WHEN "id" IN (${touchIds.map(() => "?").join(", ")}) THEN ? ELSE "updatedAt" END`;
-            const updatedAtBindings = touchIds.length === 0
-                ? []
-                : touchIds.length === ids.length
-                    ? [changedAt]
-                    : [...touchIds, changedAt];
-            const cursorRows = ids.length === 1
-                ? await transaction.$queryRawUnsafe<Array<{ id: string; seq: number | bigint }>>(
-                    `UPDATE "Account" SET "seq" = "seq" + ?${updatedAtSql} WHERE "id" = ? RETURNING "id", "seq"`,
-                    counts.get(ids[0]!)!, ...updatedAtBindings, ids[0]!,
-                )
-                : await transaction.$queryRawUnsafe<Array<{ id: string; seq: number | bigint }>>(
-                    `UPDATE "Account" SET "seq" = "seq" + CASE "id"
-                        ${ids.map(() => "WHEN ? THEN ?").join(" ")} END${updatedAtSql}
-                        WHERE "id" IN (${ids.map(() => "?").join(", ")})
-                        RETURNING "id", "seq"`,
-                    ...ids.flatMap(accountId => [accountId, counts.get(accountId)!]), ...updatedAtBindings, ...ids,
-                );
-            if (cursorRows.length !== ids.length) {
-                throw new Error("markAccountChangesBatch: every Account recipient must exist");
-            }
-            for (const row of cursorRows) {
-                const seq = Number(row.seq);
-                if (!Number.isFinite(seq)) {
-                    throw new Error("markAccountChangesBatch: failed to read every Account cursor");
-                }
-                nextCursorByAccountId.set(row.id, seq - counts.get(row.id)!);
-            }
-        }
+        nextCursorByAccountId = await allocateSqliteAccountChangeCursors(
+            transaction, accountIds, counts, changedAt, "markAccountChangesBatch", touchUpdatedAtByAccountId,
+        );
     } else {
+        nextCursorByAccountId = new Map();
         for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 3, fixedBindings: 1 })) {
             const updated = await transaction.$executeRawUnsafe(
                 `UPDATE \`Account\` SET \`seq\` = \`seq\` + CASE \`id\`
@@ -996,26 +1013,31 @@ async function publishAccountProjectionChanges(
         return cursors;
     }
 
-    const nextCursorByAccountId = new Map<string, number>();
-    // Two CASE bindings and one WHERE binding per Account. Each Account's
-    // complete cursor range belongs to exactly one statement and transaction.
-    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 3, fixedBindings: 1 })) {
-        const updated = await tx.$executeRawUnsafe(
-            `UPDATE \`Account\` SET \`seq\` = \`seq\` + CASE \`id\`
-                ${ids.map(() => "WHEN ? THEN ?").join(" ")} END, \`updatedAt\` = ?
-                WHERE \`id\` IN (${ids.map(() => "?").join(", ")})`,
-            ...ids.flatMap(accountId => [accountId, counts.get(accountId)!]), changedAt, ...ids,
-        );
-        if (updated !== ids.length) {
-            throw new Error("markAccountsChanged: every Account recipient must exist");
+    let nextCursorByAccountId: Map<string, number>;
+    if (dialect === "sqlite" && typeof tx.$queryRawUnsafe === "function") {
+        nextCursorByAccountId = await allocateSqliteAccountChangeCursors(tx, accountIds, counts, changedAt, "markAccountsChanged");
+    } else {
+        nextCursorByAccountId = new Map();
+        // Two CASE bindings and one WHERE binding per Account. Each Account's
+        // complete cursor range belongs to exactly one statement and transaction.
+        for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 3, fixedBindings: 1 })) {
+            const updated = await tx.$executeRawUnsafe(
+                `UPDATE \`Account\` SET \`seq\` = \`seq\` + CASE \`id\`
+                    ${ids.map(() => "WHEN ? THEN ?").join(" ")} END, \`updatedAt\` = ?
+                    WHERE \`id\` IN (${ids.map(() => "?").join(", ")})`,
+                ...ids.flatMap(accountId => [accountId, counts.get(accountId)!]), changedAt, ...ids,
+            );
+            if (updated !== ids.length) {
+                throw new Error("markAccountsChanged: every Account recipient must exist");
+            }
+            const cursorRows = await tx.account.findMany({
+                where: { id: { in: [...ids] } }, select: { id: true, seq: true },
+            });
+            if (cursorRows.length !== ids.length) {
+                throw new Error("markAccountsChanged: failed to read every Account cursor");
+            }
+            for (const row of cursorRows) nextCursorByAccountId.set(row.id, row.seq - counts.get(row.id)!);
         }
-        const cursorRows = await tx.account.findMany({
-            where: { id: { in: [...ids] } }, select: { id: true, seq: true },
-        });
-        if (cursorRows.length !== ids.length) {
-            throw new Error("markAccountsChanged: failed to read every Account cursor");
-        }
-        for (const row of cursorRows) nextCursorByAccountId.set(row.id, row.seq - counts.get(row.id)!);
     }
 
     // SQLite supports as few as 999 bound variables. Each identity uses three, and Prisma binds OFFSET.
