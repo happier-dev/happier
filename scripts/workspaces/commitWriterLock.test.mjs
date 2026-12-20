@@ -84,6 +84,34 @@ test('publication preparation admits four packets and grants the next seat in ar
   }
 });
 
+test('a designated repair gets the next numbered render turn without displacing the admitted head', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-commit-repair-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  const release = await acquireCommitPreparation({ repo, render: true });
+  const other = await acquireCommitPreparation({ repo, render: true });
+  const order = [];
+  const runs = [];
+  try {
+    for (const name of ['head', 'ordinary', 'repair']) {
+      const waiting = Promise.withResolvers();
+      const run = withCommitPreparation({
+        repo, render: true, queueFirst: name === 'repair', onWait: waiting.resolve,
+      }, async () => { order.push(name); });
+      runs.push(run);
+      await Promise.race([waiting.promise, run]);
+    }
+    assert.deepEqual(order, []);
+    release();
+    await Promise.all(runs);
+    assert.deepEqual(order, ['head', 'repair', 'ordinary']);
+  } finally {
+    release();
+    other();
+    await Promise.all(runs);
+  }
+});
+
 test('two blocked renders leave two preparation seats for packets without a render', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'happier-commit-preparation-classes-test-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));

@@ -419,7 +419,7 @@ export async function finalizeFrozenCommit(options, beforePublish, withPublicati
 
 async function publishFrozenCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
-  rollingGeneratedOutputs = false, rollingGeneratedInputs, publication,
+  rollingGeneratedOutputs = false, rollingGeneratedInputs, publication, queueFirst,
 }, beforePublish, withPublicationLock = withCommitLock) {
   const runGit = gitIn(repo);
   let replayDeadline;
@@ -987,7 +987,7 @@ async function publishFrozenCommit({
   try {
     if (!usesRollingWriter) return await run();
     const scoped = scope === 'scoped';
-    return await withCommitPreparation({ repo, render, scoped, beforeQueue, onWait: () => {
+    return await withCommitPreparation({ repo, render, scoped, queueFirst, beforeQueue, onWait: () => {
       reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped });
     } }, run, publication);
   } catch (error) {

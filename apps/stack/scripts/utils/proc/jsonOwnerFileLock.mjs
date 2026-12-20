@@ -265,7 +265,9 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
       try { mkdirSync(waitersPath); }
       catch (error) { if (error.code !== 'EEXIST') throw error; }
       const existing = readExclusiveWaiters(waitersPath);
-      const sequence = (existing.at(-1)?.sequence ?? 0n) + 1n;
+      // Sequence zero sorts ahead of ordinary tickets even for resident
+      // callers. An existing lock holder retains its turn.
+      const sequence = options.queueFirst ? 0n : (existing.at(-1)?.sequence ?? 0n) + 1n;
       ownTicketPath = join(waitersPath, `exclusive-${sequence}-${randomUUID()}.json`);
       try {
         publishOwnerRecord(ownTicketPath, serializeJsonOwnerLock({ createdAtMs: startedAt, updatedAtMs: startedAt }, options.ownerIdentity), { create: true });

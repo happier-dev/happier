@@ -319,7 +319,7 @@ function partialOptions([message, list, ...patches]) {
 }
 
 export async function commitFromPrivateIndex({
-  cwd = process.cwd(), paths = [], messageFile, patchFile, partial, syncCommit, dry = false, laneBase = process.env.P03_CP_PACKET_BASE,
+  cwd = process.cwd(), paths = [], messageFile, patchFile, partial, syncCommit, dry = false, queueFirst = false, laneBase = process.env.P03_CP_PACKET_BASE,
 }) {
   if (patchFile && paths.length) throw new Error('Use either --patch-file or working-tree paths');
   if (dry && syncCommit) throw new Error('--dry cannot be combined with --sync-commit');
@@ -410,7 +410,7 @@ export async function commitFromPrivateIndex({
     const revision = partial ? gitAt(fileURLToPath(new URL('../..', import.meta.url)), process.env)('rev-parse', 'HEAD').trim() : undefined;
     const result = await withCommittedCommitGate({ repo: cwd, ref, revision }, (loaded, verifyTooling, publication) => {
       tooling = loaded;
-      return tooling.finalizeFrozenCommit({ repo: cwd, ref, candidate, label: partial ? 'commit-partial' : 'commitFromPrivateIndex', dry, verifyTooling, publication });
+      return tooling.finalizeFrozenCommit({ repo: cwd, ref, candidate, label: partial ? 'commit-partial' : 'commitFromPrivateIndex', dry, queueFirst, verifyTooling, publication });
     }).catch(error => {
       if (partial) error.exitCode ??= COMMIT_GATE_EXIT.unavailable;
       throw error;
@@ -460,10 +460,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       if (args[i] === '--message-file') options.messageFile = path.resolve(args[++i]);
       else if (args[i] === '--patch-file') options.patchFile = path.resolve(args[++i]);
       else if (args[i] === '--base') options.laneBase = args[++i];
+      else if (args[i] === '--queue-first') options.queueFirst = true;
       else if (args[i] === '--dry') options.dry = true;
       else if (args[i] === '--sync-commit') options.syncCommit = args[++i];
       else if (args[i] === '--') { options.paths = args.slice(i + 1); break; }
-      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] [--dry] (--patch-file PATCH | -- <exact files>); recovery: --sync-commit SHA');
+      else throw new Error('Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--base SHA] [--dry] [--queue-first] (--patch-file PATCH | -- <exact files>); recovery: --sync-commit SHA');
     }
     installCommitIndexExitSignals();
     try {

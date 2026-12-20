@@ -63,7 +63,7 @@ function preparationHolders(dir) {
   });
 }
 
-export async function acquireCommitPreparation({ repo, dir = commitGateLockPath(repo) + '.prepare', onWait, render }) {
+export async function acquireCommitPreparation({ repo, dir = commitGateLockPath(repo) + '.prepare', onWait, render, queueFirst }) {
   mkdirSync(dir, { recursive: true });
   let release;
   // Only the FIFO head of each class watches for a seat. Legacy markers
@@ -89,7 +89,7 @@ export async function acquireCommitPreparation({ repo, dir = commitGateLockPath(
     } finally {
       observer.close();
     }
-  }, { lockPath: join(dir, render === false ? 'quick-admission.lock' : 'admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait });
+  }, { lockPath: join(dir, render === false ? 'quick-admission.lock' : 'admission.lock'), queueFirst, timeoutMs: Infinity, staleAfterMs: 240_000, onWait });
   return release;
 }
 
@@ -161,7 +161,7 @@ export async function withCommitPreparation(options, run, publication) {
       if (!result?.requiresFullPreparation) return result;
     }
   }
-  return runPreparation({ dir, render: options.render, onWait: reportWait }, run, publication);
+  return runPreparation({ dir, render: options.render, queueFirst: options.render === true && !replay && options.queueFirst, onWait: reportWait }, run, publication);
 }
 
 async function runPreparation(options, run, publication) {

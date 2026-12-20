@@ -1108,6 +1108,10 @@ Use the private-index writer for the exact hunks you own.
 node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt --patch-file change.patch
 ```
 
+Reserve `--queue-first` for a designated fleet repair blocking other publishers.
+It puts a new render ticket ahead of ordinary waiters. It does not interrupt an
+admitted head, change a running ticket, or skip any checks.
+
 Generate your patch with Git diff context. Pass `--base <sha>` when the patch
 was authored against an earlier ancestor of HEAD. Use `--dry` to validate and
 print the candidate SHA without moving HEAD, pushing, or reconciling the
