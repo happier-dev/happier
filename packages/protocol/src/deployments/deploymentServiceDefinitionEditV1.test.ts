@@ -297,6 +297,32 @@ describe('DeploymentServiceDefinitionEditV1', () => {
     }
   });
 
+  it('keeps sibling Scalar command aliases on the original command', async () => {
+    const document = [
+      'services:',
+      '  database:',
+      '    command: &shared_cmd postgres -c max_connections=100',
+      '  replica:',
+      '    command: *shared_cmd',
+      '  analytics:',
+      '    command: *shared_cmd',
+      '',
+    ].join('\n');
+
+    const result = await applyDeploymentServiceDefinitionEditV1(document, {
+      service: 'database',
+      change: { kind: 'composeService', appendCommandArgs: ['-c', 'log_min_duration_statement=500'] },
+    });
+
+    expect(result).toMatchObject({ ok: true, changed: true });
+    if (!result.ok) throw new Error('Expected the edited Compose document');
+    expect(YAML.parse(result.document)).toEqual({ services: {
+      database: { command: 'postgres -c max_connections=100 -c log_min_duration_statement=500' },
+      replica: { command: 'postgres -c max_connections=100' },
+      analytics: { command: 'postgres -c max_connections=100' },
+    } });
+  });
+
   it('treats an empty YAML environment key (null scalar) as an empty environment map', async () => {
     const emptyEnvDoc = [
       'services:',

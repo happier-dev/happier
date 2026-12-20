@@ -305,7 +305,8 @@ export async function applyDeploymentServiceDefinitionEditV1(
         const existingNode = serviceNode.get('command', true);
         const commandAnchor = api.isNode(existingNode) && typeof existingNode.anchor === 'string' && existingNode.anchor.length > 0
             ? existingNode.anchor : null;
-        serviceNode.set('command', nextValue);
+        // YAMLMap.set can update a Scalar's value in place. Keep the original node for its aliases.
+        serviceNode.set('command', commandAnchor === null ? nextValue : doc.createNode(nextValue));
         if (commandAnchor !== null) relocateAnchorToRemainingAlias(commandAnchor, existingNode);
         changed = true;
     };
