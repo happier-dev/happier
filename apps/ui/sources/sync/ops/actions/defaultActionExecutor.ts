@@ -1550,7 +1550,17 @@ function deferActionPort<T>(create: () => T): () => T {
       return execution.ok ? execution.result : execution;
     }
   };
-    type AgentsBackendsListArgs = Parameters<NonNullable<ActionExecutorDeps['agentsBackendsList']>>[0];
+  type AgentsBackendsListArgs = Parameters<NonNullable<ActionExecutorDeps['agentsBackendsList']>>[0];
+  const readAgentCatalogInventory = async (args: AgentsBackendsListArgs, defaultTargetPolicy?: 'account-preference') => {
+    const { includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey } = args;
+    if (!accountContext) throw new AcpCatalogOperationError('not_authenticated');
+    const preferences = settingsParse(await accountContext.readRawSettings());
+    const { catalog } = await readAcpCatalogInContext(accountContext);
+    accountContext.assertCurrent();
+    return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey,
+      serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, acpCatalogSnapshot: catalog,
+      backendEnabledByTargetKey: preferences.backendEnabledByTargetKey ?? null, defaultTargetPolicy });
+  };
   const resolveNativeInventoryProbeTarget = async (args: Readonly<{
     agentId?: string; machineId?: string; serverId?: string; backendTargetKey?: string; signal?: AbortSignal;
   }>): Promise<AgentInventoryProbeTarget | null> => {
@@ -4057,7 +4067,7 @@ function deferActionPort<T>(create: () => T): () => T {
       readSettings: async () => readAccountSettingsSnapshot(),
       readMultiProviderPoolSettings: readAccountSettingsSnapshot,
       resolveDefaultAgentTarget: async executionTarget => {
-        const inventory = await deps.agentsBackendsList!(executionTarget ? { machineId: executionTarget.machineId } : {});
+        const inventory = await readAgentCatalogInventory({ machineId: executionTarget?.machineId, sessionCreateOnly: true }, 'account-preference');
         const selected = inventory.items.find(item => item.targetKey === inventory.defaultTargetKey)?.agentTarget;
         if (!selected) throw createActionExecuteFailureError({ ok: false,
           errorCode: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE, error: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE,
@@ -4740,16 +4750,7 @@ function deferActionPort<T>(create: () => T): () => T {
         : await executePluginWebhookAction(publicEndpointActionId, input);
     },
     formatAgentReadinessDescription: formatMachineAgentExecutionState,
-    agentsBackendsList: async (args) => {
-      const { includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey } = args as AgentsBackendsListArgs;
-      if (!accountContext) throw new AcpCatalogOperationError('not_authenticated');
-      const preferences = settingsParse(await accountContext.readRawSettings());
-      const { catalog } = await readAcpCatalogInContext(accountContext);
-      accountContext.assertCurrent();
-      return listAgentBackendsForVoiceTool({ includeDisabled, limit, machineId, sessionCreateOnly, cloudTargetKey, serverId: accountContext.serverId,
-        accountLifetime: accountContext.accountLifetime, acpCatalogSnapshot: catalog,
-        backendEnabledByTargetKey: preferences.backendEnabledByTargetKey ?? null });
-    },
+    agentsBackendsList: readAgentCatalogInventory,
     sessionWorkspaceReturn: async ({ actionId, input, context }) => {
       if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
       return await createUiAccountAction({ account: accountContext })({ actionId, input,

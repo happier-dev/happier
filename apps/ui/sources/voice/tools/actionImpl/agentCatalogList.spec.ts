@@ -240,13 +240,18 @@ describe('agent catalog voice tools', () => {
     await expect(listAgentBackendsForVoiceTool({ includeDisabled: true })).rejects.toMatchObject({ code: 'acp_catalog_unavailable' });
   });
 
-  it('does not publish a remembered Agent as an automatic Machine default without ready inventory', async () => {
+  it('keeps the remembered Session start Agent when it is absent from ready Machine inventory', async () => {
     const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
     const target = { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } } as const;
     rememberLastUsedBackendSelection(catalogSettingsScope(), { lastUsedBackendTarget: target, lastUsedAgent: 'grok' });
     const { listAgentBackendsForVoiceTool } = await import('./agentCatalogList');
-    const result = await listAgentBackendsForVoiceTool({ machineId: 'm1', serverId: catalogHomeId });
-    expect(result).not.toHaveProperty('defaultTargetKey');
+    const scope = { machineId: 'm1', serverId: catalogHomeId };
+    const inventory = await listAgentBackendsForVoiceTool(scope);
+    expect(inventory).not.toHaveProperty('defaultTargetKey');
+
+    const start = await listAgentBackendsForVoiceTool({ ...scope, defaultTargetPolicy: 'account-preference' });
+    expect(start.defaultTargetKey).toBe(buildBackendTargetKeyV2(target));
+    expect(start.items.find(item => item.targetKey === start.defaultTargetKey)?.agentTarget).toEqual(target);
   });
 
   it('publishes remembered native preference without asserting Machine readiness', async () => {

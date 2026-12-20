@@ -372,7 +372,7 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
     .map(({ item }) => item);
 }
 
-export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; cloudTargetKey?: string; serverId?: string; accountLifetime?: ServerAccountScopeLifetime; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null }>): Promise<AgentsBackendsListOutput> {
+export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDisabled?: boolean; limit?: number; machineId?: string; sessionCreateOnly?: boolean; cloudTargetKey?: string; serverId?: string; accountLifetime?: ServerAccountScopeLifetime; acpCatalogSnapshot?: AcpCatalogSnapshotV1; backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null; defaultTargetPolicy?: 'account-preference' }>): Promise<AgentsBackendsListOutput> {
   const includeDisabled = params.includeDisabled === true;
   const limitRaw = Number(params.limit);
   const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.max(1, Math.floor(limitRaw)) : null;
@@ -415,12 +415,12 @@ export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDi
     const target = PersistedBackendTargetRefV2Schema.safeParse(item.agentTarget);
     return target.success ? [target.data] : [];
   });
-  // A concrete Machine narrows automatic selection to its ready Agents. Without
-  // one, the same owner publishes Account preference for a future guest.
+  // Inventory suggestions use ready Agents. Session start resolves the Account
+  // choice against the Machine catalog and lets admission check that Agent.
   if (machineId && lifetime) await refreshMachineAgents({ serverId: lifetime.scope.serverId, machineId, accountLifetime: lifetime });
   const machineAgents = machineId && lifetime ? readMachineAgentsForScope(lifetime, machineId).agents : [];
   const preferred = resolvePreferredBackendTarget({ ...readLastUsedBackendSelection(settingsScope), availableBackendTargets,
-    ...(machineId ? { machineAgents } : {}) });
+    ...(machineId && params.defaultTargetPolicy !== 'account-preference' ? { machineAgents } : {}) });
   const defaultTargetKey = preferred ? buildBackendTargetKeyV2(preferred) : undefined;
   const scopedItems = machineId ? items.map(item => {
     const agent = findMachineAgentForBackendTargetKey(machineAgents, item.targetKey);
