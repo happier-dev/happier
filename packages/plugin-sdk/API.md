@@ -64,6 +64,7 @@
 | `.` | `DefinedPluginManifest` | type | any |
 | `.` | `DeploymentDatabaseConnectionV1` | type | any |
 | `.` | `DeploymentDatabaseEndpointV1` | type | any |
+| `.` | `DeploymentDatabaseEndpointV1Schema` | value | any |
 | `.` | `DeploymentDatabaseResolutionV1` | type | any |
 | `.` | `DeploymentDatabasesServiceV1` | type | daemon |
 | `.` | `DeploymentDomainDnsRecordInputV1` | type | any |
