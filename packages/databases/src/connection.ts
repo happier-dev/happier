@@ -1,3 +1,5 @@
+import type { DeploymentDatabaseEndpointV1 } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 
 /** Wrap a scheduled driver operation at the host's native effect boundary. */
@@ -117,4 +119,57 @@ export function withDatabaseConnectionLogin(input: string, username: string, pas
     url.searchParams.delete('user');
     url.searchParams.delete('password');
     return url.toString();
+}
+
+type ManagedDatabaseEngine = 'postgresql' | 'mysql';
+
+const refuse = (code: string): never => { throw new PluginError({ code }); };
+
+/** The provider's declared trust selects the driver mode for every login on this endpoint. */
+function declaredTls(endpoint: DeploymentDatabaseEndpointV1): DatabaseTls {
+    if (endpoint.trust === 'encrypted_unverified') return { trust: 'encrypted_unverified' };
+    return endpoint.ca ? { ca: endpoint.ca } : {};
+}
+
+function portFor(target: ReturnType<typeof parseDatabaseConnectionUrl>): number {
+    return target.port ?? (target.engine === 'postgresql' ? 5432 : 3306);
+}
+
+type ManagedConnectionAddress = ReturnType<typeof parseDatabaseConnectionUrl>;
+
+export function matchesManagedDatabaseEndpoint(supplied: ManagedConnectionAddress, address: ManagedConnectionAddress): boolean {
+    return supplied.engine === address.engine && supplied.database === address.database
+        && supplied.hostname.toLowerCase() === address.hostname.toLowerCase() && portFor(supplied) === portFor(address);
+}
+
+export function parseManagedConnectionUrl(value: string, code: string): ManagedConnectionAddress {
+    try { return parseDatabaseConnectionUrl(value); }
+    catch { return refuse(code); }
+}
+
+export function readManagedDatabaseEndpoint(endpoint: DeploymentDatabaseEndpointV1, target?: Readonly<{ engine: ManagedDatabaseEngine; database: string }>) {
+    const address = parseManagedConnectionUrl(endpoint.connectionString, 'target_mismatch');
+    if (address.engine === 'sqlite' || (target && (address.engine !== target.engine || address.database !== target.database))
+        || !address.hostname
+        || address.username || address.password) return refuse('target_mismatch');
+    const tls = declaredTls(endpoint);
+    const connectionString = databaseConnectionUrlWithoutOptions(endpoint.connectionString);
+    return { tls, address, loginUsernameSuffix: endpoint.loginUsernameSuffix, connectionString,
+        endpoint: { ...tls, connectionString, ...(endpoint.loginUsernameSuffix ? { loginUsernameSuffix: endpoint.loginUsernameSuffix } : {}) },
+        reported: tls.trust === 'encrypted_unverified' ? { endpointTrust: tls.trust } : {} };
+}
+
+export function bindManagedDatabaseLogin(selected: ReturnType<typeof readManagedDatabaseEndpoint>, login: string | ManagedConnectionAddress, unavailable: string) {
+    const supplied = typeof login === 'string' ? parseManagedConnectionUrl(login, unavailable) : login;
+    const { address, connectionString, loginUsernameSuffix, tls } = selected;
+    if (!matchesManagedDatabaseEndpoint(supplied, address)) return refuse('target_mismatch');
+    const { username, password } = supplied;
+    if (loginUsernameSuffix) {
+        const separator = username?.indexOf('.') ?? -1;
+        if (!username || separator < 1 || username.slice(separator) !== loginUsernameSuffix || username.includes('\0')) {
+            return refuse('target_mismatch');
+        }
+    }
+    if (!username || !password) return refuse(unavailable);
+    return { connectionString: withDatabaseConnectionLogin(connectionString, username, password), tls };
 }

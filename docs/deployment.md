@@ -4941,9 +4941,12 @@ link and its current controller. Configure captures the repository password seal
 for that installation. It includes the selected link ID when projecting that
 database's Saved Secret references. Home spends the signed requester admission
 to deliver the controller's repository and link-specific grants. The controller
-opens those grants against its private bindings. It uses a client image matching
-the link's PostgreSQL major version and passes the database password through stdin
-to a private file on the helper's tmpfs.
+opens those grants against its private bindings. Direct Backup and Restore use
+the same endpoint and TLS policy as Workbench when the selected target declares
+one, including Railway's `encrypted_unverified` declaration (D44). The
+controller reads the server version reported on that connection when selecting
+the PostgreSQL client image for a dump or restore. It passes the database password
+through stdin to a private file on the helper's tmpfs.
 
 Prepare records the verified repository source and names the destination.
 Confirm checks the retained operands and the current Environment revision,
@@ -7304,6 +7307,17 @@ the projection retains growth and unavailable outcomes. PostgreSQL uses
 `pg_database_size` for the connected database; MySQL sums the engine-reported
 table data and index lengths.
 The available size carries `measurement: database_bytes | table_bytes_estimate`.
+A Saved Connection created through `happier.database/actions/targets/connect`
+can name the exact linked database in `target`. The existing deployment reader
+admits that link and selects its credential-free endpoint. The Saved Connection
+stores that endpoint with its Saved Secret reference. Reopening binds the login
+only to the captured address, using the same provider TLS decision as the link
+and its managed Backup. Its descriptor carries the captured `endpointTrust`, so
+Workbench shows the same encrypted-but-not-verified notice. A connection created
+without a link uses the normal engine connection options. MySQL reports an
+unauthenticated TLS handshake as `database_connection_unavailable` with native
+code `HANDSHAKE_SSL_ERROR`.
+
 MySQL table statistics are [approximate for InnoDB](https://dev.mysql.com/doc/refman/8.0/en/information-schema-tables-table.html).
 These are engine measurements, not backup archive sizes. Unsupported engines,
 missing role setup and failed/incomplete reads carry explicit unavailable reasons.

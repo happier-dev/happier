@@ -1,4 +1,5 @@
-import { DatabaseReadRoleError, databaseConnectionUrlWithoutOptions, generateDatabaseReadRoleName, parseDatabaseConnectionUrl,
+import { DatabaseReadRoleError, bindManagedDatabaseLogin, generateDatabaseReadRoleName, matchesManagedDatabaseEndpoint,
+    parseManagedConnectionUrl, readManagedDatabaseEndpoint,
     withDatabaseConnectionLogin, type DatabaseReadRolePlan, type DatabaseReadRoleSetupResult,
     type DatabaseReadRoleVerificationResult, type DatabaseTls } from '@happier-dev/databases';
 import type { DeploymentDatabaseEndpointV1 } from '@happier-dev/plugin-sdk';
@@ -8,7 +9,7 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 
 type Engine = 'postgresql' | 'mysql';
-type ConnectionAddress = ReturnType<typeof parseDatabaseConnectionUrl>;
+type ConnectionAddress = ReturnType<typeof parseManagedConnectionUrl>;
 type Secret = Readonly<{ ref: string; resourceRevision: number }>;
 type Role = 'readOnlyPassword' | 'write';
 type Configured = Extract<DatabaseReadAccessSetupResultV1, { status: 'configured' }>;
@@ -36,30 +37,6 @@ type Ports = Readonly<{
 const refuse = (code: string): never => { throw new PluginError({ code }); };
 const bindingRequired = (role: Role) => role === 'write' ? 'write_connection_setup_required' : 'read_role_setup_required';
 
-/** The provider's declared trust selects the driver mode for every login on this endpoint. */
-function declaredTls(endpoint: DeploymentDatabaseEndpointV1): DatabaseTls {
-    if (endpoint.trust === 'encrypted_unverified') return { trust: 'encrypted_unverified' };
-    return endpoint.ca ? { ca: endpoint.ca } : {};
-}
-
-function portFor(target: ConnectionAddress): number {
-    return target.port ?? (target.engine === 'postgresql' ? 5432 : 3306);
-}
-
-function parse(value: string, code: string): ConnectionAddress {
-    try { return parseDatabaseConnectionUrl(value); }
-    catch { return refuse(code); }
-}
-
-function matchesDatabase(supplied: ConnectionAddress, address: ConnectionAddress): boolean {
-    return supplied.engine === address.engine && supplied.database === address.database;
-}
-
-function matchesEndpoint(supplied: ConnectionAddress, address: ConnectionAddress): boolean {
-    return matchesDatabase(supplied, address) && supplied.hostname.toLowerCase() === address.hostname.toLowerCase()
-        && portFor(supplied) === portFor(address);
-}
-
 /** The managed attachment selects one endpoint and the existing role binding owns all credential custody. */
 export function createManagedReadAccessForHost(ports: Ports) {
     const endpointFailure = (error: unknown): never => {
@@ -70,39 +47,22 @@ export function createManagedReadAccessForHost(ports: Ports) {
     };
     const readEndpoint = async () => {
         const endpoint = await ports.readEndpoint().catch(endpointFailure);
-        const address = parse(endpoint.connectionString, 'target_mismatch');
-        if (address.engine !== ports.engine || address.database !== ports.database || !address.hostname
-            || address.username || address.password) return refuse('target_mismatch');
-        const tls = declaredTls(endpoint);
-        return { tls, address, loginUsernameSuffix: endpoint.loginUsernameSuffix,
-            readSupersededConnectionString: endpoint.readSupersededConnectionString,
-            connectionString: databaseConnectionUrlWithoutOptions(endpoint.connectionString),
-            reported: tls.trust === 'encrypted_unverified' ? { endpointTrust: tls.trust } : {} };
+        return { ...readManagedDatabaseEndpoint(endpoint, ports), readSupersededConnectionString: endpoint.readSupersededConnectionString };
     };
     const open = async (selected: Awaited<ReturnType<typeof readEndpoint>>, supplied: ConnectionAddress, role: Role,
         source: 'binding' | 'attachment') => {
         const unavailable = role === 'write' ? 'database_connection_unavailable' : 'read_role_invalid';
-        const { address, connectionString, loginUsernameSuffix, tls } = selected;
-        if (!matchesEndpoint(supplied, address)) {
-            if (source === 'binding' && supplied.username && supplied.password && matchesDatabase(supplied, address)
-                && selected.readSupersededConnectionString) {
-                const previous = parse(await selected.readSupersededConnectionString().catch(endpointFailure), 'target_mismatch');
-                if (previous.hostname && !previous.username && !previous.password && matchesEndpoint(supplied, previous)) {
-                    return refuse(bindingRequired(role));
-                }
-            }
-            return refuse('target_mismatch');
-        }
-        const { username, password } = supplied;
-        if (loginUsernameSuffix) {
-            const separator = username?.indexOf('.') ?? -1;
-            if (!username || separator < 1 || username.slice(separator) !== loginUsernameSuffix || username.includes('\0')) {
-                return refuse('target_mismatch');
+        if (source === 'binding' && supplied.username && supplied.password && supplied.engine === selected.address.engine
+            && supplied.database === selected.address.database && !matchesManagedDatabaseEndpoint(supplied, selected.address)
+            && selected.readSupersededConnectionString) {
+            const previous = parseManagedConnectionUrl(await selected.readSupersededConnectionString().catch(endpointFailure), 'target_mismatch');
+            if (previous.hostname && !previous.username && !previous.password && matchesManagedDatabaseEndpoint(supplied, previous)) {
+                return refuse(bindingRequired(role));
             }
         }
-        if (!username || !password) return refuse(unavailable);
+        const { connectionString, tls } = bindManagedDatabaseLogin(selected, supplied, unavailable);
         try {
-            return await ports.open(ports.engine, withDatabaseConnectionLogin(connectionString, username, password),
+            return await ports.open(ports.engine, connectionString,
                 tls, ports.signal, role === 'readOnlyPassword' ? 'read' : 'write');
         } catch {
             ports.signal.throwIfAborted();
@@ -133,18 +93,19 @@ export function createManagedReadAccessForHost(ports: Ports) {
         const login = await binding;
         if (!login) return refuse(missingBinding);
         const selected = await endpoint;
-        const supplied = parse(login, role === 'write' ? 'database_connection_unavailable' : 'read_role_invalid');
+        const supplied = parseManagedConnectionUrl(login, role === 'write' ? 'database_connection_unavailable' : 'read_role_invalid');
         const connection = role === 'write' ? await open(selected, supplied, 'write', 'binding') : await checked(selected, supplied, 'binding');
         return { connection, reported: selected.reported };
     };
 
     return {
+        readEndpoint,
         openRead: () => openBound('readOnlyPassword'),
         /** Workbench writes reach the same declared endpoint and trust; only the login's credentials are used. */
         openWrite: () => openBound('write'),
         async attach(secret: Secret): Promise<Configured> {
             const selected = await readEndpoint();
-            const login = parse(await ports.readSavedSecret(secret), 'read_role_invalid');
+            const login = parseManagedConnectionUrl(await ports.readSavedSecret(secret), 'read_role_invalid');
             const connection = await checked(selected, login, 'attachment');
             await connection.close().catch(() => {});
             await ports.setBinding(secret);
@@ -155,7 +116,7 @@ export function createManagedReadAccessForHost(ports: Ports) {
             const selected = await readEndpoint();
             const login = await ports.prepareBinding('write')?.();
             if (!login) return refuse(bindingRequired('write'));
-            const writer = await open(selected, parse(login, 'database_connection_unavailable'), 'write', 'binding');
+            const writer = await open(selected, parseManagedConnectionUrl(login, 'database_connection_unavailable'), 'write', 'binding');
             const role = request.mode === 'preview' ? generateDatabaseReadRoleName() : request.role;
             let password: string;
             try {

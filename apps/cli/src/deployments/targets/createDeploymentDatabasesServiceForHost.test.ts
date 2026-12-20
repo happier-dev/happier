@@ -881,6 +881,26 @@ describe('managed database attachment at the deployment owner', () => {
             writeUrl = `mysql://writer:fixture@private.railway.internal/${target.database}`;
             await expect(service.resolve(write, 'write')).rejects.toMatchObject({ code: 'target_mismatch' });
             expect(createConnection).toHaveBeenCalledTimes(opened);
+
+            const capture = service.captureConnectionEndpoint;
+            expect(capture).toBeTypeOf('function');
+            await expect(capture!({ ...target, platformProjectId: 'adjacent-project' }))
+                .rejects.toMatchObject({ code: 'target_mismatch' });
+            const captured = await capture!(target);
+            expect(captured).toEqual({ connectionString: `mysql://selected/${target.database}`,
+                trust: 'encrypted_unverified' });
+            expect(createConnection).toHaveBeenCalledTimes(opened);
+
+            // Only a plugin provider declares an endpoint. A host-owned or legacy data link declares none, so Backup
+            // keeps its stored address with verified TLS instead of a refusal.
+            const declarationRequest = { targetLinkId: selected.targetLink.id, database: target.database,
+                context: { ...stored.request.context, authority: 'present_user' as const }, signal: new AbortController().signal };
+            for (const linkSource of [{ kind: 'host' as const, id: selected.targetLink.targetId }, undefined]) {
+                const environmentDetail = { ...stored.state.environment, targetLinks: stored.state.environment.targetLinks.map(row => (
+                    row === selected ? { ...row, targetLink: { ...row.targetLink, source: linkSource } } : row)) };
+                await expect(service.readManagedDataEndpoint({ ...declarationRequest, environment: environmentDetail as never }))
+                    .resolves.toBeUndefined();
+            }
         } finally { await owners.dispose(); }
     });
     it.skipIf(!nativePostgresqlAvailable || !existsSync('/usr/bin/openssl')).each(['settings', 'binding'] as const)(

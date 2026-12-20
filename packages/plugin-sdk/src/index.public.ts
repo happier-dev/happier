@@ -308,3 +308,5 @@ export { DeploymentDomainDnsRecordInputV1ProtocolSchema, DeploymentDomainDnsReco
     type DeploymentDomainDnsRecordInputV1, type DeploymentDomainDnsRecordResultV1 } from './deploymentTargets.js';
 
 export { readCanonicalPaddedBase64DecodedLength } from './identity.js';
+
+export { DeploymentDatabaseEndpointV1Schema } from './deploymentTargets.js';

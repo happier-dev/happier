@@ -1,9 +1,20 @@
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
 import { describe, expect, it, vi } from 'vitest';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TLSSocket } from 'node:tls';
+import { promisify } from 'node:util';
+import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from './actionIdsDatabaseConnections.js';
-import { databaseConnections, listDatabaseConnectionPage } from './databaseConnections.js';
+import { databaseConnections, listDatabaseConnectionPage, resolveConnection } from './databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { plugin } from './manifest.js';
 
@@ -61,3 +72,104 @@ it('projects the connection engine with its existing value-free login reference'
         await kit.dispose();
     }
 });
+
+/** A PostgreSQL server whose self-generated certificate names only its private host, as on Railway's public proxy. */
+async function startUnverifiablePostgresql(password: string) {
+    const directory = await mkdtemp(join(tmpdir(), 'dbw-provider-endpoint-'));
+    await promisify(execFile)('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(directory, 'server.key'),
+        '-out', join(directory, 'server.crt'), '-days', '1', '-subj', '/CN=postgres.railway.internal']);
+    const tls = { key: readFileSync(join(directory, 'server.key')), cert: readFileSync(join(directory, 'server.crt')) };
+    const observed = { encryptedLogins: 0, plaintextLogins: 0 };
+    const sockets = new Set<Socket>();
+    const packet = (kind: string, value: Buffer) => {
+        const header = Buffer.alloc(5);
+        header.write(kind);
+        header.writeUInt32BE(value.length + 4, 1);
+        return Buffer.concat([header, value]);
+    };
+    const server = createServer(socket => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
+        socket.on('error', () => {});
+        socket.once('data', request => {
+            if (request.length !== 8 || request.readUInt32BE(4) !== 80877103) { observed.plaintextLogins++; return socket.destroy(); }
+            socket.write('S');
+            const secure = new TLSSocket(socket, { isServer: true, ...tls });
+            secure.on('error', () => socket.destroy());
+            secure.once('data', () => {
+                secure.write(packet('R', Buffer.from([0, 0, 0, 3])));
+                secure.once('data', login => {
+                    if (login[0] !== 112 || login.subarray(5).toString() !== `${password}\0`) return socket.destroy();
+                    observed.encryptedLogins++;
+                    secure.write(Buffer.concat([packet('R', Buffer.alloc(4)),
+                        packet('S', Buffer.from('server_version\x0018.7\x00')),
+                        packet('S', Buffer.from('standard_conforming_strings\x00on\x00')), packet('Z', Buffer.from('I'))]));
+                    secure.once('data', () => secure.end());
+                });
+            });
+        });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return { port: (server.address() as AddressInfo).port, observed, async close() {
+        for (const socket of sockets) socket.destroy();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        await rm(directory, { recursive: true, force: true });
+    } };
+}
+
+it.skipIf(!existsSync('/usr/bin/openssl'))('saves and reopens a provider-derived connection with the provider-declared TLS trust (D44)', async () => {
+    const password = 'provider-login-secret';
+    const server = await startUnverifiablePostgresql(password);
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+    const target = { kind: 'managed_deployment',
+        environment: { serverId: 'server', environmentId: 'environment', projectSourceId: 'project-source' },
+        targetLinkId: 'railway-link', contribution: { pluginId: 'happier.deployment-railway', contributionId: 'postgres' },
+        platformProjectId: 'railway-project', branchId: 'production', database: 'railway' } as const;
+    // The provider declares its public endpoint encrypted but not verifiable; the person's saved login names the same address.
+    const endpoint = { connectionString: `postgresql://127.0.0.1:${server.port}/railway`, trust: 'encrypted_unverified' } as const;
+    const savedSecretRef = 'railway-login';
+    const login = `postgresql://writer:${password}@127.0.0.1:${server.port}/railway`;
+    const captureConnectionEndpoint = vi.fn(async (_selected: unknown) => endpoint);
+    const unexpected = async (): Promise<never> => { throw new Error('A provider-derived connection only captures its declared endpoint'); };
+    const secrets = { async readSavedSecret(ref: string) {
+        if (ref !== savedSecretRef) throw new Error('Unknown Saved Secret');
+        return login;
+    }, saveShared: unexpected, status: unexpected, get: unexpected, set: unexpected, delete: unexpected };
+    const accountStorage = {
+        get kv(): never { throw new Error('Connections are stored in their Collection'); },
+        collection: (declared: typeof databaseConnections) => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection),
+    };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+        storage: { ...createMemoryDaemonStorageFixture().storage, account: accountStorage as never }, secrets,
+        deploymentDatabases: { captureConnectionEndpoint, listTargets: unexpected, resolve: unexpected, admit: unexpected,
+            attachReadAccess: unexpected, createReadAccess: unexpected },
+    } });
+    const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
+        agentCaller: false, authority: 'present_user' as const };
+    const scope = { kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project',
+        workspace: { serverId: 'server', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } } as const;
+    try {
+        const result = await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
+            { scope, savedSecretRef, label: 'Railway', target }, invocation).catch((error: unknown) => error);
+        expect(result).toMatchObject({ engine: 'postgresql', endpointTrust: 'encrypted_unverified' });
+        const connected = DatabaseDescriptorV1Schema.parse(result);
+        expect(server.observed).toEqual({ encryptedLogins: 1, plaintextLogins: 0 });
+        if (connected.target.kind !== 'connection') throw new Error('Expected a Saved Connection');
+        const row = await collection.get(connected.target.connectionId);
+        expect(row?.value.providerEndpoint).toEqual(endpoint);
+        expect(JSON.stringify(row)).not.toContain(password);
+
+        // A hard reopen reads the stored declaration, not the URL: the same unverifiable server is reached over TLS again.
+        const reopened = await resolveConnection(connected.target, 'read', { ...invocation, accountStorage: accountStorage as never,
+            secrets, signal: new AbortController().signal });
+        try {
+            expect(reopened.descriptor).toMatchObject({ endpointTrust: 'encrypted_unverified', engineVersion: '18.7' });
+            expect(server.observed).toEqual({ encryptedLogins: 2, plaintextLogins: 0 });
+        } finally { await reopened.connection.close(); }
+        expect(captureConnectionEndpoint.mock.calls).toEqual([[target]]);
+    } finally {
+        await kit.dispose();
+        await server.close();
+    }
+}, 120_000);

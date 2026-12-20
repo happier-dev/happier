@@ -1,6 +1,9 @@
 import type { CreatePluginInvocationServices } from '@/plugins/runtime/invocation/services/types';
 import type { DeploymentDatabasesServiceV1 } from '@happier-dev/plugin-sdk';
-import type { DeploymentDatabasesHostInput } from './createDeploymentDatabasesServiceForHost';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { readContributedActionInvocationSurface } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
+import type { DeploymentDatabasesHostInput, ReadManagedDataEndpointForHost } from './createDeploymentDatabasesServiceForHost';
 
 function deferDeploymentDatabasesService(input: DeploymentDatabasesHostInput): DeploymentDatabasesServiceV1 {
     let service: Required<DeploymentDatabasesServiceV1> | undefined;
@@ -9,6 +12,7 @@ function deferDeploymentDatabasesService(input: DeploymentDatabasesHostInput): D
         return service ??= createDeploymentDatabasesServiceForHost(input);
     };
     return Object.freeze<Required<DeploymentDatabasesServiceV1>>({
+        captureConnectionEndpoint: async target => (await load()).captureConnectionEndpoint(target),
         attachReadAccess: async request => (await load()).attachReadAccess(request),
         createReadAccess: async request => (await load()).createReadAccess(request),
         admitTelemetryRead: async request => (await load()).admitTelemetryRead(request),
@@ -22,8 +26,26 @@ function deferDeploymentDatabasesService(input: DeploymentDatabasesHostInput): D
 /** Action and Resource invocations share the same captured deployment attachment. */
 export function createDeploymentDatabasesInvocationServicesForHost(
     input: Omit<DeploymentDatabasesHostInput, 'seed'>,
-): CreatePluginInvocationServices {
-    return (seed, ...args) => input.createServices({ ...seed,
+): CreatePluginInvocationServices & Readonly<{ readManagedDataEndpoint: ReadManagedDataEndpointForHost }> {
+    const createServices: CreatePluginInvocationServices = (seed, ...args) => input.createServices({ ...seed,
         ...(seed.approvalContext ? { deploymentDatabases: deferDeploymentDatabasesService({ ...input, seed }) } : {}),
     }, ...args);
+    const readManagedDataEndpoint: ReadManagedDataEndpointForHost = async request => {
+        const { createDeploymentDatabasesServiceForHost } = await import('./createDeploymentDatabasesServiceForHost');
+        const { context, signal } = request;
+        const correlationId = context.operationAcceptance?.operationId ?? context.actionRequestId;
+        if (!correlationId) throw new PluginError({ code: 'operation_unavailable' });
+        const retained: Array<Readonly<{ dispose(): Promise<void> }>> = [];
+        try {
+            return await createDeploymentDatabasesServiceForHost({ ...input, seed: { approvalContext: context, signal,
+                correlationId, surface: readContributedActionInvocationSurface(context.surface) ?? 'cli',
+                isOccurrenceCurrent: () => !signal.aborted, retainCleanup: cleanup => retained.push(cleanup),
+            } }).readManagedDataEndpoint(request);
+        } finally {
+            for (const cleanup of retained.reverse()) {
+                await settleDeploymentCleanup('managed_database_endpoint_custody', () => cleanup.dispose(), 'deployment.backup.cleanup');
+            }
+        }
+    };
+    return Object.assign(createServices, { readManagedDataEndpoint });
 }

@@ -7665,6 +7665,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     }
 
     const resolvedRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry = {
+        readManagedDataEndpoint: createCapturedPluginInvocationServices.readManagedDataEndpoint,
         ...(params?.agentIsolation ? { scmCommandRunner: createHostScmCommandRunner({
             agentIsolation: params.agentIsolation, isCurrent: () => consumerAssembly.isOccurrenceCurrent(),
         }), scmAgentIsolation: params.agentIsolation } : {}),

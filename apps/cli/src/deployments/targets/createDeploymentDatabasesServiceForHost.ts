@@ -69,7 +69,7 @@ type AttachmentHost = Pick<DeploymentTargetRoleAdmissionHost, 'serverId' | 'mach
     }>;
 
 export type DeploymentDatabasesHostInput = Readonly<{
-    seed: PluginInvocationServicesSeed;
+    seed: Omit<PluginInvocationServicesSeed, 'plugin' | 'contribution' | 'occurrenceId'>;
     contributes: Pick<ResolvedContributionRegistry, 'deploymentTargets' | 'activationTargets'>;
     targetRegistrations: readonly Readonly<{ pluginId: string; occurrenceId: string; registration: ContributionRuntimeRegistration }>[];
     readHost: (context: NonNullable<PluginInvocationServicesSeed['approvalContext']>) => Promise<AttachmentHost | null>;
@@ -109,24 +109,32 @@ function managedDatabaseOrigin(
     };
 }
 
+export type ReadManagedDataEndpointForHost = (request: Readonly<{
+    environment: import('@happier-dev/deployments/contracts/v1').DeploymentEnvironmentDetailV1;
+    targetLinkId: string;
+    database: string;
+    context: NonNullable<PluginInvocationServicesSeed['approvalContext']>;
+    signal: AbortSignal;
+}>) => Promise<import('@happier-dev/plugin-sdk').DeploymentDatabaseEndpointV1 | undefined>;
+
 /** Captures actual invocation custody; operands select a Link, never a caller or credential. */
-export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabasesHostInput): Required<DeploymentDatabasesServiceV1> {
+export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabasesHostInput): Required<DeploymentDatabasesServiceV1> & Readonly<{ readManagedDataEndpoint: ReadManagedDataEndpointForHost }> {
     const context = input.seed.approvalContext;
     const binding = context?.externalActionExecutionAuthorization?.binding;
     const read = binding?.deploymentReadAdmission;
     const telemetryCollector = read && 'telemetryCollector' in read ? read.telemetryCollector : undefined;
     const telemetryFacts = telemetryCollector && new Map(binding?.deploymentTelemetryRead?.map(fact => [fact.environmentId, fact]));
-    const readEnvironment = async (scope: EnvironmentScope, targetLinkId?: string,
-        options: Readonly<{ includeDataTargetLinkContent?: true; nativeMember?: true }> = {},
-        admitted?: AdmittedEnvironmentHost) => {
+    const readAdmissionHost = async (admitted?: AdmittedEnvironmentHost): Promise<AdmittedEnvironmentHost> => {
         const captured = admitted?.context ?? (context ? { ...context, signal: input.seed.signal } : undefined);
         if (!captured) return refuse('deployment_target_role_unavailable');
         const host = admitted?.host ?? await input.readHost(captured);
         if (!host) return refuse('deployment_target_role_unavailable');
-        const detail = await readDeploymentTargetEnvironmentForHost({ ...scope.environment, context: captured,
-            ...(targetLinkId ? { targetLinkId } : {}),
-            ...(options.includeDataTargetLinkContent ? { includeDataTargetLinkContent: true } : {}) }, host);
-        if ((!options.nativeMember && detail.environment.controllerMachineId !== host.machineId) || !host.installationId) return refuse('machine_unavailable');
+        return { host, context: captured };
+    };
+    const environmentAdmission = (admission: Awaited<ReturnType<typeof readAdmissionHost>>,
+        detail: Awaited<ReturnType<AttachmentHost['readEnvironment']>>, nativeMember?: true) => {
+        const { host } = admission;
+        if ((!nativeMember && detail.environment.controllerMachineId !== host.machineId) || !host.installationId) return refuse('machine_unavailable');
         const placement: DatabaseDescriptorV1['placement'] = { serverId: host.serverId, accountId: host.credentialOwnerAccountId,
             machineId: host.machineId, installationId: host.installationId };
         const environment = detail.environment.protection === 'production' ? 'production'
@@ -136,7 +144,17 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             label: detail.custodianOpenedEnvironmentContent || !detail.content ? 'Database' : detail.content.name,
             ...(environment ? { environment } : {}),
         };
-        return { host, detail, context: captured, placement, origin };
+        return { ...admission, detail, placement, origin };
+    };
+
+    const readEnvironment = async (scope: EnvironmentScope, targetLinkId?: string,
+        options: Readonly<{ includeDataTargetLinkContent?: true; nativeMember?: true }> = {},
+        admitted?: AdmittedEnvironmentHost) => {
+        const admission = await readAdmissionHost(admitted);
+        const detail = await readDeploymentTargetEnvironmentForHost({ ...scope.environment, context: admission.context,
+            ...(targetLinkId ? { targetLinkId } : {}),
+            ...(options.includeDataTargetLinkContent ? { includeDataTargetLinkContent: true } : {}) }, admission.host);
+        return environmentAdmission(admission, detail, options.nativeMember);
     };
 
     const selectLink = (admission: Awaited<ReturnType<typeof readEnvironment>>, targetLinkId: string) => {
@@ -163,17 +181,23 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         return { selected, contribution, target, engine: database.engineId, providerIdentity: identity, providerEnvironment, principal };
     };
 
-    const bind = async (admission: Awaited<ReturnType<typeof readEnvironment>>, selected: ReturnType<typeof selectLink>,
-        open?: Readonly<{ access: DatabaseOperationClassV1; database: string }>) => {
-        const { host, detail } = admission;
-        const { contribution } = selected;
-        await input.prepareTarget?.(contribution.pluginId, contribution.definition.id);
-        const occurrenceId = input.readCurrentOccurrenceId?.(contribution.pluginId);
-        const registrations = input.targetRegistrations.filter(entry => entry.pluginId === contribution.pluginId
+    const resolveRuntimeRegistration = async ({ pluginId, localId }: { pluginId: string; localId: string }) => {
+        await input.prepareTarget?.(pluginId, localId);
+        const occurrenceId = input.readCurrentOccurrenceId?.(pluginId);
+        const registrations = input.targetRegistrations.filter(entry => entry.pluginId === pluginId
             && (!input.readCurrentOccurrenceId || entry.occurrenceId === occurrenceId) && entry.registration.family === 'deploymentTargets'
-            && entry.registration.localId === contribution.definition.id);
+            && entry.registration.localId === localId);
         const registration = registrations.length === 1 ? registrations[0] : undefined;
         if (!registration || registration.registration.family !== 'deploymentTargets') return refuse('deployment_target_role_unavailable');
+        return { ...registration, registration: registration.registration };
+    };
+
+    const bind = async (admission: Awaited<ReturnType<typeof readEnvironment>>, selected: ReturnType<typeof selectLink>,
+        open?: Readonly<{ access: DatabaseOperationClassV1; database: string }>,
+        registered?: Awaited<ReturnType<typeof resolveRuntimeRegistration>>) => {
+        const { host, detail } = admission;
+        const { contribution } = selected;
+        const registration = registered ?? await resolveRuntimeRegistration({ pluginId: contribution.pluginId, localId: contribution.definition.id });
         const runtime: DeploymentTargetDatabaseRuntimeV1 = registration.registration.value;
         const activation = input.contributes.activationTargets.find(entry => entry.pluginId === contribution.pluginId);
         if (!activation) return refuse('deployment_target_role_unavailable');
@@ -462,7 +486,33 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         return { targets, completeness };
     };
 
-    return Object.freeze<Required<DeploymentDatabasesServiceV1>>({
+    const readManagedDataEndpoint: ReadManagedDataEndpointForHost = async ({ environment, targetLinkId, database }) => {
+        const link = environment.targetLinks.find(row => row.targetLink.id === targetLinkId)?.targetLink;
+        if (!link || link.role !== 'data') return refuse('target_mismatch');
+        if (link.source?.kind !== 'plugin') return undefined;
+        const registration = await resolveRuntimeRegistration(link.source.contribution);
+        const endpoint = registration.registration.value.readRoleEndpoint;
+        if (!endpoint) return undefined;
+        const admission = environmentAdmission(await readAdmissionHost(), environment);
+        const selected = selectLink(admission, targetLinkId);
+        const bound = await bind(admission, selected, undefined, registration);
+        try {
+            return await endpoint.call(bound.runtime, {
+                preparation: bound.preparation, target: { ...selected.target, database },
+            }, bound.invocation);
+        } finally { bound.dispose(); }
+    };
+
+    return Object.freeze<Required<DeploymentDatabasesServiceV1> & Readonly<{ readManagedDataEndpoint: ReadManagedDataEndpointForHost }>>({
+        readManagedDataEndpoint,
+        async captureConnectionEndpoint(target) {
+            const admitted = await admitTarget({ operation: 'describe', target }, 'read');
+            if (!admitted.selected) return refuse('target_mismatch');
+            const bound = await bind(admitted.admission, admitted.selected);
+            try {
+                return (await bindReadAccess(admitted, bound).readEndpoint()).endpoint;
+            } finally { bound.dispose(); }
+        },
         attachReadAccess(request) {
             return setupReadAccess(request.target, 'attach', owner => owner.attach({
                 ref: request.savedSecretRef, resourceRevision: request.resourceRevision,

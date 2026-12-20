@@ -48,6 +48,7 @@ export type { DefinedPluginContributes } from './definePlugin.js';
 export type { DefinedPluginManifest } from './definePlugin.js';
 export type { DeploymentDatabaseConnectionV1 } from './deploymentTargets.js';
 export type { DeploymentDatabaseEndpointV1 } from './deploymentTargets.js';
+export { DeploymentDatabaseEndpointV1Schema } from './deploymentTargets.js';
 export type { DeploymentDatabaseResolutionV1 } from './deploymentTargets.js';
 export type { DeploymentDomainDnsRecordInputV1 } from './deploymentTargets.js';
 export { DeploymentDomainDnsRecordInputV1ProtocolSchema } from './deploymentTargets.js';

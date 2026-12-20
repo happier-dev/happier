@@ -714,7 +714,10 @@ database stays active and Happier reports the extension refusal.
 In unreleased 0.3 development, you can back up one linked managed PostgreSQL
 database manually. The Environment's controller Machine runs the PostgreSQL
 client and writes the backup to the repository you configure. Set up a direct
-PostgreSQL connection for the link before running a backup or restore.
+PostgreSQL connection for the link before running a backup or restore. For
+Railway, use the public TCP endpoint from that database link. Backup and Restore
+use the same encrypted connection as Workbench, with the public proxy's
+certificate identity unverified.
 
 1. In **Data**, open the linked database and choose **Set up backups**. Choose
    that database as the source in **Settings → Backups**, then test and save the

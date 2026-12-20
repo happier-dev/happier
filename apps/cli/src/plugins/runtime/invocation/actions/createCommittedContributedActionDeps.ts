@@ -86,7 +86,7 @@ export function projectDaemonContributedActionDefinition(
     manifest.contributes.subjectKinds.map(definition => ({ pluginId: manifest.id, definition })));
 }
 
-function readSurface(surface: string | null | undefined): PluginActionSurface | null {
+export function readContributedActionInvocationSurface(surface: string | null | undefined): PluginActionSurface | null {
   switch (surface) {
     // RPC is the host transport for native Actions (including Files reads),
     // not a plugin invocation surface. Preserve its API origin at this boundary.
@@ -178,7 +178,7 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
     const observation = context.machineServiceLogsResource?.observation;
     const invocationSignal = observation ? AbortSignal.any([requestedSignal, observation.signal]) : requestedSignal;
     invocationSignal.throwIfAborted();
-    const surface = readSurface(context.surface) ?? input.defaultInvocationSurface;
+    const surface = readContributedActionInvocationSurface(context.surface) ?? input.defaultInvocationSurface;
     if (!surface) return { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
     const externalActionContext = projectExternalActionContext(
       context,

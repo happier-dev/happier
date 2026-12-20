@@ -1,4 +1,5 @@
 import type { ReadonlyAuthorDeclaration } from './authorDeclaration.js';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from './protocol/protocolFacade.js';
 import type { PluginAccountActionContext } from './actions/contracts.js';
 import type { DatabaseEngineConnectionV1, DatabaseEnginesServiceV1 } from './databaseEngines.js';
 import type {
@@ -164,14 +165,21 @@ export type DeploymentDatabaseResolutionV1 = Readonly<{
  * certificate chain, optionally against `ca`, and its name. A provider declares
  * `encrypted_unverified` only for an endpoint whose server identity cannot be authenticated:
  * the channel stays encrypted, but the server's identity is not verified. */
-export type DeploymentDatabaseEndpointV1 = Readonly<{
-    connectionString: string;
-    /** A provider-selected `.project` suffix. Shared-endpoint usernames take the form `role.project`. */
-    loginUsernameSuffix?: string;
+export const DeploymentDatabaseEndpointV1Schema = /* @__PURE__ */ (() => {
+    const address = {
+        connectionString: defineProtocolString({ minLength: 1 }),
+        /** A provider-selected `.project` suffix. Shared-endpoint usernames take the form `role.project`. */
+        loginUsernameSuffix: defineProtocolString({ minLength: 1 }).optional(),
+    };
+    return defineProtocolUnion([
+        defineProtocolObject({ ...address, trust: defineProtocolLiteral('verified').optional(), ca: defineProtocolString().optional() }, { policy: 'closed' }),
+        defineProtocolObject({ ...address, trust: defineProtocolLiteral('encrypted_unverified') }, { policy: 'closed' }),
+    ]);
+})();
+export type DeploymentDatabaseEndpointV1 = Readonly<ReturnType<typeof DeploymentDatabaseEndpointV1Schema.parse>> & Readonly<{
     /** Resolve the exact superseded address when a retained database login needs to be rebound. */
     readSupersededConnectionString?(): Promise<string>;
-}
-    & ({ trust?: 'verified'; ca?: string } | { trust: 'encrypted_unverified' })>;
+}>;
 
 /** The deployment owner supplies its admitted selection and captured invocation custody. */
 export interface DeploymentTargetDatabaseRuntimeV1 {

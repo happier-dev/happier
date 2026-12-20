@@ -4,6 +4,7 @@ import {
     DatabaseAgentAccessV1Schema,
     DatabaseConnectionTargetV1Schema,
     DatabaseEngineIdV1Schema,
+    DatabaseManagedDeploymentTargetV1Schema,
     DatabaseTargetV1Schema,
     DatabaseTargetsConnectScopeV1Schema,
     DatabaseWorktreeTargetV1Schema,
@@ -12,6 +13,7 @@ import {
 /** Association operands only; Saved Secret bytes stay with the existing secret/admission owner. */
 export const DatabaseTargetsConnectInputV1Schema = defineProtocolObject({
     scope: DatabaseTargetsConnectScopeV1Schema,
+    target: DatabaseManagedDeploymentTargetV1Schema.optional(),
     savedSecretRef: defineProtocolString({ minLength: 1 }),
     label: defineProtocolString(),
 }, { policy: 'closed' });

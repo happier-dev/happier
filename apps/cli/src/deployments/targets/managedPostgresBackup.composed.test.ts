@@ -2,6 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
+import { TLSSocket } from 'node:tls';
+import { promisify } from 'node:util';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -676,6 +681,53 @@ describe('managed PostgreSQL portable backup & restore', () => {
             }
         }
 
+        const endpointRequest = {
+            environment: envWithWrite, targetLinkId, access: 'read' as const,
+            context: { actionRequestId: 'approved-backup' }, signal: new AbortController().signal,
+        };
+        // One port per provider declaration: Railway's proxy (`encrypted_unverified`), a Supabase-shaped pooler
+        // declaration that a retained direct writer does not match, and Neon/own-server links that declare nothing.
+        const declaredPort = (declared: (() => object | undefined)) => createManagedPostgresBackupPortForHost({
+            credentials: { token, encryption: null }, serverId, serverHttpBaseUrl: 'https://home.test', machineId, installationId,
+            async acquirePluginRuntimeRegistryLease() {
+                return {
+                    registry: { contributes: { backupDestinations: [] }, targetActionInvocations: {} as never,
+                        activateContributionsOnDemand: async () => {},
+                        async readManagedDataEndpoint(request: { context: typeof endpointRequest.context; targetLinkId: string }) {
+                            expect(request.context).toBe(endpointRequest.context);
+                            expect(request.targetLinkId).toBe(targetLinkId);
+                            return declared() as never;
+                        } },
+                    release() {},
+                };
+            },
+        });
+        const trustedProxyPort = (hostname: string) => declaredPort(() => ({
+            connectionString: `postgresql://${hostname}:5432/neondb`, trust: 'encrypted_unverified' as const }));
+        const proxyConnection = await trustedProxyPort('ep-cool-123.neon.tech').resolveConnection(endpointRequest);
+        const proxyLibpq = await prepareManagedPostgresLibpqEnv(proxyConnection);
+        try {
+            expect(proxyLibpq.env.PGSSLMODE).toBe('require');
+            expect(proxyLibpq.env).not.toHaveProperty('PGSSLROOTCERT');
+            expect(Buffer.from(proxyLibpq.pgPassLine).toString()).toBe(PASS_LINE);
+        } finally { await proxyLibpq.dispose(); }
+        // The declaration covers only its own endpoint: a retained writer on another host (a Supabase direct writer
+        // behind a declared session pooler) keeps its stored address with verified TLS, as before D44.
+        for (const port of [
+            trustedProxyPort('another-provider-endpoint.test'),
+            declaredPort(() => ({ connectionString: 'postgresql://aws-0-eu.pooler.supabase.com:5432/neondb', loginUsernameSuffix: '.ref' })),
+            declaredPort(() => undefined),
+        ]) {
+            const retained = await port.resolveConnection(endpointRequest).catch((error: unknown) => error);
+            expect(retained).toMatchObject({ tls: { trust: 'verified' } });
+            if (!retained || typeof retained !== 'object' || !('connectionString' in retained)) throw new Error('Expected a connection');
+            const retainedLibpq = await prepareManagedPostgresLibpqEnv(retained);
+            try {
+                expect(retainedLibpq.env.PGSSLMODE).toBe('verify-full');
+                expect(retainedLibpq.env.PGHOST).toBe('ep-cool-123.neon.tech');
+            } finally { await retainedLibpq.dispose(); }
+        }
+
         // 2. Keeps Workbench's exact selected.database !== input.database check intact when explicit database is supplied
         const wrongDbGrant = await sealMachineSecretGrant({
             issuer: machineSecretGrantTestIssuer,
@@ -745,6 +797,57 @@ describe('managed PostgreSQL portable backup & restore', () => {
         expect(axiosSpy).not.toHaveBeenCalled();
     });
 
+    it.skipIf(!existsSync('/usr/bin/openssl'))('selects the dump client from the authenticated PostgreSQL version on the selected TLS endpoint', async () => {
+        await withTempDir('managed-pg-server-version-', async root => {
+            const key = join(root, 'server.key');
+            const cert = join(root, 'server.crt');
+            await promisify(execFile)('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=provider-private-name']);
+            const tls = { key: readFileSync(key), cert: readFileSync(cert) };
+            const sockets = new Set<Socket>();
+            const describePacket = (kind: string, value: Buffer) => {
+                const header = Buffer.alloc(5);
+                header.write(kind);
+                header.writeUInt32BE(value.length + 4, 1);
+                return Buffer.concat([header, value]);
+            };
+            const server = createServer(socket => {
+                sockets.add(socket);
+                socket.on('close', () => sockets.delete(socket));
+                socket.once('data', request => {
+                    if (request.length !== 8 || request.readUInt32BE(4) !== 80877103) return socket.destroy();
+                    socket.write('S');
+                    const secure = new TLSSocket(socket, { isServer: true, ...tls });
+                    secure.on('error', () => socket.destroy());
+                    secure.once('data', () => {
+                        secure.write(describePacket('R', Buffer.from([0, 0, 0, 3])));
+                        secure.once('data', login => {
+                            if (login[0] !== 112 || login.subarray(5).toString() !== `${SECRET_PASS}\0`) return socket.destroy();
+                            secure.write(Buffer.concat([
+                                describePacket('R', Buffer.alloc(4)),
+                                describePacket('S', Buffer.from('server_version\x0018.7 (provider build)\x00')),
+                                describePacket('S', Buffer.from('standard_conforming_strings\x00on\x00')),
+                                describePacket('Z', Buffer.from('I')),
+                            ]));
+                            secure.once('data', () => secure.end());
+                        });
+                    });
+                });
+            });
+            server.listen(0, '127.0.0.1');
+            await once(server, 'listening');
+            try {
+                const connection = { connectionString: `postgresql://writer:${SECRET_PASS}@127.0.0.1:${(server.address() as AddressInfo).port}/railway`,
+                    tls: { trust: 'encrypted_unverified' as const } };
+                await expect(Promise.resolve().then(() => resolveManagedPostgresClientImage(connection, new AbortController().signal)))
+                    .resolves.toBe('postgres:18');
+            } finally {
+                for (const socket of sockets) socket.destroy();
+                await new Promise<void>(resolve => server.close(() => resolve()));
+            }
+        });
+    });
+
     it('authorizes the PostgreSQL client image with public TLS options and keeps the password outside Docker creation', async () => {
         await withTempDir('managed-pg-docker-client-', async root => {
             const binDir = join(root, 'bin');
@@ -769,17 +872,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 });
                 expect(docker.executable).toEqual({ kind: 'systemTool', id: 'docker' });
 
-                const env16 = createManagedEnvironment({ serverId: 'home', machineId: 'm1', targetLinkId: 'pg16', engine: 'postgres' });
-                env16.targetLinks[0]!.content.data = { engine: 'postgres', version: '16.4' };
-                const image = resolveManagedPostgresClientImage(env16, 'pg16');
-                expect(image).toBe('postgres:16');
-
-                // Absent or unrecognized version fails closed (no silent fallback to postgres:17)
-                const envMissingVersion = createManagedEnvironment({ serverId: 'home', machineId: 'm1', targetLinkId: 'pg-missing', engine: 'postgres' });
-                envMissingVersion.targetLinks[0]!.content.data = { engine: 'postgres' };
-                expect(() => resolveManagedPostgresClientImage(envMissingVersion, 'pg-missing')).toThrowError(expect.objectContaining({ code: 'unsupported_action' }));
-                envMissingVersion.targetLinks[0]!.content.data = { engine: 'postgres', version: 'latest' };
-                expect(() => resolveManagedPostgresClientImage(envMissingVersion, 'pg-missing')).toThrowError(expect.objectContaining({ code: 'unsupported_action' }));
+                const image = 'postgres:16';
 
                 // 1. Public-CA verified TLS (no custom CA — genuine saved Neon arm) writes runtime public CA roots to the scratch cert file and mounts it read-only
                 const publicCaLibpq = await prepareManagedPostgresLibpqEnv({
@@ -923,7 +1016,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
         });
     });
 
-    it('admits repository-only operations (inventory/verify/prune) on legacy managed links without a declared PostgreSQL version while refusing database commands fail-closed', async () => {
+    it('admits repository-only operations (inventory/verify/prune) on legacy managed links without a declared PostgreSQL version without opening a database connection', async () => {
         await withTempDir('managed-pg-missing-version-', async root => {
             const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
             vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
@@ -964,9 +1057,6 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 signal: new AbortController().signal,
             }, async () => 'ok')).rejects.not.toMatchObject({ code: 'unsupported_action', message: expect.stringContaining('PostgreSQL version') });
 
-            // 2. Database commands (pg_dump / pg_restore) still fail closed with unsupported_action when version is absent.
-            expect(() => resolveManagedPostgresClientImage(environment, targetLinkId))
-                .toThrowError(expect.objectContaining({ code: 'unsupported_action' }));
         });
     });
 });

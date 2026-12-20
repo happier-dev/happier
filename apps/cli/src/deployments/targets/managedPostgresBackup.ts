@@ -42,6 +42,9 @@ import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed
 import { configuration as cliConfiguration } from '@/configuration';
 import { createManagedDataRoleSecretReaderForHost, readManagedDataRoleBinding } from '../secrets/createManagedDataRoleSecretReaderForHost';
 import { readManagedBackupRepositoryAdmissionForHost } from '../secrets/readEnvironmentSecretLaunchAdmissionForHost';
+import { bindManagedDatabaseLogin, databaseTlsVerification, matchesManagedDatabaseEndpoint, parseManagedConnectionUrl, readManagedDatabaseEndpoint,
+    type DatabaseTls } from '@happier-dev/databases/connection';
+import type { ReadManagedDataEndpointForHost } from './createDeploymentDatabasesServiceForHost';
 import type { DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
 import { executeOwnServerBackupOperationForHost } from './ownServer/backup';
 import {
@@ -60,7 +63,7 @@ import type {
 
 export type ManagedPostgresConnectionForHost = Readonly<{
     connectionString: string;
-    tls?: Readonly<{ trust?: 'verified' | 'encrypted_unverified'; ca?: string }>;
+    tls?: DatabaseTls;
 }>;
 
 export type ManagedPostgresBackupRepositorySession = Readonly<{
@@ -68,6 +71,7 @@ export type ManagedPostgresBackupRepositorySession = Readonly<{
     signal: AbortSignal;
     executeRestic(request: ResticRequestV1): Promise<DeploymentBackupNativeResultV1>;
     executePgDumpToRestic(input: Readonly<{
+        connection: ManagedPostgresConnectionForHost;
         argv: readonly string[];
         env: Readonly<Record<string, string>>;
         secretValues: readonly string[];
@@ -75,6 +79,7 @@ export type ManagedPostgresBackupRepositorySession = Readonly<{
         resticRequest: ResticRequestV1;
     }>): Promise<DeploymentBackupNativeResultV1>;
     executeResticToPgRestore(input: Readonly<{
+        connection: ManagedPostgresConnectionForHost;
         argv: readonly string[];
         env: Readonly<Record<string, string>>;
         secretValues: readonly string[];
@@ -133,11 +138,12 @@ export async function prepareManagedPostgresLibpqEnv(connection: ManagedPostgres
     }
     const passFields = fields.map(field => field.replace(/[\\:]|^\*$/gu, '\\$&'));
     const passLine = passFields.join(':');
-    const sslMode = connection.tls?.trust === 'encrypted_unverified' ? 'require' : 'verify-full';
+    // The declared trust (D44) selects libpq's mode; TLS is required in both.
+    const tls = databaseTlsVerification(connection.tls ?? {});
+    const sslMode = tls.verify ? 'verify-full' : 'require';
     let caDir: string | undefined;
     let caPath: string | undefined;
-    const caBundle = connection.tls?.ca
-        ?? (sslMode === 'verify-full' ? `${rootCertificates.join('\n')}\n` : undefined);
+    const caBundle = tls.ca ?? (tls.verify ? `${rootCertificates.join('\n')}\n` : undefined);
     if (caBundle) {
         const tmpBase = join(cliConfiguration.happyHomeDir, 'tmp', 'deployment-pg-ca');
         await mkdir(tmpBase, { recursive: true, mode: 0o700 });
@@ -176,20 +182,23 @@ export async function prepareManagedPostgresLibpqEnv(connection: ManagedPostgres
 
 export const MANAGED_POSTGRES_CUSTOM_CA_CONTAINER_PATH = '/run/happier/pg/root.crt';
 
-export function resolveManagedPostgresClientImage(
-    environment: DeploymentEnvironmentDetailV1,
-    targetLinkId: string,
-): string {
-    const linkRow = environment.targetLinks.find(row => row.targetLink.id === targetLinkId);
-    const rawVersion = linkRow?.content?.data?.version?.trim();
-    const match = rawVersion ? /^([1-9]\d*)(?:\.\d+)*$/u.exec(rawVersion) : null;
-    if (!match) {
-        throw new PluginError({
-            code: 'unsupported_action',
-            message: 'The managed PostgreSQL link must declare a valid PostgreSQL version',
-        });
+export async function resolveManagedPostgresClientImage(
+    connection: ManagedPostgresConnectionForHost,
+    signal: AbortSignal,
+): Promise<string> {
+    const { openPostgresqlConnection } = await import('@happier-dev/databases/connection/postgresql');
+    const native = await openPostgresqlConnection(connection.connectionString, signal, { tls: connection.tls ?? {} }).catch(() => {
+        signal.throwIfAborted();
+        throw new PluginError({ code: 'database_connection_unavailable' });
+    });
+    try {
+        const version = /^([1-9]\d*)(?:\.(\d+))?(?:\.\d+)*$/u.exec(native.engineVersion ?? '');
+        if (!version) throw new PluginError({ code: 'unsupported_action', message: 'PostgreSQL did not report a valid server version' });
+        const [, major, minor] = version;
+        return `postgres:${Number(major) < 10 && minor !== undefined ? `${major}.${minor}` : major}`;
+    } finally {
+        await settleDeploymentCleanup('managed_postgres_version_connection', () => native.close(), 'deployment.backup.cleanup');
     }
-    return `postgres:${match[1]}`;
 }
 
 export function buildManagedPostgresContainerEnv(env: Readonly<Record<string, string>>): Readonly<{
@@ -300,8 +309,9 @@ export async function executeManagedPostgresBackupForHost(input: Readonly<{
         }, async session => {
             const executeBackup = async (resticRequest: ResticRequestV1, source?: DeploymentBackupConfigurationV1['sources'][number]) => {
                 if (!source) return session.executeRestic(resticRequest);
-                if (!pg || source.kind !== 'dump' || source.service !== actionInput.targetLinkId) refuse('unsupported_action');
+                if (!connection || !pg || source.kind !== 'dump' || source.service !== actionInput.targetLinkId) refuse('unsupported_action');
                 return session.executePgDumpToRestic({
+                    connection,
                     argv: ['-Fc', '--no-owner', '--no-acl'],
                     env: pg.env,
                     secretValues: pg.secretValues,
@@ -475,6 +485,7 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
                     if (!source) return session.executeRestic(resticRequest);
                     if (source.kind !== 'dump' || source.service !== actionInput.targetLinkId) refuse('unsupported_action');
                     return session.executePgDumpToRestic({
+                        connection,
                         argv: ['-Fc', '--no-owner', '--no-acl'],
                         env: pg.env,
                         secretValues: pg.secretValues,
@@ -494,6 +505,7 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
                 }
                 if (req.kind === 'managedPostgresRestore') {
                     return session.executeResticToPgRestore({
+                        connection,
                         argv: [
                             '--no-owner', '--no-acl', '--clean', '--if-exists', '--exit-on-error', '--single-transaction',
                             '--dbname=postgresql:///',
@@ -516,7 +528,7 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
 export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTargetRoleAdmissionHost,
     'credentials' | 'serverId' | 'serverHttpBaseUrl' | 'machineId' | 'installationId'> & Readonly<{
         acquirePluginRuntimeRegistryLease?(): Promise<Readonly<{
-            registry: DeploymentBackupDestinationRegistryForHost;
+            registry: DeploymentBackupDestinationRegistryForHost & Readonly<{ readManagedDataEndpoint?: ReadManagedDataEndpointForHost }>;
             release(): Promise<void> | void;
         }>>;
     }>): ManagedPostgresBackupPortForHost {
@@ -542,6 +554,7 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                 ...(explicitDatabase ? { database: explicitDatabase } : {}),
             });
             const value = await reader({ role, signal });
+            let database = explicitDatabase;
             if (role === 'readOnlyPassword') {
                 // Neon's readOnlyPassword role stores a password-only value (not a direct PostgreSQL URL).
                 // Never treat a password-only secret as a direct connection string.
@@ -561,8 +574,27 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                 if (!parsed.hostname || !parsed.username || !parsed.password) {
                     throw new PluginError({ code: 'write_connection_setup_required' });
                 }
+                database = parsed.database;
             }
-            return { connectionString: value, tls: { trust: 'verified' } };
+            const lease = await host.acquirePluginRuntimeRegistryLease?.();
+            try {
+                if (lease?.registry.readManagedDataEndpoint) {
+                    const selectedDatabase = database ?? parseDatabaseConnectionUrl(value).database;
+                    const endpoint = await lease.registry.readManagedDataEndpoint({
+                        environment, targetLinkId, database: selectedDatabase, context, signal,
+                    });
+                    // A provider declaration (D44) covers only its own endpoint. A retained login on another host
+                    // keeps its stored address with verified TLS.
+                    const selected = endpoint && readManagedDatabaseEndpoint(endpoint, { engine: 'postgresql', database: selectedDatabase });
+                    const login = parseManagedConnectionUrl(value, 'write_connection_setup_required');
+                    if (selected && matchesManagedDatabaseEndpoint(login, selected.address)) {
+                        return bindManagedDatabaseLogin(selected, login, 'write_connection_setup_required');
+                    }
+                }
+                return { connectionString: value, tls: { trust: 'verified' } };
+            } finally {
+                await settleDeploymentCleanup('managed_postgres_endpoint_registry_lease', () => lease?.release(), 'deployment.backup.cleanup');
+            }
         },
         async withRepository({ environment, targetLinkId, configuration, operationId, operationKind, vaultOperation, repository, context, signal }, effect) {
             const installation = readInstallationIdentityIfExistsSync();
@@ -595,7 +627,8 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                     serverId: host.serverId,
                     environmentId: environment.environment.id,
                 });
-                const admitContainerPgTool = (
+                const admitContainerPgTool = async (
+                    connection: ManagedPostgresConnectionForHost,
                     toolName: 'pg_dump' | 'pg_restore',
                     argv: readonly string[],
                     env: Readonly<Record<string, string>>,
@@ -603,7 +636,7 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                     opContext: NativeServiceCommandCaptureForHost['context'],
                     input: { stdin: Uint8Array } | { stdinPreamble: Uint8Array },
                 ) => {
-                    const image = resolveManagedPostgresClientImage(environment, targetLinkId);
+                    const image = await resolveManagedPostgresClientImage(connection, signal);
                     const name = `happier-postgres-${randomUUID()}`;
                     const { containerEnv, caMount } = buildManagedPostgresContainerEnv(env);
                     return admitServiceCommandContainerForHost({
@@ -656,16 +689,16 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                     access: repo.access,
                     signal: repo.signal,
                     executeRestic: req => repo.execute(req),
-                    async executePgDumpToRestic({ argv, env, secretValues, pgPassLine, resticRequest }) {
+                    async executePgDumpToRestic({ connection, argv, env, secretValues, pgPassLine, resticRequest }) {
                         if (!repo.admitRestic || !repo.nativeContext) refuse('unsupported_action');
-                        const producer = await admitContainerPgTool('pg_dump', argv, env, secretValues, repo.nativeContext, { stdin: pgPassLine });
+                        const producer = await admitContainerPgTool(connection, 'pg_dump', argv, env, secretValues, repo.nativeContext, { stdin: pgPassLine });
                         const consumer = await repo.admitRestic(resticRequest);
                         return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({ producer, consumer }));
                     },
-                    async executeResticToPgRestore({ argv, env, secretValues, pgPassLine, resticRequest }) {
+                    async executeResticToPgRestore({ connection, argv, env, secretValues, pgPassLine, resticRequest }) {
                         if (!repo.admitRestic || !repo.nativeContext) refuse('unsupported_action');
                         const producer = await repo.admitRestic(resticRequest);
-                        const consumer = await admitContainerPgTool('pg_restore', argv, env, secretValues, repo.nativeContext, { stdinPreamble: pgPassLine });
+                        const consumer = await admitContainerPgTool(connection, 'pg_restore', argv, env, secretValues, repo.nativeContext, { stdinPreamble: pgPassLine });
                         return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({ producer, consumer }));
                     },
                 }));

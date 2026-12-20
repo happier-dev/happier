@@ -4,8 +4,8 @@ import {
     type DatabaseCapabilityV1,
     type DatabaseOperationClassV1,
 } from '@happier-dev/plugin-sdk/database';
-import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
-import { builtinDatabaseConnectionEngine, databaseConnectionScheme, databaseConnectionUrl, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
+import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1, type DeploymentDatabaseEndpointV1 } from '@happier-dev/plugin-sdk';
+import { bindManagedDatabaseLogin, readManagedDatabaseEndpoint, builtinDatabaseConnectionEngine, databaseConnectionScheme, databaseConnectionUrl, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
 import { builtinDatabaseCapabilities } from './capabilities.js';
 
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
@@ -55,12 +55,17 @@ export function describeDatabaseConnection(connectionString: string, databaseEng
 /** Credential acquisition and access admission remain with the invoking target owner. */
 export async function openDatabaseConnection(input: Readonly<{
     connectionString: string; access: DatabaseOperationClassV1; signal?: AbortSignal; databaseEngines?: DatabaseEnginesServiceV1;
+    providerEndpoint?: DeploymentDatabaseEndpointV1;
 }>): Promise<DatabaseWorkbenchConnection> {
     input.signal?.throwIfAborted();
-    const descriptor = selectDatabaseConnection(input.connectionString, input.databaseEngines);
+    const bound = input.providerEndpoint
+        ? bindManagedDatabaseLogin(readManagedDatabaseEndpoint(input.providerEndpoint), input.connectionString, 'database_connection_unavailable')
+        : undefined;
+    const connectionString = bound?.connectionString ?? input.connectionString;
+    const descriptor = selectDatabaseConnection(connectionString, bound ? undefined : input.databaseEngines);
     if (!descriptor) throw new PluginError({ code: 'plugin_service_unavailable' });
     if (descriptor.contributed) return descriptor.service.open(descriptor.engine, {
-        connectionString: input.connectionString, access: input.access, signal: input.signal,
+        connectionString, access: input.access, signal: input.signal,
     });
     const databaseName = publicDatabaseName(descriptor.connection);
     const facts = databaseName ? { databaseName } : {};
@@ -69,15 +74,15 @@ export async function openDatabaseConnection(input: Readonly<{
         switch (engine) {
             case 'postgresql': {
                 const { openPostgresqlConnection } = await import('./postgresql.js');
-                return { engine, ...facts, ...await openPostgresqlConnection(input.connectionString, input.signal, { access: input.access }) };
+                return { engine, ...facts, ...await openPostgresqlConnection(connectionString, input.signal, { access: input.access, tls: bound?.tls }) };
             }
             case 'mysql': {
                 const { openMysqlConnection } = await import('./mysql.js');
-                return { engine, ...facts, ...await openMysqlConnection(input.connectionString, input.signal) };
+                return { engine, ...facts, ...await openMysqlConnection(connectionString, input.signal, { tls: bound?.tls }) };
             }
             case 'sqlite': {
                 const { openSqliteConnection } = await import('./sqlite.js');
-                return { engine, ...await openSqliteConnection(fileURLToPath(sqliteDatabaseFileUrl(input.connectionString)), { readOnly: input.access === 'read' }) };
+                return { engine, ...await openSqliteConnection(fileURLToPath(sqliteDatabaseFileUrl(connectionString)), { readOnly: input.access === 'read' }) };
             }
         }
     } catch (error) {
