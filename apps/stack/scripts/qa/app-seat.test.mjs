@@ -319,10 +319,26 @@ test('owned stop retires a disposable checkout after its last user and can keep 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /checkout is in use/);
   assert.equal(existsSync(checkout), true);
+
+  const pair = '9481 19481\n';
+  writeFileSync(join(mine, 'ports'), pair);
+  writeFileSync(join(theirs, 'ports'), pair);
+  writeFileSync(join(bin, 'sudo'), `#!/bin/sh
+    case "$4" in
+      status) printf '%s\\n' '{"TCP":{"9481":{"HTTPS":true}},"Web":{"nl3.test:9481":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:19481"}}}}}';;
+      *) touch "$TEST_SERVE_MUTATION"; exit 88;;
+    esac
+  `, { mode: 0o755 });
+  opts.env.TEST_SERVE_MUTATION = join(root, 'serve-mutation');
+  writeFileSync(join(bin, 'ss'), '#!/bin/sh\necho LISTEN\n', { mode: 0o755 });
   result = spawnSync(stop[0], stop.slice(1), opts);
+
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(checkout), false);
   assert.equal(existsSync(join(theirs, 'checkout')), true);
+  assert.equal(existsSync(join(mine, 'ports')), false);
+  assert.equal(readFileSync(join(theirs, 'ports'), 'utf8'), pair);
+  assert.equal(existsSync(opts.env.TEST_SERVE_MUTATION), false);
   assert.equal(existsSync(join(mine, 'install.log')), true);
   assert.equal(existsSync(join(root, 'stack-state', 'retained.sqlite')), true);
   assert.equal(spawnSync(stop[0], stop.slice(1), opts).status, 0);

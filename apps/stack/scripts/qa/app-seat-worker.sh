@@ -179,6 +179,8 @@ release_seat_ingress() {
     [[ -f "$record" && ! -e "${record%/ports}/stopped" ]] || continue
     pairs=$(<"$record") || fail "Could not read the seat claim in $record"
     if [[ $'\n'"$pairs"$'\n' == *$'\n'"$port $backend"$'\n'* ]]; then
+      # The stopped seat can retire its checkout after another seat claims this pair.
+      [[ $action == stop ]] && return 0
       fail "Port pair $port/$backend belongs to an unstopped seat: ${record%/ports}"
     fi
   done
