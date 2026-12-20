@@ -677,7 +677,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     });
     return () => { routeQueue.dispose(); };
   }, [route, routeQueue]);
-  const [listFocusRequest, setListFocusRequest] = React.useState<Readonly<{ key: string }> | undefined>();
   // A manual read is one pass, and the list's linked-Session join follows each pass once (`passes`); the Session
   // states themselves are watched live. Asking the join to re-read here as well scanned the links twice per press.
   /**
@@ -1148,7 +1147,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const focusRow = React.useCallback((key: string) => {
     const hit = rowsByKeyRef.current.get(key);
     if (hit === undefined) return;
-    setListFocusRequest(undefined);
     dispatch({ kind: 'rowFocused', sectionId: hit.sectionId, entryRef: hit.row.entryRef });
   }, []);
 
@@ -1784,10 +1782,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     [rowsByKey],
   );
   const dismissDetail = React.useCallback(() => {
-    if (selectedKey !== null) setListFocusRequest({ key: selectedKey });
     applyLensEdit({ kind: 'detailDismissed', visibleOrder }, 'selection');
     setDetailTab(null);
-  }, [applyLensEdit, selectedKey, visibleOrder]);
+  }, [applyLensEdit, visibleOrder]);
   // Tabs not represented by the canonical route stay mount-local. The same
   // controlled value is consumed by source Tabs and the mounted Action.
   const [detailTab, setDetailTab] = React.useState<Readonly<{ key: string; tab: string; sessionId?: string }> | null>(null);
@@ -1994,7 +1991,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           closeTaskDraft();
           break;
         }
-        if (selectedKey !== null) setListFocusRequest({ key: selectedKey });
         if (await settleLensEditBeforeDurable({ kind: 'detailDismissed', visibleOrder }) === null) return { status: 'rejected' };
         setDetailTab(null);
         break;
@@ -3335,7 +3331,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           )}
           selection={{
             onFocusedKeyChange: focusRow,
-            ...(listFocusRequest === undefined ? {} : { focusRequest: listFocusRequest }),
             // The bulk set beside the detail cursor, never instead of it.
             multiple: {
               store: bulkSelection,

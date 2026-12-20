@@ -6191,6 +6191,24 @@ describe('a page-sized collection (scroll page)', () => {
 });
 
 describe('collapsed groups', () => {
+  it('does not pull focus to a closed detail row when its group expands again', async () => {
+    const pane = createPaneHost();
+    const view = mount({ pane });
+    view.measure(1440);
+    act(() => view.query('row:c')!.click());
+    await view.setOpen('c');
+    expect(within(view.query('host-pane'), 'detail:c')).toBe(true);
+    await view.update({ collapsedGroups: new Set(['rest']) });
+    expect(view.query('row:c')).toBeNull();
+
+    act(() => view.query('row:a')!.focus());
+    await view.setOpen(null);
+    await view.update({ collapsedGroups: new Set() });
+
+    expect(document.activeElement).toBe(view.query('row:a'));
+    view.unmount();
+  });
+
   it('draws a collapsed group as its band alone, still counting its rows, and keeps the other groups open', () => {
     const view = mount({ collapsedGroups: new Set(['rest']) });
     view.measure(1440);
